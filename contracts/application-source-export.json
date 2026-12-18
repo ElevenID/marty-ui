@@ -2470,6 +2470,13 @@
       ]
     },
     {
+      "source": "ui/src/components/console/trust/CertificatePolicyFields.jsx",
+      "path": "ui/src/components/console/trust/CertificatePolicyFields.jsx",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
       "source": "ui/src/components/console/trust/CreateTrustProfileDrawer.jsx",
       "path": "ui/src/components/console/trust/CreateTrustProfileDrawer.jsx",
       "roles": [

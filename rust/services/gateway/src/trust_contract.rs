@@ -405,14 +405,46 @@ fn validate_trust_profile_fields(
             *rules = canonicalize_validation_rules(rules.take())?;
         }
     }
+    if let Some(policy) = value
+        .get("certificate_policy")
+        .filter(|policy| !policy.is_null())
+    {
+        validate_certificate_policy(policy)?;
+    }
+    if let Some(services) = value
+        .get("revocation_services")
+        .filter(|services| !services.is_null())
+    {
+        validate_revocation_services(services)?;
+    }
     if let Some(policy) = value.get_mut("revocation_policy") {
         if !policy.is_null() {
             let mut policy = object(
                 policy.take(),
-                &["check_mode", "check_ocsp", "check_crl", "check_status_list"],
+                &[
+                    "check_mode",
+                    "check_ocsp",
+                    "check_crl",
+                    "check_status_list",
+                    "cache_ttl_seconds",
+                    "cache_duration_hours",
+                    "offline_grace_period_hours",
+                ],
             )?;
             for field in ["check_ocsp", "check_crl", "check_status_list"] {
                 validate_boolean(policy.get(field), false)?;
+            }
+            for field in [
+                "cache_ttl_seconds",
+                "cache_duration_hours",
+                "offline_grace_period_hours",
+            ] {
+                if policy
+                    .get(field)
+                    .is_some_and(|value| !value.is_null() && !value.is_u64())
+                {
+                    return Err(TrustContractError);
+                }
             }
             policy.entry("check_mode").or_insert(json!("HARD_FAIL"));
             validate_enum(
@@ -524,6 +556,7 @@ fn canonicalize_trust_source(value: Value) -> Result<Value, TrustContractError> 
         value,
         &[
             "source_type",
+            "enabled",
             "url",
             "certificate_pem",
             "issuer_did",
@@ -564,6 +597,7 @@ fn canonicalize_trust_source(value: Value) -> Result<Value, TrustContractError> 
             .map_err(|_| TrustContractError)?;
         }
     }
+    validate_boolean(value.get("enabled"), false)?;
     let source_type = required_string(&value, "source_type", 0, usize::MAX)?.to_uppercase();
     if !["TRUST_LIST", "PINNED_ISSUER", "ROOT_CA", "PKD_URL"].contains(&source_type.as_str()) {
         return Err(TrustContractError);
@@ -663,6 +697,52 @@ fn canonicalize_validation_rules(value: Value) -> Result<Value, TrustContractErr
     Ok(Value::Object(value))
 }
 
+fn validate_certificate_policy(value: &Value) -> Result<(), TrustContractError> {
+    let value = object(
+        value.clone(),
+        &[
+            "trust_anchor_validity",
+            "trust_anchor_constraints",
+            "direct_pin_self_signature",
+        ],
+    )?;
+    for field in ["trust_anchor_validity", "trust_anchor_constraints"] {
+        required_enum(&value, field, &["SUPPLIED_ONLY", "ALWAYS"])?;
+    }
+    required_enum(
+        &value,
+        "direct_pin_self_signature",
+        &["REQUIRE", "NOT_REQUIRED"],
+    )
+}
+
+fn validate_revocation_services(value: &Value) -> Result<(), TrustContractError> {
+    let value = object(
+        value.clone(),
+        &["enabled_methods", "auto_discover", "merge_discovered"],
+    )?;
+    let methods = value
+        .get("enabled_methods")
+        .and_then(Value::as_array)
+        .ok_or(TrustContractError)?;
+    let mut seen = BTreeSet::new();
+    for method in methods {
+        let method = method.as_str().ok_or(TrustContractError)?;
+        if !["CRL", "OCSP", "STATUS_LIST"].contains(&method) || !seen.insert(method) {
+            return Err(TrustContractError);
+        }
+    }
+    for field in ["auto_discover", "merge_discovered"] {
+        if value
+            .get(field)
+            .is_some_and(|value| value != &Value::Bool(false))
+        {
+            return Err(TrustContractError);
+        }
+    }
+    Ok(())
+}
+
 fn canonicalize_time_policy(value: Value) -> Result<Value, TrustContractError> {
     let mut value = object(
         value,
@@ -670,6 +750,9 @@ fn canonicalize_time_policy(value: Value) -> Result<Value, TrustContractError> {
             "clock_skew_seconds",
             "require_freshness",
             "freshness_window_seconds",
+            "max_credential_age_seconds",
+            "require_not_before",
+            "require_expiration",
         ],
     )?;
     value.entry("clock_skew_seconds").or_insert(json!(300));
@@ -684,18 +767,26 @@ fn canonicalize_time_policy(value: Value) -> Result<Value, TrustContractError> {
     if skew > 86_400 {
         return Err(TrustContractError);
     }
-    validate_boolean(value.get("require_freshness"), false)?;
-    let window = value.get("freshness_window_seconds");
-    if window.is_some_and(|window| !window.is_null()) {
-        let window = window.and_then(Value::as_u64).ok_or(TrustContractError)?;
-        if window == 0 || window % 3600 != 0 {
-            return Err(TrustContractError);
-        }
+    for field in ["require_freshness", "require_not_before", "require_expiration"] {
+        validate_boolean(value.get(field), false)?;
     }
-    if value.get("require_freshness") == Some(&Value::Bool(true))
-        && value
-            .get("freshness_window_seconds")
-            .is_none_or(Value::is_null)
+    let seconds = |field| -> Result<Option<u64>, TrustContractError> {
+        value
+            .get(field)
+            .filter(|entry| !entry.is_null())
+            .map(|entry| {
+                entry
+                    .as_u64()
+                    .filter(|seconds| *seconds > 0)
+                    .ok_or(TrustContractError)
+            })
+            .transpose()
+    };
+    let window = seconds("freshness_window_seconds")?;
+    let maximum = seconds("max_credential_age_seconds")?;
+    if window.zip(maximum).is_some_and(|(left, right)| left != right)
+        || (value.get("require_freshness") == Some(&Value::Bool(true))
+            && window.or(maximum).is_none())
     {
         return Err(TrustContractError);
     }
@@ -883,6 +974,12 @@ fn project_trust_profile(value: Value) -> Result<Value, TrustContractError> {
         "trust_purposes",
         "trust_sources",
         "allowed_algorithms",
+        "min_key_size_rsa",
+        "min_key_size_ec",
+        "require_key_usage",
+        "max_chain_depth",
+        "allow_self_signed",
+        "certificate_policy",
         "revocation_policy",
         "revocation_services",
         "revocation_profile_id",
@@ -932,6 +1029,25 @@ fn project_trust_profile(value: Value) -> Result<Value, TrustContractError> {
         if let Some(field) = verifier_registration_field(source) {
             validate_verifier_source(source, field, true)?;
         }
+    }
+    for (field, maximum) in [
+        ("min_key_size_rsa", u64::from(u16::MAX)),
+        ("min_key_size_ec", u64::from(u16::MAX)),
+        ("max_chain_depth", u64::from(u8::MAX)),
+    ] {
+        if value.get(field).is_some_and(|entry| {
+            entry
+                .as_u64()
+                .is_none_or(|number| number == 0 || number > maximum)
+        }) {
+            return Err(TrustContractError);
+        }
+    }
+    for field in ["require_key_usage", "allow_self_signed"] {
+        validate_boolean(value.get(field), false)?;
+    }
+    if let Some(policy) = value.get("certificate_policy") {
+        validate_certificate_policy(policy)?;
     }
     let purposes = value.get("trust_purposes").and_then(Value::as_array);
     let credential_purpose = purposes.is_none_or(|purposes| {
@@ -1657,6 +1773,54 @@ mod tests {
         source["registered_verifier"]["public_jwk"]["d"] = json!("private");
         assert!(canonicalize_trust_source(source.clone()).is_err());
         assert!(validate_verifier_source(&source, "registered_verifier", true).is_err());
+    }
+
+    #[test]
+    fn certificate_controls_preserve_exact_seconds_and_disabled_sources() {
+        let policy = json!({
+            "trust_anchor_validity": "ALWAYS",
+            "trust_anchor_constraints": "SUPPLIED_ONLY",
+            "direct_pin_self_signature": "REQUIRE"
+        });
+        let input = json!({
+            "certificate_policy": policy,
+            "trust_sources": [{
+                "source_type": "PINNED_ISSUER",
+                "issuer_did": "did:web:issuer.example",
+                "enabled": false
+            }],
+            "revocation_policy": {"cache_ttl_seconds": 300},
+            "revocation_services": {
+                "enabled_methods": ["STATUS_LIST"],
+                "auto_discover": false,
+                "merge_discovered": false
+            },
+            "time_policy": {
+                "require_freshness": true,
+                "freshness_window_seconds": 90,
+                "require_not_before": true,
+                "require_expiration": false
+            }
+        });
+        let canonical = canonicalize_trust_profile(input.clone(), true).unwrap();
+        assert_eq!(canonical["certificate_policy"], policy);
+        assert_eq!(canonical["trust_sources"][0]["enabled"], false);
+        assert_eq!(canonical["revocation_policy"]["cache_ttl_seconds"], 300);
+        assert_eq!(
+            canonical["revocation_services"],
+            input["revocation_services"]
+        );
+        assert_eq!(canonical["time_policy"]["freshness_window_seconds"], 90);
+        assert_eq!(canonical["time_policy"]["require_expiration"], false);
+        let mut invalid = input.clone();
+        invalid["certificate_policy"]["unexpected"] = json!(true);
+        assert!(canonicalize_trust_profile(invalid, true).is_err());
+        let mut invalid = input.clone();
+        invalid["time_policy"]["max_credential_age_seconds"] = json!(91);
+        assert!(canonicalize_trust_profile(invalid, true).is_err());
+        let mut invalid = input;
+        invalid["trust_sources"][0]["enabled"] = Value::Null;
+        assert!(canonicalize_trust_profile(invalid, true).is_err());
     }
 
     #[test]

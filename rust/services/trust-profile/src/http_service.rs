@@ -2080,7 +2080,10 @@ fn reject_conflicting_validation_rules(value: &Value) -> Result<(), TrustProfile
             "max_chain_depth",
             "allow_self_signed",
         ] {
-            if let (Some(top), Some(legacy)) = (value.get(field), nested.get(field)) {
+            if let (Some(top), Some(legacy)) = (
+                value.get(field).filter(|top| !top.is_null()),
+                nested.get(field),
+            ) {
                 if top != legacy {
                     return Err(unprocessable(
                         "conflicting top-level and legacy validation_rules values",
