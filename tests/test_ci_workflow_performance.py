@@ -5458,7 +5458,9 @@ def test_scoped_rust_retains_lint_and_gates_installer_packaging_on_runtime_scope
     install = classifier_steps["Install the pinned Rust formatter"]
     check = classifier_steps["Check Rust formatting before job fan-out"]
     assert classification["runs-on"] == "ubuntu-26.04"
-    assert classification["outputs"]["rust"] == "${{ steps.classify.outputs.rust }}"
+    assert classification["outputs"]["rust"] == (
+        "${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.rust || 'false' }}"
+    )
     assert install["if"] == check["if"] == "steps.classify.outputs.rust == 'true'"
     assert install["with"] == {"toolchain": "1.95.0", "components": "rustfmt"}
     assert check["working-directory"] == "rust"
