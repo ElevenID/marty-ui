@@ -50,6 +50,18 @@ presentation, human approval, logout, or Keycloak issuer enforcement.
 
 ## Preparation
 
+The [disposable image-lock tool](../scripts/build_auth_preview_image_lock.py)
+checks the local images needed to prepare an unmerged source revision. Its
+inputs are a clean source checkout, the rendered base self-host Compose model
+with the bundle override applied, the built role digests, and the independent
+image digests. The four roles built from the candidate use a loopback
+registry. The selected OpenBao DIDComm image retains its canonical repository.
+Every image must already be present on the engine. The tool verifies digest
+identity, Linux/amd64 and source revision before it writes a lock for the
+Platform packager. A lock alone does not satisfy preparation or installer
+authorization. The packaged fixture still requires a verified preparation
+receipt and the complete ZIP.
+
 No workflow calls this runner automatically. Use a fresh private staging
 root on Linux/amd64. The [disposable OpenBao procedure](selfhost-disposable-qualification-runbook.md)
 requires a **rootful Docker Engine** shared by the non-root preview operator
