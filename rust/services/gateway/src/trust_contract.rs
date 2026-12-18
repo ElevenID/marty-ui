@@ -767,7 +767,11 @@ fn canonicalize_time_policy(value: Value) -> Result<Value, TrustContractError> {
     if skew > 86_400 {
         return Err(TrustContractError);
     }
-    for field in ["require_freshness", "require_not_before", "require_expiration"] {
+    for field in [
+        "require_freshness",
+        "require_not_before",
+        "require_expiration",
+    ] {
         validate_boolean(value.get(field), false)?;
     }
     let seconds = |field| -> Result<Option<u64>, TrustContractError> {
@@ -784,7 +788,9 @@ fn canonicalize_time_policy(value: Value) -> Result<Value, TrustContractError> {
     };
     let window = seconds("freshness_window_seconds")?;
     let maximum = seconds("max_credential_age_seconds")?;
-    if window.zip(maximum).is_some_and(|(left, right)| left != right)
+    if window
+        .zip(maximum)
+        .is_some_and(|(left, right)| left != right)
         || (value.get("require_freshness") == Some(&Value::Bool(true))
             && window.or(maximum).is_none())
     {
