@@ -389,3 +389,37 @@ def test_stack_refuses_mismatched_prepared_inputs(rendered_stack, change):
         pytest.fail("unknown fixture change")
     with pytest.raises(ValueError):
         startup.validate_stack(model, **args)
+
+
+def test_cleanup_refuses_changed_engine_before_any_removal(monkeypatch):
+    monkeypatch.setattr(startup, "local_engine", lambda: {"ID": "other"})
+    monkeypatch.setattr(startup, "docker", lambda *args: pytest.fail("unexpected Docker command"))
+    with pytest.raises(RuntimeError, match="engine changed before cleanup"):
+        startup.cleanup("fixture", "bridge", "bao", False, engine_id="original")
+
+
+@pytest.mark.parametrize("remaining", ["container", "network", "volume", "changed-engine", None])
+def test_cleanup_verifies_retirement_on_original_engine(monkeypatch, remaining):
+    engines = iter(["original", "other" if remaining == "changed-engine" else "original"])
+    monkeypatch.setattr(startup, "local_engine", lambda: {"ID": next(engines)})
+    monkeypatch.setattr(startup, "inspected", lambda kind, identity: {"Labels": {startup.LABEL: "fixture"}})
+    calls = []
+
+    def docker(*args):
+        calls.append(args)
+        if ("network", "rm", "bridge") in calls and args[-1] == "name=fixture":
+            kind = "container" if args[0] == "ps" else args[0]
+            if kind == remaining:
+                return b"leftover"
+        return b""
+
+    monkeypatch.setattr(startup, "docker", docker)
+    if remaining is None:
+        startup.cleanup("fixture", "bridge", "bao", True, engine_id="original")
+        assert ("network", "disconnect", "bridge", "bao") in calls
+        assert ("network", "rm", "bridge") in calls
+        assert next(engines, None) is None
+    else:
+        error = "engine changed during cleanup" if remaining == "changed-engine" else f"still has a {remaining}"
+        with pytest.raises(RuntimeError, match=error):
+            startup.cleanup("fixture", "bridge", "bao", True, engine_id="original")

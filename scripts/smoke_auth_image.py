@@ -85,13 +85,14 @@ def inspected(kind: str, identity: str) -> dict:
     return values[0]
 
 
-def project_empty(project: str) -> None:
+def project_empty(project: str, *, after_cleanup: bool = False) -> None:
+    message = "Auth fixture still has" if after_cleanup else "Fresh Auth fixture already has"
     for kind, command in (("container", ("ps", "-aq")), ("network", ("network", "ls", "-q")),
                           ("volume", ("volume", "ls", "-q"))):
         for criterion in (f"label=com.docker.compose.project={project}", f"label={LABEL}={project}",
                           f"name={project}"):
             require(not docker(*command, "--filter", criterion).strip(),
-                    f"Fresh Auth fixture already has a {kind}")
+                    f"{message} a {kind}")
 
 
 def owned_container(project: str, service: str, image_ids: dict[str, str]) -> dict:
@@ -353,7 +354,8 @@ def curl(container: str, path: str, *, port: int, method: str = "GET",
     return body
 
 
-def cleanup(project: str, network_id: str, bao_id: str, attached: bool) -> None:
+def cleanup(project: str, network_id: str, bao_id: str, attached: bool, *, engine_id: str) -> None:
+    require(local_engine().get("ID") == engine_id, "Docker engine changed before cleanup")
     # Cleanup uses inspected immutable IDs and two ownership labels. It never
     # runs down against an operator-supplied Compose project or removes the KMS.
     ids = docker("ps", "-aq", "--filter", f"label={LABEL}={project}").decode().splitlines()
@@ -375,6 +377,8 @@ def cleanup(project: str, network_id: str, bao_id: str, attached: bool) -> None:
     require(network.get("Labels", {}).get(LABEL) == project and not network.get("Containers"),
             "Cleanup bridge has unexpected consumers; retained for inspection")
     docker("network", "rm", network_id)
+    project_empty(project, after_cleanup=True)
+    require(local_engine().get("ID") == engine_id, "Docker engine changed during cleanup")
 
 
 def execute(args) -> dict:
@@ -575,12 +579,14 @@ def execute(args) -> dict:
         raise
     finally:
         try:
-            cleanup(project, network_id, bao["Id"], attached)
-            write(evidence / "cleanup.json", {"project": project, "owned_containers_removed": True,
+            cleanup(project, network_id, bao["Id"], attached, engine_id=engine_id)
+            write(evidence / "cleanup.json", {"project": project, "engine_id": engine_id,
+                                               "owned_containers_removed": True, "owned_volumes_removed": True,
                                                "owned_network_removed": True, "preview_kms_retained": True,
                                                "private_state_retained": True})
         except BaseException:
-            write(evidence / "cleanup-required.json", {"project": project, "network_id": network_id,
+            write(evidence / "cleanup-required.json", {"project": project, "engine_id": engine_id,
+                                                        "network_id": network_id,
                                                         "preview_kms_container": bao["Id"]})
             raise
     require(outcome is not None, "Startup produced no observation")
