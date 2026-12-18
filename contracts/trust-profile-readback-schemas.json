@@ -178,6 +178,9 @@
           "protocol",
           "refresh_interval_hours"
         ]
+      },
+      "enabled": {
+        "type": "boolean"
       }
     },
     "required": [
@@ -270,8 +273,7 @@
           },
           "cache_ttl_seconds": {
             "type": "integer",
-            "minimum": 0,
-            "maximum": 235926000
+            "minimum": 0
           }
         },
         "required": [
@@ -322,16 +324,20 @@
           },
           "max_credential_age_seconds": {
             "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
+            "minimum": 1
           },
           "require_freshness": {
             "type": "boolean"
           },
           "freshness_window_seconds": {
             "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
+            "minimum": 1
+          },
+          "require_not_before": {
+            "type": "boolean"
+          },
+          "require_expiration": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -411,6 +417,68 @@
       "updated_at": {
         "type": "string",
         "format": "date-time"
+      },
+      "min_key_size_rsa": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535,
+        "description": "Minimum RSA modulus size in bits for every certificate key in the selected path, including the target and configured trust anchor."
+      },
+      "min_key_size_ec": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535,
+        "description": "Minimum named-curve size in bits for every EC or EdDSA certificate key in the selected path, including the target and configured trust anchor. Unsupported or unrecognized curves MUST fail validation."
+      },
+      "require_key_usage": {
+        "type": "boolean",
+        "description": "Require the KeyUsage extension on CA certificates. false permits only its absence: a present malformed extension or one without keyCertSign MUST still fail. Required document-signer digitalSignature usage is unchanged."
+      },
+      "max_chain_depth": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 255,
+        "description": "Maximum number of certificates in the selected path, counting the target, intermediates, and configured anchor even when the presenter omits that anchor. A target identical to its configured anchor is counted once."
+      },
+      "allow_self_signed": {
+        "type": "boolean",
+        "description": "Permit a self-issued target certificate to be considered for validation. This does not establish trust, create an anchor, skip a required signature check, or allow a credential-supplied root."
+      },
+      "certificate_policy": {
+        "description": "Explicit X.509 handling owned by a TrustProfile. This is not a trust store or an independent runtime configuration. All choices are required; consumers MUST reject unknown fields and unsupported values.",
+        "type": "object",
+        "required": [
+          "trust_anchor_validity",
+          "trust_anchor_constraints",
+          "direct_pin_self_signature"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "trust_anchor_validity": {
+            "type": "string",
+            "enum": [
+              "SUPPLIED_ONLY",
+              "ALWAYS"
+            ],
+            "description": "SUPPLIED_ONLY checks the configured anchor's certificate validity when that certificate is also supplied in the presented path. ALWAYS checks it even when the presenter omits it. Neither choice disables validity checks on target or intermediate certificates."
+          },
+          "trust_anchor_constraints": {
+            "type": "string",
+            "enum": [
+              "SUPPLIED_ONLY",
+              "ALWAYS"
+            ],
+            "description": "SUPPLIED_ONLY enforces certificate-form anchor constraints when the anchor is also supplied in the presented path. ALWAYS enforces them when the presenter omits it too. This does not relax target/intermediate constraints, malformed extension rejection, or the selected path depth and key-size limits."
+          },
+          "direct_pin_self_signature": {
+            "type": "string",
+            "enum": [
+              "REQUIRE",
+              "NOT_REQUIRED"
+            ],
+            "description": "REQUIRE verifies a directly pinned target certificate's self-signature. NOT_REQUIRED establishes pin identity by exact certificate DER equality without requiring a self-signature. Credential/document signatures, target validity, key usage, algorithm/key-size policy, and configured revocation requirements remain mandatory."
+          }
+        }
       }
     },
     "required": [

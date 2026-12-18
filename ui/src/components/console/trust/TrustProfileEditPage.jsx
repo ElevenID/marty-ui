@@ -38,6 +38,7 @@ import { usePermissions } from '../../../hooks/usePermissions';
 import { useConsole } from '../../../contexts/ConsoleContext';
 import { getTrustProfile, updateTrustProfile } from '../../../services/presentationPolicyApi';
 import ManagedWalletProfileEditor from './ManagedWalletProfileEditor';
+import ValidationRulesStep from './steps/ValidationRulesStep';
 import {
   TRUST_PROFILE_SUPPORTED_FORMATS,
   getSupportedFormatsForFramework,
@@ -130,6 +131,10 @@ function TrustProfileEditContent({ id, organizationId }) {
       name: checked.name, description: checked.description || '',
       framework_type: (checked.framework || checked.profile_type).toLowerCase(),
       supported_formats: checked.supported_formats, status: checked.status.toLowerCase(),
+      validation_rules: checked.validation_rules,
+      certificate_policy: checked.certificate_policy ?? null,
+      time_policy: checked.time_policy,
+      revocation_policy: checked.revocation_policy,
     };
     setForm(values); setInitialForm(values);
   }, [validateProfile]);
@@ -146,6 +151,10 @@ function TrustProfileEditContent({ id, organizationId }) {
         // for machine-identity-only profiles. Presets apply to explicit changes.
         supported_formats: profile.supported_formats,
         status: typeof profile.status === 'string' ? profile.status.toLowerCase() : '',
+        validation_rules: profile.validation_rules,
+        certificate_policy: profile.certificate_policy ?? null,
+        time_policy: profile.time_policy,
+        revocation_policy: profile.revocation_policy,
       };
       setForm(values);
       setInitialForm(values);
@@ -374,6 +383,10 @@ function TrustProfileEditContent({ id, organizationId }) {
             ))}
           </FormGroup>
         </FormControl>
+
+        <Box component="fieldset" disabled={saving || walletSaving} sx={{ border: 0, p: 0 }}>
+          <ValidationRulesStep preserveStoredRules data={form} onChange={(updates) => setForm((previous) => ({ ...previous, ...updates }))} />
+        </Box>
 
         {/* Status */}
         <FormControl fullWidth sx={{ mb: 1 }}>

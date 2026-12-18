@@ -95,6 +95,7 @@ fn fixture() -> Fixture {
     };
     let query = json!({"credentials":[{"id":"member", "format":"dc+sd-jwt", "meta":{"vct_values":["https://issuer.example/member"]}, "claims":[{"id":"member", "path":["member"]}]}]});
     let transport = Oid4vpEvaluationTransportV1 {
+        certificate_policy_bindings: Vec::new(),
         credential_authority: Some(authority),
         query_kind: QueryKind::Dcql,
         query_digest: digest_query_document(&query).unwrap(),

@@ -279,6 +279,7 @@ mod tests {
 
     fn profile(now: OffsetDateTime) -> TrustProfile {
         TrustProfile {
+            certificate_policy: None,
             id: uuid::Uuid::from_u128(2),
             organization_id: "org-1".into(),
             name: "Managed verifiers".into(),

@@ -78,6 +78,7 @@ impl Owner {
         let repository = Arc::new(PostgresTrustProfileRepository::new(pool.clone()));
         let now = std::time::SystemTime::now();
         let mut profile = TrustProfile {
+            certificate_policy: None,
             id: profile_id,
             organization_id: organization.into(),
             name: "Owned wallet issuer".into(),

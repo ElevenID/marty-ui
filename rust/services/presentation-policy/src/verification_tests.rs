@@ -515,6 +515,7 @@ async fn only_authenticated_internal_oid4vp_context_can_project_replay_evidence(
             oid4vp_transport: trusted_internal_context.then(|| {
                 let query = json!({"credentials":[{"id":"email","format":"ldp_vc","meta":{"type_values":[["VerifiableCredential","EmailCredential"]]},"claims":[{"id":"email","path":["credentialSubject","email"]}]}]});
                 marty_oid4vp_contract::Oid4vpEvaluationTransportV1 {
+                    certificate_policy_bindings: Vec::new(),
                     credential_authority: None,
                     query_kind: marty_oid4vp_contract::QueryKind::Dcql,
                     query_digest: marty_oid4vp_contract::digest_query_document(&query).unwrap(), query_document: query,
@@ -547,6 +548,7 @@ async fn only_authenticated_internal_oid4vp_context_can_project_replay_evidence(
     let (orchestrator, mut request) = verify(true);
     let query = serde_json::json!({"credentials": [{"id": "member"}]});
     request.oid4vp_transport = Some(marty_oid4vp_contract::Oid4vpEvaluationTransportV1 {
+        certificate_policy_bindings: Vec::new(),
         credential_authority: None,
         query_kind: marty_oid4vp_contract::QueryKind::Dcql,
         query_digest: marty_oid4vp_contract::digest_query_document(&query).unwrap(),
@@ -703,16 +705,21 @@ async fn mdoc_issuer_relationship_does_not_prove_credential_non_revocation() {
     let issuer_id = format!("x509-sha256:{fingerprint}");
     let mut relationship = contract["relationship"].clone();
     relationship["issuer_id"] = Value::String(issuer_id.clone());
-    let profile = json!({
-        "status": "active",
-        "verification_policy_set_id": Uuid::from_u128(41),
-        "trust_sources": [{
-            "source_type": "PINNED_ISSUER",
-            "enabled": true,
-            "certificate_pem": contract["certificate_pem"]
-        }],
-        "issuer_relationships": [relationship]
-    });
+    let profile = crate::certificate_policy::public_fixture_profile(
+        json!({
+            "status": "active",
+            "verification_policy_set_id": Uuid::from_u128(41),
+            "trust_sources": [{
+                "source_type": "PINNED_ISSUER",
+                "enabled": true,
+                "certificate_pem": contract["certificate_pem"]
+            }],
+            "issuer_relationships": [relationship]
+        }),
+        POLICY_PROFILE_ID,
+        ORGANIZATION_ID,
+    )
+    .document;
     let kernel = Arc::new(Kernel {
         evidence: Mutex::new(CredentialVerificationEvidence {
             verified: true,
@@ -984,6 +991,7 @@ async fn foreign_key_resolution_rejects_tampering_private_and_ambiguous_keys() {
         let kernel =
             crate::ResolvingCredentialKernel::new(Arc::new(ForeignPublicKeyResolver { keys }));
         let context = CredentialVerificationContext {
+            verification_time: time::OffsetDateTime::now_utc(),
             profiled_jwt_vc: None,
             presentation_only: false,
             sd_jwt_dcql: None,
@@ -1024,6 +1032,7 @@ async fn foreign_key_resolution_rejects_tampering_private_and_ambiguous_keys() {
         },
     );
     let context = CredentialVerificationContext {
+        verification_time: time::OffsetDateTime::now_utc(),
         profiled_jwt_vc: None,
         presentation_only: false,
         sd_jwt_dcql: None,
@@ -1060,6 +1069,7 @@ async fn existing_governed_key_remains_authoritative_without_resolution() {
     ))
     .unwrap();
     let context = CredentialVerificationContext {
+        verification_time: time::OffsetDateTime::now_utc(),
         profiled_jwt_vc: None,
         presentation_only: false,
         sd_jwt_dcql: None,
@@ -1104,6 +1114,7 @@ async fn explicit_profile_key_authority_cannot_downgrade_to_public_discovery() {
         json!({"status":"ACTIVE", "issuer_relationships":[relationship.clone(), relationship]}),
     ] {
         let context = CredentialVerificationContext {
+            verification_time: time::OffsetDateTime::now_utc(),
             profiled_jwt_vc: None,
             presentation_only: false,
             sd_jwt_dcql: None,
@@ -1326,6 +1337,7 @@ mod bounded_sd_jwt_query_evidence {
                 "claims": [{"id": "email", "path": ["email"]}],
             }]});
             let transport = Oid4vpEvaluationTransportV1 {
+                certificate_policy_bindings: Vec::new(),
                 credential_authority: None,
                 query_kind: QueryKind::Dcql,
                 query_digest: digest_query_document(&query).unwrap(),
@@ -4838,6 +4850,20 @@ mod real_mdoc_dcql_projection {
         issuer: String,
     }
 
+    impl MdocTrust {
+        fn profile(&self, id: Uuid, organization_id: Uuid) -> ResolvedTrustProfile {
+            crate::certificate_policy::public_fixture_profile(
+                json!({
+                    "status": "ACTIVE",
+                    "allowed_algorithms": ["ES256"],
+                    "trust_sources": [{"source_type":"PINNED_ISSUER", "certificate_pem":self.certificate}],
+                }),
+                id,
+                organization_id,
+            )
+        }
+    }
+
     #[async_trait]
     impl PresentationTrustResolver for MdocTrust {
         async fn load_profile(
@@ -4846,15 +4872,7 @@ mod real_mdoc_dcql_projection {
             organization_id: Uuid,
         ) -> Result<ResolvedTrustProfile, PresentationVerificationError> {
             assert_eq!((id, organization_id), (POLICY_PROFILE_ID, ORGANIZATION_ID));
-            Ok(ResolvedTrustProfile {
-                id,
-                organization_id,
-                document: json!({
-                    "status": "ACTIVE",
-                    "allowed_algorithms": ["ES256"],
-                    "trust_sources": [{"source_type":"PINNED_ISSUER", "certificate_pem":self.certificate}],
-                }),
-            })
+            Ok(self.profile(id, organization_id))
         }
         async fn evaluate_issuer(
             &self,
@@ -4927,12 +4945,17 @@ mod real_mdoc_dcql_projection {
             authenticated.document_evidence[0].issuer_certificate_sha256
         );
         let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).unwrap();
+        let trust = Arc::new(MdocTrust {
+            certificate: anchor.unwrap_or(certificate),
+            issuer,
+        });
+        let certificate_policy =
+            crate::certificate_policy::resolve(&trust.profile(POLICY_PROFILE_ID, ORGANIZATION_ID))
+                .unwrap();
+        let certificate_binding = crate::certificate_policy::binding(&certificate_policy).unwrap();
         let orchestrator = VerifiedFactsOrchestrator::with_clock(
             Arc::new(RustCredentialKernel),
-            Arc::new(MdocTrust {
-                certificate: anchor.unwrap_or(certificate),
-                issuer,
-            }),
+            trust,
             Arc::new(Status {
                 evidence: CredentialStatusEvidence {
                     checked_at_epoch_seconds: Some(now),
@@ -4972,6 +4995,7 @@ mod real_mdoc_dcql_projection {
                 ),
             ]),
             oid4vp_transport: Some(Oid4vpEvaluationTransportV1 {
+                certificate_policy_bindings: vec![certificate_binding],
                 credential_authority: None,
                 query_kind: QueryKind::Dcql,
                 query_digest: digest_query_document(&query).unwrap(),

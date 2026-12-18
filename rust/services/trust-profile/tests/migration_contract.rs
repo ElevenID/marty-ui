@@ -113,6 +113,7 @@ async fn credential_authority_revision_contract(pool: &sqlx::PgPool) {
     let repository = PostgresTrustProfileRepository::new(pool.clone());
     let now = OffsetDateTime::now_utc();
     let mut profile = TrustProfile {
+        certificate_policy: None,
         id: Uuid::new_v4(),
         organization_id: "authority-org".into(),
         name: "Owner revision".into(),

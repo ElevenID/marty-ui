@@ -7,7 +7,9 @@ env:
   MARTY_BLOG_URI: https://github.com/ElevenID/marty-blog/releases/download/v0.1.9/elevenid-marty-blog-0.1.9.tgz
   MARTY_BLOG_ASSET_API: https://api.github.com/repos/ElevenID/marty-blog/releases/assets/544713445
   MARTY_BLOG_DIGEST: sha256:1dda635bd284d9cb254e3c2c51fc09890cfae21b48a4c2095985621ad86cb358
-  MARTY_PROTOCOL_REF: 76c37dc229b328afe002b911a26624543f814a64
+  # Source qualification tracks proposed Marty-Protocol/Marty-Protocol#52.
+  # Restore the canonical repository and revision after that PR merges.
+  MARTY_PROTOCOL_REF: 2d9c65dc6b59f1c76b15a86881253535ff89c572
   # Exact BuildKit index digest; the selected registry may be the public cache or Docker Hub.
   MARTY_CI_BUILDKIT_PIN: moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
   # Weekly and manual runs retain the complete historical-reference matrices.

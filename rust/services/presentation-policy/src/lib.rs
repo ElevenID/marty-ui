@@ -1,5 +1,6 @@
 pub mod application;
 pub mod catalog;
+mod certificate_policy;
 pub mod config;
 pub mod control_plane;
 pub mod domain;

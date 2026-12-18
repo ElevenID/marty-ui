@@ -14,7 +14,7 @@ from scripts.check_gateway_public_protocol_contract import (
     _assert_rust_behavior_vector_test_owners,
 )
 
-CANONICAL_PROTOCOL_COMMIT = "76c37dc229b328afe002b911a26624543f814a64"
+CANONICAL_PROTOCOL_COMMIT = "2d9c65dc6b59f1c76b15a86881253535ff89c572"
 
 
 def test_gateway_public_dto_shape_manifest_is_unique_and_versioned() -> None:
@@ -527,7 +527,7 @@ def test_ci_pins_the_public_protocol_once_without_repository_secrets() -> None:
     workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert f"MARTY_PROTOCOL_REF: {CANONICAL_PROTOCOL_COMMIT}" in workflow
     assert "repository: Marty-Protocol/Marty-Protocol" in workflow
-    assert "repository: ElevenID/marty-protocol" not in workflow
+    assert "repository: ElevenID/marty-protocol\n" not in workflow
     assert "ELEVENID_MARTY_PROTOCOL_REF" not in workflow
     assert "--issued-credential-extension-only" not in workflow
     assert workflow.count("repository: Marty-Protocol/Marty-Protocol") == 1

@@ -348,8 +348,8 @@ fn login_profile(config: &MartyBootstrapConfig, now: OffsetDateTime) -> TrustPro
     )];
     profile.validation_rules.allowed_algorithms = vec!["ES256".into(), "EdDSA".into()];
     profile.revocation_policy.offline_grace_period_hours = 12;
-    profile.revocation_policy.cache_duration_hours = 24;
-    profile.time_policy.credential_freshness_hours = Some(24);
+    profile.revocation_policy.cache_ttl_seconds = 24 * 3600;
+    profile.time_policy.max_credential_age_seconds = Some(24 * 3600);
     profile.supported_formats = vec!["SD_JWT_VC".into(), "MDOC".into(), "VC_JWT".into()];
     profile
 }
@@ -382,8 +382,8 @@ fn icao_profile(config: &MartyBootstrapConfig, now: OffsetDateTime) -> TrustProf
     ]);
     profile.revocation_policy.check_status_list = false;
     profile.revocation_policy.offline_grace_period_hours = 72;
-    profile.revocation_policy.cache_duration_hours = 24;
-    profile.time_policy.credential_freshness_hours = Some(87_600);
+    profile.revocation_policy.cache_ttl_seconds = 24 * 3600;
+    profile.time_policy.max_credential_age_seconds = Some(87_600 * 3600);
     profile.time_policy.require_not_before = false;
     profile.supported_formats = vec!["VDS_NC".into(), "MDOC".into()];
     profile
@@ -421,8 +421,8 @@ fn mdl_profile(config: &MartyBootstrapConfig, now: OffsetDateTime) -> TrustProfi
         .validation_rules
         .extensions
         .insert("require_mdoc_device_auth".into(), json!(true));
-    profile.revocation_policy.cache_duration_hours = 12;
-    profile.time_policy.credential_freshness_hours = Some(43_800);
+    profile.revocation_policy.cache_ttl_seconds = 12 * 3600;
+    profile.time_policy.max_credential_age_seconds = Some(43_800 * 3600);
     profile.supported_formats = vec!["MDOC".into(), "SD_JWT_VC".into()];
     profile
 }
@@ -435,6 +435,7 @@ fn base_profile(
     now: OffsetDateTime,
 ) -> TrustProfile {
     TrustProfile {
+        certificate_policy: None,
         id: id(profile_id),
         organization_id: organization_id.into(),
         name: name.into(),

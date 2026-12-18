@@ -83,6 +83,7 @@ impl PresentationPolicyProvider for FixtureProviders {
         policy: &str,
     ) -> Result<PresentationPolicyReference, FlowProviderError> {
         Ok(PresentationPolicyReference {
+            certificate_policy_bindings: Vec::new(),
             holder_binding_required: true,
             prerequisite_evidence_profile: Some("managed_sd_jwt_dcql_v1".into()),
             credential_authority: Some(presentation_snapshot::authority("org-1")),

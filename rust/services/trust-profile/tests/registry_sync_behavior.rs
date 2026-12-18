@@ -57,6 +57,7 @@ fn response(token: &str, sequence: u64, has_more: bool) -> OutboundHttpResponse 
 fn profile() -> TrustProfile {
     let now = OffsetDateTime::now_utc();
     TrustProfile {
+        certificate_policy: None,
         id: Uuid::new_v4(),
         organization_id: "org-1".into(),
         name: "Registry profile".into(),

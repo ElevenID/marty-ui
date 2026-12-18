@@ -46,6 +46,7 @@ import TrustSourcesStep from './steps/TrustSourcesStep';
 import ValidationRulesStep from './steps/ValidationRulesStep';
 import ReviewStep from './steps/ReviewStep';
 import WalletTrustProfileCreate from './WalletTrustProfileCreate';
+import { COMPATIBLE_CERTIFICATE_POLICY } from './CertificatePolicyFields';
 import {
   getAllowedAlgorithmsForFramework,
   getSupportedFormatsForFramework,
@@ -236,6 +237,7 @@ const TrustProfileWizardContent = ({ organizationId, canActivate, canViewProfile
   const wizard = useWizard({
     steps: getSteps(t),
     initialData: {
+      certificate_policy: { ...COMPATIBLE_CERTIFICATE_POLICY },
       name: '',
       description: '',
       framework_type: 'custom',

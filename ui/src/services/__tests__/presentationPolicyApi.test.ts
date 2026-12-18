@@ -21,6 +21,7 @@ import {
   getCredentialTemplate,
   activateTrustProfile,
   createTrustProfile,
+  getTrustProfile,
   updateTrustProfile,
   synchronizeTrustProfileRegistries,
   listTrustProfiles,
@@ -38,6 +39,25 @@ describe('presentationPolicyApi', () => {
   })
 
   describe('Trust Profile sparse updates', () => {
+    it('round-trips explicit certificate, time and revocation choices without a second rule bag', async () => {
+      const certificate_policy = { trust_anchor_validity: 'ALWAYS', trust_anchor_constraints: 'SUPPLIED_ONLY', direct_pin_self_signature: 'NOT_REQUIRED' };
+      const time_policy = { clock_skew_seconds: 0, require_not_before: false, require_expiration: true, require_freshness: true, freshness_window_seconds: 90, max_credential_age_seconds: 90 };
+      const trust_sources = [{ source_type: 'ROOT_CA', enabled: false, certificate_pem: '-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----' }];
+      const saved = { id: 'profile-1', organization_id: 'org-1', trust_sources, allowed_algorithms: ['ES384'], min_key_size_rsa: 3072, min_key_size_ec: 384, max_chain_depth: 3, require_key_usage: false, allow_self_signed: true, certificate_policy, time_policy, revocation_policy: { check_mode: 'SKIP', cache_ttl_seconds: 300 }, revocation_services: { enabled_methods: ['STATUS_LIST'], auto_discover: false, merge_discovered: false } };
+      let received: any;
+      server.use(http.get('*/v1/trust-profiles/profile-1', () => HttpResponse.json(saved)), http.patch('*/v1/trust-profiles/profile-1', async ({ request }) => { received = await request.json(); return HttpResponse.json(saved); }));
+      const loaded = await getTrustProfile('profile-1');
+      expect(loaded.validation_rules.min_key_size_ec).toBe(384);
+      expect(loaded.revocation_policy.check_crl).toBe(false);
+      await updateTrustProfile('profile-1', { trust_sources: loaded.trust_sources, validation_rules: loaded.validation_rules, certificate_policy: loaded.certificate_policy, time_policy: loaded.time_policy, revocation_policy: loaded.revocation_policy });
+      expect(received.certificate_policy).toEqual(certificate_policy);
+      expect(received.time_policy).toEqual(time_policy);
+      expect(received.revocation_services).toEqual(saved.revocation_services);
+      expect(received.revocation_policy).toEqual(saved.revocation_policy);
+      expect(received.validation_rules).toBeUndefined();
+      expect(received.require_key_usage).toBe(false);
+      expect(received.trust_sources).toEqual(trust_sources);
+    });
     it('retains DID controls when converting trusted issuer selections to sources', async () => {
       const controls = { organization_id: 'org-1', verification_method_ids: ['did:web:issuer.example#key'],
         did_resolution: { resolver_type: 'ORGANIZATION_REGISTRY', allow_public_fallback: false, cache_ttl_seconds: 0 } }

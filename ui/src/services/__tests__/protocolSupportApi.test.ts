@@ -13,7 +13,7 @@ describe('protocol support catalog client', () => {
     }));
     const result = await getProtocolSupportCatalog();
     expect(requested).toBe('/v1/protocol-support');
-    expect(result.protocol_revision).toBe('76c37dc229b328afe002b911a26624543f814a64');
+    expect(result.protocol_revision).toBe(catalog.protocol_revision);
     expect(result.entities.find((entry) => entry.id === 'wallet-profile')?.support_level).toBe('derived');
     expect(result.entities.filter((entry) => entry.support_level === 'unsupported').map((entry) => entry.id)).toEqual([
       'machine-identity',

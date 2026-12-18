@@ -129,6 +129,34 @@ fn policy_controls(
     // overrides into the decision document. A named unsupported setting always
     // blocks this profile; its digest is not an authorization assertion.
     let mut unsupported = BTreeMap::<&str, Value>::new();
+    if let Some(policy) = &profile.certificate_policy {
+        unsupported.insert("certificate_policy", serialize(policy)?);
+    }
+    let credential_freshness_hours = profile
+        .time_policy
+        .max_credential_age_seconds
+        .filter(|seconds| seconds % 3600 == 0)
+        .and_then(|seconds| u32::try_from(seconds / 3600).ok());
+    if profile.time_policy.max_credential_age_seconds.is_some()
+        && credential_freshness_hours.is_none()
+    {
+        unsupported.insert(
+            "time_policy.max_credential_age_seconds",
+            serialize(&profile.time_policy.max_credential_age_seconds)?,
+        );
+    }
+    let cache_duration_hours = profile
+        .revocation_policy
+        .cache_ttl_seconds
+        .is_multiple_of(3600)
+        .then(|| u16::try_from(profile.revocation_policy.cache_ttl_seconds / 3600).ok())
+        .flatten();
+    if cache_duration_hours.is_none() {
+        unsupported.insert(
+            "revocation_policy.cache_ttl_seconds",
+            serialize(&profile.revocation_policy.cache_ttl_seconds)?,
+        );
+    }
     if !profile.system_issuer_overrides.is_empty() {
         unsupported.insert(
             "system_issuer_overrides",
@@ -179,7 +207,7 @@ fn policy_controls(
         },
         time_policy: CredentialAuthorityTimePolicyV1 {
             max_clock_skew_seconds: time.max_clock_skew_seconds,
-            credential_freshness_hours: time.credential_freshness_hours,
+            credential_freshness_hours,
             require_not_before: time.require_not_before,
             require_expiration: time.require_expiration,
         },
@@ -189,7 +217,7 @@ fn policy_controls(
             check_crl: revocation.check_crl,
             check_status_list: revocation.check_status_list,
             offline_grace_period_hours: revocation.offline_grace_period_hours,
-            cache_duration_hours: revocation.cache_duration_hours,
+            cache_duration_hours: cache_duration_hours.unwrap_or(0),
         },
         trusted_assertion_formats: profile
             .trusted_assertion_formats

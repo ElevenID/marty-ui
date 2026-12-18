@@ -194,6 +194,7 @@ impl crate::PresentationPolicyProvider for Policy {
         id: &str,
     ) -> Result<crate::PresentationPolicyReference, FlowProviderError> {
         Ok(crate::PresentationPolicyReference {
+            certificate_policy_bindings: Vec::new(),
             id: id.into(),
             organization_id: ORG.into(),
             status: "active".into(),

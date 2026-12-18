@@ -65,8 +65,15 @@
         },
         "time_policy": {
           "clock_skew_seconds": 300,
-          "require_freshness": false
-        }
+          "require_freshness": false,
+          "require_not_before": true,
+          "require_expiration": true
+        },
+        "min_key_size_rsa": 2048,
+        "min_key_size_ec": 256,
+        "require_key_usage": true,
+        "max_chain_depth": 5,
+        "allow_self_signed": false
       }
     },
     {
@@ -139,8 +146,15 @@
         },
         "time_policy": {
           "clock_skew_seconds": 300,
-          "require_freshness": false
-        }
+          "require_freshness": false,
+          "require_not_before": true,
+          "require_expiration": true
+        },
+        "min_key_size_rsa": 2048,
+        "min_key_size_ec": 256,
+        "require_key_usage": true,
+        "max_chain_depth": 5,
+        "allow_self_signed": false
       }
     },
     {
@@ -170,7 +184,7 @@
             "description": "Pinned DID",
             "pinned_certificates": [],
             "refresh_interval_hours": 24,
-            "enabled": true,
+            "enabled": false,
             "registry_sync": null,
             "registry_sync_token": "synthetic-native-private",
             "registry_sequence": 7,
@@ -187,7 +201,13 @@
             }
           }
         ],
-        "validation_rules": {},
+        "validation_rules": {
+          "min_key_size_rsa": 4096,
+          "min_key_size_ec": 384,
+          "max_chain_depth": 3,
+          "require_key_usage": false,
+          "allow_self_signed": true
+        },
         "allowed_issuers": [
           "did:web:issuer.example"
         ],
@@ -212,7 +232,9 @@
         "revocation_policy": {},
         "revocation_profile_id": "revocation-1",
         "time_policy": {
-          "credential_freshness_hours": 2
+          "credential_freshness_hours": 2,
+          "require_not_before": false,
+          "require_expiration": false
         },
         "supported_formats": [
           "VDS_NC",
@@ -220,7 +242,12 @@
         ],
         "trusted_assertion_formats": null,
         "created_at": "2026-08-07T00:00:00Z",
-        "updated_at": "2026-08-08T00:00:00Z"
+        "updated_at": "2026-08-08T00:00:00Z",
+        "certificate_policy": {
+          "trust_anchor_validity": "ALWAYS",
+          "trust_anchor_constraints": "SUPPLIED_ONLY",
+          "direct_pin_self_signature": "REQUIRE"
+        }
       },
       "expected": {
         "id": "40000000-0000-4000-8000-000000000003",
@@ -250,7 +277,8 @@
               "resolver_type": "ORGANIZATION_REGISTRY",
               "allow_public_fallback": false,
               "cache_ttl_seconds": 300
-            }
+            },
+            "enabled": false
           }
         ],
         "allowed_issuers": [
@@ -303,7 +331,19 @@
           "clock_skew_seconds": 300,
           "require_freshness": true,
           "max_credential_age_seconds": 7200,
-          "freshness_window_seconds": 7200
+          "freshness_window_seconds": 7200,
+          "require_not_before": false,
+          "require_expiration": false
+        },
+        "min_key_size_rsa": 4096,
+        "min_key_size_ec": 384,
+        "require_key_usage": false,
+        "max_chain_depth": 3,
+        "allow_self_signed": true,
+        "certificate_policy": {
+          "trust_anchor_validity": "ALWAYS",
+          "trust_anchor_constraints": "SUPPLIED_ONLY",
+          "direct_pin_self_signature": "REQUIRE"
         }
       }
     }
