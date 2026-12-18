@@ -25,6 +25,7 @@ def source(tmp_path: Path) -> Path:
         "release/console-version.txt", "ui/package.json", "ui/package-lock.json",
         "docker/ui.Dockerfile", "services/Dockerfile", "services/Dockerfile.migrations",
         "openbao/didcomm-authcrypt/Dockerfile", "keycloak/openbao-provider/Dockerfile",
+        ".github/workflows/cd.yml", "scripts/selfhost_handoff_contract.py",
         *SERVER_RUNTIME_FILES,
     }
     for name in files:
@@ -67,6 +68,41 @@ def test_development_hold_is_valid_ci_input_but_never_claim_eligible(source: Pat
 def test_invalid_eligibility_metadata_fails_early(source: Path, state) -> None:
     edit_json(source, "release/stack-lock.json", lambda d: d.update(release_state=state))
     with pytest.raises(ValueError, match="release_state"):
+        preflight.check(source, SOURCE)
+
+
+def test_eligible_stack_requires_the_gateway_certificate_policy_harness(source: Path) -> None:
+    def pin_previous_harness(lock):
+        harness = next(item for item in lock["components"] if item["name"] == "marty-integration-tests")
+        harness["version"] = "1.2.121"
+
+    edit_json(source, "release/stack-lock.json", pin_previous_harness)
+    with pytest.raises(ValueError, match=r"certificate profiles require Integration v1\.2\.122"):
+        preflight.check(source, SOURCE)
+
+
+@pytest.mark.parametrize(
+    ("path", "prefix"),
+    [
+        (".github/workflows/cd.yml",
+         "uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@"),
+        (".github/workflows/cd.yml", "harness_revision: "),
+        (".github/workflows/cd.yml", "HARNESS_SHA: "),
+        ("scripts/selfhost_handoff_contract.py", 'PINNED_INTEGRATION_SHA = "'),
+    ],
+)
+def test_stale_integration_harness_pin_fails_before_image_build(
+    source: Path, path: str, prefix: str,
+) -> None:
+    lock = json.loads((source / "release/stack-lock.json").read_bytes())
+    harness = next(item for item in lock["components"] if item["name"] == "marty-integration-tests")
+    config_file = source / path
+    text = config_file.read_text(encoding="utf-8")
+    pin = prefix + harness["commit"]
+    assert text.count(pin) == 1
+    config_file.write_text(text.replace(pin, prefix + "0" * 40, 1), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Integration harness .*pin differs from stack lock"):
         preflight.check(source, SOURCE)
 
 
