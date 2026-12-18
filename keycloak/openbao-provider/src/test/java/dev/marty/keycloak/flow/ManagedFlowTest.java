@@ -13,7 +13,10 @@ import java.util.TreeMap;
 import java.util.concurrent.Flow;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.UriInfo;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.keycloak.common.Profile;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.RequiredActionContext;
 import org.keycloak.authentication.authenticators.broker.util.PostBrokerLoginConstants;
@@ -27,15 +30,33 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.RequiredActionProviderModel;
 import org.keycloak.models.UserModel;
+import org.keycloak.representations.idm.ClientPoliciesRepresentation;
+import org.keycloak.representations.idm.ClientPolicyConditionRepresentation;
+import org.keycloak.representations.idm.ClientPolicyExecutorRepresentation;
+import org.keycloak.representations.idm.ClientPolicyRepresentation;
+import org.keycloak.representations.idm.ClientProfileRepresentation;
+import org.keycloak.representations.idm.ClientProfilesRepresentation;
+import org.keycloak.services.clientpolicy.ClientPolicyManager;
 import org.keycloak.sessions.AuthenticationSessionModel;
 import org.keycloak.sessions.RootAuthenticationSessionModel;
 
 class ManagedFlowTest {
+    private static final String ORGANIZATION = "da712137-bbc3-4da3-ac52-ef77846941e1";
+    @BeforeAll static void initializeKeycloakFeatures() {
+        Profile.defaults();
+    }
+
+    @AfterAll static void resetKeycloakFeatures() {
+        Profile.reset();
+    }
+
     @Test void localAuthenticationRequiresTheSameAdmittedFlowAndExactSubject() throws Exception {
         var s = new Scenario();
+        ManagedIssuerPolicy.requireInstalled(s.context.getSession(), s.realm);
+        ManagedIssuerPolicy.requireManagedClient(s.realm, s.client);
         new ManagedFlowAuthenticator(false, s.bridge).authenticate(s.context);
         assertTrue(s.success);
-        assertEquals("organization-a", s.bridge.started.organization_id());
+        assertEquals(ORGANIZATION, s.bridge.started.organization_id());
         assertEquals("oidc-login", s.bridge.started.application_id());
         assertEquals("console", s.bridge.started.client_id());
         assertEquals("realm:root:tab", s.bridge.started.authentication_session_id());
@@ -53,6 +74,7 @@ class ManagedFlowTest {
         s.success = false;
         gate.requiredActionChallenge(s.required);
         assertTrue(s.success);
+        assertNotNull(s.clientNotes.get(ManagedIssuerSession.CONTEXT));
         assertEquals(2, s.bridge.completions); // Revalidates current membership after required actions.
         s.subject = "other-member";
         s.success = false;
@@ -65,9 +87,15 @@ class ManagedFlowTest {
         for (String field : List.of("marty.organization_id", "marty.application_id", "nonce", "tab")) {
             var s = new Scenario();
             new ManagedFlowAuthenticator(false, s.bridge).authenticate(s.context);
-            if (field.startsWith("marty.")) s.attributes.put(field, "changed");
-            else if (field.equals("tab")) s.tab = "other-tab";
-            else s.clientNotes.put("nonce", "other-nonce");
+            assertTrue(s.success, field);
+            switch (field) {
+                case "marty.organization_id" ->
+                        s.attributes.put(field, "62477d7c-345d-4895-9a48-457c2372c8a1");
+                case "marty.application_id" -> s.attributes.put(field, "changed");
+                case "tab" -> s.tab = "other-tab";
+                case "nonce" -> s.clientNotes.put("nonce", "other-nonce");
+                default -> throw new AssertionError(field);
+            }
             s.success = false;
             new ManagedFlowAuthenticator(true, s.bridge).authenticate(s.context);
             assertFalse(s.success, field);
@@ -88,7 +116,7 @@ class ManagedFlowTest {
     }
 
     @Test void unregisteredClientsMissingNonceAndAlternateGrantsAreRejectedBeforeAdmission() {
-        for (String invalid : List.of("organization", "nonce", "pkce", "direct", "implicit", "jwt-grant", "gate")) {
+        for (String invalid : List.of("organization", "nonce", "pkce", "direct", "implicit", "jwt-grant", "gate", "issuer-policy")) {
             var s = new Scenario();
             switch (invalid) {
                 case "organization" -> s.attributes.remove("marty.organization_id");
@@ -98,6 +126,7 @@ class ManagedFlowTest {
                 case "implicit" -> s.implicit = true;
                 case "jwt-grant" -> s.attributes.put("oauth2.jwt.authorization.grant.enabled", "true");
                 case "gate" -> s.gate.setEnabled(false);
+                case "issuer-policy" -> s.issuerPolicyEnabled = false;
             }
             new ManagedFlowAuthenticator(false, s.bridge).authenticate(s.context);
             assertTrue(s.failed, invalid);
@@ -118,6 +147,7 @@ class ManagedFlowTest {
         for (String variation : List.of("valid", "different-provider", "changed-config", "auto-link", "optional-completion")) {
             var s = new Scenario();
             new ManagedFlowAuthenticator(false, s.bridge).authenticate(s.context);
+            assertTrue(s.success, variation);
             s.notes.put(ManagedFlowAuthenticator.PROVIDER, s.provider.getAlias());
             s.notes.put(ManagedFlowAuthenticator.PROVIDER_CONFIG, HexFormat.of().formatHex(
                     MessageDigest.getInstance("SHA-256").digest(FlowBridge.JSON.writeValueAsBytes(new TreeMap<>(s.provider.getConfig())))));
@@ -243,7 +273,7 @@ class ManagedFlowTest {
                 "nonce", "nonce-0123456789abcdef", "response_type", "code",
                 "code_challenge_method", "S256", "code_challenge", "A".repeat(43)));
         final Map<String, String> attributes = new HashMap<>(Map.of(
-                "marty.organization_id", "organization-a", "marty.application_id", "oidc-login"));
+                "marty.organization_id", ORGANIZATION, "marty.application_id", "oidc-login"));
         final RequiredActionProviderModel gate = new RequiredActionProviderModel();
         final OIDCIdentityProviderConfig provider = new OIDCIdentityProviderConfig();
         final Bridge bridge = new Bridge();
@@ -251,28 +281,28 @@ class ManagedFlowTest {
         String subject = "member-a", tab = "tab";
         String firstAuthenticator = "deny-access-authenticator";
         AuthenticationExecutionModel.Requirement postRequirement = AuthenticationExecutionModel.Requirement.REQUIRED;
-        final ClientModel client = proxy(ClientModel.class, (p, m, a) -> switch (m.getName()) {
-            case "getAttribute" -> attributes.get(a[0]);
-            case "getClientId" -> "console";
-            case "isDirectAccessGrantsEnabled" -> direct;
-            case "isImplicitFlowEnabled" -> implicit;
-            default -> null;
-        });
+        boolean issuerPolicyEnabled = true;
         final RealmModel realm = proxy(RealmModel.class, (p, m, a) -> switch (m.getName()) {
             case "getRequiredActionProviderByAlias" -> gate;
             case "getId" -> "realm";
+            case "isEnabled" -> true;
             case "isRegistrationEmailAsUsername" -> false;
-            case "getAuthenticationFlowById" -> {
-                var flow = new AuthenticationFlowModel();
-                flow.setAlias(a[0].equals("first") ? "marty-managed-first-broker" : "marty-managed-post-broker");
-                yield flow;
-            }
-            case "getAuthenticationExecutionsStream" -> {
-                var execution = new AuthenticationExecutionModel();
-                execution.setAuthenticator(a[0].equals("first") ? firstAuthenticator : "marty-flow-completion");
-                execution.setRequirement(a[0].equals("first") ? AuthenticationExecutionModel.Requirement.REQUIRED : postRequirement);
-                yield java.util.stream.Stream.of(execution);
-            }
+            case "getBrowserFlow" -> flow("managed-browser");
+            case "getDirectGrantFlow", "getFirstBrokerLoginFlow" -> flow("first");
+            case "getAuthenticationFlowById" -> flow((String) a[0]);
+            case "getAuthenticationExecutionsStream" -> executions((String) a[0]).stream();
+            default -> null;
+        });
+        final ClientModel client = proxy(ClientModel.class, (p, m, a) -> switch (m.getName()) {
+            case "getAttribute" -> attributes.get(a[0]);
+            case "getClientId" -> "console";
+            case "getId" -> "managed-console";
+            case "getRealm" -> realm;
+            case "getProtocol" -> "openid-connect";
+            case "isEnabled", "isStandardFlowEnabled" -> true;
+            case "getAuthenticationFlowBindingOverrides" -> Map.of();
+            case "isDirectAccessGrantsEnabled" -> direct;
+            case "isImplicitFlowEnabled" -> implicit;
             default -> null;
         });
         final UserModel user = proxy(UserModel.class, (p, m, a) -> switch (m.getName()) {
@@ -287,6 +317,8 @@ class ManagedFlowTest {
             case "getParentSession" -> proxy(RootAuthenticationSessionModel.class, (x, method, args) -> "root");
             case "getTabId" -> tab;
             case "getClientNote" -> clientNotes.get(a[0]);
+            case "setClientNote" -> clientNotes.put((String) a[0], (String) a[1]);
+            case "removeClientNote" -> clientNotes.remove(a[0]);
             case "getAuthNote" -> notes.get(a[0]);
             case "setAuthNote" -> notes.put((String) a[0], (String) a[1]);
             case "removeAuthNote" -> notes.remove(a[0]);
@@ -297,8 +329,16 @@ class ManagedFlowTest {
             case "getAuthenticationSession" -> auth;
             case "getRealm" -> realm;
             case "getUser" -> user;
-            case "getSession" -> proxy(KeycloakSession.class, (x, method, args) ->
-                    proxy(IdentityProviderStorageProvider.class, (y, operation, values) -> provider));
+            case "getSession" -> proxy(KeycloakSession.class, (x, method, args) -> switch (method.getName()) {
+                case "clientPolicy" -> proxy(ClientPolicyManager.class, (y, operation, values) ->
+                        switch (operation.getName()) {
+                            case "getClientProfiles" -> issuerProfiles();
+                            case "getClientPolicies" -> issuerPolicies();
+                            default -> null;
+                        });
+                case "identityProviders" -> proxy(IdentityProviderStorageProvider.class, (y, operation, values) -> provider);
+                default -> null;
+            });
             case "getUriInfo" -> proxy(UriInfo.class, (x, method, args) -> new MultivaluedHashMap<>());
             case "success" -> { success = true; yield null; }
             case "failure" -> { failed = true; yield null; }
@@ -309,7 +349,8 @@ class ManagedFlowTest {
         Scenario() {
             gate.setEnabled(true);
             gate.setProviderId(ManagedFlowRequiredAction.ID);
-            provider.setAlias("org-organization-a-upstream");
+            gate.setPriority(2000000000);
+            provider.setAlias("org-" + ORGANIZATION + "-upstream");
             provider.setProviderId("oidc");
             provider.setEnabled(true);
             provider.setFirstBrokerLoginFlowId("first");
@@ -323,6 +364,72 @@ class ManagedFlowTest {
             provider.setClientId("broker-client");
             provider.setPkceEnabled(true);
             provider.setPkceMethod("S256");
+        }
+
+        private AuthenticationFlowModel flow(String id) {
+            var model = new AuthenticationFlowModel();
+            model.setId(id);
+            model.setAlias(switch (id) {
+                case "managed-browser" -> "marty-managed-browser-v2";
+                case "native" -> "marty-managed-native";
+                case "browser" -> "browser";
+                case "first" -> "marty-managed-first-broker";
+                case "post" -> "marty-managed-post-broker";
+                default -> throw new IllegalArgumentException(id);
+            });
+            model.setProviderId("basic-flow");
+            model.setTopLevel(!"native".equals(id));
+            return model;
+        }
+
+        private List<AuthenticationExecutionModel> executions(String id) {
+            var required = AuthenticationExecutionModel.Requirement.REQUIRED;
+            return switch (id) {
+                case "managed-browser" -> List.of(execution("marty-flow-admission", null, required, 0),
+                        execution(null, "native", AuthenticationExecutionModel.Requirement.CONDITIONAL, 1),
+                        execution("marty-flow-completion", null, required, 2));
+                case "native" -> List.of(execution(ManagedNativeMethodCondition.ID, null, required, 0),
+                        execution(null, "browser", required, 1));
+                case "first" -> List.of(execution(firstAuthenticator, null, required, 0));
+                case "post" -> List.of(execution("marty-flow-completion", null, postRequirement, 0));
+                default -> throw new IllegalArgumentException(id);
+            };
+        }
+
+        private static AuthenticationExecutionModel execution(String authenticator, String flow,
+                AuthenticationExecutionModel.Requirement requirement, int priority) {
+            var model = new AuthenticationExecutionModel();
+            model.setAuthenticator(authenticator);
+            model.setFlowId(flow);
+            model.setAuthenticatorFlow(flow != null);
+            model.setRequirement(requirement);
+            model.setPriority(priority);
+            return model;
+        }
+
+        private static ClientProfilesRepresentation issuerProfiles() {
+            var executor = new ClientPolicyExecutorRepresentation();
+            executor.setExecutorProviderId("marty-flow-issuer");
+            var profile = new ClientProfileRepresentation();
+            profile.setName("marty-managed-issuer");
+            profile.setExecutors(List.of(executor));
+            var profiles = new ClientProfilesRepresentation();
+            profiles.setProfiles(List.of(profile));
+            return profiles;
+        }
+
+        private ClientPoliciesRepresentation issuerPolicies() {
+            var condition = new ClientPolicyConditionRepresentation();
+            condition.setConditionProviderId("any-client");
+            var policy = new ClientPolicyRepresentation();
+            policy.setName("marty-managed-issuer");
+            policy.setEnabled(issuerPolicyEnabled);
+            policy.setMode("STRICT");
+            policy.setConditions(List.of(condition));
+            policy.setProfiles(List.of("marty-managed-issuer"));
+            var policies = new ClientPoliciesRepresentation();
+            policies.setPolicies(List.of(policy));
+            return policies;
         }
     }
 
