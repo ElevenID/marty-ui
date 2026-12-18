@@ -35,7 +35,9 @@ assemble)
     [[ "$(git -C "$candidate" rev-parse HEAD)" == "$AUTH_PREVIEW_SHA" ]]
     [[ -z "$(git -C "$candidate" status --porcelain)" ]]
     [[ "$AUTH_PREVIEW_OPENBAO" =~ ^ghcr\.io/elevenid/marty-ui-oss/openbao-didcomm@sha256:[0-9a-f]{64}$ ]]
-    jq -e 'type == "object" and length > 0 and all(.[]; type == "string" and test("^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$"))' \
+    jq -es 'select(length == 1) | .[0] |
+        select(type == "object" and length > 0 and
+            all(.[]; type == "string" and test("^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$")))' \
         <<<"$AUTH_PREVIEW_EXTERNAL_IMAGES" > "$work/external.json"
     for pair in "services:$AUTH_PREVIEW_SERVICES" "migrations:$AUTH_PREVIEW_MIGRATIONS" \
         "ui-selfhost:$AUTH_PREVIEW_UI" "keycloak:$AUTH_PREVIEW_KEYCLOAK"; do
