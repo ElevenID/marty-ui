@@ -217,6 +217,14 @@ else
   for path in "${changed_files[@]}"; do
     case "$path" in
       rust/crates/service-acceptance/tests/*|rust/services/signing-keys/tests/*) acme_candidate=false ;;
+      rust/services/delegated-authority/src/commands/delegated_authority_command_tests.rs)
+        acme_candidate=false
+        if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" != '100644 blob '* ||
+              "$(git ls-tree HEAD -- "$path")" != '100644 blob '* ]]; then
+          contract_test_candidate=false
+          break
+        fi
+        ;;
       tests/fixtures/deployment_catalog_acme/*.rs)
         if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" != '100644 blob '* ||
               "$(git ls-tree HEAD -- "$path")" != '100644 blob '* ]]; then

@@ -756,6 +756,54 @@ for (const networkChangeFailures of [1, 2]) {
   });
 }
 
+for (const { name, failureCount, alter = () => {}, recovered = false, attempts } of [
+  { name: 'recovers with a fresh successful qualification', failureCount: 1, recovered: true, attempts: 2 },
+  { name: 'fails after the second timeout', failureCount: 2, attempts: 2 },
+  { name: 'refuses unproven descendant cleanup', failureCount: 1, attempts: 1,
+    alter: (diagnostic) => { diagnostic.process_evidence.descendants_reaped = false; } },
+  { name: 'refuses mismatched runtime identity', failureCount: 1, attempts: 1,
+    alter: (diagnostic) => { diagnostic.report.context_sha256 = 'unrelated'; } },
+  { name: 'refuses another Chrome launch error', failureCount: 1, attempts: 1,
+    alter: (diagnostic) => { diagnostic.report.failure.message = 'Chrome binary not found'; } },
+]) {
+  test('Chrome launch timeout recovery ' + name, async (t) => {
+    const input = fixture(t);
+    const protocol = await dockerFixture(t, input);
+    const options = browserOptions(input);
+    let calls = 0;
+    const browserWorker = async (request) => {
+      calls++;
+      const { report, process_evidence, driver_inputs } = browserFixtureEvidence(input, request);
+      if (calls > failureCount) return { report, process_evidence, driver_inputs };
+      const message = 'Timed out after 20000 ms while waiting for the WS endpoint URL to appear in stdout!';
+      const diagnostic = { report: { ...report, status: 'failed', browser: null, routes: [], negative_control: null,
+        failure: { phase: 'launch', message } },
+      process_evidence: { ...process_evidence, status: 'failed' }, driver_inputs, retained_directory: null };
+      alter(diagnostic);
+      const error = new Error(diagnostic.report.failure.message);
+      error.cleanupComplete = true;
+      error.browserDiagnostics = diagnostic;
+      throw error;
+    };
+    const run = () => checkApplicationRuntimeContainer(options, { ...protocol, browserWorker });
+    if (recovered) {
+      const runtime = await run();
+      assert.equal(runtime.status, 'fixture-passed');
+      const browser = JSON.parse(readFileSync(options.browserReportPath));
+      assert.equal(browser.routes.length, 2);
+      assert.equal(browser.negative_control.aborted_wasm_requests, 1);
+      assert.deepEqual(browser.startup_retry,
+        { reason: 'chrome-launch-timeout', phase: 'launch', worker_descendants_reaped: true });
+    } else {
+      await assert.rejects(run(), /Timed out after 20000 ms|Chrome binary not found/);
+      const { browser } = failedBrowserReports(options);
+      assert.equal(browser.startup_retry?.reason, attempts === 2 ? 'chrome-launch-timeout' : undefined);
+    }
+    assert.equal(calls, attempts);
+    assert.deepEqual(protocol.states(), { imageExists: false, containerExists: false });
+  });
+}
+
 const scriptNetworkChange = { disposition: 'asset', resource_type: 'script', error: 'net::ERR_NETWORK_CHANGED' };
 const stylesheetNetworkChange = { ...scriptNetworkChange, resource_type: 'stylesheet' };
 const fetchNetworkChange = { ...scriptNetworkChange, resource_type: 'fetch' };

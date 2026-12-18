@@ -858,4 +858,5 @@ impl DelegationCommandService {
 }
 
 #[cfg(test)]
+#[path = "commands/delegated_authority_command_tests.rs"]
 mod tests;

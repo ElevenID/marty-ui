@@ -123,7 +123,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@a79f7e4552263dde8cefd78750bbee8930ac07fd
+        uses: ElevenID/.github/.github/actions/open-source-audit@c1ad5106b4345a81cc27cae2942a4e19ed218b9d
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -3715,7 +3715,8 @@ jobs:
           MARTY_COMPOSE_RENDERER: ${{ runner.temp }}/compose-render-v5.4.0
           EARLY_WORKFLOW_CONTRACTS: ${{ needs.changes.outputs.early_workflow_contracts }}
           HELM_CHART_SELECTED: ${{ needs.changes.outputs.helm_chart }}
-          NATIVE_OPERATOR_SELECTED: ${{ needs.changes.outputs.rust }}
+          NATIVE_OPERATOR_SELECTED: >-
+            ${{ needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' }}
           UI_DEPENDENCY_SECURITY_SELECTED: ${{ needs.changes.outputs.security }}
           PUBLIC_PROTOCOL_SELECTED: >-
             ${{ needs.changes.outputs.ui == 'true' ||
@@ -3746,6 +3747,8 @@ jobs:
           fi
           if [[ "$NATIVE_OPERATOR_SELECTED" == true ]]; then
             pytest_exclusions+=("--deselect=tests/test_selfhost_native_operator.py::test_installed_bundle_uses_verified_native_operator_without_source")
+            pytest_exclusions+=("--ignore=tests/test_windows_current_certificate_inspection.py")
+            pytest_exclusions+=("--ignore=tests/test_windows_selected_expired_origin.py")
           fi
           if [[ "$PUBLIC_PROTOCOL_SELECTED" == true ]]; then
             pytest_exclusions+=("--deselect=tests/test_gateway_public_protocol_contract.py::test_every_gateway_behavior_vector_has_a_declared_rust_test_owner")

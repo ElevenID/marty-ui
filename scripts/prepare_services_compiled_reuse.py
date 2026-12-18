@@ -175,13 +175,18 @@ def dedicated_binary_recipe(source: str, donor: str, build_script: str) -> tuple
     return "# syntax=docker/dockerfile:1.7\n" + f"FROM {donor} AS compiled\n\n" + recipe, rows
 
 
+DELEGATED_COMMAND_TEST_SOURCE = b"rust/services/delegated-authority/src/commands/delegated_authority_command_tests.rs"
+
+
 def proves_excluded_test_source(filename: bytes, ignore: bytes) -> bool:
     # Recognize a small subset of Docker patterns. Leave all other changes to
     # the cold path rather than trying to emulate the full matcher.
     test = re.fullmatch(rb"(rust/crates/[A-Za-z0-9_-]+/tests)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.rs", filename)
     lines = ignore.removeprefix(b"\xef\xbb\xbf")
-    if test is None or not lines.isascii():
+    if not lines.isascii() or (test is None and filename != DELEGATED_COMMAND_TEST_SOURCE):
         return False
+    # A reviewed service test file needs its own literal exclusion.
+    exclusions = (filename,) if test is None else (filename, test[1], b"rust/crates/*/tests")
     for raw_rule in reversed(lines.split(b"\n")):
         rule = raw_rule.strip()
         if rule.startswith(b"!"):
@@ -191,7 +196,7 @@ def proves_excluded_test_source(filename: bytes, ignore: bytes) -> bool:
                 re.fullmatch(rb"[A-Za-z0-9_.-]+", part) and part not in (b".", b"..") for part in exception
             ):
                 return False
-        elif rule.strip(b"/") in (filename, test[1], b"rust/crates/*/tests"):
+        elif rule.strip(b"/") in exclusions:
             return True
     return False
 

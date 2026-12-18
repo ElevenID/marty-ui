@@ -250,6 +250,16 @@ def test_donor_reuses_only_changes_to_provably_excluded_tests(
             reuse.require_same_inputs(tmp_path, "a" * 40, "b" * 40, RECIPE)
 
 
+def test_delegated_command_tests_require_an_explicit_exclusion():
+    leaf = b"rust/services/delegated-authority/src/commands/delegated_authority_command_tests.rs"
+    assert reuse.proves_excluded_test_source(leaf, leaf + b"\n")
+    assert not reuse.proves_excluded_test_source(leaf, b"rust/services/*/tests\n")
+    assert not reuse.proves_excluded_test_source(leaf, leaf + b"\n!rust/services/**\n")
+    assert not reuse.proves_excluded_test_source(leaf, leaf + b"\n!" + leaf + b"\n")
+    other = leaf.replace(b"delegated_authority_command_tests", b"commands")
+    assert not reuse.proves_excluded_test_source(other, other + b"\n")
+
+
 def test_gitlink_in_runtime_source_fails_closed(monkeypatch):
     def git(root, *args):
         assert args[:4] == ("git", "ls-tree", "-r", "-l")
