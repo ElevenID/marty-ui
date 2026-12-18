@@ -1,0 +1,124 @@
+name: Disposable Auth preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Reviewed same-repository draft pull request number
+        required: true
+        type: string
+      source_sha:
+        description: Exact reviewed pull request head
+        required: true
+        type: string
+      openbao_image:
+        description: Independently verified canonical OpenBao DIDComm digest
+        required: true
+        type: string
+      external_images:
+        description: Reviewed service-to-digest JSON for independent infrastructure images
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'ElevenID/marty-ui' && github.repository_id == '1140864197' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.run_attempt == 1
+    runs-on: ubuntu-26.04
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      pull-requests: read
+      attestations: write
+      id-token: write
+    env:
+      AUTH_PREVIEW_SHA: ${{ inputs.source_sha }}
+      AUTH_PREVIEW_PR: ${{ inputs.pull_request }}
+      PLATFORM_PACKAGER_SOURCE: f402f74aeaf4ab4e4563e054aa232591c64bd00a
+    steps:
+      - name: Bind the reviewed draft source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$AUTH_PREVIEW_PR" =~ ^[1-9][0-9]*$ && "$AUTH_PREVIEW_SHA" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$AUTH_PREVIEW_PR" |
+            jq -e --arg sha "$AUTH_PREVIEW_SHA" --arg repository "$GITHUB_REPOSITORY" '
+              .head.sha == $sha and .state == "open" and .draft and
+              .head.repo.full_name == $repository and .base.repo.full_name == $repository and
+              .head.repo.id == 1140864197 and .base.repo.id == 1140864197 and .base.ref == "main"
+            ' >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: auth-preview-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ElevenID/platform
+          ref: ${{ env.PLATFORM_PACKAGER_SOURCE }}
+          path: platform-packager
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+      - name: Prepare the pinned packaging tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C platform-packager rev-parse HEAD)" = "$PLATFORM_PACKAGER_SOURCE"
+          python3 -m pip install --requirement scripts/selfhost-preview-tools.requirements.txt
+          bash scripts/ci/install-compose-renderer.sh
+          cargo build --locked --manifest-path platform-packager/rust/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/auth-preview-packager" -p marty-selfhost-bundle --bin package-selfhost-bundle
+      - name: Build and assemble the disposable bundle
+        env:
+          AUTH_PREVIEW_PRIVATE_FORKS: ${{ vars.PRIVATE_FORKS_ENABLED }}
+          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
+          AUTH_PREVIEW_OPENBAO: ${{ inputs.openbao_image }}
+          AUTH_PREVIEW_EXTERNAL_IMAGES: ${{ inputs.external_images }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/auth-preview"
+          bash scripts/ci/build_auth_preview.sh "$GITHUB_WORKSPACE/auth-preview-source" \
+            "$RUNNER_TEMP/auth-preview" "$RUNNER_TEMP/auth-preview-packager/debug/package-selfhost-bundle" \
+            "$RUNNER_TEMP/compose-render-v5.4.0"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: ${{ runner.temp }}/auth-preview/prepared/auth-preview-preparation.json
+      - name: Verify the attested package against the same local images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 auth-preview-source/scripts/smoke_auth_image.py --check-inputs-only \
+            --assets-dir "$RUNNER_TEMP/auth-preview/prepared" --expected-source-sha "$AUTH_PREVIEW_SHA" \
+            --auth-preview-run-id "$GITHUB_RUN_ID"
+      - name: Run the packaged Auth fixture on the same engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          bash scripts/ci/run_auth_preview.sh "$GITHUB_WORKSPACE/auth-preview-source" "$RUNNER_TEMP/auth-preview"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: auth-preview-preparation-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/auth-preview/prepared/auth-preview-preparation.json
+            ${{ runner.temp }}/auth-preview/auth-startup-result.json
+            ${{ runner.temp }}/auth-preview/openbao-retirement.json
+          if-no-files-found: error
+          retention-days: 2
