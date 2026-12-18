@@ -1,35 +1,29 @@
 # GitHub automation and releases
 
-`marty-ui` uses GitHub-hosted standard runners for pull requests and releases. Fork pull requests receive no secrets and no write token. Self-hosted runners are not part of the public workflow trust boundary.
+Marty Application uses standard GitHub-hosted runners. Routine application tests and release builds run on Ubuntu 26.04 LTS for Linux AMD64. Fork pull requests use a read-only token with access limited to public inputs.
 
 ## Pull requests
 
-The repository CI workflow runs the open-source boundary check, tests, and builds from released dependencies. The default `GITHUB_TOKEN` permission is read-only. Marketplace actions and reusable workflows are pinned to full commit SHAs.
+[Application CI](../../.github/workflows/ci.yml) selects tests and builds from changed inputs. Draft pull requests run source preflight and applicable workflow checks. Ready pull requests run their selected test and image jobs. The protected merge queue qualifies the exact merge candidate. The default `GITHUB_TOKEN` permission is read-only. Marketplace actions and reusable workflows use full commit SHA pins.
 
 Repository settings must require approval before an outside collaborator's workflow runs. Required checks, dependency review, CodeQL, secret scanning with push protection, and branch protection are configured in GitHub rather than bypassed in workflow code.
 
 ## Component inputs
 
-The release workflow consumes an immutable `release/stack-lock.json`. It must identify exact SemVer versions and commits for every component and immutable digests for OCI artifacts. Python and JavaScript dependencies come from PyPI and npm; source checkouts and repository-access PATs are not supported release inputs.
+The [stack lock](../../release/stack-lock.json) identifies exact component versions, source commits and OCI digests. Python and JavaScript packages use the released PyPI and npm inputs. Protected native builds follow the [downstream fork access policy](../private-native-builds.md).
 
 ## Stack release
 
-A protected `v*` tag runs `.github/workflows/cd.yml`. The workflow:
+Start the [Release pipeline](../../.github/workflows/release-pipeline.yml) on protected `main` with the stable channel and the original successful merge-queue CI run for that exact source. The driver validates the stack lock, opens a source-bound release claim and starts the [Stack release workflow](../../.github/workflows/cd.yml).
 
-1. validates the stack lock and component evidence;
-2. verifies OCI digests and GitHub provenance;
-3. builds and attests the UI, services, and migration images;
-4. checks that released images contain no commerce configuration;
-5. checks out the exact public integration-suite commit;
-6. reconstructs the stack from artifacts and runs the public smoke suite; and
-7. publishes signed SBOMs, checksums, provenance, release notes, and `stack-manifest.json`.
+The Stack release workflow builds or safely reuses verified inputs for the UI, Services and Migrations images. It reconstructs the candidate from immutable image digests, runs the stack smoke checks, and uses the pinned Integration harness for seven official interoperability suites against the exact signed Gateway. Publication requires the qualifying evidence and uses the protected `stack-release` environment. The release includes the signed stack manifest, provenance, checksums and software bills of materials.
 
-The `stack-release` environment protects publication. Signing uses OIDC-backed keyless Cosign wherever possible. Registry credentials or repository PATs must not be added to fork CI.
+Installer channel admission has its own installed evidence requirements. See the [installation paths](../installation-paths.md) for current installer availability.
 
 ## Cost and runner policy
 
-Only `ubuntu-latest`, `windows-latest`, and `macos-latest` are allowed in public workflows. Larger-runner labels and public pull-request access to self-hosted runners are rejected by policy checks. The organization should retain a zero paid-usage Actions budget as an additional guardrail.
+Public pull-request workflows use standard GitHub-hosted runners. Application CI uses explicit Ubuntu 26.04 labels. The protected queue compares Windows custody inputs on Linux and runs native NTFS checks when those inputs change or the comparison requires verification. Passport acceptance workflows have separate, restricted self-hosted runners.
 
 ## Release order
 
-Publish the shared dependency artifacts first (`marty-core`, `marty-common`, protocol packages, CLI API core, and blog). Publish verifier/authenticator artifacts next, then create the first `marty-ui` stack lock and release. Commerce overlays remain private and have separate internal automation.
+Publish changed component artifacts first, then review their immutable references in the next Application stack lock. Commerce overlays have separate private release automation.
