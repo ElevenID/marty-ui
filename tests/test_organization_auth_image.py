@@ -326,3 +326,17 @@ def test_environment_file_preserves_values_literally_and_restricts_permissions(t
     assert path.read_text() == f"VALID_NAME={value}\nEMPTY=\n"
     if os.name != "nt":
         assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_store_wait_requires_final_postgres_tcp_listener_before_redis():
+    probe = call("exec", "pg", "pg_isready", "-h", "127.0.0.1",
+                 "-U", "marty", "-d", fixture.DATABASE, check=False)
+    ping = call("exec", "cache", "redis-cli", "ping", check=False)
+    with patch.object(fixture, "docker", side_effect=[
+        subprocess.CompletedProcess([], 2),
+        subprocess.CompletedProcess([], 0),
+        subprocess.CompletedProcess([], 0, stdout=b"PONG\n"),
+    ]) as run, patch.object(fixture.time, "sleep") as sleep:
+        fixture.wait_for_stores("pg", "cache")
+    assert run.call_args_list == [probe, probe, ping]
+    sleep.assert_called_once_with(0.25)

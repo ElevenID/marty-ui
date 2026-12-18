@@ -236,6 +236,17 @@ def wait_for(check, description: str, seconds: int = 45) -> None:
     raise RuntimeError(f"timed out waiting for {description}")
 
 
+def wait_for_stores(postgres: str, redis: str) -> None:
+    # The entrypoint starts a socket-only server during initdb and then stops it.
+    # Wait for the final TCP listener before running the one-shot freshness check.
+    wait_for(
+        lambda: docker("exec", postgres, "pg_isready", "-h", "127.0.0.1",
+                       "-U", "marty", "-d", DATABASE, check=False).returncode == 0
+        and docker("exec", redis, "redis-cli", "ping", check=False).stdout.strip() == b"PONG",
+        "owned PostgreSQL and Redis",
+    )
+
+
 def image_identity(image: str) -> dict:
     record, = json.loads(output("image", "inspect", image))
     if record["Config"]["User"] != "10001:10001":
@@ -281,9 +292,7 @@ def qualify(image: str, probe_image: str) -> None:
                "--env", f"POSTGRES_DB={DATABASE}", "--publish", "127.0.0.1::5432", selected[0])
         docker("run", "--detach", "--name", names["redis"], "--label", f"{LABEL}={marker}",
                "--publish", "127.0.0.1::6379", selected[1])
-        wait_for(lambda: docker("exec", names["postgres"], "pg_isready", "-U", "marty", "-d", DATABASE, check=False).returncode == 0
-                 and docker("exec", names["redis"], "redis-cli", "ping", check=False).stdout.strip() == b"PONG",
-                 "owned PostgreSQL and Redis")
+        wait_for_stores(names["postgres"], names["redis"])
         if output("exec", names["postgres"], "psql", "-U", "marty", "-d", DATABASE, "-At",
                   "-c", "SELECT to_regnamespace('organization_service') IS NULL") != "t":
             raise RuntimeError("the packaged test requires a fresh Organization database")
