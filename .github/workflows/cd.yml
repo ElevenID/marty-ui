@@ -985,14 +985,14 @@ jobs:
       contents: read
       packages: read
       attestations: read
-    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@c72b84460215268f262f1b9860b50327baa73a6f
+    uses: ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml@78eea605e39a659cfa70f0b45134d4a77006c9db
     with:
       lane: all
       collect_only: true
       candidate_artifact: stack-release-official-candidate-${{ github.run_id }}
       candidate_manifest_sha256: ${{ needs.prepare-official-candidate.outputs.manifest_sha256 }}
       candidate_tag: ${{ needs.resolve-transaction.outputs.tag }}
-      harness_revision: c72b84460215268f262f1b9860b50327baa73a6f
+      harness_revision: 78eea605e39a659cfa70f0b45134d4a77006c9db
 
   build-official-validator:
     name: Build and attest the official evidence validator
@@ -1075,7 +1075,7 @@ jobs:
       attestations: read
     env:
       SOURCE_SHA: ${{ needs.resolve-transaction.outputs.source_sha }}
-      HARNESS_SHA: c72b84460215268f262f1b9860b50327baa73a6f
+      HARNESS_SHA: 78eea605e39a659cfa70f0b45134d4a77006c9db
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

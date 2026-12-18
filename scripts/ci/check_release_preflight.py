@@ -129,6 +129,21 @@ def validate_release_core_sources(root: Path) -> None:
         raise ValueError("Core release revision differs from reviewed KMS boundary")
 
 
+def validate_integration_workflow_pin(root: Path, revision: str) -> None:
+    workflow = (root / ".github/workflows/cd.yml").read_text(encoding="utf-8").splitlines()
+    workflow_lines = [line.strip() for line in workflow]
+    official_workflow = "ElevenID/marty-integration-tests/.github/workflows/official-interoperability.yml"
+    for prefix in (f"uses: {official_workflow}@", "harness_revision: ", "HARNESS_SHA: "):
+        pins = [line.removeprefix(prefix) for line in workflow_lines if line.startswith(prefix)]
+        if pins != [revision]:
+            raise ValueError(f"Integration harness workflow pin differs from stack lock: {prefix.strip()}")
+
+    handoff = (root / "scripts/selfhost_handoff_contract.py").read_text(encoding="utf-8")
+    pins = re.findall(r'^PINNED_INTEGRATION_SHA = "([0-9a-f]{40})"$', handoff, re.MULTILINE)
+    if pins != [revision]:
+        raise ValueError("Integration harness self-host pin differs from stack lock")
+
+
 def check(root: Path, source_sha: str, *, require_eligible: bool = False) -> dict:
     if re.fullmatch(r"[0-9a-f]{40}", source_sha) is None:
         raise ValueError("source SHA must be a full lowercase commit")
@@ -154,6 +169,14 @@ def check(root: Path, source_sha: str, *, require_eligible: bool = False) -> dic
     if npm_lock.get("version") != package["version"] or npm_root.get("version") != package["version"]:
         raise ValueError("UI package and lock versions differ")
     components = {item["name"]: item for item in lock["components"]}
+    # Certificate-bearing fixtures must send explicit mdoc trust rules. Older
+    # harnesses reach the Gateway but cannot activate those profiles.
+    if lock["release_state"] == "eligible":
+        harness = components["marty-integration-tests"]
+        harness_version = version_from_tag("v" + harness["version"])
+        if tuple(map(int, harness_version.split("."))) < (1, 2, 122):
+            raise ValueError("Gateway certificate profiles require Integration v1.2.122 or newer")
+        validate_integration_workflow_pin(root, harness["commit"])
     for name in ("marty-api-core", "marty-blog"):
         component = components.get(name, {})
         artifacts = [item for item in component.get("artifacts", []) if item["type"] == "npm"]
