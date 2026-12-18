@@ -17,7 +17,16 @@ start)
     docker pull --platform linux/amd64 "$registry_image" > "$work/registry-pull.log" 2>&1
     docker run --detach --pull never --publish 127.0.0.1:5000:5000 \
         --label "marty.auth-preview-run=$GITHUB_RUN_ID" "$registry_image" > "$work/registry-id"
-    curl --fail --silent --show-error --retry 5 --retry-connrefused --max-time 5 "http://$registry/v2/" >/dev/null
+    # A published Docker port can accept and reset a connection before the
+    # registry process starts listening. Only probe the owned loopback port.
+    curl --fail --silent --show-error --noproxy '*' \
+        --retry 15 --retry-all-errors --retry-delay 1 --retry-max-time 25 --max-time 3 \
+        http://127.0.0.1:5000/v2/ >/dev/null || {
+        status=$?
+        docker inspect --format 'Preview registry state: {{.State.Status}} (exit {{.State.ExitCode}})' \
+            "$(cat "$work/registry-id")" >&2 || true
+        exit "$status"
+    }
     ;;
 assemble)
     candidate=$3
