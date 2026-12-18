@@ -85,6 +85,18 @@ def inspected(kind: str, identity: str) -> dict:
     return values[0]
 
 
+def wait_for_postgres(container_id: str) -> None:
+    # The packaged healthcheck can pass against initdb's temporary Unix socket.
+    # Confirm the final TCP listener before issuing the one-shot freshness query.
+    docker(
+        "exec", container_id, "/bin/sh", "-ec",
+        'for attempt in $(seq 1 30); do '
+        'pg_isready -q -h 127.0.0.1 -U marty -d marty -t 1 && exit 0; '
+        'sleep 1; done; exit 1',
+        timeout=65,
+    )
+
+
 def project_empty(project: str, *, after_cleanup: bool = False) -> None:
     message = "Auth fixture still has" if after_cleanup else "Fresh Auth fixture already has"
     for kind, command in (("container", ("ps", "-aq")), ("network", ("network", "ls", "-q")),
@@ -505,6 +517,7 @@ def execute(args) -> dict:
 
             stores = observe("postgres", "redis")
             postgres, redis = stores["postgres"], stores["redis"]
+            wait_for_postgres(postgres["Id"])
 
             def sql(query: str) -> bytes:
                 return docker("exec", postgres["Id"], "psql", "-U", "marty", "-d", "marty", "-At", "-c", query).strip()
