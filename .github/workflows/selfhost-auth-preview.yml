@@ -58,11 +58,6 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.source_sha }}
-          path: auth-preview-source
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
           repository: ElevenID/platform
           ref: ${{ env.PLATFORM_PACKAGER_SOURCE }}
           path: platform-packager
@@ -78,22 +73,146 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C platform-packager rev-parse HEAD)" = "$PLATFORM_PACKAGER_SOURCE"
+          mkdir -m 700 "$RUNNER_TEMP/auth-preview-tools"
+          cp scripts/ci/build_auth_preview.sh scripts/ci/run_auth_preview.sh "$RUNNER_TEMP/auth-preview-tools/"
+          sha256sum .github/scripts/private-forks.py services/Dockerfile services/Dockerfile.migrations \
+            scripts/ci/run-public-rust-build.sh services/Dockerfile.dockerignore \
+            services/Dockerfile.migrations.dockerignore > "$RUNNER_TEMP/auth-preview-tools/reader-inputs.sha256"
           python3 -m pip install --requirement scripts/selfhost-preview-tools.requirements.txt
           bash scripts/ci/install-compose-renderer.sh
           cargo build --locked --manifest-path platform-packager/rust/Cargo.toml \
             --target-dir "$RUNNER_TEMP/auth-preview-packager" -p marty-selfhost-bundle --bin package-selfhost-bundle
-      - name: Build and assemble the disposable bundle
-        env:
-          AUTH_PREVIEW_PRIVATE_FORKS: ${{ vars.PRIVATE_FORKS_ENABLED }}
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-          AUTH_PREVIEW_OPENBAO: ${{ inputs.openbao_image }}
-          AUTH_PREVIEW_EXTERNAL_IMAGES: ${{ inputs.external_images }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - name: Verify exact candidate and reader inputs
+        id: candidate
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -m 700 "$RUNNER_TEMP/auth-preview"
-          bash scripts/ci/build_auth_preview.sh "$GITHUB_WORKSPACE/auth-preview-source" \
-            "$RUNNER_TEMP/auth-preview" "$RUNNER_TEMP/auth-preview-packager/debug/package-selfhost-bundle" \
+          test "$(git rev-parse HEAD)" = "$AUTH_PREVIEW_SHA"
+          test -z "$(git status --porcelain)"
+          sha256sum --check --strict "$RUNNER_TEMP/auth-preview-tools/reader-inputs.sha256"
+          version=$(jq -er '.release | capture("^marty-ui@(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)$").version' release/stack-lock.json)
+          core=$(jq -ec '[.components[] | select(.name == "marty-api-core")] | if length == 1 then .[0] else error("API Core identity is ambiguous") end' release/stack-lock.json)
+          core_version=$(jq -er '.version' <<<"$core")
+          core_uri=$(jq -er '.artifacts[] | select(.type == "npm").uri' <<<"$core")
+          core_digest=$(jq -er '.artifacts[] | select(.type == "npm").digest' <<<"$core")
+          [[ "$core_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$core_uri" == "https://github.com/ElevenID/marty-cli/releases/download/v$core_version/elevenid-marty-api-core-$core_version.tgz" ]]
+          [[ "$core_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'version=%s\napi_core_version=%s\napi_core_uri=%s\napi_core_digest=%s\n' \
+            "$version" "$core_version" "$core_uri" "$core_digest" >> "$GITHUB_OUTPUT"
+      - name: Authorize private fork access
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 ".github/scripts/private-forks.py" check
+      - name: Start the task-owned loopback registry
+        shell: bash
+        run: bash "$RUNNER_TEMP/auth-preview-tools/build_auth_preview.sh" start "$RUNNER_TEMP/auth-preview"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: |
+            network=host
+            image=moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."localhost:5000"]
+              http = true
+      - name: Build the disposable services image
+        id: services
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+          PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
+        with:
+          context: .
+          file: services/Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          outputs: type=image,name=localhost:5000/marty-auth-preview/services,push-by-digest=true,name-canonical=true,push=true
+          labels: org.opencontainers.image.revision=${{ inputs.source_sha }}
+          secret-envs: private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
+          build-args: |
+            APPLICATION_SOURCE_REPOSITORY=ElevenID/marty-ui
+            MARTY_UI_SHA=${{ inputs.source_sha }}
+            MARTY_RELEASE_VERSION=${{ steps.candidate.outputs.version }}
+            PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+            SERVICE_NAME=gateway
+            MARTY_COLD_CI_BUILD=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+      - name: Build the disposable migrations image
+        id: migrations
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+          PRIVATE_FORKS_READ_TOKEN: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && secrets.PRIVATE_FORKS_READ_TOKEN || '' }}
+        with:
+          context: .
+          file: services/Dockerfile.migrations
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          outputs: type=image,name=localhost:5000/marty-auth-preview/migrations,push-by-digest=true,name-canonical=true,push=true
+          labels: org.opencontainers.image.revision=${{ inputs.source_sha }}
+          secret-envs: private_forks_read_token=PRIVATE_FORKS_READ_TOKEN
+          build-args: |
+            APPLICATION_SOURCE_REPOSITORY=ElevenID/marty-ui
+            MARTY_UI_SHA=${{ inputs.source_sha }}
+            MARTY_RELEASE_VERSION=${{ steps.candidate.outputs.version }}
+            PRIVATE_FORKS_ENABLED=${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+      - name: Build the disposable ui image
+        id: ui
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        with:
+          context: .
+          file: docker/ui.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          outputs: type=image,name=localhost:5000/marty-auth-preview/ui-selfhost,push-by-digest=true,name-canonical=true,push=true
+          labels: org.opencontainers.image.revision=${{ inputs.source_sha }}
+          target: selfhost
+          build-args: |
+            APPLICATION_SOURCE_REPOSITORY=ElevenID/marty-ui
+            MARTY_UI_SHA=${{ inputs.source_sha }}
+            MARTY_RELEASE_VERSION=${{ steps.candidate.outputs.version }}
+            UI_VARIANT=selfhost
+            MARTY_PRODUCTION_PAGES=public
+            SELFHOST_PUBLIC_PROFILE=tester
+            NGINX_CONFIG=nginx.spa.conf
+            MARTY_API_CORE_VERSION=${{ steps.candidate.outputs.api_core_version }}
+            MARTY_API_CORE_URI=${{ steps.candidate.outputs.api_core_uri }}
+            MARTY_API_CORE_DIGEST=${{ steps.candidate.outputs.api_core_digest }}
+      - name: Build the disposable keycloak image
+        id: keycloak
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        with:
+          context: .
+          file: keycloak/openbao-provider/Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          outputs: type=image,name=localhost:5000/marty-auth-preview/keycloak,push-by-digest=true,name-canonical=true,push=true
+          labels: org.opencontainers.image.revision=${{ inputs.source_sha }}
+      - name: Assemble the disposable bundle
+        env:
+          AUTH_PREVIEW_OPENBAO: ${{ inputs.openbao_image }}
+          AUTH_PREVIEW_EXTERNAL_IMAGES: ${{ inputs.external_images }}
+          AUTH_PREVIEW_SERVICES: ${{ steps.services.outputs.digest }}
+          AUTH_PREVIEW_MIGRATIONS: ${{ steps.migrations.outputs.digest }}
+          AUTH_PREVIEW_UI: ${{ steps.ui.outputs.digest }}
+          AUTH_PREVIEW_KEYCLOAK: ${{ steps.keycloak.outputs.digest }}
+        shell: bash
+        run: |
+          bash "$RUNNER_TEMP/auth-preview-tools/build_auth_preview.sh" assemble "$RUNNER_TEMP/auth-preview" \
+            "$GITHUB_WORKSPACE" "$RUNNER_TEMP/auth-preview-packager/debug/package-selfhost-bundle" \
             "$RUNNER_TEMP/compose-render-v5.4.0"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
@@ -104,7 +223,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 auth-preview-source/scripts/smoke_auth_image.py --check-inputs-only \
+          python3 scripts/smoke_auth_image.py --check-inputs-only \
             --assets-dir "$RUNNER_TEMP/auth-preview/prepared" --expected-source-sha "$AUTH_PREVIEW_SHA" \
             --auth-preview-run-id "$GITHUB_RUN_ID"
       - name: Run the packaged Auth fixture on the same engine
@@ -112,7 +231,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          bash scripts/ci/run_auth_preview.sh "$GITHUB_WORKSPACE/auth-preview-source" "$RUNNER_TEMP/auth-preview"
+          bash "$RUNNER_TEMP/auth-preview-tools/run_auth_preview.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/auth-preview"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: auth-preview-preparation-${{ github.run_id }}
@@ -122,3 +241,11 @@ jobs:
             ${{ runner.temp }}/auth-preview/openbao-retirement.json
           if-no-files-found: error
           retention-days: 2
+      - name: Retire the owned loopback registry
+        if: always()
+        shell: bash
+        run: |
+          script="$RUNNER_TEMP/auth-preview-tools/build_auth_preview.sh"
+          if [[ -f "$script" ]]; then
+            bash "$script" close "$RUNNER_TEMP/auth-preview"
+          fi
