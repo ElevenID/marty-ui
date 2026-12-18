@@ -62,8 +62,8 @@ def test_package_checks_archive_and_emits_only_disposable_binding(tmp_path, monk
     revision = "c" * 40
 
     def package():
-        preview.package(source, output, revision, "123", "localhost:5000", {"keycloak": image}, {},
-                        packager, compose)
+        return preview.package(source, output, revision, "123", "localhost:5000", {"keycloak": image}, {},
+                               packager, compose)
 
     if corrupt_lock:
         with pytest.raises(ValueError, match="embedded image lock differs"):
@@ -71,7 +71,9 @@ def test_package_checks_archive_and_emits_only_disposable_binding(tmp_path, monk
         assert not list(output.iterdir())
         return
 
-    package()
+    retained_lock = package()
+    assert retained_lock == lock
+    assert (json.dumps(retained_lock, indent=2, sort_keys=True) + "\n").encode() == (output / preview.LOCK).read_bytes()
     binding = json.loads((output / preview.BINDING).read_text())
     assert binding["schema"] == "marty.auth-preview-preparation/v1"
     assert binding["source_sha"] == revision and binding["run_id"] == "123"

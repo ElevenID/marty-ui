@@ -64,7 +64,10 @@ receipt and the complete ZIP.
 
 [Preview assembly](../scripts/package_auth_preview.py) runs the pinned Platform
 packager against that lock and verifies the ZIP with the existing inventory
-checker. It writes an unqualified receipt and a separate
+checker. It prints the verified image references as a JSON-only record prefixed
+with `AUTH_PREVIEW_IMAGE_LOCK`. The lock and role references can be retained from
+the producer log and checked against the attested lock and input-file hashes.
+It writes an unqualified receipt and a separate
 `auth-preview-preparation.json` binding for producer attestation. The binding
 covers the ZIP, image lock, preparation receipt and preview inputs for one
 source commit and producer run. A trusted producer still needs to attest

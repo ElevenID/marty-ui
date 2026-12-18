@@ -21,7 +21,7 @@ from smoke_auth_image import check_host, inspected
 
 
 def package(source: Path, output: Path, revision: str, run_id: str, registry: str, images: dict,
-            external: dict, packager: Path, compose: Path) -> None:
+            external: dict, packager: Path, compose: Path) -> dict:
     source = source.resolve(strict=True)
     if (not re.fullmatch(r"[a-f0-9]{40}", revision)
             or not re.fullmatch(r"[1-9][0-9]{0,19}", run_id)):
@@ -83,6 +83,7 @@ def package(source: Path, output: Path, revision: str, run_id: str, registry: st
         # Put the binding in place last so a partial write cannot look complete.
         for name in (*FILES, BINDING):
             (stage / name).rename(output / name)
+    return lock
 
 
 def main() -> int:
@@ -93,13 +94,18 @@ def main() -> int:
         parser.add_argument("--" + name, required=True)
     args = parser.parse_args()
     try:
-        package(args.source_checkout, args.output, args.source_sha, args.run_id, args.registry,
-                object_file(args.built_images), object_file(args.external_images),
-                args.packager, args.compose_executable)
+        roles = object_file(args.built_images)
+        lock = package(args.source_checkout, args.output, args.source_sha, args.run_id, args.registry,
+                       roles, object_file(args.external_images), args.packager, args.compose_executable)
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError,
             zipfile.BadZipFile) as error:
         print(f"Auth preview preparation failed ({type(error).__name__})", file=sys.stderr)
         return 2
+    # The lock and role references contain image names and digests only. The
+    # protected producer's later attestation authenticates their canonical bytes.
+    print("AUTH_PREVIEW_IMAGE_LOCK " + json.dumps({
+        "source_sha": args.source_sha, "run_id": args.run_id, "lock": lock, "roles": roles,
+    }, sort_keys=True, separators=(",", ":")))
     print("Prepared an unqualified Auth preview. Producer attestation is required before admission.")
     return 0
 
