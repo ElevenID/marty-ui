@@ -852,13 +852,11 @@ async fn postgres_expired_command_access_after_result_write_rolls_back_create() 
     .unwrap();
     assert_eq!(writes, (1, true), "the result write must reach its trigger");
     assert!(matches!(result, Err(RepositoryError::CommandAccessExpired)));
-    assert!(
-        repository
-            .list(f.caller.organization_id, None)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(repository
+        .list(f.caller.organization_id, None)
+        .await
+        .unwrap()
+        .is_empty());
     for sql in [
         "SELECT count(*) FROM delegated_authority_service.command_results WHERE organization_id=$1",
         "SELECT count(*) FROM delegated_authority_service.grant_lifecycle_events WHERE organization_id=$1",
