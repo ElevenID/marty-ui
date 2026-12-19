@@ -44,7 +44,7 @@ RESOLUTE_ROOTLESS_PACKAGES = {
     "containerd": "2.2.2-0ubuntu1.2",
     "runc": "1.4.0-0ubuntu1",
     "rootlesskit": "2.0.2-2build1",
-    "uidmap": "1:4.17.4-2ubuntu3",
+    "uidmap": "1:4.17.4-2ubuntu3.2",
     "slirp4netns": "1.3.3-1",
     "fuse-overlayfs": "1.14-1build2",
     "dbus-user-session": "1.16.2-2ubuntu4.1",
