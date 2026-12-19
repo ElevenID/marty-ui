@@ -372,14 +372,17 @@ def test_rust_only_source_still_requires_signed_services_image(tmp_path: Path) -
         _validated_components(manifest, UI_SHA, rust_only=True)
 
 
+@pytest.mark.parametrize("producer", ["ElevenID/marty-ui", "ElevenID/application"])
 def test_conformance_reuses_manifest_binding_and_verifies_its_source_floor(
-    tmp_path: Path,
+    tmp_path: Path, producer: str,
 ) -> None:
     from types import SimpleNamespace
 
     from scripts.conformance_native import verify_release
 
-    manifest, checksums = _write_release(tmp_path, _rust_manifest())
+    release = _rust_manifest()
+    next(item for item in release["components"] if item["name"] == "marty-ui")["repository"] = producer
+    manifest, checksums = _write_release(tmp_path, release)
     calls = []
     coverage = {
         "schema": "marty.issuance-native-coverage/v1",
@@ -477,26 +480,33 @@ def test_conformance_reuses_manifest_binding_and_verifies_its_source_floor(
         ],
     }
 
+    identity = producer
+
     def runner(command, **_):
         calls.append(command)
-        return SimpleNamespace(returncode=0, stdout=json.dumps(coverage))
+        stdout = identity if command[:2] == ["gh", "api"] else json.dumps(coverage)
+        return SimpleNamespace(returncode=0, stdout=stdout)
 
     image = "ghcr.io/elevenid/marty-ui-oss/services@" + SERVICES_DIGEST
     plan = verify_release(manifest, checksums, UI_SHA, image, runner=runner)
     assert plan == validate_release_inputs(
         manifest, checksums, expected_ui_revision=UI_SHA, rust_only=True
     )
-    assert calls == [
-        [
-            "gh",
-            "attestation",
-            "verify",
-            str(manifest.resolve()),
-            "--repo",
-            "ElevenID/marty-ui",
-        ],
-        ["git", "show", f"{UI_SHA}:contracts/issuance-native-coverage.json"],
-    ]
+    verification = ["gh", "attestation", "verify", str(manifest.resolve()), "--repo", producer]
+    expected = []
+    if producer == "ElevenID/application":
+        assert plan["producer_repository"] == producer
+        expected.append(["gh", "api", "repositories/1140864197", "--jq", ".full_name"])
+        verification.extend(["--signer-repo", producer, "--source-digest", UI_SHA])
+    else:
+        assert "producer_repository" not in plan
+    expected.extend([verification, ["git", "show", f"{UI_SHA}:contracts/issuance-native-coverage.json"]])
+    assert calls == expected
+    if producer == "ElevenID/application":
+        identity = "ElevenID/marty-ui"
+        with pytest.raises(ValueError, match="application repository identity differs"):
+            verify_release(manifest, checksums, UI_SHA, image, runner=runner)
+        identity = producer
     with pytest.raises(ValueError):
         verify_release(manifest, checksums, UI_SHA, image[:-1] + "a", runner=runner)
     coverage["native_http"].pop()
