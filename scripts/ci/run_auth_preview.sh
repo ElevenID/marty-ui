@@ -52,8 +52,13 @@ mkdir -m 700 "$private/state/postgres" "$private/state/redis"
 # Keep the operator as owner and give only that group access to the bind mount.
 applicant_gid=$(id -g)
 [[ "$applicant_gid" =~ ^[1-9][0-9]*$ ]]
-mkdir -m 2770 "$private/state/applicant"
-[[ "$(stat -c '%u:%g:%a' "$private/state/applicant")" == "$(id -u):$applicant_gid:2770" ]]
+# Set the special mode bit after creation. Ubuntu's uutils mkdir can omit it.
+mkdir -m 700 "$private/state/applicant"
+chmod 2770 "$private/state/applicant"
+if [[ "$(stat -c '%u:%g:%a' "$private/state/applicant")" != "$(id -u):$applicant_gid:2770" ]]; then
+    printf '%s\n' 'Hosted Applicant state owner, group or mode differs from the rootful installer contract' >&2
+    exit 1
+fi
 touch "$private/ingress.conf"
 "$operator" - "$bundle" "$private" "$GITHUB_RUN_ID" "$applicant_gid" <<'PY'
 import json
