@@ -269,7 +269,7 @@ jobs:
           sudo apt-get install -y -qq --reinstall ubuntu-keyring
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF,GITHUB_REF_PROTECTED,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,AUTH_PREVIEW_PR,AUTH_PREVIEW_SHA \
             /usr/bin/python3 -B "$protected/ci/probe_hosted_managed_auth_guest.py" --prepared-work "$work" \
-            > "$work/auth-preview-rootless-images.json"
+            | tee "$work/auth-preview-rootless-images.json" >/dev/null
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         if: inputs.stage_rootless_images
         with:
