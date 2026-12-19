@@ -662,13 +662,12 @@ fn start_inner(
     if let Some(layer) = external_application_layer {
         inputs.files.push(bundle_bound(bundle, layer)?);
     }
-    if external_oidc.is_some() {
+    if registry {
+        crate::installer_oidc_registry::bind(&mut inputs, bundle)?;
+    } else if external_oidc.is_some() {
         inputs
             .files
             .push(bundle_bound(bundle, crate::installer_oidc::LAYER)?);
-    }
-    if registry {
-        crate::installer_oidc_registry::bind(&mut inputs, bundle)?;
     }
     if external_postgres.is_some() {
         inputs
@@ -739,15 +738,14 @@ fn start_inner(
     if let Some(layer) = external_application_layer {
         maintenance_inputs.files.push(bundle_bound(bundle, layer)?);
     }
-    if external_oidc.is_some() {
-        // The runtime layer restores managed provider readiness dependencies.
-        // Apply the selected external provider only after that native merge.
+    // Apply the chosen external provider layer after runtime restores the
+    // managed Keycloak dependencies. The registry layer owns all its resets.
+    if registry {
+        crate::installer_oidc_registry::bind(&mut maintenance_inputs, bundle)?;
+    } else if external_oidc.is_some() {
         maintenance_inputs
             .files
             .push(bundle_bound(bundle, crate::installer_oidc::LAYER)?);
-    }
-    if registry {
-        crate::installer_oidc_registry::bind(&mut maintenance_inputs, bundle)?;
     }
     if external_postgres.is_some() {
         // The external OIDC layer still configures the local database for its

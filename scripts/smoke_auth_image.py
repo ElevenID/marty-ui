@@ -486,7 +486,6 @@ def execute(args) -> dict:
     files = ("docker-compose.yml", "docker-compose.selfhost.openbao.yml",
              "deploy-config/compose/selfhost-installer/compose.installer.yml",
              "deploy-config/compose/selfhost-installer/compose.runtime.yml",
-             "deploy-config/compose/selfhost-installer/compose.external-oidc.yml",
              "deploy-config/compose/selfhost-installer/compose.oidc-registry.yml")
     render = ["compose", "--project-name", project, "--project-directory", str(bundle),
               "--env-file", str(args.env_file)]

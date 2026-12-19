@@ -353,7 +353,7 @@ def rendered_stack(tmp_path_factory):
     files = ["docker-compose.selfhost.prod.yml", "docker-compose.selfhost.bundle.override.yml",
              "docker-compose.selfhost.openbao.yml",
              *(f"deploy-config/compose/selfhost-installer/compose.{part}.yml"
-               for part in ("installer", "runtime", "external-oidc", "oidc-registry"))]
+               for part in ("installer", "runtime", "oidc-registry"))]
     for relative in [*files, "docker-compose.service.issuance-native-runtime.yml", "docker/init-databases.sh",
                      "scripts/load-secrets-env.sh", "scripts/load-openbao-token-and-start.sh",
                      "scripts/installer-auth-registry-start.sh"]:
@@ -377,8 +377,14 @@ def rendered_stack(tmp_path_factory):
             input=data, capture_output=True, check=True, timeout=30, cwd=bundle, env=env)
         return json.loads(result.stdout)
 
-    source = render(["--env-file", str(ROOT / ".env.selfhost.production.example"),
-                     *(arg for name in files for arg in ("-f", name)), "--profile", "*"])
+    env_file = ["--env-file", str(ROOT / ".env.selfhost.production.example")]
+    # The packager coalesces the base and image-map layers before the installer
+    # applies its runtime layers. Compose handles resets differently across
+    # several environment overlays, so the fixture must use that same boundary.
+    packaged = render([*env_file, "-f", files[0], "-f", files[1], "--profile", "*"])
+    (bundle / "docker-compose.yml").write_bytes(startup.compose_bytes(packaged))
+    source = render([*env_file, "-f", "docker-compose.yml",
+                     *(arg for name in files[2:] for arg in ("-f", name)), "--profile", "*"])
     model = startup.project_model(source, project, inputs)
     for item in model["secrets"].values():
         assert Path(item["file"]).is_relative_to(secret)
@@ -421,6 +427,19 @@ def test_real_layers_and_frozen_model_pass_full_inventory_without_startup(render
     assert order.index("issuance-migrations") < order.index("issuance-native") < order.index("flow")
     assert [entry["service"] for entry in inventory["images"]] == [*order, "auth"]
     frozen = render(["-f", "-"], startup.compose_bytes(model))
+    legacy_auth_settings = {
+        "OIDC_ISSUER_URL", "OIDC_EXTERNAL_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET",
+        "OIDC_CLIENT_SECRET_FILE", "OIDC_REDIRECT_URI", "OIDC_ALLOWED_ALGORITHMS",
+        "OIDC_TRUSTED_ENDPOINT_ORIGINS", "OIDC_SCOPES", "OIDC_TOKEN_ENDPOINT_AUTH_METHOD",
+        "OIDC_USERINFO_MODE", "OIDC_PROMPT", "OIDC_MAX_AGE_SECONDS", "OIDC_NATIVE_PROOF_MODE",
+        "SUPABASE_AUTH_UI_ORIGIN", "SUPABASE_PUBLISHABLE_KEY",
+    }
+    for candidate in (model, frozen):
+        environment = candidate["services"]["auth"]["environment"]
+        assert not legacy_auth_settings.intersection(environment)
+        assert environment["OIDC_PROVIDER_MODE"] == "registry"
+        assert environment["OIDC_PROVIDER_REGISTRY_FILE"] == candidate["services"]["flow"]["environment"][
+            "OIDC_PROVIDER_REGISTRY_FILE"]
     for name, service in model["services"].items():
         assert frozen["services"][name].get("environment") == service.get("environment")
     assert startup.validate_stack(frozen, **args) == inventory
