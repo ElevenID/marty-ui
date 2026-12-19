@@ -107,22 +107,30 @@ def expected_commands(jobs="1"):
         for mode, package, selection in [
             ("build", "marty-signing-keys", ["--bin", "marty-signing-keys"]),
             ("test", "marty-signing-keys", ["--test", "vc_api_holder_proof_live_kms"]),
-            ("test", "marty-issuance-service", ["--lib"]),
             (
                 "test",
                 "marty-issuance-service",
-                ["--test", "integration_secret_restore_contract"],
+                [
+                    "--lib",
+                    "--test", "integration_secret_restore_contract",
+                    "--test", "didcomm_remote_kms_live",
+                ],
             ),
-            ("test", "marty-issuance-service", ["--test", "didcomm_remote_kms_live"]),
-            ("test", "marty-flow", ["--test", "haip_live_signing"]),
-            ("test", "marty-flow", ["--test", "haip_remote_http"]),
-            ("test", "marty-flow", ["--test", "haip_expired_http"]),
+            (
+                "test",
+                "marty-flow",
+                [
+                    "--test", "haip_live_signing",
+                    "--test", "haip_remote_http",
+                    "--test", "haip_expired_http",
+                ],
+            ),
         ]
     ]
 
 
 @pytest.mark.parametrize("jobs", [None, "2"])
-def test_prepare_only_uses_all_eight_targets_and_no_services(
+def test_prepare_only_batches_all_eight_targets_and_no_services(
     probe, monkeypatch, jobs
 ):
     module, evidence, binary = probe
@@ -149,7 +157,7 @@ def test_prepare_only_uses_all_eight_targets_and_no_services(
     module.main(["--prepare-rust-only"])
     assert calls == expected_commands(jobs or "1")
     assert binary.read_bytes().startswith(b"not an executable")
-    assert len(progress) == 16 and all(flushed for _, flushed in progress)
+    assert len(progress) == 8 and all(flushed for _, flushed in progress)
     rows = [json.loads(line) for line in evidence.read_text().splitlines()]
     assert [row["phase"] for row in rows] == list(module.RUST_PREPARATION_PHASES)
     assert all(row["status"] == "ok" and row["duration_ms"] >= 0 for row in rows)
@@ -199,18 +207,19 @@ def test_docker_host_mount_translation_is_explicit(probe, monkeypatch):
         module.docker_host_path(Path("/tmp/private"))
 
 
+@pytest.mark.parametrize("failed_group", [2, 3, 4])
 @pytest.mark.parametrize(
     "fault, status", [("failed", "failed"), ("timeout", "timeout"), ("spawn", "error")]
 )
 def test_failed_preparation_flushes_final_record_and_stops(
-    probe, monkeypatch, capsys, fault, status
+    probe, monkeypatch, capsys, fault, status, failed_group
 ):
     module, evidence, _ = probe
     calls = []
 
     def execute(command, **kwargs):
         calls.append(command)
-        if len(calls) == 2:
+        if len(calls) == failed_group:
             if fault == "timeout":
                 raise subprocess.TimeoutExpired(command, 1800, output="private-payload")
             if fault == "spawn":
@@ -221,9 +230,10 @@ def test_failed_preparation_flushes_final_record_and_stops(
     monkeypatch.setattr(module.subprocess, "run", execute)
     with pytest.raises(RuntimeError) as error:
         module.build_rust()
-    assert calls == expected_commands()[:2]
+    assert calls == expected_commands()[:failed_group]
     rows = [json.loads(line) for line in evidence.read_text().splitlines()]
-    assert [row["status"] for row in rows] == ["ok", status]
+    assert [row["phase"] for row in rows] == list(module.RUST_PREPARATION_PHASES[:failed_group])
+    assert [row["status"] for row in rows] == ["ok"] * (failed_group - 1) + [status]
     assert (
         "private-payload"
         not in capsys.readouterr().out + str(error.value) + evidence.read_text()
@@ -311,7 +321,7 @@ def test_optional_cache_counter_allowlist_matches_shared_sanitizer(probe):
     assert labels == module.PUBLIC_CACHE_COUNTERS
 
 
-def test_optional_cache_records_baseline_and_each_unchanged_phase(probe, monkeypatch):
+def test_optional_cache_records_baseline_and_each_grouped_phase(probe, monkeypatch):
     module, _, binary = probe
     cache_file = module.ROOT / "cache.jsonl"
     monkeypatch.setenv("MARTY_RECOVERY_PREPARATION_CACHE_FILE", str(cache_file))
@@ -338,7 +348,7 @@ def test_optional_cache_records_baseline_and_each_unchanged_phase(probe, monkeyp
     assert cargo_calls == expected_commands()
     rows = [json.loads(line) for line in cache_file.read_text().splitlines()]
     assert [row["phase"] for row in rows] == list(module.CACHE_SNAPSHOT_PHASES)
-    assert [row["counters"]["cache_hits_rust"] for row in rows] == list(range(9))
+    assert [row["counters"]["cache_hits_rust"] for row in rows] == list(range(5))
 
 
 @pytest.mark.parametrize(
@@ -366,7 +376,7 @@ def test_optional_cache_evidence_rejects_missing_or_unsafe_counters(
         )
 
     monkeypatch.setattr(module.subprocess, "run", execute)
-    module.record_preparation_cache("issuance_library")
+    module.record_preparation_cache("issuance_recovery_targets")
     assert not cache_file.exists()
 
 
