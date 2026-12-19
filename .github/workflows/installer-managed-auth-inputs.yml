@@ -136,12 +136,15 @@ jobs:
           retire() {
             status=$?
             trap - EXIT
-            if ! dockerd-rootless-setuptool.sh uninstall; then
+            if ! dockerd-rootless-setuptool.sh uninstall --force; then
+              systemctl --user stop docker.service || true
               status=1
             fi
             if systemctl --user is-active --quiet docker.service || test -S "$XDG_RUNTIME_DIR/docker.sock"; then
               echo "Disposable rootless daemon still running" >&2
               status=1
+            else
+              echo "Disposable rootless daemon stopped and its socket retired"
             fi
             exit "$status"
           }
