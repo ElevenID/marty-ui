@@ -73,3 +73,13 @@ def test_host_callback_alias_rejects_unowned_or_ambiguous_gateway(
     monkeypatch.setattr(probe, "run", lambda *_args: network_config)
     with pytest.raises(RuntimeError, match="gateway"):
         probe.host_gateway_alias("marty-keycloak-kms-net-owned")
+
+def test_probe_rejects_retired_standalone_provider_before_starting_containers(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("The retired probe must not start disposable services")
+
+    monkeypatch.setattr(probe, "run", forbidden)
+    with pytest.raises(TypeError):
+        probe.probe("stock-keycloak", "stock-openbao", Path("provider.jar"))
+    with pytest.raises(TypeError):
+        probe.probe("stock-keycloak", "stock-openbao", require_browser=False)

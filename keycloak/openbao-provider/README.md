@@ -36,10 +36,12 @@ docker build -f openbao/didcomm-authcrypt/Dockerfile -t marty-openbao-ha-probe:l
 docker build -f keycloak/openbao-provider/Dockerfile -t marty-keycloak-openbao:local .
 ```
 
-Then run the disposable PostgreSQL 15, HTTPS OpenBao and Keycloak proof:
+Then run the disposable PostgreSQL 15, HTTPS OpenBao and Keycloak proof. Both
+packaged images are required; the obsolete standalone provider JAR/stock image
+probe is no longer supported. Browser and CIBA checks always run:
 
 ```sh
-python scripts/probe_keycloak_remote_rs256.py --require-browser \
+python scripts/probe_keycloak_remote_rs256.py \
   --keycloak-image marty-keycloak-openbao:local \
   --openbao-image marty-openbao-ha-probe:local
 ```
