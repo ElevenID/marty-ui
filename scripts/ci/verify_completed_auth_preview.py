@@ -23,6 +23,7 @@ STARTUP = "auth-startup-result.json"
 RETIREMENT = "openbao-retirement.json"
 MEMBERS = {BINDING, STARTUP, RETIREMENT}
 ROOTLESS = "auth-preview-rootless-images.json"
+SUPABASE_ROUTE = "auth-preview-supabase-route.json"
 ROOTLESS_LOCK = "prepared/prepared-selfhost-images.json"
 BOUND_FILES = {
     "prepared-selfhost-bundle.json",
@@ -197,7 +198,73 @@ def verify_rootless(artifacts: dict, steps: list[dict], *, source_sha: str, prod
             "observation_sha256": digest(members[ROOTLESS]), "observation": observed}
 
 
-def verify_completed(run_id: str, source_sha: str, producer_sha: str, *, require_rootless: bool = False) -> dict:
+def verify_supabase_observation(raw: bytes, rootless: dict) -> dict:
+    from probe_hosted_managed_auth_supabase import AUTH, KONG, POSTGRES
+
+    receipt = json.loads(raw)
+    facts = rootless["rootless_observation"]
+    guest_id = rootless["vm_boot"]["vm_id"]
+    require(
+        set(receipt) == {"schema", "vm_id", "rootless_engine_id", "observed_images", "provider", "guest_route",
+                         "signed_bootstrap_qualified", "installed_journey_qualified", "source_sha", "run_id",
+                         "image_lock_sha256", "qemu_process_and_scratch_retired"}
+        and receipt["schema"] == "elevenid.managed-auth-hosted-supabase-route/v1"
+        and receipt["vm_id"] == guest_id
+        and receipt["rootless_engine_id"] == facts["engine_id"]
+        and receipt["observed_images"] == facts["images"]
+        and receipt["source_sha"] == rootless["source_sha"]
+        and type(receipt["run_id"]) is int and receipt["run_id"] == rootless["run_id"]
+        and receipt["image_lock_sha256"] == facts["image_lock_sha256"]
+        and receipt["qemu_process_and_scratch_retired"] is True
+        and receipt["signed_bootstrap_qualified"] is False and receipt["installed_journey_qualified"] is False,
+        "Supabase observation differs from the exact protected rootless preview or its limited scope",
+    )
+    provider = receipt["provider"]
+    require(
+        set(provider) == {"provider_images", "provider_engine_id", "provider_owner", "retired_resources",
+                          "tls_certificate_sha256", "provider_listener_retired"}
+        and provider["provider_images"] == {"postgres": POSTGRES, "auth": AUTH, "gateway": KONG}
+        and re.fullmatch(r"[A-Za-z0-9:_-]{1,128}", provider["provider_engine_id"])
+        and provider["provider_engine_id"] != facts["engine_id"]
+        and provider["provider_owner"] == f"marty-supabase-{guest_id}"
+        and provider["provider_listener_retired"] is True
+        and re.fullmatch(r"[a-f0-9]{64}", provider["tls_certificate_sha256"]),
+        "Supabase observation lacks the pinned dedicated provider or listener retirement",
+    )
+    retired = provider["retired_resources"]
+    require(
+        isinstance(retired, list) and len(retired) == 4
+        and all(isinstance(item, dict) and set(item) == {"kind", "id"}
+                and re.fullmatch(r"[a-f0-9]{64}", item["id"]) for item in retired)
+        and [item["kind"] for item in retired] == ["container", "container", "container", "network"]
+        and len({item["id"] for item in retired}) == 4,
+        "Supabase observation lacks retirement of each owned provider resource",
+    )
+    route = receipt["guest_route"]
+    endpoint = re.fullmatch(r"https://10\.0\.2\.2:([1-9][0-9]{0,4})/auth/v1", route["issuer"])
+    require(
+        set(route) == {"issuer", "missing_ca_refused", "publishable_key_required", "ca_sha256",
+                       "discovery_sha256", "jwks_sha256"}
+        and endpoint is not None and int(endpoint[1]) <= 65_535
+        and route["missing_ca_refused"] is True and route["publishable_key_required"] is True
+        and all(re.fullmatch(r"[a-f0-9]{64}", route[key]) for key in ("ca_sha256", "discovery_sha256", "jwks_sha256")),
+        "Supabase observation lacks the exact trusted HTTPS route or gateway refusals",
+    )
+    return receipt
+
+
+def verify_supabase_route(artifacts: dict, *, producer_sha: str, run_id: str, rootless: dict) -> dict:
+    artifact, data = verified_artifact(artifacts, f"auth-preview-supabase-route-{run_id}")
+    members = read_artifact(data, expected={SUPABASE_ROUTE}, maximum=16_384)
+    raw = members[SUPABASE_ROUTE]
+    observation = verify_supabase_observation(raw, rootless)
+    attest(raw, producer_sha, run_id, subject_name=SUPABASE_ROUTE)
+    return {"artifact_id": artifact["id"], "artifact_digest": artifact["digest"],
+            "observation_sha256": digest(raw), "observation": observation}
+
+
+def verify_completed(run_id: str, source_sha: str, producer_sha: str, *, require_rootless: bool = False,
+                     require_supabase_route: bool = False) -> dict:
     require(re.fullmatch(r"[1-9][0-9]{0,19}", run_id) is not None, "Invalid preview run ID")
     require(
         all(re.fullmatch(r"[a-f0-9]{40}", value) for value in (source_sha, producer_sha)),
@@ -263,10 +330,14 @@ def verify_completed(run_id: str, source_sha: str, producer_sha: str, *, require
         "openbao_retirement_sha256": digest(members[RETIREMENT]),
         "prepared_files": binding["files"],
     }
-    if require_rootless:
+    if require_rootless or require_supabase_route:
         result["rootless_images"] = verify_rootless(
             artifacts, prepared[0]["steps"], source_sha=source_sha, producer_sha=producer_sha,
             run_id=run_id, binding=binding, binding_sha256=result["preparation_sha256"],
+        )
+    if require_supabase_route:
+        result["supabase_route"] = verify_supabase_route(
+            artifacts, producer_sha=producer_sha, run_id=run_id, rootless=result["rootless_images"]["observation"],
         )
     return result
 
@@ -277,10 +348,12 @@ def main() -> None:
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--producer-sha", required=True)
     parser.add_argument("--require-rootless", action="store_true")
+    parser.add_argument("--require-supabase-route", action="store_true")
     options = parser.parse_args()
     try:
         result = verify_completed(options.run_id, options.source_sha, options.producer_sha,
-                                  require_rootless=options.require_rootless)
+                                  require_rootless=options.require_rootless,
+                                  require_supabase_route=options.require_supabase_route)
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Could not verify completed Auth preview: {error}\n")
     print(json.dumps(result, indent=2, sort_keys=True))
