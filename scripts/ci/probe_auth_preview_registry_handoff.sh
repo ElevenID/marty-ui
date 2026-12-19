@@ -24,34 +24,38 @@ prefix="${transfer##*/}"
 
 retire() {
     status=$?
+    cleanup=0
     trap - EXIT
     if [[ -n "$rootless_registry" ]]; then
-        "${rootless[@]}" stop "$rootless_registry" >/dev/null || status=1
-        "${rootless[@]}" rm "$rootless_registry" >/dev/null || status=1
+        "${rootless[@]}" stop "$rootless_registry" >/dev/null || cleanup=1
+        "${rootless[@]}" rm "$rootless_registry" >/dev/null || cleanup=1
         if "${rootless[@]}" container inspect "$rootless_registry" >/dev/null 2>&1; then
-            status=1
+            cleanup=1
         fi
     fi
     if [[ -n "$rootful_registry" ]]; then
-        "${rootful[@]}" stop "$rootful_registry" >/dev/null || status=1
-        "${rootful[@]}" rm "$rootful_registry" >/dev/null || status=1
+        "${rootful[@]}" stop "$rootful_registry" >/dev/null || cleanup=1
+        "${rootful[@]}" rm "$rootful_registry" >/dev/null || cleanup=1
         if "${rootful[@]}" container inspect "$rootful_registry" >/dev/null 2>&1; then
-            status=1
+            cleanup=1
         fi
     fi
     if [[ -n "$rootless_image" ]]; then
-        "${rootless[@]}" image rm "$rootless_image" >/dev/null || status=1
+        "${rootless[@]}" image rm "$rootless_image" >/dev/null || cleanup=1
     fi
     if [[ -n "$rootful_image" ]]; then
-        "${rootful[@]}" image rm "$rootful_image" >/dev/null || status=1
+        "${rootful[@]}" image rm "$rootful_image" >/dev/null || cleanup=1
     fi
-    if [[ $status == 0 ]]; then
+    if [[ $cleanup == 0 ]]; then
         [[ "$transfer" == "$RUNNER_TEMP"/auth-preview-registry.* ]] || exit 1
         rm -rf -- "$transfer"
-        test ! -e "$transfer"
+        test ! -e "$transfer" || cleanup=1
         echo "Owned registry instances, test references and transfer storage retired"
     else
         echo "Registry handoff or retirement failed. The disposable runner owns any remaining state." >&2
+    fi
+    if [[ $cleanup != 0 ]]; then
+        exit "$cleanup"
     fi
     exit "$status"
 }
@@ -82,7 +86,7 @@ fi
 
 rootless_registry=$("${rootless[@]}" run --detach --pull never --network host --name "$prefix-rootless" \
     --mount "type=bind,source=$transfer,target=/var/lib/registry,readonly" \
-    --env REGISTRY_HTTP_ADDR=127.0.0.1:5000 --env REGISTRY_STORAGE_MAINTENANCE_READONLY_ENABLED=true \
+    --env REGISTRY_HTTP_ADDR='[::1]:5000' --env REGISTRY_STORAGE_MAINTENANCE_READONLY_ENABLED=true \
     --env REGISTRY_STORAGE_MAINTENANCE_UPLOADPURGING_ENABLED=false "$registry")
 for attempt in 1 2 3 4 5; do
     if "${rootless[@]}" pull --platform linux/amd64 "$locked"; then
@@ -91,7 +95,10 @@ for attempt in 1 2 3 4 5; do
     fi
     sleep 1
 done
-[[ "$rootless_image" == "$locked" ]]
+if [[ "$rootless_image" != "$locked" ]]; then
+    "${rootless[@]}" logs --tail 20 "$rootless_registry" >&2 || true
+    exit 1
+fi
 "${rootless[@]}" image inspect --format '{{json .}}' "$rootless_image" |
     jq -e --arg locked "$locked" --arg id "$config_id" '
         .Id == $id and .Os == "linux" and .Architecture == "amd64" and (.RepoDigests | index($locked) != null)
