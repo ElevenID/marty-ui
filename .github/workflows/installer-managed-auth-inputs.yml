@@ -149,6 +149,10 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils cloud-init ubuntu-keyring gpgv
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils cloud-init gpgv
+          keyring=/usr/share/keyrings/ubuntu-cloudimage-keyring.gpg
+          stat -c 'Hosted image keyring before package refresh: %F owner=%u mode=%a links=%h size=%s' "$keyring"
+          sudo apt-get install -y -qq --reinstall ubuntu-keyring
+          stat -c 'Hosted image keyring after package refresh: %F owner=%u mode=%a links=%h size=%s' "$keyring"
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_EVENT_NAME \
             /usr/bin/python3 -B scripts/ci/probe_hosted_managed_auth_guest.py
