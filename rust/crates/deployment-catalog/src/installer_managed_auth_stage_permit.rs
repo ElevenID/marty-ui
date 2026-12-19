@@ -18,6 +18,7 @@ const SCOPE: &str = "prepare-managed-auth-owner-review";
 const REQUEST: &str = "elevenid.managed-auth-stage-request/v1";
 const CONTEXT: &str = "elevenid.managed-auth-stage-context/v1";
 const PERMIT: &str = "elevenid.managed-auth-stage-permit/v1";
+const CONSUMPTION: &str = "elevenid.managed-auth-stage-consumption/v1";
 const INPUTS: &str = "elevenid.managed-auth-qualification-inputs/v1";
 const REFUSED: &str = "Managed Auth disposable stage permit verification refused";
 const SOURCE_REF: &str = "refs/heads/refactor/auth-openidconnect-client";
@@ -128,6 +129,35 @@ struct StagePermit {
     expires_at: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StageTarget {
+    guest_id: String,
+    disk_id: String,
+    engine_id: String,
+    installation_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StageConsumption {
+    schema: String,
+    scope: String,
+    nonce: String,
+    target: StageTarget,
+    context_sha256: String,
+    qualification_inputs_sha256: String,
+    approved_request_sha256: String,
+    stage_permit_sha256: String,
+    permit_producer_invocation: String,
+    consumed_at: u64,
+    expires_at: u64,
+    installation_ready: bool,
+    host_observation_sha256: String,
+    first_process_check_sha256: String,
+    final_process_check_sha256: String,
+}
+
 struct Invocation<'a> {
     request_sha: &'a str,
     signer_sha: &'a str,
@@ -220,6 +250,45 @@ fn verify_inputs(
 }
 
 impl VerifiedStagePermit {
+    /// The caller must authenticate the receipt bytes before using this binding.
+    fn bind_consumption(&self, raw: &[u8], permit_sha: &str, now: u64) -> Result<()> {
+        let receipt: StageConsumption = serde_json::from_slice(raw).map_err(|_| REFUSED)?;
+        let context = &self.context;
+        let permit = &self.permit;
+        require(
+            receipt.schema == CONSUMPTION
+                && receipt.scope == SCOPE
+                && !receipt.installation_ready
+                && receipt.nonce == context.nonce
+                && receipt.target.guest_id == context.guest_id
+                && receipt.target.disk_id == context.disk_id
+                && receipt.target.engine_id == context.engine_id
+                && receipt.target.installation_id == context.installation_id
+                && receipt.context_sha256 == permit.context_sha256
+                && receipt.qualification_inputs_sha256 == permit.qualification_inputs_sha256
+                && receipt.approved_request_sha256 == permit.approved_request_sha256
+                && receipt.stage_permit_sha256 == permit_sha
+                && receipt.permit_producer_invocation
+                    == format!(
+                        "https://github.com/{}/actions/runs/{}/attempts/1",
+                        crate::installer_release::REPOSITORY,
+                        permit.signer_run_id
+                    )
+                && permit.issued_at <= receipt.consumed_at
+                && receipt.consumed_at <= now
+                && now < receipt.expires_at
+                && receipt.expires_at == permit.expires_at
+                && receipt.first_process_check_sha256 != receipt.final_process_check_sha256
+                && [
+                    &receipt.host_observation_sha256,
+                    &receipt.first_process_check_sha256,
+                    &receipt.final_process_check_sha256,
+                ]
+                .iter()
+                .all(|hash| hex(hash, 64)),
+        )
+    }
+
     fn verify_assets(&self, directory: &Path) -> Result<()> {
         crate::installer_runtime::private_parent(directory)?;
         let actual = fs::read_dir(directory)
@@ -316,7 +385,11 @@ fn request_options(args: &[String]) -> Result<BTreeMap<&str, &str>> {
     Ok(values)
 }
 
-pub(super) fn run(args: &[String]) -> Result<String> {
+fn now() -> Result<u64> {
+    u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).map_err(|_| REFUSED.into())
+}
+
+pub(super) fn run(args: &[String], consumed: bool) -> Result<String> {
     let mut options = request_options(args)?;
     let mut take = |key| options.remove(key).ok_or(REFUSED);
     let request = Path::new(take("--request")?);
@@ -327,6 +400,9 @@ pub(super) fn run(args: &[String]) -> Result<String> {
     let trusted_roots = Path::new(take("--trusted-roots")?);
     let tools = Path::new(take("--verification-tools-dir")?);
     let gh = Path::new(take("--gh-bin")?);
+    let consumption = consumed
+        .then(|| take("--controller-consumption").map(Path::new))
+        .transpose()?;
     let expected = Invocation {
         request_sha: take("--approved-request-sha256")?,
         signer_sha: take("--signer-source-sha")?,
@@ -345,10 +421,23 @@ pub(super) fn run(args: &[String]) -> Result<String> {
     let roots_raw = installer_verify::read_private_record(trusted_roots)?;
     let tools = VerificationTools::new(tools, gh)?;
     let operator_sha = installer_verify::current_operator_digest()?;
+    let permit_sha = sha256(&permit_raw);
     require(
         tools.verify_managed_auth_stage(permit, expected.signer_sha, expected.signer_run)?
-            == sha256(&permit_raw),
+            == permit_sha,
     )?;
+    let receipt = consumption
+        .map(|path| {
+            let raw = installer_verify::read_private_record(path)?;
+            let digest = sha256(&raw);
+            require(
+                tools.verify_managed_auth_stage(path, expected.signer_sha, expected.signer_run)?
+                    == digest
+                    && installer_verify::read_private_record(path)? == raw,
+            )?;
+            Ok::<_, String>((raw, digest))
+        })
+        .transpose()?;
     require(
         installer_verify::read_private_record(request)? == request_raw
             && installer_verify::read_private_record(permit)? == permit_raw
@@ -357,25 +446,32 @@ pub(super) fn run(args: &[String]) -> Result<String> {
             && installer_verify::read_private_record(trusted_roots)? == roots_raw
             && installer_verify::current_operator_digest()? == operator_sha,
     )?;
-    let now =
-        u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).map_err(|_| REFUSED)?;
     let verified = bound(
         &request_raw,
         &permit_raw,
         &input_raw,
         &expected,
         &operator_sha,
-        now,
+        now()?,
     )?;
     verified
         .context
         .verify_provider_material(&provider_raw, &roots_raw)?;
     verified.verify_assets(assets)?;
     let bundle = verified.verify_prepared_bundle(assets)?;
+    let observed_at = now()?;
+    require(observed_at < verified.permit.expires_at)?;
+    let controller_consumption_sha256 = receipt
+        .map(|(raw, digest)| {
+            verified.bind_consumption(&raw, &permit_sha, observed_at)?;
+            Ok::<_, String>(digest)
+        })
+        .transpose()?;
     Ok(json!({
         "schema": "elevenid.managed-auth-native-stage-permit-verification/v1",
         "scope": SCOPE,
-        "permit_sha256": sha256(&permit_raw),
+        "permit_sha256": permit_sha,
+        "controller_consumption_sha256": controller_consumption_sha256,
         "approved_request_sha256": expected.request_sha,
         "context_sha256": verified.permit.context_sha256,
         "expires_at": verified.permit.expires_at,
@@ -492,6 +588,81 @@ mod tests {
             assert!(
                 bound(&request, &raw, &inputs, &expected, &operator_sha(), 101).is_err(),
                 "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn consumption_binds_the_exact_permit_target_and_live_observations() {
+        let (request, permit, inputs) = records();
+        let approved = sha256(&request);
+        let expected = Invocation {
+            request_sha: &approved,
+            signer_sha: &"1".repeat(40),
+            signer_run: 999,
+        };
+        let permit_raw = serde_json::to_vec(&permit).unwrap();
+        let permit_sha = sha256(&permit_raw);
+        let verified = bound(
+            &request,
+            &permit_raw,
+            &inputs,
+            &expected,
+            &operator_sha(),
+            130,
+        )
+        .unwrap();
+        let context = &verified.context;
+        let receipt = json!({
+            "schema": CONSUMPTION,
+            "scope": SCOPE,
+            "nonce": context.nonce,
+            "target": {
+                "guest_id": context.guest_id, "disk_id": context.disk_id,
+                "engine_id": context.engine_id, "installation_id": context.installation_id,
+            },
+            "context_sha256": verified.permit.context_sha256,
+            "qualification_inputs_sha256": verified.permit.qualification_inputs_sha256,
+            "approved_request_sha256": approved,
+            "stage_permit_sha256": permit_sha,
+            "permit_producer_invocation": "https://github.com/ElevenID/marty-ui/actions/runs/999/attempts/1",
+            "consumed_at": 110,
+            "expires_at": 190,
+            "installation_ready": false,
+            "host_observation_sha256": "2".repeat(64),
+            "first_process_check_sha256": "3".repeat(64),
+            "final_process_check_sha256": "4".repeat(64),
+        });
+        let encoded = serde_json::to_vec(&receipt).unwrap();
+        assert!(verified
+            .bind_consumption(&encoded, &permit_sha, 130)
+            .is_ok());
+        assert!(verified
+            .bind_consumption(&encoded, &permit_sha, 190)
+            .is_err());
+        assert!(verified
+            .bind_consumption(&encoded, &permit_sha, 109)
+            .is_err());
+        for (path, changed) in [
+            ("/target/disk_id", json!("a".repeat(64))),
+            ("/target/installation_id", json!(context.guest_id)),
+            ("/nonce", json!("a".repeat(64))),
+            ("/stage_permit_sha256", json!("0".repeat(64))),
+            (
+                "/permit_producer_invocation",
+                json!("https://github.com/ElevenID/marty-ui/actions/runs/999/attempts/2"),
+            ),
+            ("/installation_ready", json!(true)),
+            ("/consumed_at", json!(99)),
+            ("/expires_at", json!(191)),
+            ("/final_process_check_sha256", json!("3".repeat(64))),
+        ] {
+            let mut changed_receipt = receipt.clone();
+            *changed_receipt.pointer_mut(path).unwrap() = changed;
+            let raw = serde_json::to_vec(&changed_receipt).unwrap();
+            assert!(
+                verified.bind_consumption(&raw, &permit_sha, 130).is_err(),
+                "{path}"
             );
         }
     }

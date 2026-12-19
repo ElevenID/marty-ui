@@ -32,11 +32,11 @@ pub(crate) fn before_provisioning(
 }
 
 pub fn run(args: &[String]) -> Result<String, String> {
-    if let Some(("verify-stage-permit", options)) = args
+    if let Some((operation @ ("verify-stage-permit" | "verify-stage-consumption"), options)) = args
         .split_first()
         .map(|(operation, options)| (operation.as_str(), options))
     {
-        return stage_permit::run(options);
+        return stage_permit::run(options, operation == "verify-stage-consumption");
     }
     if args.first().is_some_and(|value| {
         matches!(
@@ -64,6 +64,33 @@ mod tests {
                 .unwrap_err()
                 .contains("organization-scoped"));
         }
+    }
+
+    #[test]
+    fn consumption_verification_requires_the_separate_controller_receipt() {
+        let args = [
+            "verify-stage-consumption",
+            "--request",
+            "/unopened/request.json",
+            "--permit",
+            "/unopened/permit.json",
+            "--qualification-inputs",
+            "/unopened/inputs.json",
+            "--assets-dir",
+            "/unopened/assets",
+            "--provider-selection",
+            "/unopened/provider.json",
+            "--trusted-roots",
+            "/unopened/roots.pem",
+            "--verification-tools-dir",
+            "/unopened/verification-tools",
+            "--gh-bin",
+            "/unopened/gh",
+        ]
+        .map(String::from);
+        assert!(super::run(&args)
+            .unwrap_err()
+            .contains("disposable stage permit verification refused"));
     }
 
     #[test]

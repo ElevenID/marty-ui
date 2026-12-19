@@ -35,6 +35,13 @@ authenticated archive into private scratch and checks the file manifest,
 rendered Compose file, embedded image lock, and exact image set observed in the
 protected preview. It reports the package validation for owner review without
 starting services.
+
+The read-only `external-oidc verify-stage-consumption` command also requires a
+`--controller-consumption` receipt authenticated for the same protected signing
+invocation. It checks the permit digest, approved target, observation digests
+and expiry. The live workflow still needs to return the controller's durable
+receipt through protected signing before native owner-only provisioning can
+use it.
 [Release authorization PR #2314](https://github.com/ElevenID/marty-ui/pull/2314)
 [Stage evidence PR #2336](https://github.com/ElevenID/marty-ui/pull/2336)
 
