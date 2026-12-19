@@ -172,3 +172,50 @@ func TestHaipMissingCurrentKeyDoesNotSilentlyRegenerate(t *testing.T) {
 		t.Fatal("failed create changed the existing current pointer")
 	}
 }
+
+// Appendix C provides Alice and Bob's example keys, party info and the
+// expected A128GCM key. Only test storage contains Bob's published key.
+// The compact fixture was sealed independently with Python AESGCM using
+// that expected key, IV 00..0b and the encoded protected header as AAD.
+// https://www.rfc-editor.org/rfc/rfc7518#appendix-C
+func TestHaipRFC7518AppendixC(t *testing.T) {
+	ctx := t.Context()
+	storage := transactionalTestStorage(t)
+	engine, err := Factory(ctx, &logical.BackendConfig{StorageView: storage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(s string) []byte {
+		data, err := base64.RawURLEncoding.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	const version = "00112233445566778899aabbccddeeff"
+	key := haipKey{
+		Tenant: "example", Flow: "issuer", Version: version,
+		PublicX:    decode("weNJy2HscCSM6AEDTDg04biOvhFhyyWvOHQfeF_PxMQ"),
+		PublicY:    decode("e8lnCO-AlStT-NJVX-crhB7QRYhiix03illJOVAOyck"),
+		PrivateKey: decode("VEmDZpDXXK8p8N0Cndsxs924q6nS1RXFASRl6BfUqdw"),
+	}
+	if err := putJSON(ctx, storage, haipVersionPath(key.Tenant, key.Flow, version), key); err != nil {
+		t.Fatal(err)
+	}
+	const compact = "eyJhbGciOiJFQ0RILUVTIiwiZW5jIjoiQTEyOEdDTSIsImFwdSI6IlFXeHBZMlUiLCJhcHYiOiJRbTlpIiwiZXBrIjp7" +
+		"Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiZ0kwR0FJTEJkdTdUNTNha3JGbU15R2NzRjNuNWRPN01td05CSEtX" +
+		"NVNWMCIsInkiOiJTTFdfeFNmZnpsUFdySEVWSTMwREhNXzRlZ1Z3dDNOUXFlVUQ3bk1GcHBzIn0sImtpZCI6Im9pZDR2" +
+		"cC1oYWlwLTAwMTEyMjMzNDQ1NTY2Nzc4ODk5YWFiYmNjZGRlZWZmIn0..AAECAwQFBgcICQoL.D6lhlii1z97Oa1x9cO" +
+		"5X2QH9WMQ6U_iTh3pjbk4owYY_N4yR-fYfELk.KSAOYDJuemaZrvrVuXZ2SA"
+	opened, err := engine.HandleRequest(ctx, &logical.Request{
+		Operation: logical.UpdateOperation, Path: "haip/decrypt/example/issuer/" + version,
+		Storage: storage, Data: map[string]any{"jwe": compact},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"credential_configuration_id":"account"}`
+	if opened == nil || opened.IsError() || opened.Data["plaintext_base64"] != base64.StdEncoding.EncodeToString([]byte(want)) {
+		t.Fatal("published agreement example did not open the credential request")
+	}
+}

@@ -7,6 +7,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/plugins"
 (
     cd ../../openbao/didcomm-authcrypt
+    go test -mod=readonly -count=1 -run "^TestHaip" ./backend
     go build -mod=readonly -o "$work/plugins/marty" ./cmd/openbao-didcomm-authcrypt
 )
 go test -mod=readonly -race -tags=openbao_live -c -o "$work/test" .
