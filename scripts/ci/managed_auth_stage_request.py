@@ -105,6 +105,15 @@ def stage_request(inputs: dict, context: dict) -> dict:
         == (operator["build"]["sha256"], operator["build"]["size"]),
         "Stage review observation differs from the verified inputs",
     )
+    runtime = inputs.get("observed_staged_runtime", {})
+    require(
+        runtime.get("engine_id") == context["engine_id"]
+        and runtime.get("platform") == inputs["platform"]
+        and runtime.get("runtime", {}).get("profile") == "rootless"
+        and bool(runtime.get("images"))
+        and runtime.get("image_lock_sha256") == staged["prepared-selfhost-images.json"]["sha256"],
+        "Stage review requires an observation of the locked images on its rootless engine",
+    )
     return {
         "schema": REQUEST_SCHEMA,
         "scope": SCOPE,

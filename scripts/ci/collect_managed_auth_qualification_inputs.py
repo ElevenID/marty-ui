@@ -13,6 +13,7 @@ import zipfile
 from pathlib import Path
 
 from check_managed_auth_staged_files import verify_staged_files
+from check_managed_auth_staged_runtime import LOCK, observe_staged_runtime
 from managed_auth_stage_request import SOURCE_REF, context_from_file, stage_request
 from verify_completed_auth_preview import (
     REPOSITORY,
@@ -174,7 +175,13 @@ def main() -> None:
             inputs["observed_private_staging"] = verify_staged_files(assets_dir, inputs)
             verify_draft(options["source_sha"])
         if stage_context is not None:
-            inputs = stage_request(inputs, context_from_file(stage_context))
+            require(assets_dir is not None, "Stage review requires private staged assets")
+            context = context_from_file(stage_context)
+            inputs["observed_staged_runtime"] = observe_staged_runtime(
+                assets_dir, inputs["observed_private_staging"][LOCK], context["engine_id"],
+            )
+            verify_draft(options["source_sha"])
+            inputs = stage_request(inputs, context)
     except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError,
             zipfile.BadZipFile) as error:
         parser.exit(1, f"Could not collect Managed Auth qualification inputs: {error}\n")
