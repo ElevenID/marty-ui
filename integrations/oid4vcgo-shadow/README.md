@@ -14,8 +14,16 @@ without the environment flag to stop observation.
 
 | Service | Sample after successful Marty processing | What is measured |
 | --- | --- | --- |
-| Issuance | Published default tenant metadata after template and proof policy resolution | OID4VCI metadata decoding. Mixed documents receive a distinct label. |
-| Flow | Frozen DCQL after standard request construction and progress recording | DCQL structural validation for SD-JWT VC and mdoc only. |
+| Issuance | Published default tenant metadata after template and proof policy resolution | OID4VCI decode and re-encode. Mixed documents receive a distinct label. |
+| Flow | Frozen DCQL after standard request construction and progress recording | DCQL validation and re-encoding for SD-JWT VC and mdoc only. |
+
+A `*_match` label means the complete JSON survived the typed round trip.
+Whitespace and object order are ignored. Array order, number spelling,
+empty objects and field presence matter. A `*_changed` label includes
+dropped or normalized fields. Mixed issuer documents append `_mixed`
+and remain outside the initial scope. The released library drops the W3C
+`credential_definition` members in the public fixture. The regression
+test checks both the known difference and the remaining fields.
 
 Each service writes to its own local child through stdin. It sends no
 HTTP headers, wallet proofs, signed request objects, presentation
@@ -32,10 +40,14 @@ discovery fixture and the subprocess pipe. With workspace dependencies
 available, also run from the rust directory.
 
 ```sh
-cargo check --locked -p marty-flow -p marty-issuance-service --features oid4vcgo-shadow
+go build -C ../integrations/oid4vcgo-shadow -mod=readonly -o ../../rust/target/debug/deps/marty-oid4vcgo-shadow .
+MARTY_OID4VCGO_SHADOW=1 cargo test --locked -p marty-flow -p marty-issuance-service \
+  --features marty-flow/oid4vcgo-shadow,marty-issuance-service/oid4vcgo-shadow \
+  --test verification_http_behavior --test verification_request_behavior \
+  --test verification_start_behavior --test verification_submission_behavior --test http_behavior
 ```
 
-A decoded document or valid query says nothing about authorization,
+A matching document or query says nothing about authorization,
 proof validity, replay resistance or disclosure equivalence. Do not
 infer coverage from counts. Keep all current routing and decisions
 with Marty. Remove the observer after comparing controlled end-to-end

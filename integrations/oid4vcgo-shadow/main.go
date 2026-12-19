@@ -4,10 +4,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 
 	oid4vci "go.idfoundry.dev/oid4vcgo"
 	"go.idfoundry.dev/oid4vcgo/dcql"
@@ -51,14 +53,17 @@ func compare(line []byte) string {
 				other = true
 			}
 		}
-		switch {
-		case !inScope:
+		if !inScope {
 			return "issuer_out_of_scope"
-		case other:
-			return "issuer_decoded_mixed"
-		default:
-			return "issuer_decoded"
 		}
+		result := "issuer_match"
+		if !roundTrips(pair[1], m) {
+			result = "issuer_changed"
+		}
+		if other {
+			return result + "_mixed"
+		}
+		return result
 	case `"dcql"`:
 		var q dcql.Query
 		if json.Unmarshal(pair[1], &q) != nil {
@@ -72,7 +77,10 @@ func compare(line []byte) string {
 		if q.Validate() != nil {
 			return "dcql_invalid"
 		}
-		return "dcql_valid"
+		if !roundTrips(pair[1], q) {
+			return "dcql_changed"
+		}
+		return "dcql_match"
 	default:
 		return "invalid_frame"
 	}
@@ -80,4 +88,21 @@ func compare(line []byte) string {
 
 func supported(format string) bool {
 	return format == "dc+sd-jwt" || format == "mso_mdoc"
+}
+
+// Compare JSON values without changing array order, losing large numbers,
+// or treating absent, null and empty members as equivalent. Both inputs
+// are single JSON values from the envelope decoder and json.Marshal.
+func roundTrips(raw json.RawMessage, candidate any) bool {
+	encoded, err := json.Marshal(candidate)
+	if err != nil {
+		return false
+	}
+	decode := func(data []byte, dst *any) error {
+		d := json.NewDecoder(bytes.NewReader(data))
+		d.UseNumber()
+		return d.Decode(dst)
+	}
+	var before, after any
+	return decode(raw, &before) == nil && decode(encoded, &after) == nil && reflect.DeepEqual(before, after)
 }

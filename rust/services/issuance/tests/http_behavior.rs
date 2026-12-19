@@ -604,12 +604,42 @@ fn proof_call_value(request: &ProofPolicyRequest) -> Value {
     })
 }
 
-#[tokio::test]
-async fn native_tenant_discovery_matches_the_python_oracle_contract() {
-    let contract: Value = serde_json::from_str(include_str!(
+fn tenant_discovery_contract() -> Value {
+    serde_json::from_str(include_str!(
         "../../../../contracts/issuance-tenant-discovery.json"
     ))
-    .expect("tenant discovery contract");
+    .expect("tenant discovery contract")
+}
+
+#[tokio::test]
+async fn native_tenant_discovery_matches_the_python_oracle_contract() {
+    assert_tenant_discovery(&tenant_discovery_contract()).await;
+}
+
+#[tokio::test]
+async fn tenant_discovery_can_publish_only_sd_jwt_and_mdoc() {
+    let mut contract = tenant_discovery_contract();
+    let formats = &mut contract["inputs"]["credential_type_formats"][0];
+    assert_eq!(formats[0], "EmployeeBadge");
+    formats[1] = serde_json::json!(["sd_jwt_vc"]);
+    let variants = contract["variants"].as_array_mut().unwrap();
+    variants.retain(|v| v["issuer_suffix"] == "");
+    assert_eq!(variants.len(), 1);
+    let variant = &mut variants[0];
+    let supported = |format: &Value| format == "dc+sd-jwt" || format == "mso_mdoc";
+    variant["expected_resolver_calls"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|call| supported(&call["credential_format"]));
+    let configurations = variant["credential_configurations_supported"]
+        .as_object_mut()
+        .unwrap();
+    configurations.retain(|_, config| supported(&config["format"]));
+    assert_eq!(configurations.len(), 2);
+    assert_tenant_discovery(&contract).await;
+}
+
+async fn assert_tenant_discovery(contract: &Value) {
     let inputs = &contract["inputs"];
     let requirements = serde_json::from_value(inputs["required_key_attestation_by_format"].clone())
         .expect("proof policy requirements");

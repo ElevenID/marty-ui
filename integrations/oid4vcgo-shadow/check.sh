@@ -25,5 +25,5 @@ CARGO
 export CARGO_TARGET_DIR="$work/target"
 go build -mod=readonly -o "$CARGO_TARGET_DIR/debug/deps/marty-oid4vcgo-shadow" .
 cargo test --manifest-path "$work/Cargo.toml" --lib -- --include-ignored --nocapture --test-threads=1 | tee "$work/results"
-grep -Fq 'oid4vcgo_shadow issuer_decoded' "$work/results"
-grep -Fq 'oid4vcgo_shadow dcql_valid' "$work/results"
+grep -Eq '(^| )oid4vcgo_shadow issuer_match$' "$work/results"
+grep -Eq '(^| )oid4vcgo_shadow dcql_match$' "$work/results"

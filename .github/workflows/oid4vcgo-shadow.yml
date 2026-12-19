@@ -5,6 +5,9 @@ on:
     paths:
       - integrations/oid4vcgo-shadow/**
       - contracts/issuance-static-discovery.json
+      - contracts/issuance-tenant-discovery.json
+      - rust/services/issuance/tests/http_behavior.rs
+      - rust/services/flow/tests/verification_start_behavior.rs
       - rust/crates/service-runtime/src/oid4vcgo_shadow.rs
       - rust/services/flow/src/verification_request.rs
       - rust/services/issuance/src/http.rs
@@ -85,4 +88,4 @@ jobs:
           cargo test --locked -p marty-flow -p marty-issuance-service \
             --features marty-flow/oid4vcgo-shadow,marty-issuance-service/oid4vcgo-shadow \
             --test verification_http_behavior --test verification_request_behavior \
-            --test verification_submission_behavior --test http_behavior
+            --test verification_start_behavior --test verification_submission_behavior --test http_behavior
