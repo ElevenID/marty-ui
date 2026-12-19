@@ -116,3 +116,29 @@ jobs:
         run: |
           bash scripts/ci/with_hosted_rootless_engine.sh scripts/installer_host_probe.py \
             bash scripts/ci/probe_auth_preview_registry_handoff.sh
+
+      - name: Measure disposable KVM availability
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo /usr/bin/python3 -I - <<'PY'
+          import fcntl
+          import os
+
+          KVM_GET_API_VERSION = 0xAE00
+          KVM_CREATE_VM = 0xAE01
+          try:
+              node = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+              try:
+                  version = fcntl.ioctl(node, KVM_GET_API_VERSION, 0)
+                  if version != 12:
+                      print(f"Hosted KVM unavailable: unsupported API version {version}")
+                  else:
+                      vm = fcntl.ioctl(node, KVM_CREATE_VM, 0)
+                      os.close(vm)
+                      print("Hosted KVM created and released an empty VM")
+              finally:
+                  os.close(node)
+          except OSError as error:
+              print(f"Hosted KVM unavailable: {error.strerror} (errno {error.errno})")
+          PY
