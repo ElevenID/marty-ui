@@ -86,7 +86,7 @@ fi
 
 rootless_registry=$("${rootless[@]}" run --detach --pull never --network host --name "$prefix-rootless" \
     --mount "type=bind,source=$transfer,target=/var/lib/registry,readonly" \
-    --env REGISTRY_HTTP_ADDR='[::1]:5000' --env REGISTRY_STORAGE_MAINTENANCE_READONLY_ENABLED=true \
+    --env 'REGISTRY_HTTP_ADDR="[::1]:5000"' --env REGISTRY_STORAGE_MAINTENANCE_READONLY_ENABLED=true \
     --env REGISTRY_STORAGE_MAINTENANCE_UPLOADPURGING_ENABLED=false "$registry")
 for attempt in 1 2 3 4 5; do
     if "${rootless[@]}" pull --platform linux/amd64 "$locked"; then
