@@ -23,6 +23,7 @@ use uuid::Uuid;
 mod qualification;
 #[path = "installer_managed_auth_runtime.rs"]
 mod runtime;
+pub(crate) use runtime::QualificationLoginStart;
 #[path = "installer_managed_auth_status.rs"]
 mod status;
 
@@ -805,7 +806,8 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
         "apply-qualification-bootstrap"
         | "rollback-qualification-bootstrap"
         | "reconcile-qualification-bootstrap"
-        | "reconcile-qualification-bootstrap-rollback" => {
+        | "reconcile-qualification-bootstrap-rollback"
+        | "resume-qualification-bootstrap" => {
             let authorization = values.remove("--authorization-file").ok_or(REFUSED)?;
             let docker = values.remove("--docker-bin").ok_or(REFUSED)?;
             let staging = values.remove("--verification-tools-dir").ok_or(REFUSED)?;
@@ -982,17 +984,20 @@ pub(crate) fn admit_runtime_start(
     inputs: &crate::installer_compose::ComposeInputs,
     model: &Value,
     public: bool,
+    qualification: Option<&QualificationLoginStart<'_>>,
 ) -> Result<BTreeSet<String>> {
     state.require_live_phase(Phase::Provisioning)?;
+    let admitted_scope = match (state.journal().execution_scope(), public, qualification) {
+        (ExecutionScope::Unclassified, _, None)
+        | (ExecutionScope::ManagedAuthOwnerReview(_), false, None) => true,
+        (ExecutionScope::ManagedAuthOwnerReview(_), true, Some(login)) => {
+            login.verify(state, inputs, model)?;
+            true
+        }
+        _ => false,
+    };
     require(
-        (matches!(
-            state.journal().execution_scope(),
-            ExecutionScope::Unclassified
-        ) || (!public
-            && matches!(
-                state.journal().execution_scope(),
-                ExecutionScope::ManagedAuthOwnerReview(_)
-            )))
+        admitted_scope
             && inputs.installation.is_absolute()
             && crate::installer_oidc_registry::selected(inputs)?,
     )?;

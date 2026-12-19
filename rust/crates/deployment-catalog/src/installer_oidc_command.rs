@@ -54,6 +54,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 | "rollback-qualification-bootstrap"
                 | "reconcile-qualification-bootstrap"
                 | "reconcile-qualification-bootstrap-rollback"
+                | "resume-qualification-bootstrap"
         )
     }) {
         return crate::installer_managed_auth::run(args);

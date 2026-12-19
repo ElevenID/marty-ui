@@ -854,7 +854,7 @@ fn start_inner(
     }
     drop(reservations);
     let started = if registry {
-        application.up_wait_managed_auth(state, false, Duration::from_secs(720))?
+        application.up_wait_managed_auth(state, false, None, Duration::from_secs(720))?
     } else {
         application.up_wait(state, "application-up", Duration::from_secs(720))?
     };

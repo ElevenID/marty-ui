@@ -75,7 +75,13 @@ The native qualification commands apply and roll back the two owner operations
 only after authenticating that grant and rechecking the stored stage, package,
 operator and review. The explicit reconciliation commands inspect the retained
 helper instead of creating it again. `inspect-qualification-bootstrap` reports
-the recorded receipts. The public login startup is a separate qualification step.
+the recorded receipts. After both owner operations complete, use
+`external-oidc resume-qualification-bootstrap` with the same authorization and
+attestations. The installer rechecks both live owner receipts and the reviewed
+Linux/amd64 image IDs before starting the loopback login stack. An expired grant
+cannot start a new login stack. Completed startup can be inspected again, but
+an uncertain startup is preserved for diagnosis. The resulting handoff records
+startup only. Record installed login results separately.
 [Release authorization PR #2314](https://github.com/ElevenID/marty-ui/pull/2314)
 [Stage evidence PR #2336](https://github.com/ElevenID/marty-ui/pull/2336)
 

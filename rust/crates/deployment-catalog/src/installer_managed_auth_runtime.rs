@@ -858,6 +858,104 @@ fn validate_public_extension(
     Ok(())
 }
 
+/// Constructed only after the signed qualification grant and both live owner
+/// receipts have been checked against the retained installation session.
+pub(crate) struct QualificationLoginStart<'a> {
+    grant: &'a Authorization,
+    authorization_sha256: String,
+    configuration_sha256: &'a str,
+    reviewed_images: &'a Value,
+}
+
+impl QualificationLoginStart<'_> {
+    pub(super) fn verify(
+        &self,
+        state: &InstallerState,
+        inputs: &ComposeInputs,
+        model: &Value,
+    ) -> Result<()> {
+        require(
+            self.grant.is_qualification()
+                && self.grant.matches_scope(state.journal().execution_scope())
+                && state.journal().installation_id().to_string()
+                    == self.grant.boundary.installation_id
+                && state.journal().runtime().is_some_and(|runtime| {
+                    runtime.profile == crate::installer_state::RuntimeProfile::Rootless
+                })
+                && crate::installer_compose::model_sha256(model)? == self.configuration_sha256
+                && inputs.ingress_listener.is_none()
+                && crate::installer_compose::bound_ingress_listener(model, inputs)?
+                    .bind_address
+                    .is_loopback(),
+        )?;
+        require_loopback_ports(model)?;
+        for role in &inputs.services {
+            let reference = model["services"][role]["image"].as_str().ok_or(REFUSED)?;
+            require(self.reviewed_images[reference].as_str().is_some())?;
+        }
+        state.with_inspection(|view| {
+            view.require_path_binding(&inputs.installation)?;
+            require(
+                hash(&view.read_evidence(AUTHORIZATION)?) == self.authorization_sha256
+                    && view
+                        .diagnostic_record(crate::installer_hosting::RECORD, true)?
+                        .is_none(),
+            )?;
+            self.grant.validate(&self.grant.boundary, true)
+        })
+    }
+
+    pub(crate) fn verify_images(
+        &self,
+        docker: &crate::installer_runtime::DockerRunner,
+    ) -> Result<()> {
+        crate::installer_compose::require_reviewed_image_ids(docker, self.reviewed_images)
+    }
+}
+
+fn require_loopback_ports(model: &Value) -> Result<()> {
+    for service in model["services"].as_object().ok_or(REFUSED)?.values() {
+        if let Some(ports) = service.get("ports") {
+            for port in ports.as_array().ok_or(REFUSED)? {
+                require(port["host_ip"].as_str().is_some_and(|address| {
+                    address
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+                }))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn qualification_login_requires_explicit_loopback_port_bindings() {
+    let loopback = json!({
+        "services": {
+            "auth": {},
+            "openbao": {"ports": [{"host_ip": "127.0.0.1"}]},
+            "installer-ingress": {"ports": [{"host_ip": "::1"}]}
+        }
+    });
+    assert!(require_loopback_ports(&loopback).is_ok());
+    for port in [
+        json!({"host_ip": "0.0.0.0"}),
+        json!({"host_ip": "::"}),
+        json!({"host_ip": "192.0.2.1"}),
+        json!({"host_ip": "localhost"}),
+        json!({"published": "8443"}),
+        json!("127.0.0.1:8443:8443"),
+    ] {
+        let mut model = loopback.clone();
+        model["services"]["auth"]["ports"] = json!([port]);
+        assert!(require_loopback_ports(&model).is_err(), "accepted {port}");
+    }
+    let mut malformed = loopback;
+    malformed["services"]["auth"]["ports"] = json!({"host_ip": "127.0.0.1"});
+    assert!(require_loopback_ports(&malformed).is_err());
+}
+
 fn start_public(
     docker: &Path,
     state: &mut InstallerState,
@@ -865,6 +963,7 @@ fn start_public(
     original: &[u8],
     predecessor: &[u8],
     grant: &[u8],
+    qualification: Option<&QualificationLoginStart<'_>>,
 ) -> Result<()> {
     let mut inputs = previous.inputs.clone();
     inputs.services = runtime_services(&previous.model)?;
@@ -872,8 +971,15 @@ fn start_public(
     let session =
         ComposeSession::new_generation(docker, state.journal().runtime().ok_or(REFUSED)?, inputs)?;
     require(session.model() == &previous.model)?;
-    session.pull()?;
-    let receipt = session.up_wait_managed_auth(state, true, std::time::Duration::from_secs(720))?;
+    if qualification.is_none() {
+        session.pull()?;
+    }
+    let receipt = session.up_wait_managed_auth(
+        state,
+        true,
+        qualification,
+        std::time::Duration::from_secs(720),
+    )?;
     let result = state.with_inspection(|view| view.read_evidence(PUBLIC_RESULT))?;
     let mut saved = previous.clone();
     saved.inputs.prior = Some(receipt.clone());
@@ -1073,14 +1179,50 @@ pub(super) fn resume(
     grant: &Authorization,
     raw: &[u8],
 ) -> Result<String> {
-    state.require_live_phase(Phase::Provisioning)?;
     require(!grant.is_qualification())?;
+    continue_login(docker, installation, state, grant, raw, None)
+}
+
+pub(super) fn resume_qualification(
+    docker: &Path,
+    installation: &Path,
+    state: &mut InstallerState,
+    grant: &Authorization,
+    raw: &[u8],
+    reviewed_images: &Value,
+) -> Result<String> {
+    require(grant.is_qualification())?;
+    continue_login(
+        docker,
+        installation,
+        state,
+        grant,
+        raw,
+        Some(reviewed_images),
+    )
+}
+
+fn continue_login(
+    docker: &Path,
+    installation: &Path,
+    state: &mut InstallerState,
+    grant: &Authorization,
+    raw: &[u8],
+    reviewed_images: Option<&Value>,
+) -> Result<String> {
+    state.require_live_phase(Phase::Provisioning)?;
     let before = state.with_inspection(|view| {
         confirmed_public_continuation(view, installation, docker, grant, raw)
     })?;
     let mut completed = if before.records[PUBLIC_SESSION].is_some() {
         before
     } else {
+        let qualification = reviewed_images.map(|images| QualificationLoginStart {
+            grant,
+            authorization_sha256: hash(raw),
+            configuration_sha256: &before.saved.receipt.configuration_sha256,
+            reviewed_images: images,
+        });
         start_public(
             docker,
             state,
@@ -1088,6 +1230,7 @@ pub(super) fn resume(
             before.record(SESSION_RECORD)?,
             before.record(APPLIED_SESSION)?,
             raw,
+            qualification.as_ref(),
         )?;
         let after = state.with_inspection(|view| {
             confirmed_public_continuation(view, installation, docker, grant, raw)

@@ -1941,6 +1941,25 @@ fn canonical_repo_digest(reference: &str) -> Option<String> {
 
 /// Bind inspected image identity and repository digest, accounting only for
 /// Docker Hub's omitted default registry/namespace in RepoDigests output.
+pub(crate) fn require_reviewed_image_ids(docker: &DockerRunner, reviewed: &Value) -> Result<()> {
+    let images = reviewed
+        .as_object()
+        .filter(|entries| !entries.is_empty())
+        .ok_or(REFUSED)?;
+    for (reference, expected_id) in images {
+        let output = docker.run_checked(&[
+            "image",
+            "inspect",
+            "--format",
+            "{\"id\":{{json .Id}},\"os\":{{json .Os}},\"arch\":{{json .Architecture}}}",
+            reference,
+        ])?;
+        let found: Value = crate::installer_json::decode(output.as_bytes()).map_err(|_| REFUSED)?;
+        require(&found["id"] == expected_id && found["os"] == "linux" && found["arch"] == "amd64")?;
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_image_digest(image: &Value, reference: &str) -> Result<()> {
     let expected = canonical_repo_digest(reference).ok_or(REFUSED)?;
     require(
@@ -3873,15 +3892,20 @@ impl ComposeSession {
         &self,
         state: &mut InstallerState,
         public: bool,
+        qualification: Option<&crate::installer_managed_auth::QualificationLoginStart<'_>>,
         timeout: Duration,
     ) -> Result<ComposeReceipt> {
+        if let Some(login) = qualification {
+            login.verify_images(&self.docker)?;
+        }
         let selected = crate::installer_managed_auth::admit_runtime_start(
             state,
             &self.inputs,
             &self.model,
             public,
+            qualification,
         )?;
-        self.up_wait_selection(
+        let receipt = self.up_wait_selection(
             state,
             if public {
                 "managed-auth-public-up"
@@ -3890,7 +3914,11 @@ impl ComposeSession {
             },
             timeout,
             Some(&selected),
-        )
+        )?;
+        if let Some(login) = qualification {
+            login.verify_images(&self.docker)?;
+        }
+        Ok(receipt)
     }
 
     fn up_wait_selection(

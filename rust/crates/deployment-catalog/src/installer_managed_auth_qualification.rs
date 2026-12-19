@@ -43,7 +43,7 @@ fn stage_images(
     view: &LockedInspection,
     installation: &Path,
     grant: &Authorization,
-) -> Result<BTreeMap<String, String>> {
+) -> Result<(BTreeMap<String, String>, Value)> {
     let inputs: Value = decode(&view.read_evidence("managed-auth-qualification-inputs.json")?)?;
     let reviewed = &inputs["observed_staged_runtime"];
     let lock = view.read_evidence("prepared-selfhost-images.json")?;
@@ -66,7 +66,7 @@ fn stage_images(
             == decode::<Value>(&view.read_evidence("bundle-validation.json")?)?,
     )?;
     let (_, images) = installer_bundle::qualification_image_selection(&lock)?;
-    Ok(images)
+    Ok((images, reviewed["images"].clone()))
 }
 
 pub(super) fn run(
@@ -120,11 +120,19 @@ pub(super) fn run(
     for (path, original) in proof_paths.iter().zip(&proofs) {
         require(installer_verify::read_private_bytes(path, 1024 * 1024)? == *original)?;
     }
-    let images = stage_images(&view, installation, &grant)?;
+    let (images, reviewed_images) = stage_images(&view, installation, &grant)?;
     let identity = view.journal().identity().clone();
     view.require_unchanged()?;
     let mut state = InstallerState::continue_managed_auth(view, installation, &identity, true)?;
     match operation {
+        "resume-qualification-bootstrap" => runtime::resume_qualification(
+            docker,
+            installation,
+            &mut state,
+            &grant,
+            &raw,
+            &reviewed_images,
+        ),
         "apply-qualification-bootstrap" | "rollback-qualification-bootstrap" => runtime::execute(
             docker,
             installation,

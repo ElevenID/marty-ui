@@ -42,22 +42,7 @@ fn require_staged_images(docker: &installer_runtime::DockerRunner, reviewed: &Va
                 .trim()
                 .is_empty(),
     )?;
-    let images = reviewed
-        .as_object()
-        .filter(|entries| !entries.is_empty())
-        .ok_or(REFUSED)?;
-    for (reference, expected_id) in images {
-        let output = docker.run_checked(&[
-            "image",
-            "inspect",
-            "--format",
-            "{\"id\":{{json .Id}},\"os\":{{json .Os}},\"arch\":{{json .Architecture}}}",
-            reference,
-        ])?;
-        let found: Value = installer_json::decode(output.as_bytes()).map_err(|_| REFUSED)?;
-        require(&found["id"] == expected_id && found["os"] == "linux" && found["arch"] == "amd64")?;
-    }
-    Ok(())
+    crate::installer_compose::require_reviewed_image_ids(docker, reviewed)
 }
 
 pub(super) fn stage(verified: &VerifiedStagePermit, inputs: Inputs<'_>) -> Result<PathBuf> {
