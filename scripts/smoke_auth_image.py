@@ -675,7 +675,11 @@ def execute(args) -> dict:
         if isinstance(error, FixtureCheckError):
             failure["check"] = str(error)
         if phase == "auth_startup":
-            failure["auth"] = auth_startup_diagnostics(project, image_ids, issuer.snapshot()["request_counts"])
+            try:
+                failure["auth"] = auth_startup_diagnostics(project, image_ids, issuer.request_counts())
+            except Exception:
+                # Diagnostics are best effort and must not obscure the original startup failure.
+                failure["auth_diagnostics_unavailable"] = True
         if preview_run:
             print("PACKAGED_AUTH_HOSTED_FAILURE " + json.dumps(failure, sort_keys=True), file=sys.stderr)
         write(evidence / "failure.json", {**started, "status": "failed", **failure})

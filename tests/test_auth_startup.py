@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import auth_startup_issuer as startup_issuer  # noqa: E402
 import smoke_auth_image as startup  # noqa: E402
 from provision_selfhost_disposable_tls import ENV_PREFIX_ROLE, KEY_NAMES  # noqa: E402
 
@@ -90,6 +92,17 @@ def test_auth_startup_diagnostics_report_only_owned_state_and_fixed_checks(monke
         "container_health": "unhealthy", "exit_code": 1, "oom_killed": False,
         "observed_checks": ["dispatcher_started", "grpc"],
     }
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("openssl"), reason="requires Linux OpenSSL")
+def test_issuer_failure_counters_survive_tls_cleanup(tmp_path, monkeypatch):
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(startup_issuer, "PRIVATE_NETWORKS", (ipaddress.ip_network("127.0.0.0/8"),))
+    with startup_issuer.issuer_fixture(tmp_path, "127.0.0.1") as issuer:
+        counts = issuer.snapshot()["request_counts"]
+        assert issuer.ca_certificate.is_file()
+    assert not issuer.ca_certificate.exists()
+    assert issuer.request_counts() == counts == {"discovery": 0, "jwks": 0, "rejected": 0}
 
 
 def test_auth_startup_diagnostics_never_reads_logs_without_proving_ownership(monkeypatch):

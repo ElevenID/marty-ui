@@ -142,14 +142,17 @@ class StartupIssuer:
             }],
         }
 
-    def snapshot(self) -> dict:
+    def request_counts(self) -> dict[str, int]:
+        """Return counters even after the fixture has retired its TLS files."""
         with self._lock:
-            counts = self._counts.copy()
+            return self._counts.copy()
+
+    def snapshot(self) -> dict:
         return {
             "issuer": self.issuer,
             "scope": "discovery_and_jwks_only",
             "login_qualified": False,
-            "request_counts": counts,
+            "request_counts": self.request_counts(),
             "documents": {
                 path: "sha256:" + hashlib.sha256(body).hexdigest()
                 for path, body in self._documents.items()
