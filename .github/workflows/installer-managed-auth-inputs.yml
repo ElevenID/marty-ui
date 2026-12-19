@@ -10,6 +10,7 @@ on:
       - 'scripts/ci/probe_auth_preview_registry_handoff.sh'
       - 'scripts/ci/with_hosted_rootless_engine.sh'
       - 'scripts/ci/probe_hosted_managed_auth_guest.py'
+      - 'scripts/ci/probe_auth_vm_registry_handoff.py'
   workflow_dispatch:
     inputs:
       source_sha:

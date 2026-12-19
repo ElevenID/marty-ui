@@ -29,6 +29,7 @@ from installer_candidate_vm_policy import RESOLUTE_IMAGE, ROOTLESS_STARTUP_PROFI
 from installer_candidate_vm_runtime import transfer
 from installer_candidate_vm_seed import prepare
 import installer_release as release
+from probe_auth_vm_registry_handoff import transfer_sample
 
 
 RELEASE = "https://cloud-images.ubuntu.com/releases/resolute/release-20261212"
@@ -189,8 +190,10 @@ def run() -> dict:
         release.require(readiness["schema"] == ROOTLESS_GUEST_SCHEMA
                         and readiness["guest"]["docker_initially_empty"] is True,
                         "QEMU guest lacks the expected rootless baseline")
+        registry_transfer = transfer_sample(root, registry, runtime, seed, readiness)
         evidence = {
             "vm_id": vm_id, "image": creation["image"], "host_available_bytes": available,
+            "registry_transfer": registry_transfer,
             "guest": readiness["guest"], "process_start_ticks": readiness["process_start_ticks"],
             "rootless_guest_ready": True,
         }
