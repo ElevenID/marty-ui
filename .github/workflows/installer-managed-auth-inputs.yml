@@ -1,0 +1,80 @@
+name: Managed Auth qualification inputs
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact reviewed head of draft PR 2253
+        required: true
+        type: string
+      preview_run_id:
+        description: Successful protected packaged Auth preview run
+        required: true
+        type: string
+      preview_producer_sha:
+        description: Reviewed protected producer SHA for the packaged preview
+        required: true
+        type: string
+      operator_run_id:
+        description: Successful protected native operator build run
+        required: true
+        type: string
+      operator_producer_sha:
+        description: Reviewed protected producer SHA for the native operator
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  collect:
+    if: >-
+      github.repository == 'ElevenID/marty-ui' && github.repository_id == '1140864197' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Collect protected qualification input evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ inputs.source_sha }}
+          PREVIEW_RUN_ID: ${{ inputs.preview_run_id }}
+          PREVIEW_PRODUCER_SHA: ${{ inputs.preview_producer_sha }}
+          OPERATOR_RUN_ID: ${{ inputs.operator_run_id }}
+          OPERATOR_PRODUCER_SHA: ${{ inputs.operator_producer_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          for producer in "$PREVIEW_PRODUCER_SHA" "$OPERATOR_PRODUCER_SHA"; do
+            [[ "$producer" =~ ^[a-f0-9]{40}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/compare/$producer...$GITHUB_SHA" |
+              jq -e --arg base "$producer" '
+                .base_commit.sha == $base and .merge_base_commit.sha == $base and
+                (.status == "ahead" or .status == "identical")
+              ' >/dev/null
+          done
+          python3 scripts/ci/collect_managed_auth_qualification_inputs.py \
+            --source-sha "$CANDIDATE_SHA" \
+            --preview-run-id "$PREVIEW_RUN_ID" --preview-producer-sha "$PREVIEW_PRODUCER_SHA" \
+            --operator-run-id "$OPERATOR_RUN_ID" --operator-producer-sha "$OPERATOR_PRODUCER_SHA" \
+            > "$RUNNER_TEMP/managed-auth-qualification-inputs.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: managed-auth-qualification-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/managed-auth-qualification-inputs.json
+          if-no-files-found: error
+          retention-days: 7
