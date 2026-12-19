@@ -26,6 +26,8 @@ from installer_candidate_authorize import write_exclusive
 
 REVIEW = 'elevenid.installer-managed-auth-review/v1'
 AUTHORIZATION = 'elevenid.installer-managed-auth-authorization/v1'
+QUALIFICATION_REVIEW = 'elevenid.installer-managed-auth-qualification-review/v1'
+QUALIFICATION_AUTHORIZATION = 'elevenid.installer-managed-auth-qualification-authorization/v1'
 BOUNDARY = 'elevenid.installer-managed-auth-review-boundary/v1'
 SECOND_NS = 1_000_000_000
 MAX_AGE_NS = 900 * SECOND_NS
@@ -62,25 +64,17 @@ def bounded(value, maximum):
                     'review text differs')
 
 
-def produce(*, reviewed_payload, reviewed_sha256, output, source_sha, release_tag, environment=None):
-    environment = os.environ if environment is None else environment
-    repository = provenance.workflow_repository(environment, workflow=release.PROMOTION_WORKFLOW)
-    # The native consumer's existing verify() pins this repository route. A
-    # renamed-route migration must be reviewed in that trust owner first.
-    release.require(repository == release.REPOSITORY, 'native grant verifier producer pin differs')
-    release.sha(environment.get('GITHUB_SHA'))
-    release.sha(source_sha)
-    release.classify_release_tag(release_tag)
-    run_id, attempt = int(environment['GITHUB_RUN_ID']), int(environment['GITHUB_RUN_ATTEMPT'])
-    release.positive(run_id)
-    release.positive(attempt)
+def validate_review(reviewed_payload, reviewed_sha256, source_sha, release_tag, *, qualification=False):
     raw = reviewed_payload.encode('utf-8')
     release.require(0 < len(raw) <= 65536, 'review exceeds bound')
     digest(reviewed_sha256)
     release.require(hashlib.sha256(raw).hexdigest() == reviewed_sha256, 'reviewed payload changed')
     value = release.decode(raw)
-    release.exact(value, {'schema', 'boundary', 'review'}, 'managed authentication review')
-    release.require(value['schema'] == REVIEW, 'review schema differs')
+    fields = {'schema', 'boundary', 'review'}
+    if qualification:
+        fields.add('stage')
+    release.exact(value, fields, 'managed authentication review')
+    release.require(value['schema'] == (QUALIFICATION_REVIEW if qualification else REVIEW), 'review schema differs')
     boundary, review = value['boundary'], value['review']
     release.exact(boundary, {
         'schema', 'installation_id', 'request_id', 'source_sha', 'release_tag', 'inventory_sha256',
@@ -140,14 +134,33 @@ def produce(*, reviewed_payload, reviewed_sha256, output, source_sha, release_ta
                     and SECOND_NS <= expires - created <= MAX_AGE_NS
                     and verified <= created and now - verified <= MAX_AGE_NS,
                     'review or provider account evidence expired')
+    return value
+
+
+def retain_authorization(value, output, environment, *, qualification=False):
+    release.sha(environment.get('GITHUB_SHA'))
+    run_id, attempt = int(environment['GITHUB_RUN_ID']), int(environment['GITHUB_RUN_ATTEMPT'])
+    release.positive(run_id)
+    release.positive(attempt)
     # Semantic reviewed fields remain byte-for-byte values. Only the signing
     # invocation identity is filled by the protected producer, never the caller.
-    value['schema'] = AUTHORIZATION
-    review.update(approval_source_sha=environment['GITHUB_SHA'], approval_run_id=run_id, approval_run_attempt=attempt)
+    value['schema'] = QUALIFICATION_AUTHORIZATION if qualification else AUTHORIZATION
+    value['review'].update(approval_source_sha=environment['GITHUB_SHA'], approval_run_id=run_id, approval_run_attempt=attempt)
     encoded = release.encode(value)
     release.require(len(encoded) <= 65536, 'authorization exceeds bound')
     write_exclusive(output, encoded)
     return value
+
+
+def produce(*, reviewed_payload, reviewed_sha256, output, source_sha, release_tag, environment=None):
+    environment = os.environ if environment is None else environment
+    repository = provenance.workflow_repository(environment, workflow=release.PROMOTION_WORKFLOW)
+    # The native verifier pins this repository and signing workflow.
+    release.require(repository == release.REPOSITORY, 'native grant verifier producer pin differs')
+    release.sha(source_sha)
+    release.classify_release_tag(release_tag)
+    value = validate_review(reviewed_payload, reviewed_sha256, source_sha, release_tag)
+    return retain_authorization(value, output, environment)
 
 
 def main(argv=None):

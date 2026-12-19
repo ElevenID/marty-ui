@@ -64,6 +64,15 @@ owner services in that transaction. It rechecks the locked local images,
 selects the reviewed provider and the shared registry, then records the live
 Organization inspection and the first-administrator review boundary. Public
 Auth, Gateway, UI, and ingress remain behind the signed activation stage.
+
+`external-oidc prepare-qualification-bootstrap` exports the owner-bound review
+for the separate `managed-auth-qualification` operation in the protected
+`stack-release` workflow. Reviewers must approve the exact review digest and
+verify the provider account evidence. The signer rechecks the completed stage
+invocation, its permit and controller receipt attestations, and the original
+qualification inputs. The resulting grant is scoped to the disposable draft.
+Applying that grant on the installed stack still requires its native
+qualification path and live evidence.
 [Release authorization PR #2314](https://github.com/ElevenID/marty-ui/pull/2314)
 [Stage evidence PR #2336](https://github.com/ElevenID/marty-ui/pull/2336)
 

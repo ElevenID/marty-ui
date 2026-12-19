@@ -42,6 +42,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
         matches!(
             value.as_str(),
             "prepare-bootstrap"
+                | "prepare-qualification-bootstrap"
                 | "inspect-bootstrap"
                 | "apply-bootstrap"
                 | "resume-bootstrap"

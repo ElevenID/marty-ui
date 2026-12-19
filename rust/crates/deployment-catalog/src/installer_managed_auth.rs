@@ -274,13 +274,27 @@ impl Authorization {
 }
 
 fn boundary(view: &LockedInspection, installation: &Path) -> Result<Boundary> {
+    bound_review(view, installation, false)
+}
+
+fn bound_review(
+    view: &LockedInspection,
+    installation: &Path,
+    qualification: bool,
+) -> Result<Boundary> {
     view.require_path_binding(installation)?;
     let value: Boundary = decode(&view.read_evidence(BOUNDARY)?)?;
     let journal = view.journal();
     require(
-        matches!(journal.execution_scope(), ExecutionScope::Unclassified)
-            && matches!(journal.phase(), Phase::Provisioning | Phase::Provisioned)
-            && value.schema == "elevenid.installer-managed-auth-review-boundary/v1"
+        (if qualification {
+            matches!(
+                journal.execution_scope(),
+                ExecutionScope::ManagedAuthOwnerReview(_)
+            ) && journal.phase() == Phase::Provisioning
+        } else {
+            matches!(journal.execution_scope(), ExecutionScope::Unclassified)
+                && matches!(journal.phase(), Phase::Provisioning | Phase::Provisioned)
+        }) && value.schema == "elevenid.installer-managed-auth-review-boundary/v1"
             && value.installation_id == journal.installation_id().to_string()
             && canonical_uuid(&value.request_id, true)
             && canonical_uuid(&value.organization_id, false)
@@ -472,9 +486,9 @@ pub(crate) fn require_review_boundary(view: &LockedInspection, installation: &Pa
     require(saved.receipt.command_succeeded && saved.receipt.observation_validated)
 }
 
-fn prepare_review(installation: &Path, input: &Path) -> Result<String> {
+fn prepare_review(installation: &Path, input: &Path, qualification: bool) -> Result<String> {
     let view = LockedInspection::open(installation)?;
-    let boundary = boundary(&view, installation)?;
+    let boundary = bound_review(&view, installation, qualification)?;
     let review: Review = decode(&installer_verify::read_private_record(input)?)?;
     let value = Authorization {
         schema: "elevenid.installer-managed-auth-review/v1".into(),
@@ -493,6 +507,46 @@ fn prepare_review(installation: &Path, input: &Path) -> Result<String> {
                 == value.boundary.provider_registry_sha256.is_some(),
     )?;
     value.validate_registry(&view.read_evidence("managed-auth-provider-registry.json")?)?;
+    if qualification {
+        let ExecutionScope::ManagedAuthOwnerReview(scope) = view.journal().execution_scope() else {
+            return Err(REFUSED.into());
+        };
+        let permit_raw = view.read_evidence("managed-auth-stage-permit.json")?;
+        let controller = view.read_evidence("managed-auth-stage-consumption.json")?;
+        let qualification_inputs = view.read_evidence("managed-auth-qualification-inputs.json")?;
+        let request = view.read_evidence("managed-auth-stage-request.json")?;
+        let permit: Value = decode(&permit_raw)?;
+        let saved = crate::installer_doctor::load_session(&view, installation)?;
+        require(
+            hash(&permit_raw) == scope.permit_sha256
+                && hash(&controller) == scope.controller_consumption_sha256
+                && hash(&qualification_inputs) == scope.qualification_inputs_sha256
+                && permit["context_sha256"] == scope.context_sha256
+                && permit["approved_request_sha256"] == hash(&request)
+                && permit["qualification_inputs_sha256"] == scope.qualification_inputs_sha256
+                && installer_verify::operator_digest(&installation.join("marty-deploy"))?
+                    == value.boundary.operator_sha256
+                && saved.receipt.command_succeeded
+                && saved.receipt.observation_validated,
+        )?;
+        view.require_unchanged()?;
+        return String::from_utf8(encode(&json!({
+            "schema": "elevenid.installer-managed-auth-qualification-review/v1",
+            "boundary": value.boundary,
+            "review": value.review,
+            "stage": {
+                "permit_sha256": scope.permit_sha256,
+                "controller_consumption_sha256": scope.controller_consumption_sha256,
+                "signer_source_sha": permit["signer_source_sha"],
+                "signer_run_id": permit["signer_run_id"],
+                "signer_run_attempt": permit["signer_run_attempt"],
+                "context_sha256": scope.context_sha256,
+                "approved_request_sha256": permit["approved_request_sha256"],
+                "qualification_inputs_sha256": scope.qualification_inputs_sha256,
+            },
+        }))?)
+        .map_err(|_| REFUSED.into());
+    }
     // The protected producer preserves these reviewed semantic values and adds
     // its own signing invocation. This unsigned document carries no authority.
     String::from_utf8(encode(&value)?).map_err(|_| REFUSED.into())
@@ -631,10 +685,14 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
     require(pairs.remainder().is_empty())?;
     let installation = values.remove("--install-dir").ok_or(REFUSED)?;
     match operation.as_str() {
-        "prepare-bootstrap" => {
+        "prepare-bootstrap" | "prepare-qualification-bootstrap" => {
             let review = values.remove("--review-file").ok_or(REFUSED)?;
             require(values.is_empty())?;
-            prepare_review(&installation, &review)
+            prepare_review(
+                &installation,
+                &review,
+                operation == "prepare-qualification-bootstrap",
+            )
         }
         "inspect-bootstrap" => {
             if values.is_empty() {
