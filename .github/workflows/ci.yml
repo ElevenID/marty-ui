@@ -615,7 +615,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path ".github/feature-regression/rust-probe/Cargo.toml"
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path ".github/feature-regression/rust-probe/Cargo.toml" --target host-tuple
       - name: Verify frozen Rust feature-regression probe
         shell: bash
         run: |
@@ -624,7 +624,11 @@ jobs:
           target="$RUNNER_TEMP/feature-regression-rust-probe-target"
           first_output="$RUNNER_TEMP/feature-regression-rust-probe-first.json"
           second_output="$RUNNER_TEMP/feature-regression-rust-probe-second.json"
-          cargo fetch --locked --manifest-path "$manifest"
+          if [[ "$PRIVATE_FORKS_ENABLED" == true ]]; then
+            cargo fetch --locked --offline --manifest-path "$manifest" --target host-tuple
+          else
+            cargo fetch --locked --manifest-path "$manifest" --target host-tuple
+          fi
           clippy_driver="$(rustup which --toolchain 1.95.0 clippy-driver)"
           test -x "$clippy_driver"
           # Link the same binary that Clippy checks to avoid building its dependencies twice.
@@ -715,7 +719,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml" --target host-tuple
       - name: Use mold linker for Rust recovery probe
         shell: bash
         run: bash scripts/ci/install-pinned-mold.sh
@@ -1019,7 +1023,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml" --target host-tuple
       - name: Use mold linker
         shell: bash
         run: bash scripts/ci/install-pinned-mold.sh
@@ -1108,7 +1112,11 @@ jobs:
                 )
               fi
             fi
-            cargo fetch --locked
+            if [[ "$PRIVATE_FORKS_ENABLED" == true ]]; then
+              cargo fetch --locked --offline --target host-tuple
+            else
+              cargo fetch --locked --target host-tuple
+            fi
             docker pull --platform linux/amd64 "$MARTY_RUST_TEST_BUILD_IMAGE"
             host_cargo_home="${CARGO_HOME:-$HOME/.cargo}"
             test -d "$host_cargo_home"
@@ -2341,7 +2349,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml" --target host-tuple --target x86_64-unknown-linux-musl
       - name: Fetch locked native operator dependencies
         timeout-minutes: 5
         shell: bash
@@ -2669,7 +2677,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml" --target host-tuple
       - name: Verify self-host native owner preservation
         env: &compose_config_env
           CARGO_TARGET_DIR: ${{ runner.temp }}/compose-catalog-target
