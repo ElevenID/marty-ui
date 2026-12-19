@@ -3,6 +3,7 @@ package dev.marty.keycloak.kms;
 import org.keycloak.Config;
 import org.keycloak.crypto.InternalTokenEncryptionProvider;
 import org.keycloak.crypto.InternalTokenEncryptionProviderFactory;
+import org.keycloak.jose.jwe.JWEException;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
 
@@ -12,13 +13,21 @@ public final class RemoteInternalTokenEncryptionProviderFactory implements Inter
     public InternalTokenEncryptionProvider create(KeycloakSession session) {
         return new InternalTokenEncryptionProvider() {
             @Override
-            public String encrypt(Purpose purpose, byte[] signedPayload) {
-                return RemoteDirectJwe.encode(session, remotePurpose(purpose), signedPayload);
+            public String encrypt(Purpose purpose, byte[] signedPayload) throws JWEException {
+                try {
+                    return RemoteDirectJwe.encode(session, remotePurpose(purpose), signedPayload);
+                } catch (RuntimeException error) {
+                    throw new JWEException(error);
+                }
             }
 
             @Override
-            public byte[] decrypt(Purpose purpose, String encryptedToken) {
-                return RemoteDirectJwe.decode(session, remotePurpose(purpose), encryptedToken);
+            public byte[] decrypt(Purpose purpose, String encryptedToken) throws JWEException {
+                try {
+                    return RemoteDirectJwe.decode(session, remotePurpose(purpose), encryptedToken);
+                } catch (RuntimeException error) {
+                    throw new JWEException(error);
+                }
             }
 
             @Override
