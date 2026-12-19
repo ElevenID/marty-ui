@@ -70,6 +70,21 @@ application's continuation finish response before checking the session and
 membership. The receipt records observed completion. A cancelled or refused
 continuation stops the run before it can report a verified login.
 
+For a separate cancellation run, use `--scenario cancel-continuation` and a new
+output directory. Choose **Cancel sign-in** on the continuation page. The
+runner requires the application's HTTP 204 cancellation response and an
+anonymous response from `/v1/auth/me` in the same browser context. The receipt
+reports `continuationCancellationVerified`, and login, membership and logout
+checks apply only to the login scenario. Session export is unavailable for a
+cancellation run.
+
+For expiry, use `--scenario expire-continuation` with a new output directory.
+Leave the continuation page open without finishing or cancelling. The runner
+reads the active continuation's expiry from the application, waits for that
+deadline in the same browser, and reads the status again. It requires HTTP 401
+or an explicit `expired` status for that deadline, plus an anonymous identity
+response. A pass sets `continuationExpiryVerified`. Session export is unavailable.
+
 Keycloak owns upstream OIDC protocol validation. Auth validates the downstream
 Keycloak ID token, consumes the bound managed Flow result and resolves the
 existing active organization member before creating the application session.
@@ -89,7 +104,7 @@ claim that the upstream IdP session was revoked.
 
 A private `receipt.json` with schema
 `elevenid.managed-oidc-browser-qualification/v1` records separate gate results.
-Its configuration digest binds the origin, endpoint, client, provider mode,
+Its configuration digest binds the origin, endpoint, client, provider mode, scenario,
 native UI origin, expected email/user/organization, optional role, and declared
 source SHA. It contains no email, raw tokens, authorization codes,
 nonce, state, cookie values, screenshots or page bodies. The source SHA is an
