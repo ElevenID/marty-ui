@@ -28,6 +28,13 @@ an independently approved request. Before consuming the permit, the controller
 resolves each locked Linux/amd64 image reference on the live rootless engine and
 checks that it still identifies the exact image observed during staging.
 
+For previews that retain the registry, the protected workflow seals the four
+prepared files for the same approved receiver and attests the transfer manifest.
+`scripts/ci/open_auth_preview_prepared.py authenticate` verifies the completed
+run and the exact manifest before saving its ciphertext. Pass the resulting
+verified manifest digest to `open` on the private receiver. It checks the
+recipient and each file digest before creating the private staging directory.
+
 The native `external-oidc verify-stage-permit` command requires `--assets-dir`
 with the exact five staged files. It checks their sizes, hashes and private
 ownership against the protected preview and operator receipts. It extracts the
