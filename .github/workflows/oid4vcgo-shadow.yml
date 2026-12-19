@@ -55,6 +55,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Authorize private fork access
+        shell: bash
+        working-directory: ${{ github.workspace }}
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         run: python3 ".github/scripts/private-forks.py" check
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
@@ -68,10 +70,12 @@ jobs:
         working-directory: integrations/oid4vcgo-shadow
         run: go build -mod=readonly -o "$GITHUB_WORKSPACE/rust/target/debug/deps/marty-oid4vcgo-shadow" .
       - name: Fetch locked private fork dependencies
+        shell: bash
+        working-directory: ${{ github.workspace }}
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml" --target host-tuple
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
       - name: Exercise Flow and Issuance with the observer enabled
         working-directory: rust
         env:
