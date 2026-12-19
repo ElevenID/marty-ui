@@ -112,6 +112,8 @@ jobs:
           bytes="$(stat -c %s "$operator")"
           [[ "$bytes" =~ ^[1-9][0-9]{0,8}$ && "$bytes" -le 134217728 ]]
           digest="$(sha256sum "$operator" | cut -d ' ' -f 1)"
+          receipt_dir="$RUNNER_TEMP/managed-auth-operator-receipt"
+          mkdir -m 700 "$receipt_dir"
           jq -n --arg source "$CANDIDATE_SHA" --arg producer "$GITHUB_SHA" \
             --arg repo "$GITHUB_REPOSITORY" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
             --arg identity "$identity" --arg bytes "$bytes" --arg digest "$digest" '
@@ -119,7 +121,7 @@ jobs:
                repository:$repo,pull_request:2253,source_sha:$source,producer_sha:$producer,
                run_id:($run|tonumber),run_attempt:($attempt|tonumber),platform:"linux/amd64",
                operator:{identity:$identity,size:($bytes|tonumber),sha256:$digest}}
-            ' > "$RUNNER_TEMP/managed-auth-operator-build.json"
+            ' > "$receipt_dir/managed-auth-operator-build.json"
       - name: Seal the tested operator to the approved qualification receiver
         if: inputs.retain_encrypted_operator
         env:
@@ -145,7 +147,7 @@ jobs:
             MANAGED_AUTH_RECEIVER_CERT_PEM="$MANAGED_AUTH_RECEIVER_CERT_PEM" \
             /usr/bin/python3 -B scripts/managed_auth_operator_transport.py seal \
               --operator "$staging/marty-deploy-linux-amd64" \
-              --receipt-file "$RUNNER_TEMP/managed-auth-operator-build.json" --output "$output"
+              --receipt-file "$RUNNER_TEMP/managed-auth-operator-receipt/managed-auth-operator-build.json" --output "$output"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: inputs.retain_encrypted_operator
         with:
@@ -159,6 +161,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: managed-auth-operator-build-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/managed-auth-operator-build.json
+          path: ${{ runner.temp }}/managed-auth-operator-receipt/managed-auth-operator-build.json
           if-no-files-found: error
           retention-days: 7
