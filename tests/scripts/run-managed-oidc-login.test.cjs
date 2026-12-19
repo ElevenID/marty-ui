@@ -19,7 +19,7 @@ function config(output = '/private/new-run', overrides = {}) {
     email: 'operator@example.invalid', 'user-id': 'marty-user-1', 'organization-id': 'org-1',
     'source-sha': 'a'.repeat(40), 'output-dir': output, 'required-role': 'administrator',
     'timeout-seconds': '30', 'export-session': 'false', 'provider-mode': 'keycloak',
-    'native-ui-origin': '', ...overrides };
+    'native-ui-origin': '', scenario: 'login', ...overrides };
 }
 function directConfig(output) {
   return config(output, { 'provider-mode': 'supabase-direct', 'native-ui-origin': NATIVE_UI,
@@ -62,6 +62,11 @@ function startedJourney(cfg = config()) {
 }
 
 test('accepts canonical, isolated configuration', () => assert.deepEqual(options(args()), config()));
+test('continuation cancellation is a separate scenario without session export', () => {
+  const cfg = config(undefined, { scenario: 'cancel-continuation' });
+  assert.deepEqual(options(args(cfg)), cfg);
+  assert.throws(() => options(args({ ...cfg, 'export-session': 'true' })), /cancellation_cannot_export/);
+});
 test('direct Supabase requires an explicit canonical native UI origin', () => {
   assert.deepEqual(options(args(directConfig())), directConfig());
   for (const cfg of [config(undefined, { 'provider-mode': 'external', 'native-ui-origin': NATIVE_UI }),
@@ -73,7 +78,7 @@ test('direct Supabase requires an explicit canonical native UI origin', () => {
 for (const [key, value] of [['origin', 'http://beta.example.invalid'], ['origin', ORIGIN + '/'],
   ['origin', 'https://name:password@beta.example.invalid'], ['authorization-endpoint', ENDPOINT + '?preset=yes'],
   ['source-sha', 'main'], ['timeout-seconds', '0'], ['timeout-seconds', '901'],
-  ['export-session', 'yes'], ['output-dir', '../state'], ['email', 'x\ny']]) {
+  ['export-session', 'yes'], ['scenario', 'unsupported'], ['output-dir', '../state'], ['email', 'x\ny']]) {
   test('rejects invalid option ' + key + '=' + JSON.stringify(value), () => {
     assert.throws(() => options(args(config(undefined, { [key]: value }))));
   });
@@ -286,7 +291,7 @@ function fakePlaywright(cfg, faults = {}) {
             page.emit('response', { url: () => ORIGIN + '/v1/auth/continuation/' + action,
               status: () => status, request: () => ({ method: () => 'POST', frame: () => frame,
                 isNavigationRequest: () => false }) });
-            if (faults.continuation === 'finish') signIn();
+            if (faults.continuation === 'finish' || faults.authenticatedAfterCancel) signIn();
           };
           page.goto = async loginUrl => {
             const request = (url, method = 'GET', form) => ({ url: () => url, method: () => method,
@@ -378,6 +383,26 @@ for (const [action, result, code] of [['finish', 'passed', undefined],
     assert.equal(receipt.continuationCompleted, action === 'finish');
     assert.equal(receipt.loginVerified, action === 'finish');
     assert.equal(receipt.mfaVerified, false);
+  });
+}
+for (const [faults, code] of [[{ continuation: 'cancel' }, undefined],
+  [{ continuation: 'finish' }, 'continuation_cancellation_required'],
+  [{ continuation: 'cancel', authenticatedAfterCancel: true }, 'anonymous_session_required'],
+  [{}, 'continuation_required_for_cancellation']]) {
+  test('requires acknowledged cancellation and anonymous state: ' + (code ?? 'success'), async t => {
+    const cfg = { ...directConfig(freshDir(t)), scenario: 'cancel-continuation' };
+    const pw = fakePlaywright(cfg, faults);
+    const receipt = await qualify(cfg, pw, ({ event }) => {
+      if (event === 'cancel_application_continuation_in_isolated_test_browser') {
+        pw.contexts[0].completeContinuation();
+      }
+    }, async () => {});
+    assert.equal(receipt.result, code ? 'stopped' : 'passed');
+    assert.equal(receipt.code, code);
+    assert.equal(receipt.continuationCancellationVerified, !code);
+    for (const key of ['loginVerified', 'sessionVerified', 'membershipVerified',
+      'localLogoutVerified', 'oldSessionRejected', 'exportedSession']) assert.equal(receipt[key], false);
+    assert.equal(fs.existsSync(path.join(cfg['output-dir'], 'session-export.json')), false);
   });
 }
 for (const fault of ['networkFailure', 'unmanaged', 'badState', 'wrongAccount', 'missingMembership', 'alreadyAuthenticated', 'logoutDoesNotRevoke', 'afterLogout503', 'cleanupFailure']) {

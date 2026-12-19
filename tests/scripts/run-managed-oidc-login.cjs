@@ -27,7 +27,7 @@ function text(value, maximum = 256) {
 function options(argv) {
   const cfg = { origin: '', 'authorization-endpoint': '', 'client-id': '', email: '',
     'user-id': '', 'organization-id': '', 'source-sha': '', 'output-dir': '',
-    'provider-mode': 'keycloak', 'native-ui-origin': '',
+    'provider-mode': 'keycloak', 'native-ui-origin': '', scenario: 'login',
     'required-role': '', 'timeout-seconds': '300', 'export-session': 'false' };
   const seen = new Set();
   for (let i = 0; i < argv.length; i += 2) {
@@ -52,6 +52,9 @@ function options(argv) {
   check(/^[0-9]+$/.test(cfg['timeout-seconds']) && Number(cfg['timeout-seconds']) >= 30
     && Number(cfg['timeout-seconds']) <= 900, 'invalid_timeout');
   check(['true', 'false'].includes(cfg['export-session']), 'invalid_export_option');
+  check(['login', 'cancel-continuation'].includes(cfg.scenario), 'invalid_scenario');
+  check(cfg.scenario !== 'cancel-continuation' || cfg['export-session'] === 'false',
+    'continuation_cancellation_cannot_export_session');
   check(path.isAbsolute(cfg['output-dir']) && path.resolve(cfg['output-dir']) === cfg['output-dir'],
     'absolute_output_directory_required');
   check(process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0' && !process.env.DEBUG
@@ -94,6 +97,7 @@ function createJourney(cfg) {
   let completed = false;
   let requiresContinuation = false;
   let continued = false;
+  let cancelled = false;
   let failure = null;
   const native = cfg['provider-mode'] === 'supabase-direct';
   const loginUrl = cfg.origin + '/v1/auth/login?redirect_uri=%2F';
@@ -151,10 +155,11 @@ function createJourney(cfg) {
       });
     },
     continuationResponse(raw, status, method) {
-      if (!requiresContinuation || continued || method !== 'POST') return;
+      if (!requiresContinuation || continued || cancelled || method !== 'POST') return;
       guard(() => {
         if (raw === cfg.origin + '/v1/auth/continuation/cancel' && status === 204) {
-          throw new QualificationError('continuation_cancelled');
+          check(cfg.scenario === 'cancel-continuation', 'continuation_cancelled');
+          cancelled = true;
         }
         if (raw === cfg.origin + '/v1/auth/continuation/finish' && status !== 409) {
           check(status === 200, 'continuation_finish_refused');
@@ -166,6 +171,7 @@ function createJourney(cfg) {
     get complete() { return completed && !failure; },
     get requiresContinuation() { return requiresContinuation; },
     get continued() { return continued && !failure; },
+    get cancelled() { return cancelled && !failure; },
   };
 }
 
@@ -292,14 +298,22 @@ async function browserLogin(context, cfg, notify, sleep) {
       await sleep(200);
     }
     journey.assertHealthy();
+    const cancelContinuation = cfg.scenario === 'cancel-continuation';
+    check(!cancelContinuation || journey.requiresContinuation, 'continuation_required_for_cancellation');
     if (journey.requiresContinuation) {
-      notify({ event: 'complete_application_continuation_in_isolated_test_browser' });
-      while (!journey.continued) {
+      notify({ event: cancelContinuation ? 'cancel_application_continuation_in_isolated_test_browser'
+        : 'complete_application_continuation_in_isolated_test_browser' });
+      while (!journey.continued && !journey.cancelled) {
         journey.assertHealthy();
         check(!page.isClosed(), 'test_browser_closed');
         check(Date.now() < deadline, 'continuation_timeout');
         await sleep(200);
       }
+    }
+    if (cancelContinuation) {
+      check(journey.cancelled, 'continuation_cancellation_required');
+      anonymous(await api(context.request, cfg.origin, '/v1/auth/me'));
+      return false;
     }
     identity(await api(context.request, cfg.origin, '/v1/auth/me'), cfg);
     membership(await api(context.request, cfg.origin, '/v1/organizations/mine'), cfg);
@@ -313,13 +327,14 @@ async function browserLogin(context, cfg, notify, sleep) {
 async function qualify(cfg, playwright, notify = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
   const write = prepareOutput(cfg['output-dir']);
   const binding = Object.fromEntries(['origin', 'authorization-endpoint', 'client-id', 'email',
-    'user-id', 'organization-id', 'required-role', 'source-sha', 'provider-mode', 'native-ui-origin']
+    'user-id', 'organization-id', 'required-role', 'source-sha', 'provider-mode', 'native-ui-origin', 'scenario']
     .map(key => [key, cfg[key]]));
   const receipt = { configurationSha256: createHash('sha256').update(JSON.stringify(binding)).digest('hex'),
     schema: 'elevenid.managed-oidc-browser-qualification/v1', runId: randomUUID(),
-    declaredSourceSha: cfg['source-sha'], providerMode: cfg['provider-mode'], sourceDeploymentVerified: false,
+    declaredSourceSha: cfg['source-sha'], providerMode: cfg['provider-mode'], scenario: cfg.scenario,
+    sourceDeploymentVerified: false,
     result: 'stopped', loginVerified: false, sessionVerified: false, membershipVerified: false,
-    continuationCompleted: false,
+    continuationCompleted: false, continuationCancellationVerified: false,
     requiredRoleVerified: false, localLogoutVerified: false, oldSessionRejected: false,
     providerLogoutVerified: false, mfaVerified: false, tokenClaimsIndependentlyInspected: false,
     issuanceVerified: false, persistenceVerified: false, rotationVerified: false,
@@ -340,30 +355,33 @@ async function qualify(cfg, playwright, notify = () => {}, sleep = ms => new Pro
     check(provider?.provider_mode === expectedMode, 'managed_provider_required');
     stage = 'provider_login';
     receipt.continuationCompleted = await browserLogin(context, cfg, notify, sleep);
-    receipt.loginVerified = receipt.sessionVerified = receipt.membershipVerified = true;
-    receipt.requiredRoleVerified = Boolean(cfg['required-role']);
-    stage = 'session_replay_baseline';
-    const oldCookies = applicationCookies(await context.cookies(), cfg.origin);
-    replay = await browser.newContext({ ignoreHTTPSErrors: false, serviceWorkers: 'block' });
-    await replay.addCookies(oldCookies);
-    identity(await api(replay.request, cfg.origin, '/v1/auth/me'), cfg);
-    stage = 'local_logout';
-    await api(context.request, cfg.origin, '/v1/auth/logout', 'POST');
-    anonymous(await api(context.request, cfg.origin, '/v1/auth/me'));
-    receipt.localLogoutVerified = true;
-    stage = 'old_session_rejection';
-    anonymous(await api(replay.request, cfg.origin, '/v1/auth/me'));
-    receipt.oldSessionRejected = true;
-    if (cfg['export-session'] === 'true') {
-      // A logged-out cookie is useless for issuance acceptance. A second real
-      // login is required; only application cookies are exported, never IdP state.
-      stage = 'repeat_login';
-      await context.close();
-      context = await browser.newContext({ ignoreHTTPSErrors: false, serviceWorkers: 'block' });
+    if (cfg.scenario === 'cancel-continuation') {
+      receipt.continuationCancellationVerified = true;
+    } else {
+      receipt.loginVerified = receipt.sessionVerified = receipt.membershipVerified = true;
+      receipt.requiredRoleVerified = Boolean(cfg['required-role']);
+      stage = 'session_replay_baseline';
+      const oldCookies = applicationCookies(await context.cookies(), cfg.origin);
+      replay = await browser.newContext({ ignoreHTTPSErrors: false, serviceWorkers: 'block' });
+      await replay.addCookies(oldCookies);
+      identity(await api(replay.request, cfg.origin, '/v1/auth/me'), cfg);
+      stage = 'local_logout';
+      await api(context.request, cfg.origin, '/v1/auth/logout', 'POST');
       anonymous(await api(context.request, cfg.origin, '/v1/auth/me'));
-      await browserLogin(context, cfg, notify, sleep);
-      receipt.repeatLoginVerified = true;
-      exportState = { cookies: applicationCookies(await context.cookies(), cfg.origin), origins: [] };
+      receipt.localLogoutVerified = true;
+      stage = 'old_session_rejection';
+      anonymous(await api(replay.request, cfg.origin, '/v1/auth/me'));
+      receipt.oldSessionRejected = true;
+      if (cfg['export-session'] === 'true') {
+        // Qualify a new login after testing revocation. Export only application cookies.
+        stage = 'repeat_login';
+        await context.close();
+        context = await browser.newContext({ ignoreHTTPSErrors: false, serviceWorkers: 'block' });
+        anonymous(await api(context.request, cfg.origin, '/v1/auth/me'));
+        await browserLogin(context, cfg, notify, sleep);
+        receipt.repeatLoginVerified = true;
+        exportState = { cookies: applicationCookies(await context.cookies(), cfg.origin), origins: [] };
+      }
     }
     receipt.result = 'passed';
   } catch (error) {
@@ -394,6 +412,7 @@ async function main(argv) {
       + '  --organization-id EXPECTED_ORG_ID --source-sha DECLARED_40_HEX_SHA\n'
       + '  --output-dir NEW_ABSOLUTE_DIRECTORY [--required-role EXACT_ROLE]\n'
       + '  [--provider-mode keycloak|supabase-direct] [--native-ui-origin HTTPS_ORIGIN]\n'
+      + '  [--scenario login|cancel-continuation]\n'
       + '  [--timeout-seconds 30..900] [--export-session true|false]\n'
       + 'Run on a Linux/macOS desktop with the existing tests Playwright install.\n'
       + 'Output parent must be owned, mode 0700, and outside the checkout.\n'
