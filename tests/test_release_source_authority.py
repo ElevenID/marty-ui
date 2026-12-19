@@ -66,7 +66,7 @@ def ci_repository(repository):
     reusable_events = b"on:\n  workflow_call:\n  workflow_dispatch:\n"
     legacy_events = (
         b"on:\n  pull_request:\n    paths:\n"
-        b"      - 'tests/scripts/run-external-oidc-login*.cjs'\n"
+        b"      - 'tests/scripts/run-managed-oidc-login*.cjs'\n"
         b"      - 'contracts/gateway-routes.json'\n"
         b"  merge_group:\n    types: [checks_requested]\n  workflow_dispatch:\n"
     )
@@ -102,9 +102,9 @@ def test_future_policy_allows_only_additive_ci_tests_and_their_triggers(ci_repos
 def test_candidate_ci_tests_and_triggers_cannot_be_removed(ci_repository, part):
     root, source, original = ci_repository
     if part == "test":
-        changed = original.replace(b" tests/scripts/run-external-oidc-login.test.cjs", b"")
+        changed = original.replace(b" tests/scripts/run-managed-oidc-login.test.cjs", b"")
     else:
-        changed = original.replace(b"      - 'tests/scripts/run-external-oidc-login*.cjs'\n", b"")
+        changed = original.replace(b"      - 'tests/scripts/run-managed-oidc-login*.cjs'\n", b"")
     assert changed != original
     write(root, MODULE.CI_TEST_LEAF, changed)
     main = commit(root, "Remove an admitted check")
@@ -159,11 +159,11 @@ def test_ci_leaf_rejects_a_change_to_the_current_timeout(ci_repository):
     b"tests/scripts/not-a-test.cjs", b"tests/scripts/../escape.test.cjs",
     b"/tmp/escape.test.cjs", b"--test-name-pattern=skip",
     b"tests/scripts/a.test.cjs;echo changed", b"$(echo changed)",
-    b"tests/scripts/run-external-oidc-login.test.cjs",
+    b"tests/scripts/run-managed-oidc-login.test.cjs",
 ])
 def test_additive_ci_slot_rejects_arbitrary_commands_options_and_duplicates(ci_repository, argument):
     root, source, original = ci_repository
-    anchor = b"tests/scripts/run-external-oidc-login.test.cjs\n"
+    anchor = b"tests/scripts/run-managed-oidc-login.test.cjs\n"
     write(root, MODULE.CI_TEST_LEAF, original.replace(anchor, anchor[:-1] + b" " + argument + b"\n"))
     main = commit(root, "Unsupported test command")
     with pytest.raises(MODULE.SourceAuthorityError, match="arguments are unsupported or duplicated"):
@@ -178,7 +178,7 @@ def test_required_helm_workflow_is_bound_byte_for_byte(repository):
     source = commit(root, "Admit required reusable chart workflow")
     expected = MODULE.require_compatible_source(source, source, source, repository=root)
     assert MODULE.ci_test_leaf(data) == (data, frozenset(), frozenset())
-    anchor = b"tests/scripts/run-external-oidc-login.test.cjs\n"
+    anchor = b"tests/scripts/run-managed-oidc-login.test.cjs\n"
     assert data.count(anchor) == 1
     write(root, MODULE.CI_TEST_LEAF,
           data.replace(anchor, anchor[:-1] + b" tests/scripts/extra.test.cjs\n"))

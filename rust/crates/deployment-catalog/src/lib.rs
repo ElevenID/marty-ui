@@ -89,10 +89,11 @@ pub mod installer_keycloak_bridge;
 pub mod installer_kms;
 pub mod installer_lifecycle;
 pub mod installer_logs;
+pub(crate) mod installer_managed_auth;
 pub mod installer_managed_renewal;
 pub(crate) mod installer_oidc;
 pub mod installer_oidc_command;
-pub(crate) mod installer_oidc_rotation;
+pub(crate) mod installer_oidc_registry;
 pub mod installer_openbao;
 pub(crate) mod installer_openbao_control;
 #[cfg(target_os = "linux")]

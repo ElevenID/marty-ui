@@ -1,8 +1,16 @@
 # External OIDC provider qualification
 
-Use this runbook with [the native external-OIDC installer](installer-external-oidc.md)
-or [the Helm chart](../deploy/helm/marty/README.md#external-oidc). One installation
-has one retained issuer/client selection. Keep beta and production in separate
+This runbook retains provider research and qualification criteria. The current
+implementation and acceptance gates are defined by the
+[organization-managed provider-portability plan](managed-authentication-provider-portability.md).
+The [historical direct-external installer](installer-external-oidc.md) and its
+preflight/rotation commands are retired; its examples are not activation
+instructions for the managed runtime. The current `managed_external` path
+supports the registered Supabase adapter. Other provider observations below,
+including Cloudflare, do not establish a supported managed adapter or a
+qualified installation.
+
+One installation currently has one retained issuer/client selection. Keep beta and production in separate
 provider applications and installations, with separate client credentials,
 callback registrations, operator accounts and acceptance evidence.
 
@@ -114,11 +122,14 @@ tokens in this repository.
 
 ## Browser qualification checklist
 
-Run this against a fresh external-OIDC installation and its selected release,
-not by switching the issuer on an existing Keycloak installation.
+Run this against a separately approved organization-managed installation and its
+selected release and application binding. The signed external activation gate
+and provider-specific qualification requirements still apply.
 
-1. Run `marty-deploy external-oidc preflight` using the selected installation.
-   Retain the private result and release/image identity.
+1. Complete the current [managed-provider startup and admission requirements](managed-authentication-provider-portability.md)
+   for the selected installation. Retain the private startup result, exact
+   release/image identity, provider registration and approved application binding.
+   The retired direct-external preflight command is not an admission path.
 2. Visit the canonical application origin and start ordinary login. Inspect
    the provider-visible application name, redirect destination and requested
    scopes. Complete the provider's login/MFA/consent journey.

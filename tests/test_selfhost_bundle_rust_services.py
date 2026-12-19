@@ -356,8 +356,21 @@ def test_native_empty_command_normalization_requires_exact_entrypoint(gate, entr
         )
 
 
+@pytest.mark.parametrize("selector", [None, "", "issuance", "issuance-native", ["issuance_native"]])
+def test_native_empty_command_normalization_requires_exact_selector(gate, selector):
+    with pytest.raises(AssertionError):
+        gate["native_dispatcher_model"](
+            {
+                "environment": {"SERVICE_NAME": selector},
+                "entrypoint": ["/app/services/entrypoint.sh"],
+                "command": None,
+            }
+        )
+
+
+@pytest.mark.parametrize("rendered_command", [None, []])
 def test_native_empty_command_normalization_requires_present_key_and_preserves_model(
-    gate,
+    gate, rendered_command,
 ):
     service = {
         "environment": {"SERVICE_NAME": "issuance_native"},
@@ -366,7 +379,7 @@ def test_native_empty_command_normalization_requires_present_key_and_preserves_m
     }
     with pytest.raises(AssertionError):
         gate["native_dispatcher_model"](service)
-    service["command"] = None
+    service["command"] = deepcopy(rendered_command)
     before = deepcopy(service)
     normalized = gate["native_dispatcher_model"](service)
     assert normalized == {**before, "command": []}

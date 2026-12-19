@@ -1,6 +1,6 @@
-//! Fresh external login selection, independent of workload key custody.
-//! Existing AWS foundations retain their own selection; this owner binds only
-//! the optional external provider for managed OpenBao installations.
+//! Retained external-login installation evidence and authenticated projections.
+//! Current commands require organization-managed authentication Flows; old
+//! provider selections remain readable for inspection and recovery history.
 #![cfg(target_os = "linux")]
 
 use crate::{
@@ -340,46 +340,30 @@ impl ExternalOidc {
         values
     }
 
-    pub(crate) fn preflight_environment(&self) -> Result<BTreeMap<String, String>> {
+    /// A new runtime selection is narrower than the retained historical
+    /// provider record. Do not reinterpret legacy optional settings as an
+    /// approved assurance adapter.
+    pub(crate) fn validate_managed_transport(&self) -> Result<()> {
         self.validate()?;
-        let mut values = BTreeMap::from([
-            ("OIDC_PROVIDER_MODE".into(), "external".into()),
-            ("OIDC_ISSUER_URL".into(), self.issuer_url.clone()),
-            ("OIDC_EXTERNAL_ISSUER_URL".into(), self.issuer_url.clone()),
-            ("OIDC_CLIENT_ID".into(), self.client_id.clone()),
-            (
-                "OIDC_ALLOWED_ALGORITHMS".into(),
-                self.allowed_algorithms.join(","),
-            ),
-            (
-                "OIDC_TRUSTED_ENDPOINT_ORIGINS".into(),
-                self.trusted_endpoint_origins.join(","),
-            ),
-            (
-                "OIDC_REDIRECT_URI".into(),
-                "https://preflight.invalid/v1/auth/callback".into(),
-            ),
-        ]);
-        if let Some(scopes) = &self.scopes {
-            values.insert("OIDC_SCOPES".into(), scopes.join(","));
-        }
-        for (key, value) in self.optional_environment() {
-            values.insert(format!("OIDC_{key}"), value);
-        }
-        // Auth's separate metadata-only parser takes an explicit client type
-        // without reading or constructing operational customer credentials.
-        let method = self
-            .client_auth_method
-            .unwrap_or(if self.client_secret_file.is_some() {
-                ClientAuthMethod::ClientSecretPost
-            } else {
-                ClientAuthMethod::None
-            });
-        values.insert(
-            "OIDC_TOKEN_ENDPOINT_AUTH_METHOD".into(),
-            method.as_str().into(),
-        );
-        Ok(values)
+        require(
+            self.native_supabase_totp.is_some()
+                && self.client_auth_method.is_some()
+                && self.trusted_endpoint_origins.is_empty()
+                && self.userinfo_mode != Some(UserinfoMode::Fallback)
+                && self.provider_name.is_none()
+                && self.account_url.is_none()
+                && self.recovery_url.is_none()
+                && self
+                    .scopes
+                    .as_ref()
+                    .is_none_or(|scopes| scopes.iter().any(|scope| scope == "email"))
+                && self.prompt.as_ref().is_none_or(|prompt| {
+                    prompt.iter().any(|value| value == "login")
+                        && prompt
+                            .iter()
+                            .all(|value| matches!(value.as_str(), "login" | "consent"))
+                }),
+        )
     }
 
     pub(crate) fn apply_environment(&self, values: &mut BTreeMap<String, String>) -> Result<()> {
@@ -750,6 +734,24 @@ impl Selection {
         inputs: &ComposeInputs,
         model: &Value,
     ) -> Result<()> {
+        if model["services"]["auth"]["environment"]["OIDC_PROVIDER_MODE"] == "registry" {
+            let services = model["services"].as_object().ok_or(REFUSED)?;
+            require(
+                !services.contains_key("keycloak")
+                    && !services.contains_key("keycloak-configurator"),
+            )?;
+            crate::installer_oidc_registry::validate_model(
+                inputs,
+                model,
+                &self.configuration.external_oidc,
+            )?;
+            return require_retained_login_fields(
+                model["services"]["auth"]["environment"]
+                    .as_object()
+                    .ok_or(REFUSED)?,
+                None,
+            );
+        }
         let retained = if RETIRED_LOGIN_FIELDS.iter().any(|&field| {
             model["services"]["auth"]["environment"]
                 .get(field)
@@ -779,8 +781,63 @@ impl Selection {
         let oidc = &self.configuration.external_oidc;
         let env = auth["environment"].as_object().ok_or(REFUSED)?;
         oidc.validate_model_scopes(env)?;
+        // Legacy model verification is read-only. A managed runtime model
+        // must be backed by the explicit native assurance selection.
+        match env.get("OIDC_PROVIDER_MODE").and_then(Value::as_str) {
+            Some("external") => {}
+            Some("managed_external") => {
+                oidc.validate_managed_transport()?;
+                let origin = env
+                    .get("AUTH_PUBLIC_API_ORIGIN")
+                    .and_then(Value::as_str)
+                    .ok_or(REFUSED)?;
+                let public = marty_selfhost_identity::origin::PublicOrigin::parse(origin)
+                    .map_err(|_| REFUSED)?;
+                require(
+                    public.as_str() == origin
+                        && env.get("OIDC_REDIRECT_URI").and_then(Value::as_str)
+                            == Some(format!("{origin}/v1/auth/callback").as_str())
+                        && env
+                            .get("AUTH_ORGANIZATION_ID")
+                            .and_then(Value::as_str)
+                            .is_some_and(|value| {
+                                uuid::Uuid::parse_str(value)
+                                    .is_ok_and(|id| !id.is_nil() && id.to_string() == value)
+                            })
+                        && env
+                            .get("AUTH_APPLICATION_ID")
+                            .and_then(Value::as_str)
+                            .is_some_and(|value| {
+                                !value.is_empty()
+                                    && value.len() <= 64
+                                    && value.as_bytes()[0].is_ascii_alphanumeric()
+                                    && value.bytes().all(|byte| {
+                                        byte.is_ascii_lowercase()
+                                            || byte.is_ascii_digit()
+                                            || matches!(byte, b'-' | b'_' | b'.')
+                                    })
+                            })
+                        && !services.get("flow").is_some_and(|flow| {
+                            flow["environment"]
+                                .get("KEYCLOAK_FLOW_SERVICE_TOKEN_FILE")
+                                .is_some()
+                                || flow["environment"]
+                                    .get("KEYCLOAK_FLOW_SERVICE_TOKEN")
+                                    .is_some()
+                                || flow["secrets"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .any(|secret| secret["source"] == "keycloak_flow_service_token")
+                        })
+                        && model["secrets"]
+                            .get("keycloak_flow_service_token")
+                            .is_none(),
+                )?;
+            }
+            _ => return Err(REFUSED.into()),
+        }
         for (name, expected) in [
-            ("OIDC_PROVIDER_MODE", "external"),
             ("OIDC_ISSUER_URL", oidc.issuer_url.as_str()),
             ("OIDC_EXTERNAL_ISSUER_URL", oidc.issuer_url.as_str()),
             ("OIDC_CLIENT_ID", oidc.client_id.as_str()),

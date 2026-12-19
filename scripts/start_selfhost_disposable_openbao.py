@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from provision_selfhost_disposable_tls import exact_images, openbao_network
+from provision_selfhost_disposable_tls import auth_preview_stage, exact_images, openbao_network
 
 
 PROJECT = re.compile(r"marty-preview-[0-9a-f]{16}\Z")
@@ -166,7 +166,8 @@ def verify_model(model: object, image: str, state: Path, secret_root: Path,
                     or not isinstance(mount.get("source"), str)
                     or not isinstance(mount.get("target"), str)
                     or set(mount) - {"type", "source", "target", "read_only", "bind"}
-                    or mount.get("bind", {}) != {}
+                    # Some Compose versions expand the shipped short bind syntax.
+                    or mount.get("bind", {}) not in ({}, {"create_host_path": True})
                     or mount["target"] in actual):
                 raise ValueError("OpenBao bind mounts are invalid")
             actual[mount["target"]] = (Path(mount["source"]),
@@ -224,7 +225,7 @@ def start(private_root: Path, port: int) -> dict:
             or (root / "openbao-pending.json").exists()
             or (root / "openbao-pending.json").is_symlink()):
         raise ValueError("preview staging lineage is invalid or already started")
-    _, image = exact_images(bundle)
+    _, image = exact_images(bundle, auth_preview=True) if auth_preview_stage(root, bundle) else exact_images(bundle)
     compose_file = bundle / "docker-compose.selfhost.openbao.yml"
     if compose_file.is_symlink() or not compose_file.is_file():
         raise ValueError("preview OpenBao Compose file is missing")

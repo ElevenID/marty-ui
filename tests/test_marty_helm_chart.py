@@ -1016,204 +1016,27 @@ def test_development_ui_rejects_mutable_node_image(tmp_path: Path) -> None:
     assert "sha256" in result.stderr
 
 
-def external_installation_values(confidential: bool = False) -> dict:
-    values = installation_values()
-    values["auth"] = {"provider": "external", "external": {
-        "issuerUrl": "https://identity.example.test/oidc", "clientId": "marty-beta",
-        "allowedAlgorithms": ["RS256"],
-    }}
-    if confidential:
-        values["auth"]["external"]["clientSecret"] = {"name": "beta-oidc", "key": "client-secret"}
-    return values
-
-
-@pytest.mark.parametrize("confidential", [False, True])
-def test_external_oidc_omits_managed_login_and_preserves_workload_custody(
-    tmp_path: Path, rendered: list[dict], confidential: bool,
-) -> None:
-    values = external_installation_values(confidential)
-    documents = render(tmp_path, values)
-    deployments = resources(documents, "Deployment")
-    assert set(deployments) == set(resources(rendered, "Deployment")) - {"keycloak"}
-    assert "keycloak" not in resources(documents, "Service")
-    assert not any(name.startswith("marty-keycloak-") for name in resources(documents, "Job"))
-    maps = resources(documents, "ConfigMap")
-    assert not any(name.startswith("keycloak-") for name in maps)
-    assert not resources(documents, "Secret")
-    config = maps["marty-config"]["data"]
-    assert config["BAO_ADDR"] == "https://openbao:8200"
-    assert config["OIDC_PROVIDER_MODE"] == "external"
-    assert config["OIDC_SCOPES"] == "openid,profile,email"
-    assert config["OIDC_CLIENT_ID"] == "marty-beta"
-    assert config["OIDC_REDIRECT_URI"] == "https://marty.example.test/v1/auth/callback"
-    assert config["KEYCLOAK_ADMIN_URL"] == ""
-    for name in ("KEYCLOAK_TOKEN_EXCHANGE_ENABLED", "KEYCLOAK_PASSKEYS_ENABLED"):
-        assert config[name] == "false"
-    assert not set(RETIRED_CREDENTIAL_LOGIN_SETTINGS).intersection(config)
-    assert config["CREDENTIAL_LOGIN_APPLICATION_ID"] == "credential-login"
-    assert config["CREDENTIAL_LOGIN_ORGANIZATION_ID"] == config["MARTY_ORG_ID"]
-    assert "KEYCLOAK_REALM" not in config and "KC_HOSTNAME" not in config
-    assert config["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"] == "false"
-    assert "GATEWAY_KEYCLOAK_PUBLIC_REALM" not in config
-    assert "KEYCLOAK_PUBLIC_SERVICE_URL" not in config
-    selection = maps["marty-auth-selection"]
-    raw = selection["data"]["selection.json"]
-    assert selection["immutable"] is True
-    digest = hashlib.sha256(raw.encode()).hexdigest()
-    for name, deployment in deployments.items():
-        if name == "ui":
-            continue
-        template = deployment["spec"]["template"]
-        assert template["metadata"]["annotations"]["marty.elevenid.com/auth-selection-sha256"] == digest
-        actual = template["spec"]
-        original = resources(rendered, "Deployment")[name]["spec"]["template"]["spec"]
-        expected_volumes = original["volumes"]
-        assert [volume for volume in actual["volumes"] if volume["name"] != "external-oidc-client"] == expected_volumes
-        actual_env = {entry["name"]: entry for entry in actual["containers"][0]["env"]}
-        original_env = {entry["name"]: entry for entry in original["containers"][0]["env"]}
-        for key, entry in original_env.items():
-            if "KMS" in key or "TLS" in key or "SIGN_GRANT" in key:
-                assert actual_env[key] == entry
-        assert "keycloak-kms" not in json.dumps(actual)
-        if name == "auth":
-            assert "MARTY_API_CLIENT_ID" not in actual_env and "MARTY_API_CLIENT_SECRET" not in actual_env
-            assert ("OIDC_CLIENT_SECRET_FILE" in actual_env) == confidential
-        else:
-            assert "beta-oidc" not in json.dumps(actual)
-    postgres = resources(documents, "StatefulSet")["postgres"]["spec"]["template"]["spec"]["containers"][0]
-    env = {entry["name"]: entry for entry in postgres["env"]}
-    assert "KEYCLOAK_DB_PASSWORD" not in env
-    assert env["MARTY_INITIALIZE_KEYCLOAK_DATABASE"]["value"] == "false"
-    assert "keycloak" not in json.dumps(postgres["readinessProbe"])
-    assert "keycloak" not in json.dumps(postgres["startupProbe"])
-    assert "http://keycloak:8080" not in maps["nginx-prod-config"]["data"]["default.conf"]
-    assert "MARTY_ORG_ADMIN_PASSWORD" not in json.dumps(documents)
-    assert "marty-operator" not in json.dumps(documents)
-    if confidential:
-        pod = deployments["auth"]["spec"]["template"]["spec"]
-        volume = next(entry for entry in pod["volumes"] if entry["name"] == "external-oidc-client")
-        assert volume["secret"] == {"secretName": "beta-oidc", "defaultMode": 0o440,
-                                    "items": [{"key": "client-secret", "path": "client-secret"}]}
-    test_portable_namespace_and_complete_config_references(documents)
-
-
-def test_external_oidc_preserves_literal_provider_values_and_custom_scopes(tmp_path: Path) -> None:
-    values = external_installation_values()
-    values["auth"]["external"].update(clientId="client$(SERVICE_NAME)",
-        issuerUrl="https://identity.example.test/$(SERVICE_NAME)", scopes=["openid", "$(SERVICE_NAME)", "custom:account"])
-    documents = render(tmp_path, values)
-    config = resources(documents, "ConfigMap")["marty-config"]["data"]
-    auth = resources(documents, "Deployment")["auth"]["spec"]["template"]["spec"]["containers"][0]
-    env = {entry["name"]: entry.get("value") for entry in auth["env"]}
-    for name in ("OIDC_CLIENT_ID", "OIDC_ISSUER_URL", "OIDC_SCOPES"):
-        assert "$(SERVICE_NAME)" in config[name]
-        assert env[name] == config[name].replace("$", "$$")
-
-
-@pytest.mark.parametrize("method", ["none", "client_secret_post", "client_secret_basic"])
-def test_external_oidc_compatibility_options_retain_typed_runtime_binding(tmp_path: Path, method: str) -> None:
-    values = external_installation_values(confidential=method != "none")
-    options = {"clientAuthMethod": method, "userinfoMode": "fallback", "prompt": [], "maxAge": "omit",
-               "providerName": "Example Identity $(SERVICE_NAME)",
-               "accountUrl": "https://identity.example.test/account?tab=security#sessions",
-               "recoveryUrl": "https://identity.example.test/recover?client=$(SERVICE_NAME)"}
-    values["auth"]["external"].update(options)
-    documents = render(tmp_path, values)
-    maps = resources(documents, "ConfigMap")
-    selection = json.loads(maps["marty-auth-selection"]["data"]["selection.json"])
-    assert {key: selection["external"][key] for key in options} == options
-    config = maps["marty-config"]["data"]
-    expected = {"OIDC_TOKEN_ENDPOINT_AUTH_METHOD": method, "OIDC_USERINFO_MODE": "fallback",
-                "OIDC_PROMPT": "", "OIDC_MAX_AGE_SECONDS": "omit",
-                "OIDC_PROVIDER_NAME": options["providerName"], "OIDC_ACCOUNT_URL": options["accountUrl"],
-                "OIDC_RECOVERY_URL": options["recoveryUrl"]}
-    auth = resources(documents, "Deployment")["auth"]["spec"]["template"]["spec"]["containers"][0]
-    env = {entry["name"]: entry.get("value") for entry in auth["env"]}
-    assert {key: config[key] for key in expected} == expected
-    assert {key: env[key] for key in expected} == {key: value.replace("$", "$$") for key, value in expected.items()}
-    sys.path.insert(0, str(ROOT / "scripts"))
-    import activate_kubernetes_renewal_credentials as renewal
-    for item in maps.values():
-        item["metadata"].update(uid="fixture-" + item["metadata"]["name"], resourceVersion="10")
-        item["metadata"].setdefault("annotations", {}).update({
-            "meta.helm.sh/release-name": "marty-test", "meta.helm.sh/release-namespace": "isolated-install"})
-    binding = renewal.authentication_selection(list(maps.values()), "isolated-install")
-    assert binding["selection"] == selection
-    renewal.external_auth_consumer(resources(documents, "Deployment")["auth"]["spec"]["template"]["spec"], binding)
-    auth["env"].append({"name": "OIDC_UNOWNED_OVERRIDE", "value": "true"})
-    with pytest.raises(renewal.bootstrap.BootstrapError, match="environment"):
-        renewal.external_auth_consumer(resources(documents, "Deployment")["auth"]["spec"]["template"]["spec"], binding)
-
-
-def test_external_oidc_omitted_compatibility_options_preserve_existing_selection(tmp_path: Path) -> None:
-    documents = render(tmp_path, external_installation_values())
-    maps = resources(documents, "ConfigMap")
-    selected = json.loads(maps["marty-auth-selection"]["data"]["selection.json"])["external"]
-    assert set(selected) == {"issuerUrl", "clientId", "allowedAlgorithms", "trustedEndpointOrigins", "scopes", "clientSecret"}
-    for name in ("TOKEN_ENDPOINT_AUTH_METHOD", "USERINFO_MODE", "PROMPT", "MAX_AGE_SECONDS", "PROVIDER_NAME", "ACCOUNT_URL", "RECOVERY_URL"):
-        assert "OIDC_" + name not in maps["marty-config"]["data"]
-
-
-@pytest.mark.parametrize("field,value", [
-    ("issuerUrl", "http://identity.example.test"), ("issuerUrl", "https://*.example.test/oidc"),
-    ("issuerUrl", "https://%2A.example.test/oidc"), ("issuerUrl", "https://user@identity.example.test/oidc"),
-    ("issuerUrl", "https://identity.example.test:65536"), ("issuerUrl", "https://identity.example.test?tenant=1"),
-    ("issuerUrl", "https://identity.example.test/#fragment"), ("clientId", "client\nother"),
-    ("issuerUrl", "https://identity.example.test/" + "é" * 1020), ("clientId", "é" * 129),
-    ("allowedAlgorithms", []), ("allowedAlgorithms", ["ES512"]), ("allowedAlgorithms", ["RS256", "RS256"]),
-    ("trustedEndpointOrigins", ["https://*.example.test"]), ("trustedEndpointOrigins", ["https://keys.example.test/path"]),
-    ("trustedEndpointOrigins", ["https://keys.example.test", "https://keys.example.test/"]),
-    ("trustedEndpointOrigins", ["https://KEYS.example.test"]), ("trustedEndpointOrigins", ["https://keys.example.test:443"]),
-    ("trustedEndpointOrigins", ["https://keys.example.test:08443"]),
-    ("scopes", []), ("scopes", ["profile", "email"]), ("scopes", ["openid", "openid"]),
-    ("scopes", ["openid", "email profile"]), ("scopes", ["openid", "email,profile"]),
-    ("scopes", ["openid", "scope'bad"]), ("scopes", ["openid", 'scope"bad']),
-    ("scopes", ["openid", "scope\\bad"]), ("scopes", ["openid", "scopeé"]),
-    ("scopes", ["openid"] + [str(index).ljust(128, "a") for index in range(17)]),
-    ("clientSecret", {"name": "marty-secrets", "key": "password"}),
-    ("clientSecret", {"name": "keycloak-kms", "key": "token"}),
-    ("clientSecret", {"name": "beta-oidc"}),
-    ("clientSecret", {"name": "beta-oidc", "key": "../key"}),
-    ("clientSecret", {"name": "beta-oidc", "key": "client-secret", "value": "SYNTHETIC_PRIVATE_OIDC_CANARY"}),
-    ("clientAuthMethod", "private_key_jwt"), ("clientAuthMethod", "client_secret_basic"),
-    ("userinfoMode", "always"), ("prompt", "login"), ("prompt", ["none", "login"]),
-    ("prompt", ["create"]), ("prompt", ["login", "login"]), ("maxAge", -1),
-    ("maxAge", 86401), ("maxAge", True), ("maxAge", "0"),
-    ("providerName", " "), ("providerName", "é" * 41), ("providerName", "Example\x85Name"),
-    ("accountUrl", "http://identity.example.test/account"), ("accountUrl", "https://other.example.test/account"),
-    ("recoveryUrl", "https://user:password@identity.example.test/recover"),
-    ("recoveryUrl", "https://*.example.test/recover"),
+@pytest.mark.parametrize("selection", [
+    {"provider": "external", "external": {"issuerUrl": "https://identity.example.test", "clientId": "legacy"}},
+    {"provider": "keycloak", "external": {"clientId": "legacy"}},
 ])
-def test_external_oidc_invalid_selection_fails_before_manifest_output(tmp_path: Path, field: str, value: object) -> None:
-    values = external_installation_values()
-    values["auth"]["external"][field] = value
+def test_legacy_external_selection_without_assurance_is_rejected(tmp_path, selection):
+    values = installation_values()
+    values["auth"] = selection
     values_file = tmp_path / "installation.yaml"
     values_file.write_text(yaml.safe_dump(values))
     result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
     assert result.returncode != 0
     assert "kind:" not in result.stdout
-    assert "SYNTHETIC_PRIVATE_OIDC_CANARY" not in result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("key", ["OIDC_PROVIDER_MODE", "OIDC_CLIENT_SECRET", "OIDC_CLIENT_SECRET_FILE", "OIDC_SCOPES",
-    "KEYCLOAK_ADMIN_URL", "MARTY_API_CLIENT_ID", "MARTY_API_CLIENT_SECRET_FILE", "KEYCLOAK_PASSKEYS_ENABLED",
-    "GATEWAY_KEYCLOAK_PUBLIC_ENABLED", "GATEWAY_KEYCLOAK_PUBLIC_REALM", "KEYCLOAK_PUBLIC_SERVICE_URL",
-    "MARTY_ORG_ADMIN_EMAIL", "MARTY_ORG_ADMIN_PASSWORD_FILE"])
-def test_external_oidc_refuses_conflicting_arbitrary_config(tmp_path: Path, key: str) -> None:
-    values = external_installation_values()
-    values["config"] = {key: "SYNTHETIC_CONFLICT_CANARY"}
-    values_file = tmp_path / "installation.yaml"
-    values_file.write_text(yaml.safe_dump(values))
-    result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
-    assert result.returncode != 0 and key in result.stderr
-    assert "SYNTHETIC_CONFLICT_CANARY" not in result.stdout + result.stderr
-
-
-@pytest.mark.parametrize("external", [False, True])
-@pytest.mark.parametrize("key", RETIRED_CREDENTIAL_LOGIN_SETTINGS)
+@pytest.mark.parametrize("key", RETIRED_CREDENTIAL_LOGIN_SETTINGS + (
+    "KEYCLOAK_ADMIN_URL", "OIDC_TRUSTED_ENDPOINT_ORIGINS", "OIDC_PROVIDER_NAME",
+    "OIDC_ACCOUNT_URL", "OIDC_RECOVERY_URL",
+))
 @pytest.mark.parametrize("value", ["", "false", "managed"])
-def test_credential_login_refuses_every_retired_setting(tmp_path: Path, external: bool, key: str, value: str) -> None:
-    values = external_installation_values() if external else installation_values()
+def test_login_refuses_every_retired_setting(tmp_path: Path, key: str, value: str) -> None:
+    values = installation_values()
     values["config"] = {key: value}
     values_file = tmp_path / "installation.yaml"
     values_file.write_text(yaml.safe_dump(values))
@@ -1222,36 +1045,31 @@ def test_credential_login_refuses_every_retired_setting(tmp_path: Path, external
     assert "kind:" not in result.stdout
 
 
+@pytest.mark.parametrize("key", ["AUTH_APPLICATION_ID", "CREDENTIAL_LOGIN_APPLICATION_ID"])
 @pytest.mark.parametrize("application", ["", "Customer", "-customer", "customer/path", "a" * 65])
-def test_credential_login_requires_a_bounded_application_binding_key(tmp_path: Path, application: str) -> None:
+def test_login_requires_a_bounded_application_binding_key(tmp_path, key, application):
     values = installation_values()
-    values["config"] = {"CREDENTIAL_LOGIN_APPLICATION_ID": application}
+    values["config"] = {key: application}
     values_file = tmp_path / "installation.yaml"
     values_file.write_text(yaml.safe_dump(values))
     result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
-    assert result.returncode != 0 and "CREDENTIAL_LOGIN_APPLICATION_ID" in result.stderr
+    assert result.returncode != 0 and key in result.stderr
 
 
-def test_external_oidc_upgrade_without_retained_selection_is_refused(tmp_path: Path) -> None:
-    values_file = tmp_path / "installation.yaml"
-    values_file.write_text(yaml.safe_dump(external_installation_values()))
-    result = subprocess.run(helm_command(values_file) + ["--is-upgrade"], capture_output=True, text=True)
-    assert result.returncode != 0 and "fresh installation" in result.stderr
-
-
-def test_external_oidc_selection_writer_respects_renewal_reader_bound(tmp_path: Path) -> None:
-    values = external_installation_values()
-    values["organization"]["adminEmail"] = "operator@" + "a" * 16384 + ".test"
+@pytest.mark.parametrize("key", ["KEYCLOAK_SOCIAL_LOGIN_ENABLED", "KEYCLOAK_USER_REGISTRATION_ENABLED",
+                                  "KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED"])
+def test_global_identity_selection_cannot_bypass_managed_flow(tmp_path, key):
+    values = installation_values()
+    values["config"] = {key: "true"}
     values_file = tmp_path / "installation.yaml"
     values_file.write_text(yaml.safe_dump(values))
     result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
-    assert result.returncode != 0 and "16384-byte" in result.stderr
+    assert result.returncode != 0 and "retired" in result.stderr
 
 
-@pytest.mark.parametrize("provider", ["keycloak", "external"])
 @pytest.mark.parametrize("annotation", ["marty.elevenid.com/auth-provider", "marty.elevenid.com/auth-selection-sha256"])
-def test_authentication_selection_annotations_cannot_be_overridden(tmp_path: Path, provider: str, annotation: str) -> None:
-    values = installation_values() if provider == "keycloak" else external_installation_values()
+def test_authentication_selection_annotations_cannot_be_overridden(tmp_path, annotation):
+    values = installation_values()
     values["podAnnotations"] = {annotation: "external"}
     values_file = tmp_path / "installation.yaml"
     values_file.write_text(yaml.safe_dump(values))
@@ -1259,25 +1077,101 @@ def test_authentication_selection_annotations_cannot_be_overridden(tmp_path: Pat
     assert result.returncode != 0 and annotation in result.stderr
 
 
-@pytest.mark.parametrize("email", ["ADMIN@example.com", "user@example.com", "example@example.com", "Change-me-operator@example.test"])
-def test_external_oidc_rejects_bootstrap_administrator_placeholders(tmp_path: Path, email: str) -> None:
-    values = external_installation_values()
-    values["organization"]["adminEmail"] = email
-    values_file = tmp_path / "installation.yaml"
-    values_file.write_text(yaml.safe_dump(values))
-    result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
-    assert result.returncode != 0 and "organization.adminEmail" in result.stderr
+def test_managed_authentication_bridge_reuses_flow_workload_identity(rendered):
+    deployments = resources(rendered, "Deployment")
+    def environment(name):
+        return {item["name"]: item for item in deployments[name]["spec"]["template"]["spec"]["containers"][0]["env"]}
+    keycloak = environment("keycloak")
+    assert keycloak["KEYCLOAK_FLOW_URL"]["value"] == "https://flow:8443"
+    assert keycloak["KEYCLOAK_FLOW_SERVICE_TOKEN_FILE"]["value"].endswith("/keycloak_flow_service_token")
+    flow = environment("flow")
+    assert flow["MANAGED_AUTHORITY_TLS_KMS_PROVIDER"]["value"] == "openbao-transit"
+    assert flow["KEYCLOAK_FLOW_SERVICE_TOKEN"]["valueFrom"]["secretKeyRef"]["key"] == "KEYCLOAK_FLOW_SERVICE_TOKEN"
+    assert flow["MANAGED_AUTHORITY_HTTPS_ADDR"]["value"] == "0.0.0.0:8443"
+    assert "MARTY_API_CLIENT_SECRET" not in environment("auth")
+    config = resources(rendered, "ConfigMap")["marty-config"]["data"]
+    assert config["AUTH_APPLICATION_ID"] == "oidc-login"
+    assert config["AUTH_ORGANIZATION_ID"] == config["MARTY_ORG_ID"]
+    assert environment("auth")["ORG_GRPC_TARGET"]["value"] == "https://organization:9002"
+    assert "ORGANIZATION_AUTH_GRPC_ADDR" not in environment("organization")
 
 
-def test_external_oidc_requires_typed_selection_and_keeps_verified_unused_image_requirement(tmp_path: Path) -> None:
+def managed_external_values(confidential=True):
     values = installation_values()
-    values["config"] = {"OIDC_PROVIDER_MODE": "external"}
+    external = {
+        "issuerUrl": "https://project.supabase.invalid/auth/v1",
+        "clientId": "11111111-1111-4111-8111-111111111111",
+        "allowedAlgorithms": ["ES256"],
+        "clientAuthMethod": "client_secret_basic" if confidential else "none",
+        "nativeSupabaseTotp": {
+            "authorizationOrigin": "https://authorization.example.test",
+            "publishableKey": "sb_publishable_synthetic_fixture_key",
+        },
+    }
+    if confidential:
+        external["clientSecret"] = {"name": "dedicated-external-oidc", "key": "client-secret"}
+    values["auth"] = {"provider": "external", "external": external}
+    return values
+
+
+@pytest.mark.parametrize("confidential", [True, False])
+def test_managed_external_chart_uses_only_the_registered_auth_transport(tmp_path, confidential):
+    documents = render(tmp_path, managed_external_values(confidential))
+    deployments = resources(documents, "Deployment")
+    assert "keycloak" not in deployments
+    assert not any("keycloak" in name for name in resources(documents, "Job"))
+    assert "keycloak" not in resources(documents, "Service")
+    cfg = resources(documents, "ConfigMap")["marty-config"]["data"]
+    assert cfg["OIDC_PROVIDER_MODE"] == "managed_external"
+    assert cfg["OIDC_NATIVE_PROOF_MODE"] == "supabase_totp"
+    assert cfg["OIDC_ISSUER_URL"] == "https://project.supabase.invalid/auth/v1"
+    assert cfg["OIDC_ALLOWED_ALGORITHMS"] == "ES256"
+    assert cfg["OIDC_MAX_AGE_SECONDS"] == "0"
+    assert cfg["AUTH_PUBLIC_API_ORIGIN"] == "https://marty.example.test"
+    assert cfg["AUTH_APPLICATION_ID"] == "oidc-login"
+    assert cfg["GATEWAY_KEYCLOAK_PUBLIC_ENABLED"] == "false"
+    assert cfg["KEYCLOAK_PASSKEYS_ENABLED"] == "false"
+    assert "KEYCLOAK_REALM" not in cfg
+    def environment(name):
+        return {item["name"]: item for item in deployments[name]["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert environment("auth")["ORG_GRPC_TARGET"]["value"] == "https://organization:19002"
+    assert environment("organization")["ORGANIZATION_AUTH_GRPC_ADDR"]["value"] == "0.0.0.0:19002"
+    assert environment("organization")["ORGANIZATION_AUTH_GRPC_CA_CERT"]["value"] == "/var/run/secrets/marty/org-workload/ca.crt"
+    organization_service = resources(documents, "Service")["organization"]["spec"]
+    assert organization_service["type"] == "ClusterIP"
+    assert {port["port"] for port in organization_service["ports"]} == {8002, 9002, 19002}
+    assert cfg.get("ORG_GRPC_TARGET") != "https://organization:19002"
+    for doc, pod in pod_specs(documents):
+        mounted = any(volume.get("secret", {}).get("secretName") == "dedicated-external-oidc"
+                      for volume in pod.get("volumes", []))
+        assert mounted == (confidential and doc["metadata"]["name"] == "auth")
+        if doc["metadata"]["name"] == "flow":
+            assert not any(env["name"] == "KEYCLOAK_FLOW_SERVICE_TOKEN"
+                           for container in pod["containers"] for env in container.get("env", []))
+
+
+@pytest.mark.parametrize("field,value", [
+    ("allowedAlgorithms", ["RS256"]),
+    ("maxAge", 300),
+    ("clientAuthMethod", "none"),
+    ("issuerUrl", "https://project.supabase.invalid"),
+    ("nativeSupabaseTotp", {"authorizationOrigin": "https://authorization.example.test",
+                           "publishableKey": "sb_secret_never_render"}),
+])
+def test_managed_external_chart_rejects_unqualified_transport(tmp_path, field, value):
+    values = managed_external_values()
+    values["auth"]["external"][field] = value
     values_file = tmp_path / "installation.yaml"
     values_file.write_text(yaml.safe_dump(values))
     result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
-    assert result.returncode != 0 and "auth.provider" in result.stderr
-    values = external_installation_values()
-    values["images"]["keycloak"] = "keycloak:latest"
+    assert result.returncode != 0
+    assert "kind:" not in result.stdout
+
+
+def test_managed_external_chart_cannot_override_provider_or_assurance_in_config(tmp_path):
+    values = managed_external_values()
+    values["config"] = {"OIDC_NATIVE_PROOF_MODE": "disabled"}
+    values_file = tmp_path / "installation.yaml"
     values_file.write_text(yaml.safe_dump(values))
     result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
-    assert result.returncode != 0 and "sha256" in result.stderr
+    assert result.returncode != 0 and "OIDC_NATIVE_PROOF_MODE" in result.stderr

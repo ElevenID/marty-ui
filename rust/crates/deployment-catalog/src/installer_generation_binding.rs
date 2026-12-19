@@ -80,6 +80,86 @@ pub(crate) struct SuccessorBinding {
     pub(crate) oidc_secret_rotation_sha256: Option<String>,
 }
 
+/// Read-only compatibility for generations produced before direct external
+/// login was retired. This cannot stage a request or activate its secret.
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct HistoricalOidcRotation {
+    schema: String,
+    installation_id: String,
+    engine_id: String,
+    sequence: u64,
+    parent_binding_sha256: String,
+    provider_selection_sha256: String,
+    previous_secret_sha256: String,
+    secret_sha256: String,
+    secret_size: usize,
+}
+
+pub(crate) fn historical_oidc_rotation(
+    installation: &Path,
+    parent: &GenerationBinding,
+    expected: Option<&str>,
+) -> Result<Option<Vec<u8>>> {
+    let sequence = parent.sequence().checked_add(1).ok_or(REFUSED)?;
+    let evidence = installation.join("evidence");
+    let path = evidence.join(format!("generation-oidc-{sequence:020}-request.json"));
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            require(expected.is_none())?;
+            return Ok(None);
+        }
+        Ok(_) => {}
+        Err(_) => return Err(REFUSED.into()),
+    }
+    let expected = expected.ok_or(crate::installer_oidc_command::MIGRATION_REQUIRED)?;
+    let raw = crate::installer_verify::read_private_bytes(&path, 65536)?;
+    let request: HistoricalOidcRotation =
+        serde_json::from_value(crate::installer_json::decode(&raw).map_err(|_| REFUSED)?)
+            .map_err(|_| REFUSED)?;
+    let bytes = crate::installer_verify::read_private_bytes(
+        &evidence.join(format!("generation-oidc-{sequence:020}-secret")),
+        65536,
+    )?;
+    crate::installer_oidc::validate_secret_bytes(&bytes)?;
+    require(
+        !parent.imported_foundation() && (parent.managed_ingress() || parent.public_ingress()),
+    )?;
+    let (selection, provider) = crate::installer_oidc::record(
+        installation,
+        uuid::Uuid::parse_str(&parent.installation_id).map_err(|_| REFUSED)?,
+    )?
+    .ok_or(REFUSED)?;
+    let previous = parent
+        .files
+        .get("external_oidc_client_secret")
+        .ok_or(REFUSED)?;
+    require(
+        provider
+            .configuration
+            .external_oidc
+            .client_secret_file
+            .is_some()
+            && previous.size > 0
+            && request
+                == HistoricalOidcRotation {
+                    schema: "elevenid.installer-external-oidc-secret-rotation/v1".into(),
+                    installation_id: parent.installation_id.clone(),
+                    engine_id: parent.engine_id.clone(),
+                    sequence,
+                    parent_binding_sha256: parent.sha256()?,
+                    provider_selection_sha256: digest(&selection),
+                    previous_secret_sha256: previous.sha256.clone(),
+                    secret_sha256: digest(&bytes),
+                    secret_size: bytes.len(),
+                }
+            && request.secret_sha256 != request.previous_secret_sha256
+            && serde_json::to_vec(&request).map_err(|_| REFUSED)? == raw
+            && digest(&raw) == expected,
+    )?;
+    Ok(Some(bytes))
+}
+
 /// In-memory evidence for the immediately preceding generation in one forward
 /// lineage walk. It has no public constructor or persisted representation;
 /// candidate validation cannot recursively reload an already checked ancestor.
@@ -924,9 +1004,22 @@ fn candidate_with_parent(
         for (name, bytes) in current {
             require(parent.binding.read(installation, &name)? == bytes)?;
         }
-        if let Some(secret) =
-            crate::installer_oidc_rotation::candidate(installation, &parent.binding, next)?
-        {
+        if let Some(secret) = historical_oidc_rotation(
+            installation,
+            &parent.binding,
+            next.oidc_secret_rotation_sha256.as_deref(),
+        )? {
+            let scope = crate::installer_generation_maintenance::attempt::Attempt::new(
+                next.sequence,
+                next.attempt,
+            );
+            let intent = read(&evidence, &scope.record("intent"), true)?.0;
+            let intent = crate::installer_json::decode(&intent).map_err(|_| REFUSED)?;
+            require(
+                intent["oidc_secret_rotation_sha256"]
+                    == next.oidc_secret_rotation_sha256.as_deref().ok_or(REFUSED)?
+                    && intent["parent_binding_sha256"] == next.parent_binding_sha256,
+            )?;
             require(
                 outputs
                     .insert("external_oidc_client_secret".into(), secret)

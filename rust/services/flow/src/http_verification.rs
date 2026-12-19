@@ -243,6 +243,13 @@ async fn retrieve_request_object(
         compatibility: parse_compatibility(query.compat.as_deref())?,
         wallet_nonce,
     };
+    if current
+        .context
+        .get(crate::oidc_credential::OIDC_CREDENTIAL_CONTEXT)
+        .is_some()
+    {
+        require_canonical_wallet_retrieval(&options)?;
+    }
     if crate::has_wallet_verifier_request(&current) {
         require_canonical_wallet_retrieval(&options)?;
         let projection = commit_wallet_verifier_request(state, current).await?;
@@ -379,7 +386,7 @@ async fn commit_request_snapshot(
 ) -> Result<(), FlowHttpError> {
     if state
         .repository
-        .compare_and_swap_instance(instance, expected_status, expected_updated_at)
+        .save_canonical_verification_snapshot(instance, expected_status, expected_updated_at)
         .await?
     {
         Ok(())
@@ -649,6 +656,13 @@ async fn submit_dc_api(
         ));
     }
     let mut instance = required_instance(&state, &instance_id).await?;
+    if instance
+        .context
+        .get(crate::oidc_credential::OIDC_CREDENTIAL_CONTEXT)
+        .is_some()
+    {
+        return Err(wallet_request_unavailable());
+    }
     crate::public_verification_session::require_wallet_session(&instance)?;
     // Origin observations below belong to the replacement record, not to the
     // persisted preimage used by finalization's compare-and-swap.
@@ -932,7 +946,7 @@ async fn persist_expired(
 ) -> Result<(), FlowHttpError> {
     if state
         .repository
-        .compare_and_swap_instance(expired, expected_status, expected_updated_at)
+        .save_canonical_verification_snapshot(expired, expected_status, expected_updated_at)
         .await?
     {
         Ok(())

@@ -46,6 +46,19 @@ def test_flow_fixture_renders_frozen_selfhost_with_closed_native_additions(tmp_p
     result = GATE["render"](spec(tmp_path), ["docker", "compose"])
     assert result["schema"] == "marty.flow-rendered-selection/v1"
     assert set(result["profiles"]) == {"base", "base_native", "selfhost"}
+    deployed = result["profiles"]["selfhost"]["environment"]
+    assert deployed["MANAGED_AUTHORITY_HTTPS_ADDR"] == "0.0.0.0:8443"
+    for key in ("KEYCLOAK_FLOW_SERVICE_TOKEN_FILE", "MANAGED_AUTHORITY_TLS_CERT_FILE",
+                "MANAGED_AUTHORITY_TLS_KMS_CA_CERT_FILE", "MANAGED_AUTHORITY_TLS_KMS_TOKEN_FILE"):
+        path = Path(deployed[key])
+        assert path.parent == tmp_path and path.is_file()
+    assert deployed["MANAGED_AUTHORITY_TLS_CERT_FILE"] == deployed["GRPC_WORKLOAD_TLS_SERVER_CERT"]
+    assert Path(deployed["KEYCLOAK_FLOW_SERVICE_TOKEN_FILE"]).read_text() != GATE["TOKEN"]
+    # Actual-main startup uses base_native and reserves its own HTTP/gRPC ports.
+    # Selfhost is a configuration/factory check; it does not start this listener.
+    for name in ("base", "base_native"):
+        assert "MANAGED_AUTHORITY_HTTPS_ADDR" not in result["profiles"][name]["environment"]
+        assert "KEYCLOAK_FLOW_SERVICE_TOKEN_FILE" not in result["profiles"][name]["environment"]
     for profile in result["profiles"].values():
         assert uuid.UUID(profile["environment"]["MARTY_ORG_ID"]) == uuid.UUID(
             "00000000-0000-0000-0000-000000000001"

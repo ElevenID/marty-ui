@@ -14,7 +14,12 @@ import re
 import subprocess
 from pathlib import Path
 
-import release_transaction
+import yaml
+
+if __package__:
+    from . import release_transaction
+else:
+    import release_transaction
 
 SCHEMA = "marty.selfhost-image-lock/v1"
 SELFHOST_URIS = {
@@ -161,7 +166,8 @@ def _ownership(base_compose: Path, override_compose: Path) -> tuple[set[str], di
 
 
 def _validate_external_services(
-    services: dict, roles: dict[str, str], external_services: dict[str, str]
+    services: dict, roles: dict[str, str], external_services: dict[str, str],
+    *, preview_keycloak_image: str | None = None,
 ) -> None:
     _require(isinstance(external_services, dict) and bool(external_services),
              "external image map is invalid")
@@ -171,8 +177,11 @@ def _validate_external_services(
     _require(len(keycloak_images) == 1, "Keycloak services have different source images")
     keycloak_image = keycloak_images.pop()
     _exact_image(keycloak_image, "keycloak")
-    _require(_repository(keycloak_image) == release_transaction.IMAGE_URIS["keycloak"],
-             "Keycloak source image repository differs from release transaction")
+    if preview_keycloak_image is None:
+        _require(_repository(keycloak_image) == release_transaction.IMAGE_URIS["keycloak"],
+                 "Keycloak source image repository differs from release transaction")
+    else:
+        _require(keycloak_image == preview_keycloak_image, "Rendered Keycloak image differs from preview")
     for name, image in external_services.items():
         source = services[name]
         _require(isinstance(source, dict) and isinstance(source.get("image"), str),

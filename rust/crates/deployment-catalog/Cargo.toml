@@ -15,8 +15,10 @@ installer-development = []
 [dependencies]
 async-trait.workspace = true
 marty-acme-client.workspace = true
+marty-canonical-digest.workspace = true
 marty-managed-key-reference.workspace = true
 marty-selfhost-identity.workspace = true
+marty-service-contracts = { path = "../service-contracts" }
 marty-signing-grant-config.workspace = true
 mmf-aws-kms.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

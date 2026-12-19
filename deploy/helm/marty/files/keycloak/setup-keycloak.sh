@@ -42,10 +42,10 @@ DEMO_REVIEWER_FIRST_NAME="${DEMO_REVIEWER_FIRST_NAME:-Review}"
 DEMO_REVIEWER_LAST_NAME="${DEMO_REVIEWER_LAST_NAME:-User}"
 KCADM="${KCADM_PATH:-/opt/keycloak/bin/kcadm.sh}"
 
-KEYCLOAK_USER_REGISTRATION_ENABLED="${KEYCLOAK_USER_REGISTRATION_ENABLED:-true}"
+KEYCLOAK_USER_REGISTRATION_ENABLED="${KEYCLOAK_USER_REGISTRATION_ENABLED:-false}"
 KEYCLOAK_VERIFY_EMAIL="${KEYCLOAK_VERIFY_EMAIL:-false}"
 KEYCLOAK_RESET_PASSWORD_ENABLED="${KEYCLOAK_RESET_PASSWORD_ENABLED:-true}"
-KEYCLOAK_SOCIAL_LOGIN_ENABLED="${KEYCLOAK_SOCIAL_LOGIN_ENABLED:-true}"
+KEYCLOAK_SOCIAL_LOGIN_ENABLED="${KEYCLOAK_SOCIAL_LOGIN_ENABLED:-false}"
 KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED="${KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED:-false}"
 # Empty preserves existing policy, including legacy Keycloak installations.
 KEYCLOAK_PASSKEYS_ENABLED="${KEYCLOAK_PASSKEYS_ENABLED:-}"
@@ -269,11 +269,10 @@ main() {
     echo ""
     
     authenticate_keycloak
+    configure_managed_authentication
     configure_realm_login_settings
-    configure_browser_flow_alignment
     configure_realm_smtp_settings
     configure_google_idp
-    configure_google_picture_mapper
     configure_profile_scope_picture_mapper
     configure_marty_ui_auth_time
     configure_marty_ui_redirect_uris
@@ -568,98 +567,246 @@ ensure_marty_org_admin_role() {
     grant_realm_role_to_user "$user_id" "$MARTY_ORG_ADMIN_EMAIL" "administrator"
 }
 
-get_browser_execution_id_by_display_name() {
-    local display_name="$1"
-    local executions current_id current_name
-
-    executions=$(kcadm_safe get "authentication/flows/browser/executions" -r "$REALM" 2>/dev/null) || return 1
-    if [ -z "$executions" ]; then
-        return 0
-    fi
-
-    current_id=""
-    current_name=""
-    while IFS= read -r line; do
-        case "$line" in
-            *'"id"'*)
-                current_id="$(printf '%s' "$line" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-                ;;
-            *'"displayName"'*)
-                current_name="$(printf '%s' "$line" | sed -n 's/.*"displayName"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-                if [ "$current_name" = "$display_name" ] && [ -n "$current_id" ]; then
-                    printf '%s\n' "$current_id"
-                    return 0
-                fi
-                ;;
-        esac
-    done <<EOF
-$executions
-EOF
+# Reuse Keycloak's installed browser graph (including OTP/passkeys). Import runs
+# before Keycloak creates its built-in flows, so the wrapper is installed here.
+managed_flow_id() {
+    local alias="$1" rows id found
+    rows=$(kcadm_safe get authentication/flows -r "$REALM" --fields id,alias --format csv --noquotes) || return 1
+    while IFS=, read -r id found; do
+        if [ "$found" = "$alias" ]; then printf '%s\n' "$id"; return 0; fi
+    done <<< "$rows"
 }
 
-configure_browser_flow_alignment() {
-    local identity_first_enabled desired_requirement execution_id current_execution current_requirement
-    identity_first_enabled="$(normalize_bool "$KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED" false)"
+ensure_managed_flow() {
+    local alias="$1" top_level="${2:-true}" id
+    id=$(managed_flow_id "$alias") || return 1
+    if [ -z "$id" ]; then
+        id=$(kcadm_safe create authentication/flows -r "$REALM" -i \
+            -s "alias=$alias" -s providerId=basic-flow -s "topLevel=$top_level" -s builtIn=false) || return 1
+    fi
+    printf '%s\n' "$id"
+}
 
-    if [ "$identity_first_enabled" = "true" ]; then
-        desired_requirement="ALTERNATIVE"
-        # The imported realm disables organizations. Enabling only the browser
-        # execution leaves the requested organization login mode ineffective.
-        if ! kcadm_secret_safe update "realms/${REALM}" -s organizationsEnabled=true; then
-            log_error "Failed to enable Keycloak organizations for identity-first login"
+managed_execution_rows() {
+    local rows
+    rows=$(kcadm_safe get "authentication/flows/$1/executions" -r "$REALM" \
+        --fields providerId,authenticationFlow,requirement,flowId,level --format csv --noquotes) || return 1
+    # The admin API includes descendants. Compare the complete outer graph only.
+    printf '%s\n' "$rows" | awk -F, '$5 == "0" {
+        if ($1 == "null") $1 = "";
+        if ($2 == "" || $2 == "null") $2 = "false";
+        if ($4 == "null") $4 = "";
+        print $1 "," $2 "," $3 "," $4
+    }'
+}
+
+ensure_managed_leaf_flow() {
+    local alias="$1" provider="$2" id rows
+    id=$(ensure_managed_flow "$alias") || return 1
+    rows=$(managed_execution_rows "$alias") || return 1
+    if [ -z "$rows" ]; then
+        kcadm_safe create authentication/executions -r "$REALM" \
+            -s "parentFlow=$id" -s "authenticator=$provider" -s authenticatorFlow=false \
+            -s requirement=REQUIRED -s priority=10 >/dev/null || return 1
+        rows=$(managed_execution_rows "$alias") || return 1
+    fi
+    if [ "$rows" != "$provider,false,REQUIRED," ]; then
+        log_error "Managed flow $alias differs from its required execution; repair it before enabling sign-in"
+        return 1
+    fi
+}
+
+# Keep the upstream browser graph intact. The conditional subflow runs it only
+# for the method selected by Flow; a proved credential method completes the
+# required admission and then proceeds to the same required completion gate.
+ensure_managed_native_flow() {
+    local browser="$1" native rows condition expected
+    native=$(ensure_managed_flow marty-managed-native false) || return 1
+    condition='marty-flow-native-method,false,REQUIRED,'
+    expected=$(printf '%s\n,true,REQUIRED,%s' "$condition" "$browser")
+    rows=$(managed_execution_rows marty-managed-native) || return 1
+    if [ -z "$rows" ]; then
+        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$native" \
+            -s authenticator=marty-flow-native-method -s authenticatorFlow=false \
+            -s requirement=REQUIRED -s priority=10 >/dev/null || return 1
+        rows=$(managed_execution_rows marty-managed-native) || return 1
+    fi
+    if [ "$rows" = "$condition" ]; then
+        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$native" \
+            -s "flowId=$browser" -s authenticatorFlow=true -s requirement=REQUIRED \
+            -s priority=20 >/dev/null || return 1
+        rows=$(managed_execution_rows marty-managed-native) || return 1
+    fi
+    if [ "$rows" != "$expected" ]; then
+        log_error "Managed native method differs from its condition and upstream browser; sign-in is not enabled"
+        return 1
+    fi
+    printf '%s\n' "$native"
+}
+
+# A new wrapper avoids replacing/deleting an execution that references the
+# shared native browser: the pinned Admin API deep-deletes child flows. The
+# previous wrapper remains untouched and is never a fallback for this image.
+ensure_managed_method_wrapper() {
+    local native="$1" wrapper rows admitted selected expected
+    wrapper=$(ensure_managed_flow marty-managed-browser-v2) || return 1
+    admitted='marty-flow-admission,false,REQUIRED,'
+    selected=$(printf '%s\n,true,CONDITIONAL,%s' "$admitted" "$native")
+    expected=$(printf '%s\nmarty-flow-completion,false,REQUIRED,' "$selected")
+    rows=$(managed_execution_rows marty-managed-browser-v2) || return 1
+    # Resume only exact prefixes of this owned graph. An unexpected execution,
+    # requirement, order or child reference is never overwritten.
+    if [ -z "$rows" ]; then
+        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$wrapper" \
+            -s authenticator=marty-flow-admission -s authenticatorFlow=false \
+            -s requirement=REQUIRED -s priority=10 >/dev/null || return 1
+        rows=$(managed_execution_rows marty-managed-browser-v2) || return 1
+    fi
+    if [ "$rows" = "$admitted" ]; then
+        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$wrapper" \
+            -s "flowId=$native" -s authenticatorFlow=true -s requirement=CONDITIONAL \
+            -s priority=20 >/dev/null || return 1
+        rows=$(managed_execution_rows marty-managed-browser-v2) || return 1
+    fi
+    if [ "$rows" = "$selected" ]; then
+        kcadm_safe create authentication/executions -r "$REALM" -s "parentFlow=$wrapper" \
+            -s authenticator=marty-flow-completion -s authenticatorFlow=false \
+            -s requirement=REQUIRED -s priority=30 >/dev/null || return 1
+        rows=$(managed_execution_rows marty-managed-browser-v2) || return 1
+    fi
+    if [ "$rows" != "$expected" ]; then
+        log_error "Managed browser v2 differs from admission, conditional native method and completion; sign-in is not enabled"
+        return 1
+    fi
+    printf '%s\n' "$wrapper"
+}
+
+# Client-policy endpoints replace the complete realm-local collection. Prepare
+# the update with the provider's existing Jackson dependency, retain every other
+# entry, and refuse a conflicting managed entry instead of silently repairing it.
+# All network access remains in kcadm; the helper only reads private JSON files.
+configure_managed_issuer_policy() {
+    local managed_java server_info version collection snapshot proposed observed index
+    local -a policy_updates=() policy_readbacks=() policy_collections=(profiles policies)
+    if [ -z "$REALM" ] || [ "$REALM" = master ]; then
+        log_error "Managed issuer policy requires the application realm, never the operator master realm"
+        return 1
+    fi
+    server_info=$("$KCADM" get serverinfo 2>/dev/null) || return 1
+    server_info=$(printf '%s' "$server_info" | tr -d '\n\r\t ')
+    version=$(printf '%s' "$server_info" | sed -n 's/.*"systemInfo":{[^}]*"version":"\([^"]*\)".*/\1/p')
+    if [ "$version" != 26.8.0 ]; then
+        log_error "Managed issuer policy requires pinned Keycloak 26.8.0"
+        return 1
+    fi
+    managed_java=java
+    if [ -n "${JAVA_HOME:-}" ]; then managed_java="$JAVA_HOME/bin/java"; fi
+    for collection in "${policy_collections[@]}"; do
+        snapshot=$(mktemp /tmp/kc-setup-XXXXXX.json) || return 1
+        TEMP_FILES="${TEMP_FILES:-} $snapshot"
+        proposed=$(mktemp /tmp/kc-setup-XXXXXX.json) || return 1
+        TEMP_FILES="${TEMP_FILES:-} $proposed"
+        observed=$(mktemp /tmp/kc-setup-XXXXXX.json) || return 1
+        TEMP_FILES="${TEMP_FILES:-} $observed"
+        if ! "$KCADM" get "client-policies/$collection" -r "$REALM" \
+                -q "include-global-$collection=false" >"$snapshot" 2>/dev/null \
+            || ! "$managed_java" -cp '/opt/keycloak/lib/lib/main/*:/opt/keycloak/providers/marty-openbao-provider.jar' \
+                dev.marty.keycloak.flow.ManagedIssuerPolicyConfiguration \
+                merge "$collection" "$snapshot" >"$proposed"; then
+            log_error "Managed issuer $collection cannot be prepared; managed sign-in configuration stopped"
             return 1
         fi
-        local organizations
-        if ! organizations=$("$KCADM" get "realms/${REALM}" --fields organizationsEnabled 2>/dev/null) \
-            || [ "$(printf '%s' "$organizations" | tr -d '\n[:space:]')" != '{"organizationsEnabled":true}' ]; then
-            log_error "Cannot verify Keycloak organizations are enabled"
+        # Detect edits since the snapshot before replacing a collection. The
+        # pinned Admin API has no collection CAS: run one configurator with no
+        # concurrent operator policy edits, and confirm the full readback below.
+        if ! "$KCADM" get "client-policies/$collection" -r "$REALM" \
+                -q "include-global-$collection=false" >"$observed" 2>/dev/null \
+            || ! "$managed_java" -cp '/opt/keycloak/lib/lib/main/*:/opt/keycloak/providers/marty-openbao-provider.jar' \
+                dev.marty.keycloak.flow.ManagedIssuerPolicyConfiguration \
+                unchanged "$collection" "$snapshot" "$observed"; then
+            log_error "Realm client $collection changed during issuer-policy preparation"
             return 1
         fi
+        if ! kcadm_secret_safe update "client-policies/$collection" -r "$REALM" -n -f "$proposed"; then
+            log_error "Managed issuer $collection could not be installed"
+            return 1
+        fi
+        policy_updates+=("$proposed")
+        policy_readbacks+=("$observed")
+    done
+    # Read both collections after both writes, before selecting a login flow.
+    # The verifier checks the exact enabled any-client gate and equality of all
+    # unrelated entries, not merely the presence of the managed profile's name.
+    for index in 0 1; do
+        collection="${policy_collections[$index]}"
+        observed="${policy_readbacks[$index]}"
+        if ! "$KCADM" get "client-policies/$collection" -r "$REALM" \
+                -q "include-global-$collection=false" >"$observed" 2>/dev/null \
+            || ! "$managed_java" -cp '/opt/keycloak/lib/lib/main/*:/opt/keycloak/providers/marty-openbao-provider.jar' \
+                dev.marty.keycloak.flow.ManagedIssuerPolicyConfiguration \
+                verify "$collection" "${policy_updates[$index]}" "$observed"; then
+            log_error "Managed issuer $collection readback differs; managed sign-in configuration stopped"
+            return 1
+        fi
+    done
+    log_success "Managed issuer policy installed and read back with existing realm policies preserved"
+}
+
+configure_managed_authentication() {
+    local browser native wrapper client org application action
+    if [ "$(normalize_bool "$KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED" false)" = true ]; then
+        log_error "Organization identity-first selection is retired; select an organization provider in its managed Flow binding"
+        return 1
+    fi
+    configure_managed_issuer_policy || return 1
+    # Register the gate before changing any browser configuration. Missing SPI
+    # deployment or interrupted migration must not leave another login path open.
+    if ! "$KCADM" get authentication/required-actions/marty-flow-required -r "$REALM" >/dev/null 2>&1; then
+        kcadm_safe create authentication/register-required-action -r "$REALM" \
+            -s providerId=marty-flow-required -s 'name=Require completed organization Flow' >/dev/null || return 1
+    fi
+    kcadm_safe update authentication/required-actions/marty-flow-required -r "$REALM" \
+        -s enabled=true -s defaultAction=false -s priority=2000000000 >/dev/null || return 1
+    if ! passkey_field_matches authentication/required-actions/marty-flow-required enabled true \
+        || ! passkey_field_matches authentication/required-actions/marty-flow-required defaultAction false \
+        || ! passkey_field_matches authentication/required-actions/marty-flow-required priority 2000000000; then
+        log_error "Managed Flow required-action gate is unavailable"
+        return 1
+    fi
+    ensure_managed_leaf_flow marty-managed-first-broker deny-access-authenticator || return 1
+    ensure_managed_leaf_flow marty-managed-post-broker marty-flow-completion || return 1
+    browser=$(managed_flow_id browser) || return 1
+    [ -n "$browser" ] || { log_error "Keycloak's native browser flow is unavailable"; return 1; }
+    native=$(ensure_managed_native_flow "$browser") || return 1
+    wrapper=$(ensure_managed_method_wrapper "$native") || return 1
+    [ -n "$wrapper" ] || { log_error "Managed browser v2 is unavailable"; return 1; }
+    client=$(get_client_uuid marty-ui)
+    [ -n "$client" ] || { log_error "Registered marty-ui client is missing"; return 1; }
+    kcadm_safe update "clients/$client" -r "$REALM" -s directAccessGrantsEnabled=false \
+        -s implicitFlowEnabled=false -s 'authenticationFlowBindingOverrides={}' \
+        -s 'attributes."oauth2.device.authorization.grant.enabled"=false' \
+        -s 'attributes."oidc.ciba.grant.enabled"=false' \
+        -s 'attributes."oauth2.jwt.authorization.grant.enabled"=false' \
+        -s 'attributes."standard.token.exchange.enabled"=false' >/dev/null || return 1
+    org="${AUTH_ORGANIZATION_ID:-${MARTY_ORG_ID:-}}"
+    application="${AUTH_APPLICATION_ID:-oidc-login}"
+    if [ -n "$org" ]; then
+        if [[ ! "$org" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+            || [[ ! "$application" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]]; then
+            log_error "Managed client registration requires an explicit lowercase organization UUID and application ID"
+            return 1
+        fi
+        kcadm_safe update "clients/$client" -r "$REALM" \
+            -s "attributes.\"marty.organization_id\"=$org" \
+            -s "attributes.\"marty.application_id\"=$application" >/dev/null || return 1
     else
-        desired_requirement="DISABLED"
+        log_warning "No organization selected: client sign-in remains unavailable until marty.organization_id and its approved Flow binding are configured"
     fi
-
-    log_info "Patching browser flow alignment (organizationIdentityFirst=${identity_first_enabled})"
-
-    if ! execution_id="$(get_browser_execution_id_by_display_name "Organization")"; then
-        log_error "Cannot inspect the browser flow Organization execution"
-        return 1
-    fi
-    if [ -z "$execution_id" ]; then
-        if [ "$identity_first_enabled" = "true" ]; then
-            log_error "Organization identity-first login requires the browser flow Organization execution"
-            return 1
-        fi
-        log_info "No browser flow Organization execution is present; identity-first login remains disabled"
-        return 0
-    fi
-
-    if ! current_execution=$("$KCADM" get "authentication/executions/${execution_id}" -r "$REALM" --fields requirement 2>/dev/null); then
-        log_error "Cannot verify the current browser flow alignment"
-        return 1
-    fi
-    current_requirement="$(printf '%s' "$current_execution" | tr -d '\n[:space:]')"
-    if [ "$current_requirement" = "{\"requirement\":\"${desired_requirement}\"}" ]; then
-        log_success "Browser flow alignment already configured"
-        return 0
-    fi
-
-    if kcadm_safe update "authentication/flows/browser/executions" \
-        -r "$REALM" \
-        -n \
-        -s "id=${execution_id}" \
-        -s "requirement=${desired_requirement}" \
-        -s "priority=26" > /dev/null; then
-        if ! current_execution=$("$KCADM" get "authentication/executions/${execution_id}" -r "$REALM" --fields requirement 2>/dev/null) \
-            || [ "$(printf '%s' "$current_execution" | tr -d '\n[:space:]')" != "{\"requirement\":\"${desired_requirement}\"}" ]; then
-            log_error "Browser flow alignment does not match the requested configuration"
-            return 1
-        fi
-        log_success "Browser flow alignment configured and verified"
-    else
-        log_error "Failed to configure browser flow alignment"
-        return 1
-    fi
+    # The realm's imported deny flow remains selected until the issuer policy,
+    # final required action, exact wrapper graph and client settings are ready.
+    kcadm_safe update "realms/$REALM" -s browserFlow=marty-managed-browser-v2 \
+        -s firstBrokerLoginFlow=marty-managed-first-broker -s directGrantFlow=marty-managed-first-broker >/dev/null || return 1
+    log_success "Managed authentication and issuer gates configured; an active organization binding is required for sign-in"
 }
 
 # ─── Authentication ──────────────────────────────────────────────────────────
@@ -686,7 +833,11 @@ authenticate_keycloak() {
 # ─── Realm Login & Email Settings ────────────────────────────────────────────
 configure_realm_login_settings() {
     local registration_enabled verify_email reset_password_enabled
-    registration_enabled="$(normalize_bool "$KEYCLOAK_USER_REGISTRATION_ENABLED" true)"
+    registration_enabled="$(normalize_bool "$KEYCLOAK_USER_REGISTRATION_ENABLED" false)"
+    if [ "$registration_enabled" = true ]; then
+        log_error "Self-registration is retired for managed sign-in; provision an existing organization member before authentication"
+        return 1
+    fi
     verify_email="$(normalize_bool "$KEYCLOAK_VERIFY_EMAIL" false)"
     reset_password_enabled="$(normalize_bool "$KEYCLOAK_RESET_PASSWORD_ENABLED" true)"
 
@@ -873,118 +1024,18 @@ EOF
     log_success "Realm SMTP settings configured"
 }
 
-# ─── Google Identity Provider ────────────────────────────────────────────────
+# Global social-provider selection is retired. External OIDC is an org-scoped
+# Keycloak broker referenced by the admitted Flow, never a process-wide switch.
 configure_google_idp() {
-    local social_enabled
-    social_enabled="$(normalize_bool "$KEYCLOAK_SOCIAL_LOGIN_ENABLED" true)"
-    if [ "$social_enabled" != "true" ]; then
-        log_info "KEYCLOAK_SOCIAL_LOGIN_ENABLED=false — disabling the imported Google IdP"
-        if ! kcadm_secret_safe update identity-provider/instances/google -r "$REALM" -s enabled=false; then
-            log_error "Failed to disable Google IdP"
-            return 1
-        fi
-        verify_google_idp_enabled false || return 1
-        return 0
-    fi
-
-    if [ -z "$GOOGLE_CID" ] || [ -z "$GOOGLE_SEC" ]; then
-        log_error "KEYCLOAK_SOCIAL_LOGIN_ENABLED=true but GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET are not both set"
+    if [ "$(normalize_bool "$KEYCLOAK_SOCIAL_LOGIN_ENABLED" false)" = true ] \
+        || [ -n "$GOOGLE_CID" ] || [ -n "$GOOGLE_SEC" ]; then
+        log_error "Global social login is retired; migrate the provider to an organization-scoped OIDC broker and managed Flow binding"
         return 1
     fi
-    
-    log_info "Patching Google Identity Provider..."
-
-    # Google does not accept OIDC's `login` prompt. Marty deliberately requests
-    # fresh Keycloak authentication, so do not pass that client prompt through
-    # to Google. Retain an operator's explicit provider prompt.
-    local current_config prompt_setting="" payload
-    # Do not filter with --fields config: kcadm omits nested map entries. The
-    # full representation can contain credentials; capture it without logging.
-    if ! current_config=$("$KCADM" get identity-provider/instances/google -r "$REALM" 2>/dev/null); then
-        log_error "Cannot read Google IdP prompt configuration"
-        return 1
-    fi
-    if ! printf '%s' "$current_config" | grep -Eq '"config"[[:space:]]*:[[:space:]]*\{'; then
-        log_error "Google IdP config readback is incomplete"
-        return 1
-    fi
-    if ! printf '%s' "$current_config" | grep -Eq '"prompt"[[:space:]]*:[[:space:]]*"[^"]+'; then
-        prompt_setting=',"prompt":"select_account"'
-    fi
-    payload=$(create_temp_file)
-    TEMP_FILES="${TEMP_FILES:-} $payload"
-    cat > "$payload" <<EOF
-{"enabled":true,"config":{
-  "clientId":"$(json_escape "$GOOGLE_CID")",
-  "clientSecret":"$(json_escape "$GOOGLE_SEC")"${prompt_setting}
-}}
-EOF
-    if ! kcadm_secret_safe update identity-provider/instances/google \
-        -r "$REALM" --merge -f "$payload"; then
-        rm -f -- "$payload"
-        log_error "Failed to configure Google IdP"
-        return 1
-    fi
-    rm -f -- "$payload"
-    verify_google_idp_enabled true || return 1
-    if [ -n "$prompt_setting" ]; then
-        if ! current_config=$("$KCADM" get identity-provider/instances/google -r "$REALM" 2>/dev/null) ||
-           ! printf '%s' "$current_config" | grep -Eq '"prompt"[[:space:]]*:[[:space:]]*"select_account"'; then
-            log_error "Google IdP prompt does not match the supported default"
-            return 1
-        fi
-    fi
-    log_success "Google IdP configured and verified"
-}
-
-verify_google_idp_enabled() {
-    local expected="$1" current
-    if ! current=$("$KCADM" get identity-provider/instances/google -r "$REALM" --fields enabled 2>/dev/null); then
-        log_error "Cannot verify Google IdP enablement"
-        return 1
-    fi
-    current="$(printf '%s' "$current" | tr -d '\n[:space:]')"
-    if [ "$current" != "{\"enabled\":${expected}}" ]; then
-        log_error "Google IdP enablement does not match the requested configuration"
-        return 1
-    fi
-}
-
-# ─── Google Picture Mapper ───────────────────────────────────────────────────
-configure_google_picture_mapper() {
-    log_info "Configuring Google picture identity-provider mapper..."
-    
-    local mappers
-    mappers=$(kcadm_safe get identity-provider/instances/google/mappers -r "$REALM" 2>/dev/null || echo "")
-    
-    if echo "$mappers" | grep -q '"name" : "google-picture-mapper"'; then
-        log_success "Google picture IdP mapper already exists"
-        return 0
-    fi
-    
-    local mapper_json
-    read -r -d '' mapper_json <<'MAPEOF' || true
-{
-  "identityProviderMapper": "oidc-user-attribute-idp-mapper",
-  "identityProviderAlias": "google",
-  "name": "google-picture-mapper",
-  "config": {
-    "syncMode": "INHERIT",
-    "claim": "picture",
-    "user.attribute": "picture"
-  }
-}
-MAPEOF
-    
-    local temp_file
-    temp_file=$(create_temp_file)
-    echo "$mapper_json" > "$temp_file"
-    
-    if kcadm_safe create identity-provider/instances/google/mappers \
-        -r "$REALM" -f "$temp_file"; then
-        log_success "Created Google picture IdP mapper"
-    else
-        log_warning "Could not create Google picture IdP mapper (may already exist)"
+    # Preserve existing links for an explicit migration; never re-enable this
+    # legacy shared provider or infer organization ownership from its users.
+    if "$KCADM" get identity-provider/instances/google -r "$REALM" --fields enabled >/dev/null 2>&1; then
+        kcadm_secret_safe update identity-provider/instances/google -r "$REALM" -s enabled=false || return 1
     fi
 }
 

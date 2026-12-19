@@ -227,6 +227,9 @@ fn options(args: &[String]) -> Result<Options> {
     let foundation_file = values.remove("--foundation-file").map(PathBuf::from);
     let external_oidc_file = values.remove("--external-oidc-file").map(PathBuf::from);
     let external_postgres_file = values.remove("--external-postgres-file").map(PathBuf::from);
+    if external_oidc_file.is_some() || foundation_file.is_some() {
+        return Err(crate::installer_oidc_command::MIGRATION_REQUIRED.into());
+    }
     if external_postgres_file.is_some()
         && (external_oidc_file.is_none() || foundation_file.is_some())
     {
@@ -1362,6 +1365,15 @@ fn validate_and_complete(
     inventory: &release::Inventory,
     invocation: RuntimeInvocation<'_>,
 ) -> Result<()> {
+    // This source path is reached only after ordinary signed release admission
+    // and the external activation guard. The first owner and its approved Flow
+    // require an additional installation-specific review before completion.
+    crate::installer_managed_auth::stage_review(
+        installation,
+        state,
+        inventory,
+        invocation.operator_sha,
+    )?;
     if state
         .with_inspection(crate::installer_foundation::load)?
         .is_some()
@@ -1702,59 +1714,40 @@ mod tests {
             invalid.extend(extra.into_iter().map(str::to_owned));
             assert!(candidate_test_options(&invalid).is_err());
         }
-        let mut oidc_args = args.clone();
-        oidc_args.extend(["--external-oidc-file".into(), "/private/oidc.json".into()]);
-        assert_eq!(
-            candidate_test_options(&oidc_args)
-                .unwrap()
-                .external_oidc_file,
-            Some(PathBuf::from("/private/oidc.json"))
-        );
-        let mut admitted_oidc = oidc_args.clone();
-        admitted_oidc[2] = "--verified-admission".into();
-        assert!(options(&admitted_oidc).is_ok());
-        *oidc_args.last_mut().unwrap() = "relative.json".into();
-        assert!(candidate_test_options(&oidc_args).is_err());
-        *oidc_args.last_mut().unwrap() = "/private/oidc.json".into();
-        for extra in [
-            ["--external-oidc-file", "/private/second.json"],
-            ["--foundation-file", "/private/foundation.json"],
-        ] {
-            let mut invalid = oidc_args.clone();
-            invalid.extend(extra.map(str::to_owned));
-            assert!(candidate_test_options(&invalid).is_err());
-        }
-        let mut postgres_args = oidc_args.clone();
-        postgres_args.extend([
-            "--external-postgres-file".into(),
-            "/private/postgres.json".into(),
-        ]);
-        assert_eq!(
-            candidate_test_options(&postgres_args)
-                .unwrap()
-                .external_postgres_file,
-            Some(PathBuf::from("/private/postgres.json"))
-        );
-        let mut admitted_postgres = postgres_args.clone();
-        admitted_postgres[2] = "--verified-admission".into();
-        assert!(options(&admitted_postgres).is_ok());
-        for extra in [
-            vec!["--external-postgres-file", "/private/second.json"],
+        for retired in [
+            vec!["--external-oidc-file", "/private/oidc.json"],
             vec!["--foundation-file", "/private/foundation.json"],
-            vec!["--check-compatibility"],
+            vec![
+                "--external-oidc-file",
+                "/private/oidc.json",
+                "--foundation-file",
+                "/private/foundation.json",
+            ],
+            vec![
+                "--external-oidc-file",
+                "/private/oidc.json",
+                "--external-postgres-file",
+                "/private/postgres.json",
+            ],
         ] {
-            let mut invalid = postgres_args.clone();
-            invalid.extend(extra.into_iter().map(str::to_owned));
-            assert!(candidate_test_options(&invalid).is_err());
+            let mut candidate = args.clone();
+            candidate.extend(retired.into_iter().map(str::to_owned));
+            assert_eq!(
+                candidate_test_options(&candidate).err().as_deref(),
+                Some(crate::installer_oidc_command::MIGRATION_REQUIRED),
+            );
+            candidate[2] = "--verified-admission".into();
+            assert_eq!(
+                options(&candidate).err().as_deref(),
+                Some(crate::installer_oidc_command::MIGRATION_REQUIRED),
+            );
         }
-        *postgres_args.last_mut().unwrap() = "relative.json".into();
-        assert!(candidate_test_options(&postgres_args).is_err());
-        let mut missing_oidc = args.clone();
-        missing_oidc.extend([
+        let mut standalone_postgres = args.clone();
+        standalone_postgres.extend([
             "--external-postgres-file".into(),
             "/private/postgres.json".into(),
         ]);
-        assert!(candidate_test_options(&missing_oidc).is_err());
+        assert!(candidate_test_options(&standalone_postgres).is_err());
         let mut hosting_args = args.clone();
         hosting_args.extend(["--hosting-file".into(), "/private/hosting.json".into()]);
         assert_eq!(
@@ -1793,14 +1786,19 @@ mod tests {
         let mut external_login_features = feature_args.clone();
         external_login_features
             .extend(["--external-oidc-file".into(), "/private/oidc.json".into()]);
-        assert!(candidate_test_options(&external_login_features).is_ok());
+        assert_eq!(
+            candidate_test_options(&external_login_features)
+                .err()
+                .as_deref(),
+            Some(crate::installer_oidc_command::MIGRATION_REQUIRED),
+        );
         for extra in [
             vec!["--feature-profile-file", "/private/second.json"],
             vec!["--foundation-file", "/private/foundation.json"],
             vec!["--external-postgres-file", "/private/postgres.json"],
             vec!["--check-compatibility"],
         ] {
-            let mut invalid = external_login_features.clone();
+            let mut invalid = feature_args.clone();
             invalid.extend(extra.into_iter().map(str::to_owned));
             assert!(candidate_test_options(&invalid).is_err());
         }

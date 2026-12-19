@@ -23,16 +23,20 @@ use crate::{
     flow_proto::{
         flow_service_server::FlowService, ActivateFlowDefinitionRequest,
         AdvanceFlowRequest as ProtoAdvanceFlowRequest, ApplicationApprovedEvent,
-        ApplicationApprovedResponse, BoundVerificationResponse, CancelFlowRequest,
-        CreateFlowDefinitionRequest as ProtoCreate, DeleteFlowDefinitionRequest,
-        DeleteFlowDefinitionResponse, FlowArtifact as ProtoArtifact,
+        ApplicationApprovedResponse, BoundOidcAuthenticationResponse, BoundVerificationResponse,
+        CancelFlowRequest, CompleteBoundExternalOidcAuthenticationRequest,
+        ConsumeBoundOidcAuthenticationRequest, CreateFlowDefinitionRequest as ProtoCreate,
+        DeleteFlowDefinitionRequest, DeleteFlowDefinitionResponse, FlowArtifact as ProtoArtifact,
         FlowDefinitionResponse as ProtoDefinition, FlowInstanceEvent,
         FlowInstanceResponse as ProtoInstance, FlowResultResponse, FlowStep as ProtoStep,
         FlowTransition as ProtoTransition, GetFlowDefinitionRequest, GetFlowInstanceRequest,
         GetFlowResultRequest, HealthCheckRequest, HealthCheckResponse, ListFlowArtifactsRequest,
         ListFlowArtifactsResponse, ListFlowDefinitionsRequest, ListFlowDefinitionsResponse,
-        ListFlowInstancesRequest, ListFlowInstancesResponse, StartBoundVerificationRequest,
-        StartFlowRequest as ProtoStartFlow, StreamFlowUpdatesRequest, VerificationRequestResponse,
+        ListFlowInstancesRequest, ListFlowInstancesResponse,
+        StartBoundExternalOidcAuthenticationRequest, StartBoundVerificationRequest,
+        StartFlowRequest as ProtoStartFlow, StreamFlowUpdatesRequest,
+        ValidateBoundOidcAuthenticationRequest, ValidateBoundOidcAuthenticationResponse,
+        VerificationRequestResponse,
     },
     physical_start_snapshot_for_definition_key, prepare_instance_start, start_instance_record,
     start_physical_instance, validated_client_key, ApplicationApprovalError,
@@ -48,6 +52,60 @@ const USER_ID_METADATA: &str = "x-user-id";
 const STREAM_CAPACITY: usize = 256;
 const DEFAULT_TIMEOUT_SECONDS: u32 = 3_600;
 const DEFAULT_MAX_RETRIES: u32 = 3;
+
+fn oidc_provider_registration_metadata<T>(
+    request: &Request<T>,
+) -> Result<
+    Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
+    Status,
+> {
+    use marty_service_contracts::oidc_provider_registry::{
+        OidcProviderRegistrationReference, PROVIDER_DIGEST_METADATA, PROVIDER_ID_METADATA,
+        PROVIDER_REVISION_METADATA,
+    };
+    let names = [
+        PROVIDER_ID_METADATA,
+        PROVIDER_REVISION_METADATA,
+        PROVIDER_DIGEST_METADATA,
+    ];
+    let metadata = request.metadata();
+    if names
+        .iter()
+        .all(|name| metadata.get_all(*name).iter().next().is_none())
+    {
+        return Ok(None);
+    }
+    if names
+        .iter()
+        .any(|name| metadata.get_all(*name).iter().count() != 1)
+    {
+        return Err(Status::invalid_argument(
+            "OIDC provider registration metadata is incomplete",
+        ));
+    }
+    let value = |name| {
+        metadata
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| {
+                Status::invalid_argument("OIDC provider registration metadata is invalid")
+            })
+    };
+    let revision = value(PROVIDER_REVISION_METADATA)?;
+    let reference = OidcProviderRegistrationReference {
+        id: value(PROVIDER_ID_METADATA)?.to_owned(),
+        revision: revision
+            .parse()
+            .map_err(|_| Status::invalid_argument("OIDC provider revision is invalid"))?,
+        configuration_digest: value(PROVIDER_DIGEST_METADATA)?.to_owned(),
+    };
+    if reference.revision.to_string() != revision || reference.validate().is_err() {
+        return Err(Status::invalid_argument(
+            "OIDC provider registration metadata is invalid",
+        ));
+    }
+    Ok(Some(reference))
+}
 
 #[derive(Clone)]
 pub struct FlowGrpcApplicationApprovalOptions {
@@ -187,6 +245,233 @@ impl FlowGrpcService {
 
 #[tonic::async_trait]
 impl FlowService for FlowGrpcService {
+    async fn resolve_bound_oidc_provider(
+        &self,
+        request: Request<crate::flow_proto::ResolveBoundOidcProviderRequest>,
+    ) -> Result<Response<crate::flow_proto::ResolveBoundOidcProviderResponse>, Status> {
+        self.security
+            .authorize_workload(&request, crate::RESOLVE_BOUND_OIDC_PROVIDER_METHOD)?;
+        let input = request.into_inner();
+        if !crate::application_binding::valid_application_id(&input.application_id) {
+            return Err(Status::invalid_argument(
+                "OIDC application scope is invalid",
+            ));
+        }
+        let binding = self
+            .repository
+            .application_flow_binding(&input.organization_id, &input.application_id)
+            .await
+            .map_err(repository_status)?
+            .ok_or_else(|| {
+                Status::failed_precondition("OIDC application binding is unavailable")
+            })?;
+        let definition = self
+            .repository
+            .definition(&binding.definition.definition_id)
+            .await
+            .map_err(repository_status)?
+            .ok_or_else(|| Status::failed_precondition("OIDC definition is unavailable"))?;
+        binding
+            .validate_selection(&input.organization_id, &input.application_id, &definition)
+            .map_err(bound_verification_status)?;
+        self.repository
+            .validate_oidc_composition_reference(&binding)
+            .await
+            .map_err(bound_verification_status)?;
+        let oidc = binding.oidc.ok_or_else(|| {
+            Status::failed_precondition("OIDC application binding is unavailable")
+        })?;
+        let reference = oidc.provider_registration.ok_or_else(|| {
+            Status::failed_precondition("Registered OIDC provider is unavailable")
+        })?;
+        Ok(Response::new(
+            crate::flow_proto::ResolveBoundOidcProviderResponse {
+                provider_registration: Some(crate::flow_proto::OidcProviderRegistrationReference {
+                    id: reference.id,
+                    revision: reference.revision,
+                    configuration_digest: reference.configuration_digest,
+                }),
+                organization_id: binding.organization_id,
+                application_id: binding.application_id,
+                client_id: oidc.client_id,
+                external_issuer: oidc.external_issuer.unwrap_or_default(),
+                binding_revision: binding.revision,
+                assurance: oidc.assurance.map(|assurance| {
+                    crate::flow_proto::OidcRelyingPartyAssuranceRequirements {
+                        schema_version: assurance.schema_version,
+                        fresh_authentication: assurance.fresh_authentication,
+                        native_password_totp: assurance.native_password_totp,
+                        maximum_clock_skew_seconds: assurance.maximum_clock_skew_seconds,
+                    }
+                }),
+                composition: oidc.composition.map(|reference| {
+                    crate::flow_proto::OidcCompositionReference {
+                        flow_definition_id: reference.flow_definition_id,
+                        flow_definition_version: reference.flow_definition_version,
+                    }
+                }),
+            },
+        ))
+    }
+
+    async fn start_bound_oidc_composition(
+        &self,
+        request: Request<crate::flow_proto::BoundOidcCompositionRequest>,
+    ) -> Result<Response<crate::flow_proto::BoundOidcCompositionProgress>, Status> {
+        self.security
+            .authorize_workload(&request, crate::START_BOUND_OIDC_COMPOSITION_METHOD)?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository
+            .start_authentication_composition(
+                &self.providers,
+                &self.callbacks,
+                &self.verification,
+                &self.public_base_url,
+                &request.into_inner(),
+                registration.as_ref(),
+            )
+            .await
+            .map(Response::new)
+            .map_err(bound_verification_status)
+    }
+
+    async fn get_bound_oidc_composition(
+        &self,
+        request: Request<crate::flow_proto::BoundOidcCompositionRequest>,
+    ) -> Result<Response<crate::flow_proto::BoundOidcCompositionProgress>, Status> {
+        self.security
+            .authorize_workload(&request, crate::GET_BOUND_OIDC_COMPOSITION_METHOD)?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository
+            .authentication_composition_progress(&request.into_inner(), registration.as_ref())
+            .await
+            .map(Response::new)
+            .map_err(bound_verification_status)
+    }
+
+    async fn advance_bound_oidc_composition(
+        &self,
+        request: Request<crate::flow_proto::BoundOidcCompositionRequest>,
+    ) -> Result<Response<crate::flow_proto::BoundOidcCompositionProgress>, Status> {
+        self.security
+            .authorize_workload(&request, crate::ADVANCE_BOUND_OIDC_COMPOSITION_METHOD)?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository
+            .advance_authentication_composition(
+                &self.providers,
+                &request.into_inner(),
+                registration.as_ref(),
+            )
+            .await
+            .map(Response::new)
+            .map_err(bound_verification_status)
+    }
+
+    async fn consume_bound_oidc_composition(
+        &self,
+        request: Request<crate::flow_proto::BoundOidcCompositionRequest>,
+    ) -> Result<Response<crate::flow_proto::BoundOidcAuthenticationResponse>, Status> {
+        self.security
+            .authorize_workload(&request, crate::CONSUME_BOUND_OIDC_COMPOSITION_METHOD)?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository
+            .consume_authentication_composition(
+                &self.providers,
+                &request.into_inner(),
+                registration.as_ref(),
+            )
+            .await
+            .map(Response::new)
+            .map_err(bound_verification_status)
+    }
+
+    async fn cancel_bound_oidc_composition(
+        &self,
+        request: Request<crate::flow_proto::BoundOidcCompositionRequest>,
+    ) -> Result<Response<crate::flow_proto::BoundOidcCompositionProgress>, Status> {
+        self.security
+            .authorize_workload(&request, crate::CANCEL_BOUND_OIDC_COMPOSITION_METHOD)?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository
+            .cancel_authentication_composition(&request.into_inner(), registration.as_ref())
+            .await
+            .map(Response::new)
+            .map_err(bound_verification_status)
+    }
+
+    async fn consume_bound_oidc_authentication(
+        &self,
+        request: Request<ConsumeBoundOidcAuthenticationRequest>,
+    ) -> Result<Response<BoundOidcAuthenticationResponse>, Status> {
+        self.security
+            .authorize_workload(&request, crate::CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD)?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository
+            .consume_registered_oidc_authentication(&request.into_inner(), registration.as_ref())
+            .await
+            .map(Response::new)
+            .map_err(bound_verification_status)
+    }
+
+    async fn start_bound_external_oidc_authentication(
+        &self,
+        request: Request<StartBoundExternalOidcAuthenticationRequest>,
+    ) -> Result<Response<BoundOidcAuthenticationResponse>, Status> {
+        self.security.authorize_workload(
+            &request,
+            crate::START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+        )?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository
+            .start_registered_external_oidc_authentication(
+                &request.into_inner(),
+                registration.as_ref(),
+            )
+            .await
+            .map(Response::new)
+            .map_err(bound_verification_status)
+    }
+
+    async fn complete_bound_external_oidc_authentication(
+        &self,
+        request: Request<CompleteBoundExternalOidcAuthenticationRequest>,
+    ) -> Result<Response<BoundOidcAuthenticationResponse>, Status> {
+        self.security.authorize_workload(
+            &request,
+            crate::COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+        )?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        self.repository
+            .complete_registered_external_oidc_authentication(
+                &self.providers,
+                &request.into_inner(),
+                registration.as_ref(),
+            )
+            .await
+            .map(Response::new)
+            .map_err(bound_verification_status)
+    }
+
+    async fn validate_bound_oidc_authentication(
+        &self,
+        request: Request<ValidateBoundOidcAuthenticationRequest>,
+    ) -> Result<Response<ValidateBoundOidcAuthenticationResponse>, Status> {
+        self.security
+            .authorize_workload(&request, crate::VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD)?;
+        let registration = oidc_provider_registration_metadata(&request)?;
+        let current = self
+            .repository
+            .validate_registered_bound_oidc_authentication(
+                &request.into_inner(),
+                registration.as_ref(),
+            )
+            .await
+            .map_err(repository_status)?;
+        Ok(Response::new(ValidateBoundOidcAuthenticationResponse {
+            current,
+        }))
+    }
+
     async fn start_bound_verification(
         &self,
         request: Request<StartBoundVerificationRequest>,
