@@ -14,7 +14,7 @@ from pathlib import Path
 
 from check_managed_auth_staged_files import verify_staged_files
 from check_managed_auth_staged_runtime import LOCK, observe_staged_runtime
-from managed_auth_stage_request import SOURCE_REF, context_from_file, stage_request
+from managed_auth_stage_request import SOURCE_REF, canonical, context_from_file, stage_request
 from verify_completed_auth_preview import (
     REPOSITORY,
     REPOSITORY_ID,
@@ -168,9 +168,17 @@ def main() -> None:
     parser.add_argument("--require-rootless", action="store_true")
     parser.add_argument("--assets-dir", type=Path)
     parser.add_argument("--stage-context", type=Path)
+    parser.add_argument(
+        "--stage-evidence-out",
+        type=Path,
+        help="Write the exact qualification evidence hashed by the stage request to a new private file",
+    )
     options = vars(parser.parse_args())
     assets_dir = options.pop("assets_dir")
     stage_context = options.pop("stage_context")
+    stage_evidence_out = options.pop("stage_evidence_out")
+    if stage_evidence_out is not None and (stage_context is None or assets_dir is None):
+        parser.error("--stage-evidence-out requires --stage-context and --assets-dir")
     try:
         inputs = collect(**options)
         if assets_dir is not None:
@@ -183,7 +191,15 @@ def main() -> None:
                 assets_dir, inputs["observed_private_staging"][LOCK], context["engine_id"],
             )
             verify_draft(options["source_sha"])
-            inputs = stage_request(inputs, context)
+            request = stage_request(inputs, context)
+            if stage_evidence_out is not None:
+                # Use the signer's own size bound and private Linux file writer.
+                from verify_managed_auth_stage_permit import MAX_RECORD_BYTES, authorizer
+
+                evidence = canonical(inputs)
+                require(len(evidence) <= MAX_RECORD_BYTES, "Stage evidence exceeds the signer input bound")
+                authorizer.write_exclusive(stage_evidence_out, evidence)
+            inputs = request
     except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError,
             zipfile.BadZipFile) as error:
         parser.exit(1, f"Could not collect Managed Auth qualification inputs: {error}\n")
