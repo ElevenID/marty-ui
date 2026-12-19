@@ -67,6 +67,42 @@ def test_docker_failure_keeps_only_the_operation_and_known_reason(monkeypatch):
     assert str(exc.value) == "Owned Docker compose operation failed (container unhealthy)"
 
 
+def test_auth_startup_diagnostics_report_only_owned_state_and_fixed_checks(monkeypatch):
+    image_ids = {"auth": "locked-image"}
+    container_id = "a" * 64
+
+    def owned_container(project, service, images):
+        assert (project, service, images) == ("fixture", "auth", image_ids)
+        return {"Id": container_id, "Config": {"Env": ["private-inspect"]},
+                "State": {"Status": "exited", "ExitCode": 1, "OOMKilled": False,
+                          "Health": {"Status": "unhealthy", "Log": ["private-health"]}}}
+
+    def logs(*args, **kwargs):
+        assert args == ("logs", "--tail", "64", container_id)
+        assert kwargs == {"timeout": 10, "with_stderr": True}
+        return b'Starting canonical Rust service: auth\nError: Grpc("private-log")'
+
+    monkeypatch.setattr(startup, "owned_container", owned_container)
+    monkeypatch.setattr(startup, "docker", logs)
+    counts = {"discovery": 0, "jwks": 0}
+    assert startup.auth_startup_diagnostics("fixture", image_ids, counts) == {
+        "issuer_requests": counts, "container_verified": True, "container_state": "exited",
+        "container_health": "unhealthy", "exit_code": 1, "oom_killed": False,
+        "observed_checks": ["dispatcher_started", "grpc"],
+    }
+
+
+def test_auth_startup_diagnostics_never_reads_logs_without_proving_ownership(monkeypatch):
+    def unowned(*args):
+        raise startup.FixtureCheckError("private-ownership-error")
+
+    monkeypatch.setattr(startup, "owned_container", unowned)
+    monkeypatch.setattr(startup, "docker", lambda *args: pytest.fail("unexpected Docker log read"))
+    assert startup.auth_startup_diagnostics("fixture", {}, {}) == {
+        "issuer_requests": {}, "container_verified": False,
+    }
+
+
 def test_preparation_requires_both_report_lineages_and_retains_exact_hashes(tmp_path):
     receipt = {"source_sha": "a" * 40, "run_id": "111", "archive_sha256": "b" * 64,
                "image_lock_sha256": "c" * 64, "transaction_sha256": "d" * 64}

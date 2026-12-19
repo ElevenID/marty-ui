@@ -74,7 +74,7 @@ def write(path: Path, value: dict | bytes, mode: int = 0o600) -> None:
         os.fchmod(stream.fileno(), mode)
 
 
-def docker(*arguments: str, stdin: bytes | None = None, timeout: int = 60) -> bytes:
+def docker(*arguments: str, stdin: bytes | None = None, timeout: int = 60, with_stderr: bool = False) -> bytes:
     result = subprocess.run(["docker", *arguments], input=stdin, capture_output=True, timeout=timeout)
     # Never print Docker arguments, environment, logs or stderr: these can
     # contain disposable credentials even when the product uses secret files.
@@ -90,8 +90,9 @@ def docker(*arguments: str, stdin: bytes | None = None, timeout: int = 60) -> by
         reason = next((description for marker, description in indicators if marker in stderr),
                       "Docker returned an error")
         raise FixtureCheckError(f"Owned Docker {arguments[0]} operation failed ({reason})")
-    require(len(result.stdout) <= 16 * MAX_BYTES, "Docker response exceeded its limit")
-    return result.stdout
+    output = result.stdout + result.stderr if with_stderr else result.stdout
+    require(len(output) <= 16 * MAX_BYTES, "Docker response exceeded its limit")
+    return output
 
 
 def inspected(kind: str, identity: str) -> dict:
@@ -133,6 +134,49 @@ def owned_container(project: str, service: str, image_ids: dict[str, str]) -> di
             and re.fullmatch(r"[a-f0-9]{64}", record.get("Id", "")) is not None,
             "Runtime container differs from the fixture image or ownership")
     return record
+
+
+def auth_startup_diagnostics(project: str, image_ids: dict[str, str], issuer_requests: dict) -> dict:
+    """Report only bounded observations from the failed, owned Auth container."""
+    details = {"issuer_requests": issuer_requests, "container_verified": False}
+    try:
+        auth = owned_container(project, "auth", image_ids)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return details
+
+    state = auth.get("State") or {}
+    details["container_verified"] = True
+    status = state.get("Status")
+    if status in ("created", "running", "exited", "dead", "restarting", "paused", "removing"):
+        details["container_state"] = status
+    health = (state.get("Health") or {}).get("Status")
+    if health in ("starting", "healthy", "unhealthy", "none"):
+        details["container_health"] = health
+    exit_code = state.get("ExitCode")
+    if type(exit_code) is int and 0 <= exit_code <= 255:
+        details["exit_code"] = exit_code
+    details["oom_killed"] = state.get("OOMKilled") is True
+
+    try:
+        # Stdout and stderr may contain secrets. Only the fixed labels below leave this function.
+        logs = docker("logs", "--tail", "64", auth["Id"], timeout=10, with_stderr=True).lower()
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return details
+    markers = {
+        "dispatcher_started": b"starting canonical rust service: auth",
+        "configuration": b"invalid auth configuration",
+        "database": b"error: database(",
+        "cache": b"error: cache(",
+        "oidc": b"error: oidc(",
+        "grpc": b"error: grpc(",
+        "outbox": b"error: outbox(",
+        "runtime": b"error: runtime(",
+        "permission": b"permission denied",
+        "certificate_trust": b"unknownissuer",
+        "binding_required": b"managed_authentication_required",
+    }
+    details["observed_checks"] = [name for name, indicator in markers.items() if indicator in logs]
+    return details
 
 
 def project_model(source: dict, project: str, inputs: Path) -> dict:
@@ -630,6 +674,8 @@ def execute(args) -> dict:
         failure = {"phase": phase, "service": service_name, "error_class": type(error).__name__}
         if isinstance(error, FixtureCheckError):
             failure["check"] = str(error)
+        if phase == "auth_startup":
+            failure["auth"] = auth_startup_diagnostics(project, image_ids, issuer.snapshot()["request_counts"])
         if preview_run:
             print("PACKAGED_AUTH_HOSTED_FAILURE " + json.dumps(failure, sort_keys=True), file=sys.stderr)
         write(evidence / "failure.json", {**started, "status": "failed", **failure})
