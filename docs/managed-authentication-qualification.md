@@ -25,6 +25,12 @@ Linux tests and a serialization check against the protected producer using
 archived staging inputs and an unsigned test fixture. Live permit verification
 and consumption still require a fresh staged target, trusted provider roots and
 an independently approved request.
+
+The native `external-oidc verify-stage-permit` command requires `--assets-dir`
+with the exact five staged files. It checks their sizes, hashes and private
+ownership against the protected preview and operator receipts, and checks that
+the local image observation references the protected image lock. This step
+reports evidence for owner review without starting services.
 [Release authorization PR #2314](https://github.com/ElevenID/marty-ui/pull/2314)
 [Stage evidence PR #2336](https://github.com/ElevenID/marty-ui/pull/2336)
 

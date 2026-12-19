@@ -6,7 +6,11 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 type Result<T> = std::result::Result<T, String>;
 const SCOPE: &str = "prepare-managed-auth-owner-review";
@@ -16,6 +20,15 @@ const PERMIT: &str = "elevenid.managed-auth-stage-permit/v1";
 const INPUTS: &str = "elevenid.managed-auth-qualification-inputs/v1";
 const REFUSED: &str = "Managed Auth disposable stage permit verification refused";
 const SOURCE_REF: &str = "refs/heads/refactor/auth-openidconnect-client";
+const OPERATOR: &str = "marty-deploy-linux-amd64";
+const LOCK: &str = "prepared-selfhost-images.json";
+const ASSETS: [(&str, u64); 5] = [
+    ("prepared-selfhost-bundle.json", 64 * 1024),
+    ("prepared-selfhost-bundle.zip", 256 * 1024 * 1024),
+    (LOCK, 64 * 1024),
+    ("selfhost-preparation-transaction.json", 64 * 1024),
+    (OPERATOR, 128 * 1024 * 1024),
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,6 +78,7 @@ impl StageContext {
                     .all(|name| {
                         uuid::Uuid::parse_str(name).is_ok_and(|identifier| {
                             identifier.get_version_num() == 4
+                                && identifier.get_variant() == uuid::Variant::RFC4122
                                 && identifier.to_string() == name.as_str()
                         })
                     })
@@ -118,6 +132,19 @@ struct Invocation<'a> {
     signer_run: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StageAsset {
+    sha256: String,
+    size: u64,
+}
+
+struct VerifiedStagePermit {
+    permit: StagePermit,
+    context: StageContext,
+    assets: BTreeMap<String, StageAsset>,
+}
+
 fn hex(value: &str, size: usize) -> bool {
     value.len() == size
         && value
@@ -133,20 +160,78 @@ fn require(predicate: bool) -> Result<()> {
     }
 }
 
-fn verify_inputs(input_raw: &[u8], request: &StageRequest, operator_sha: &str) -> Result<()> {
+fn verify_inputs(
+    input_raw: &[u8],
+    request: &StageRequest,
+    operator_sha: &str,
+) -> Result<BTreeMap<String, StageAsset>> {
     require(sha256(input_raw) == request.qualification_inputs_sha256)?;
     let inputs: Value = installer_json::decode(input_raw).map_err(|_| REFUSED)?;
     let context = &request.context;
+    let runtime = &inputs["observed_staged_runtime"];
+    let preview = &inputs["completed_packaged_preview"];
+    let operator = &inputs["candidate_operator_receipt"]["build"];
+    let assets: BTreeMap<String, StageAsset> =
+        serde_json::from_value(inputs["observed_private_staging"].clone()).map_err(|_| REFUSED)?;
     require(
         inputs["schema"] == INPUTS
             && inputs["source_ref"] == SOURCE_REF
             && inputs["platform"] == "linux/amd64"
             && inputs["source_sha"] == context.source_sha
-            && inputs["observed_staged_runtime"]["engine_id"] == context.engine_id
-            && inputs["observed_staged_runtime"]["runtime"]["profile"] == "rootless"
-            && inputs["candidate_operator_receipt"]["build"]["sha256"] == operator_sha
-            && hex(operator_sha, 64),
-    )
+            && runtime["engine_id"] == context.engine_id
+            && runtime["platform"] == "linux/amd64"
+            && runtime["runtime"]["profile"] == "rootless"
+            && runtime["images"]
+                .as_object()
+                .is_some_and(|images| !images.is_empty())
+            && preview["source_sha"] == context.source_sha
+            && preview["rootless_images"]["observation"]["rootless_observation"]["images"]
+                == runtime["images"]
+            && operator["sha256"] == operator_sha
+            && assets.len() == ASSETS.len()
+            && ASSETS.iter().all(|(name, limit)| {
+                assets.get(*name).is_some_and(|asset| {
+                    hex(&asset.sha256, 64)
+                        && (1..=*limit).contains(&asset.size)
+                        && if *name == OPERATOR {
+                            asset.sha256 == operator_sha && operator["size"] == asset.size
+                        } else {
+                            preview["prepared_files"][*name] == asset.sha256
+                        }
+                })
+            })
+            && assets.get(LOCK).is_some_and(|lock| {
+                runtime["image_lock_sha256"] == lock.sha256
+                    && preview["rootless_images"]["observation"]["rootless_observation"]
+                        ["image_lock_sha256"]
+                        == lock.sha256
+            }),
+    )?;
+    Ok(assets)
+}
+
+impl VerifiedStagePermit {
+    fn verify_assets(&self, directory: &Path) -> Result<()> {
+        crate::installer_runtime::private_parent(directory)?;
+        let actual = fs::read_dir(directory)
+            .map_err(|_| REFUSED)?
+            .map(|entry| {
+                entry
+                    .map_err(|_| REFUSED)?
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| REFUSED)
+            })
+            .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+        require(actual.iter().eq(self.assets.keys()))?;
+        for (name, limit) in ASSETS {
+            let expected = self.assets.get(name).ok_or(REFUSED)?;
+            let (digest, size) =
+                installer_verify::file_digest(&directory.join(name), limit, name == OPERATOR)?;
+            require(digest == expected.sha256 && size == expected.size)?;
+        }
+        Ok(())
+    }
 }
 
 /// Verify bindings only after the protected permit has been authenticated.
@@ -157,7 +242,7 @@ fn bound(
     expected: &Invocation<'_>,
     operator_sha: &str,
     now: u64,
-) -> Result<(StagePermit, StageContext)> {
+) -> Result<VerifiedStagePermit> {
     let request: StageRequest = serde_json::from_slice(request_raw).map_err(|_| REFUSED)?;
     let permit: StagePermit = serde_json::from_slice(permit_raw).map_err(|_| REFUSED)?;
     request.context.validate()?;
@@ -182,8 +267,12 @@ fn bound(
             && now < permit.expires_at
             && permit.expires_at - permit.issued_at <= 900,
     )?;
-    verify_inputs(inputs, &request, operator_sha)?;
-    Ok((permit, request.context))
+    let assets = verify_inputs(inputs, &request, operator_sha)?;
+    Ok(VerifiedStagePermit {
+        permit,
+        context: request.context,
+        assets,
+    })
 }
 
 fn request_options(args: &[String]) -> Result<BTreeMap<&str, &str>> {
@@ -204,6 +293,7 @@ pub(super) fn run(args: &[String]) -> Result<String> {
     let request = Path::new(take("--request")?);
     let permit = Path::new(take("--permit")?);
     let qualification = Path::new(take("--qualification-inputs")?);
+    let assets = Path::new(take("--assets-dir")?);
     let provider_selection = Path::new(take("--provider-selection")?);
     let trusted_roots = Path::new(take("--trusted-roots")?);
     let tools = Path::new(take("--verification-tools-dir")?);
@@ -240,7 +330,7 @@ pub(super) fn run(args: &[String]) -> Result<String> {
     )?;
     let now =
         u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).map_err(|_| REFUSED)?;
-    let (accepted, context) = bound(
+    let verified = bound(
         &request_raw,
         &permit_raw,
         &input_raw,
@@ -248,14 +338,18 @@ pub(super) fn run(args: &[String]) -> Result<String> {
         &operator_sha,
         now,
     )?;
-    context.verify_provider_material(&provider_raw, &roots_raw)?;
+    verified
+        .context
+        .verify_provider_material(&provider_raw, &roots_raw)?;
+    verified.verify_assets(assets)?;
     Ok(json!({
         "schema": "elevenid.managed-auth-native-stage-permit-verification/v1",
         "scope": SCOPE,
         "permit_sha256": sha256(&permit_raw),
         "approved_request_sha256": expected.request_sha,
-        "context_sha256": accepted.context_sha256,
-        "expires_at": accepted.expires_at,
+        "context_sha256": verified.permit.context_sha256,
+        "expires_at": verified.permit.expires_at,
+        "staged_assets_verified": true,
         "installation_ready": false,
         "activation_authorized": false,
     })
@@ -265,6 +359,11 @@ pub(super) fn run(args: &[String]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn operator_sha() -> String {
+        sha256(OPERATOR.as_bytes())
+    }
 
     fn records() -> (Vec<u8>, Value, Vec<u8>) {
         let context = json!({
@@ -274,11 +373,31 @@ mod tests {
             "installation_id": "4b9816e0-8d8b-4879-a446-16b7940c9b34", "nonce": "c".repeat(64),
             "provider_selection_sha256": "d".repeat(64), "trusted_roots_sha256": "e".repeat(64),
         });
+        let assets = ASSETS
+            .into_iter()
+            .map(|(name, _)| {
+                (
+                    name,
+                    json!({"sha256": sha256(name.as_bytes()), "size": name.len()}),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let prepared = ASSETS
+            .into_iter()
+            .filter(|(name, _)| *name != OPERATOR)
+            .map(|(name, _)| (name, sha256(name.as_bytes())))
+            .collect::<BTreeMap<_, _>>();
+        let lock = sha256(LOCK.as_bytes());
+        let images = json!({"localhost:5000/staged@sha256:fixture": "sha256:fixture"});
         let inputs = serde_json::to_vec(&json!({
             "schema": INPUTS, "source_sha": "a".repeat(40), "source_ref": SOURCE_REF, "platform": "linux/amd64",
-            "candidate_operator_receipt": {"build": {"sha256": "f".repeat(64)}},
+            "candidate_operator_receipt": {"build": {"sha256": operator_sha(), "size": OPERATOR.len()}},
+            "completed_packaged_preview": {"source_sha": "a".repeat(40), "prepared_files": prepared,
+                "rootless_images": {"observation": {"rootless_observation": {"images": images, "image_lock_sha256": lock}}}},
+            "observed_private_staging": assets,
             "observed_staged_runtime": {
-                "engine_id": context["engine_id"], "runtime": {"profile": "rootless"}
+                "engine_id": context["engine_id"], "runtime": {"profile": "rootless"},
+                "platform": "linux/amd64", "images": images, "image_lock_sha256": lock
             },
         }))
         .unwrap();
@@ -313,12 +432,12 @@ mod tests {
             signer_run: 999,
         };
         let raw = serde_json::to_vec(&permit).unwrap();
-        assert!(bound(&request, &raw, &inputs, &expected, &"f".repeat(64), 101).is_ok());
+        assert!(bound(&request, &raw, &inputs, &expected, &operator_sha(), 101).is_ok());
         assert!(bound(&request, &raw, &inputs, &expected, &"a".repeat(64), 101).is_err());
         let mut changed = inputs.clone();
         changed.push(b'\n');
-        assert!(bound(&request, &raw, &changed, &expected, &"f".repeat(64), 101).is_err());
-        assert!(bound(&request, &raw, &inputs, &expected, &"f".repeat(64), 190).is_err());
+        assert!(bound(&request, &raw, &changed, &expected, &operator_sha(), 101).is_err());
+        assert!(bound(&request, &raw, &inputs, &expected, &operator_sha(), 190).is_err());
     }
 
     #[test]
@@ -340,10 +459,87 @@ mod tests {
             permit[field] = changed;
             let raw = serde_json::to_vec(&permit).unwrap();
             assert!(
-                bound(&request, &raw, &inputs, &expected, &"f".repeat(64), 101).is_err(),
+                bound(&request, &raw, &inputs, &expected, &operator_sha(), 101).is_err(),
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn protected_input_binding_refuses_conflicting_package_or_runtime_evidence() {
+        let (request, _, inputs) = records();
+        let baseline: Value = serde_json::from_slice(&inputs).unwrap();
+        for (path, changed) in [
+            ("/observed_private_staging", json!({})),
+            (
+                "/observed_private_staging/marty-deploy-linux-amd64/size",
+                json!(999),
+            ),
+            (
+                "/observed_private_staging/prepared-selfhost-bundle.zip/sha256",
+                json!("c".repeat(64)),
+            ),
+            (
+                "/observed_staged_runtime/image_lock_sha256",
+                json!("d".repeat(64)),
+            ),
+            (
+                "/observed_staged_runtime/images",
+                json!({"different": "image"}),
+            ),
+        ] {
+            let mut inputs = baseline.clone();
+            *inputs.pointer_mut(path).unwrap() = changed;
+            let encoded = serde_json::to_vec(&inputs).unwrap();
+            let mut request: StageRequest = serde_json::from_slice(&request).unwrap();
+            request.qualification_inputs_sha256 = sha256(&encoded);
+            assert!(
+                verify_inputs(&encoded, &request, &operator_sha()).is_err(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn requires_the_exact_local_private_files_and_refuses_substitution() {
+        let (request, permit, inputs) = records();
+        let approved = sha256(&request);
+        let expected = Invocation {
+            request_sha: &approved,
+            signer_sha: &"1".repeat(40),
+            signer_run: 999,
+        };
+        let verified = bound(
+            &request,
+            &serde_json::to_vec(&permit).unwrap(),
+            &inputs,
+            &expected,
+            &operator_sha(),
+            101,
+        )
+        .unwrap();
+        let fixture = tempfile::tempdir().unwrap();
+        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        for (name, _) in ASSETS {
+            let path = fixture.path().join(name);
+            fs::write(&path, name.as_bytes()).unwrap();
+            fs::set_permissions(
+                &path,
+                fs::Permissions::from_mode(if name == OPERATOR { 0o700 } else { 0o600 }),
+            )
+            .unwrap();
+        }
+        assert!(verified.verify_assets(fixture.path()).is_ok());
+        let unexpected = fixture.path().join("extra");
+        fs::write(&unexpected, b"extra file").unwrap();
+        assert!(verified.verify_assets(fixture.path()).is_err());
+        fs::remove_file(unexpected).unwrap();
+        let lock = fixture.path().join(LOCK);
+        fs::write(&lock, b"changed").unwrap();
+        assert!(verified.verify_assets(fixture.path()).is_err());
+        fs::remove_file(&lock).unwrap();
+        symlink(fixture.path().join(OPERATOR), &lock).unwrap();
+        assert!(verified.verify_assets(fixture.path()).is_err());
     }
 
     #[test]

@@ -47,7 +47,7 @@ struct VerificationKey {
     policy: [&'static str; 9],
 }
 
-fn file_digest(path: &Path, limit: u64, executable: bool) -> Result<(String, u64)> {
+pub(crate) fn file_digest(path: &Path, limit: u64, executable: bool) -> Result<(String, u64)> {
     if !executable {
         crate::installer_runtime::private_parent(
             path.parent().ok_or("verification parent missing")?,
