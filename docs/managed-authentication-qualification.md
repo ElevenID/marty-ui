@@ -28,9 +28,11 @@ an independently approved request.
 
 The native `external-oidc verify-stage-permit` command requires `--assets-dir`
 with the exact five staged files. It checks their sizes, hashes and private
-ownership against the protected preview and operator receipts, and checks that
-the local image observation references the protected image lock. This step
-reports evidence for owner review without starting services.
+ownership against the protected preview and operator receipts. It extracts the
+authenticated archive into private scratch and checks the file manifest,
+rendered Compose file, embedded image lock, and exact image set observed in the
+protected preview. It reports the package validation for owner review without
+starting services.
 [Release authorization PR #2314](https://github.com/ElevenID/marty-ui/pull/2314)
 [Stage evidence PR #2336](https://github.com/ElevenID/marty-ui/pull/2336)
 

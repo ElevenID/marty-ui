@@ -213,15 +213,7 @@ pub fn validate_bundle(
     inventory: &Inventory,
     external_image_lock_bytes: &[u8],
 ) -> Result<ValidatedBundle> {
-    crate::installer_runtime::private_parent(root.parent().ok_or("bundle parent missing")?)?;
-    require(
-        root.is_absolute() && root.canonicalize().map_err(|_| "bundle root unavailable")? == root,
-        "bundle root is not canonical",
-    )?;
-    require(
-        root.file_name().and_then(|v| v.to_str()) == Some("selfhost-prepared"),
-        "bundle root differs",
-    )?;
+    validate_root(root)?;
     let lock_entry = inventory.artifact("prepared-selfhost-images.json")?;
     require(
         external_image_lock_bytes.len() <= 65536
@@ -229,25 +221,19 @@ pub fn validate_bundle(
             && installer_release::sha256(external_image_lock_bytes) == lock_entry.sha256,
         "external image lock differs from inventory",
     )?;
-    let external: ImageLock = serde_json::from_slice(external_image_lock_bytes)
-        .map_err(|_| "invalid external image lock")?;
+    let external = parse_image_lock(external_image_lock_bytes)?;
     require(
-        external.schema == "marty.selfhost-image-lock/v1"
-            && external.release
-                == format!(
-                    "marty-ui@{}",
-                    inventory
-                        .release_tag
-                        .strip_prefix('v')
-                        .ok_or("invalid inventory release")?
-                ),
+        external.release
+            == format!(
+                "marty-ui@{}",
+                inventory
+                    .release_tag
+                    .strip_prefix('v')
+                    .ok_or("invalid inventory release")?
+            ),
         "image lock identity differs",
     )?;
     installer_release::release_tier(&inventory.release_tag)?;
-    require(
-        !external.services.is_empty() && !external.services.contains_key("openbao_didcomm_image"),
-        "invalid image service roles",
-    )?;
     let mut expected = external.services.clone();
     expected.insert(
         "openbao_didcomm_image".into(),
@@ -257,6 +243,70 @@ pub fn validate_bundle(
         expected == inventory.images,
         "image lock roles/digests differ from inventory",
     )?;
+    validate_contents(root, &external, external_image_lock_bytes)
+}
+
+/// The caller independently authenticated the staged archive and lock bytes.
+/// The package release and draft operator identity are separate in this scope.
+pub(crate) fn validate_qualification_bundle(
+    root: &Path,
+    external_image_lock_bytes: &[u8],
+    observed_images: &BTreeSet<String>,
+) -> Result<ValidatedBundle> {
+    validate_root(root)?;
+    let external = parse_image_lock(external_image_lock_bytes)?;
+    let package_version = external
+        .release
+        .strip_prefix("marty-ui@")
+        .ok_or("qualification image lock identity differs")?;
+    installer_release::release_tier(&format!("v{package_version}"))?;
+    let image_references = external
+        .services
+        .values()
+        .chain(std::iter::once(&external.openbao_didcomm_image))
+        .collect::<BTreeSet<_>>();
+    require(
+        image_references.iter().copied().eq(observed_images.iter()),
+        "qualification image lock differs from the observed images",
+    )?;
+    validate_contents(root, &external, external_image_lock_bytes)
+}
+
+fn validate_root(root: &Path) -> Result<()> {
+    crate::installer_runtime::private_parent(root.parent().ok_or("bundle parent missing")?)?;
+    require(
+        root.is_absolute() && root.canonicalize().map_err(|_| "bundle root unavailable")? == root,
+        "bundle root is not canonical",
+    )?;
+    require(
+        root.file_name().and_then(|v| v.to_str()) == Some("selfhost-prepared"),
+        "bundle root differs",
+    )
+}
+
+fn parse_image_lock(external_image_lock_bytes: &[u8]) -> Result<ImageLock> {
+    require(
+        external_image_lock_bytes.len() <= 65536,
+        "external image lock exceeds limit",
+    )?;
+    let external: ImageLock = serde_json::from_slice(external_image_lock_bytes)
+        .map_err(|_| "invalid external image lock")?;
+    require(
+        external.schema == "marty.selfhost-image-lock/v1",
+        "image lock identity differs",
+    )?;
+    require(
+        !external.services.is_empty() && !external.services.contains_key("openbao_didcomm_image"),
+        "invalid image service roles",
+    )?;
+    Ok(external)
+}
+
+fn validate_contents(
+    root: &Path,
+    external: &ImageLock,
+    external_image_lock_bytes: &[u8],
+) -> Result<ValidatedBundle> {
     let marker_bytes = read(&root.join(MARKER), 4 * 1024 * 1024)?;
     let marker: Marker =
         serde_json::from_slice(&marker_bytes).map_err(|_| "invalid or ambiguous bundle marker")?;
@@ -308,7 +358,7 @@ pub fn validate_bundle(
     let embedded: ImageLock =
         serde_json::from_slice(&embedded_bytes).map_err(|_| "invalid embedded image lock")?;
     require(
-        embedded == external,
+        &embedded == external,
         "embedded image lock differs from external lock",
     )?;
     require(
@@ -382,6 +432,27 @@ mod tests {
         assert_eq!(result.directory_count, 2);
         assert!(!result.runtime_observed);
         assert!(serde_json::to_value(result).is_ok());
+    }
+    #[test]
+    fn qualification_requires_the_exact_observed_image_set_and_embedded_lock() {
+        let (_owned, root, inv, lock) = fixture();
+        let mut observed: BTreeSet<_> = inv.images.values().cloned().collect();
+        assert!(validate_qualification_bundle(&root, &lock, &observed).is_ok());
+        let removed = observed.pop_first().unwrap();
+        assert!(validate_qualification_bundle(&root, &lock, &observed).is_err());
+        observed.insert(removed);
+        let extra = format!("ghcr.io/elevenid/extra@sha256:{}", "c".repeat(64));
+        observed.insert(extra.clone());
+        assert!(validate_qualification_bundle(&root, &lock, &observed).is_err());
+        observed.remove(&extra);
+        let mut external: Value = serde_json::from_slice(&lock).unwrap();
+        external["release"] = json!("marty-ui@1.2.4");
+        assert!(validate_qualification_bundle(
+            &root,
+            &serde_json::to_vec(&external).unwrap(),
+            &observed
+        )
+        .is_err());
     }
     #[test]
     fn validates_actual_production_packager_and_extractor_output() {

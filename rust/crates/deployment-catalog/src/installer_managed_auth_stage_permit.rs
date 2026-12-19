@@ -1,6 +1,6 @@
 //! Authenticate the exact disposable owner-review inputs with the pinned installer verifier.
 use crate::{
-    installer_json,
+    installer_artifacts, installer_bundle, installer_json,
     installer_release::sha256,
     installer_verify::{self, VerificationTools},
 };
@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    os::unix::fs::PermissionsExt,
     path::Path,
 };
 
@@ -22,9 +23,10 @@ const REFUSED: &str = "Managed Auth disposable stage permit verification refused
 const SOURCE_REF: &str = "refs/heads/refactor/auth-openidconnect-client";
 const OPERATOR: &str = "marty-deploy-linux-amd64";
 const LOCK: &str = "prepared-selfhost-images.json";
+const ARCHIVE: &str = "prepared-selfhost-bundle.zip";
 const ASSETS: [(&str, u64); 5] = [
     ("prepared-selfhost-bundle.json", 64 * 1024),
-    ("prepared-selfhost-bundle.zip", 256 * 1024 * 1024),
+    (ARCHIVE, 256 * 1024 * 1024),
     (LOCK, 64 * 1024),
     ("selfhost-preparation-transaction.json", 64 * 1024),
     (OPERATOR, 128 * 1024 * 1024),
@@ -139,10 +141,15 @@ struct StageAsset {
     size: u64,
 }
 
+struct StagedInputs {
+    assets: BTreeMap<String, StageAsset>,
+    image_references: BTreeSet<String>,
+}
+
 struct VerifiedStagePermit {
     permit: StagePermit,
     context: StageContext,
-    assets: BTreeMap<String, StageAsset>,
+    inputs: StagedInputs,
 }
 
 fn hex(value: &str, size: usize) -> bool {
@@ -164,13 +171,14 @@ fn verify_inputs(
     input_raw: &[u8],
     request: &StageRequest,
     operator_sha: &str,
-) -> Result<BTreeMap<String, StageAsset>> {
+) -> Result<StagedInputs> {
     require(sha256(input_raw) == request.qualification_inputs_sha256)?;
     let inputs: Value = installer_json::decode(input_raw).map_err(|_| REFUSED)?;
     let context = &request.context;
     let runtime = &inputs["observed_staged_runtime"];
     let preview = &inputs["completed_packaged_preview"];
     let operator = &inputs["candidate_operator_receipt"]["build"];
+    let images = runtime["images"].as_object().ok_or(REFUSED)?;
     let assets: BTreeMap<String, StageAsset> =
         serde_json::from_value(inputs["observed_private_staging"].clone()).map_err(|_| REFUSED)?;
     require(
@@ -181,9 +189,7 @@ fn verify_inputs(
             && runtime["engine_id"] == context.engine_id
             && runtime["platform"] == "linux/amd64"
             && runtime["runtime"]["profile"] == "rootless"
-            && runtime["images"]
-                .as_object()
-                .is_some_and(|images| !images.is_empty())
+            && !images.is_empty()
             && preview["source_sha"] == context.source_sha
             && preview["rootless_images"]["observation"]["rootless_observation"]["images"]
                 == runtime["images"]
@@ -207,7 +213,10 @@ fn verify_inputs(
                         == lock.sha256
             }),
     )?;
-    Ok(assets)
+    Ok(StagedInputs {
+        assets,
+        image_references: images.keys().cloned().collect(),
+    })
 }
 
 impl VerifiedStagePermit {
@@ -223,14 +232,34 @@ impl VerifiedStagePermit {
                     .map_err(|_| REFUSED)
             })
             .collect::<std::result::Result<BTreeSet<_>, _>>()?;
-        require(actual.iter().eq(self.assets.keys()))?;
+        require(actual.iter().eq(self.inputs.assets.keys()))?;
         for (name, limit) in ASSETS {
-            let expected = self.assets.get(name).ok_or(REFUSED)?;
+            let expected = self.inputs.assets.get(name).ok_or(REFUSED)?;
             let (digest, size) =
                 installer_verify::file_digest(&directory.join(name), limit, name == OPERATOR)?;
             require(digest == expected.sha256 && size == expected.size)?;
         }
         Ok(())
+    }
+
+    fn verify_prepared_bundle(
+        &self,
+        directory: &Path,
+    ) -> Result<installer_bundle::ValidatedBundle> {
+        let expected_lock = self.inputs.assets.get(LOCK).ok_or(REFUSED)?;
+        let lock = installer_verify::read_private_record(&directory.join(LOCK))?;
+        require(lock.len() as u64 == expected_lock.size && sha256(&lock) == expected_lock.sha256)?;
+        let expected_archive = self.inputs.assets.get(ARCHIVE).ok_or(REFUSED)?;
+        let scratch = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .map_err(|_| "cannot create private qualification scratch")?;
+        let root = installer_artifacts::extract_bundle(
+            &directory.join(ARCHIVE),
+            &scratch.path().join("unpacked"),
+            &expected_archive.sha256,
+        )?;
+        installer_bundle::validate_qualification_bundle(&root, &lock, &self.inputs.image_references)
     }
 }
 
@@ -267,11 +296,11 @@ fn bound(
             && now < permit.expires_at
             && permit.expires_at - permit.issued_at <= 900,
     )?;
-    let assets = verify_inputs(inputs, &request, operator_sha)?;
+    let inputs = verify_inputs(inputs, &request, operator_sha)?;
     Ok(VerifiedStagePermit {
         permit,
         context: request.context,
-        assets,
+        inputs,
     })
 }
 
@@ -342,6 +371,7 @@ pub(super) fn run(args: &[String]) -> Result<String> {
         .context
         .verify_provider_material(&provider_raw, &roots_raw)?;
     verified.verify_assets(assets)?;
+    let bundle = verified.verify_prepared_bundle(assets)?;
     Ok(json!({
         "schema": "elevenid.managed-auth-native-stage-permit-verification/v1",
         "scope": SCOPE,
@@ -350,6 +380,7 @@ pub(super) fn run(args: &[String]) -> Result<String> {
         "context_sha256": verified.permit.context_sha256,
         "expires_at": verified.permit.expires_at,
         "staged_assets_verified": true,
+        "prepared_bundle": bundle,
         "installation_ready": false,
         "activation_authorized": false,
     })
