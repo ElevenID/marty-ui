@@ -124,9 +124,14 @@ def guest_main(contract: dict) -> None:
         expected = contract["images"]
         if not expected:
             raise ValueError("No approved image references supplied")
+        keep_images = contract.get("keep_images", False)
+        if keep_images and any(subprocess.check_output([*docker, *operation], timeout=10).strip()
+                               for operation in (("ps", "-aq"), ("image", "ls", "-aq"))):
+            raise ValueError("Live image import requires an empty owned rootless engine")
         docker_data = Path(info["DockerRootDir"])
         available = os.statvfs(docker_data)
-        if available.f_bavail * available.f_frsize < contract["reserve"] + sum(x["size"] for x in expected.values()):
+        staging_bytes = 3 * contract["bytes"] if keep_images else sum(x["size"] for x in expected.values())
+        if available.f_bavail * available.f_frsize < contract["reserve"] + staging_bytes:
             raise ValueError("Guest has insufficient space to stage the complete image closure")
 
         def run(*args: str, timeout: int = 35):
@@ -138,8 +143,10 @@ def guest_main(contract: dict) -> None:
             "--mount", f"type=bind,source={data},target=/var/lib/registry,readonly",
             "--mount", f"type=bind,source={config},target=/etc/distribution/config.yml,readonly", registry)
         retained = {}
+        attempted = []
         try:
             for ref, identity in sorted(expected.items()):
+                attempted.append(ref)
                 for attempt in range(5):
                     result = subprocess.run([*docker, "pull", "--platform", "linux/amd64", ref],
                                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=180)
@@ -160,11 +167,24 @@ def guest_main(contract: dict) -> None:
                     accepted.add(ref.removeprefix("docker.io/library/"))
                 local = ref.startswith("localhost:5000/marty-auth-preview/")
                 label = model.get("Config", {}).get("Labels") or {}
-                if (not accepted.intersection(model["RepoDigests"]) or actual != identity
+                same = (actual["id"] == identity and actual["os"] == "linux" and actual["architecture"] == "amd64"
+                        if keep_images else actual == identity)
+                if (not accepted.intersection(model["RepoDigests"]) or not same
                         or (local and contract["source"] and label.get("org.opencontainers.image.revision")
                             != contract["source"])):
                     raise ValueError(f"Guest image identity, platform, layers, or source differs: {ref}")
+                if keep_images:
+                    capacity = os.statvfs(docker_data)
+                    if capacity.f_bavail * capacity.f_frsize < contract["reserve"]:
+                        raise ValueError("Guest storage reserve was consumed during live image import")
                 retained[ref] = actual
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if keep_images:
+                # Only refs explicitly attempted on the initially empty owned engine are eligible.
+                for ref in attempted:
+                    subprocess.run([*docker, "image", "rm", ref], timeout=35, check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            raise
         finally:
             run("stop", name)
             run("rm", name)
@@ -188,8 +208,9 @@ def guest_main(contract: dict) -> None:
             "rootless_resource_controls": {"cgroup_driver": "systemd", "cgroup_version": "2", "memory_limit": True},
             "docker_data_filesystem": {"device": fs_info.st_dev, "free_bytes": free},
         }
-        for ref in sorted(retained):
-            run("image", "rm", ref)
+        if not keep_images:
+            for ref in sorted(retained):
+                run("image", "rm", ref)
         run("image", "rm", registry)
     print(json.dumps({"images": retained, "engine": engine, "guest_registry_retired": True}))
 
@@ -249,12 +270,8 @@ def transfer_sample(root: Path, registry: Path, runtime: Path, seed: dict, readi
 def transfer_registry(root: Path, data: Path, registry: Path, runtime: Path, seed: dict,
                       readiness: dict, *, expected: dict, source: str | None) -> dict:
     """Transfer only the owned registry data and the exact approved digest closure."""
-    import inspect
-    import os
     import shutil
-    import uuid
 
-    vm_id = readiness["vm_id"]
     archive = root / "registry-handoff.tar"
     local_data = data / "docker"
     planned = sum(path.stat().st_size + 1024 for path in local_data.rglob("*") if path.is_file())
@@ -265,13 +282,36 @@ def transfer_registry(root: Path, data: Path, registry: Path, runtime: Path, see
                     "Insufficient measured capacity for the owned registry archive")
     with tarfile.open(archive, mode="x:") as tar:
         tar.add(local_data, arcname="docker")
+    try:
+        return transfer_registry_archive(archive, registry, runtime, seed, readiness, expected=expected, source=source)
+    finally:
+        archive.unlink()
+
+
+def transfer_registry_archive(archive: Path, registry: Path, runtime: Path, seed: dict,
+                              readiness: dict, *, expected: dict, source: str | None,
+                              keep_images: bool = False, archive_identity: tuple[str, int] | None = None) -> dict:
+    """Bind one exact archive to a held VM and preserve images only for a reviewed live restore."""
+    import inspect
+    import os
+    import shutil
+    import uuid
+
+    vm_id = readiness["vm_id"]
     size = archive.stat().st_size
-    release.require(size > 0 and shutil.disk_usage(root).free >= RESERVE
+    guest_free = readiness["guest"]["docker_data_filesystem"]["free_bytes"]
+    release.require(size > 0 and shutil.disk_usage(archive.parent).free >= RESERVE
                     and guest_free >= RESERVE + 2 * size,
                     "Insufficient measured host or guest capacity after registry staging")
     with archive.open("rb") as stream:
         sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+    if keep_images:
+        release.require(archive_identity == (sha256, size) and source is not None and expected
+                        and all(isinstance(identity, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", identity)
+                                for identity in expected.values()),
+                        "Live restore does not match the verified protected registry archive and image identities")
     contract = {"bytes": size, "sha256": sha256, "images": expected, "vm_id": vm_id,
+                "keep_images": keep_images,
                 "engine_id": readiness["guest"]["docker_engine_id"], "source": source, "reserve": RESERVE,
                 "registry": REGISTRY, "registry_config": REGISTRY_CONFIG.replace("[::1]:5000", "127.0.0.1:5000")}
     control = Path(seed["control_dir"])
@@ -287,33 +327,31 @@ def transfer_registry(root: Path, data: Path, registry: Path, runtime: Path, see
                         and release.digest(_bytes(hosts, 4096)) == seed["known_hosts_sha256"],
                         "Guest SSH trust changed while staging images")
 
-    try:
-        with ControllerLease(registry) as lease:
-            before = observe(registry, runtime, vm_id=vm_id, process_check_id=str(uuid.uuid4()), lease=lease)
-            pin()
-            with archive.open("rb") as stream:
-                result = subprocess.run([str(ssh), *options, "-T", "installer@127.0.0.1", guest],
-                                        stdin=stream, capture_output=True, timeout=900,
-                                        env={"HOME": "/", "LANG": "C", "PATH": "/usr/bin:/bin"})
-            pin()
-            after = observe(registry, runtime, vm_id=vm_id, process_check_id=str(uuid.uuid4()), lease=lease)
-            release.require(all(before[key] == after[key] for key in (
-                "process_pid", "process_start_ticks", "disk_device", "disk_inode", "record_sha256")),
-                "Qualification VM changed while transferring the complete registry")
-        if result.returncode:
-            raise ValueError("Guest registry handoff failed: " + os.fsdecode(result.stderr[-2200:]))
-        observed = json.loads(result.stdout)
-        release.require(observed["images"] == expected and observed["guest_registry_retired"] is True,
-                        "Guest registry observation does not match the owned host image closure and retirement")
-        rootless = observed["engine"]
-        initial = readiness["guest"]
-        release.require(rootless["engine_id"] == initial["docker_engine_id"]
-                        and rootless["runtime"] == initial["runtime"]
-                        and rootless["rootless_resource_controls"] == initial["rootless_resource_controls"]
-                        and rootless["docker_memory_bytes"] == initial["docker_memory_bytes"]
-                        and rootless["docker_data_filesystem"]["device"] == initial["docker_data_filesystem"]["device"],
-                        "Inspected guest did not retain the exact initial rootless engine and filesystem")
-        rootless["guest_memory_bytes"] = initial["guest_memory_bytes"]
-        return {**observed, "archive_bytes": size, "archive_sha256": sha256}
-    finally:
-        archive.unlink()
+    with ControllerLease(registry) as lease:
+        before = observe(registry, runtime, vm_id=vm_id, process_check_id=str(uuid.uuid4()), lease=lease)
+        pin()
+        with archive.open("rb") as stream:
+            result = subprocess.run([str(ssh), *options, "-T", "installer@127.0.0.1", guest],
+                                    stdin=stream, capture_output=True, timeout=900,
+                                    env={"HOME": "/", "LANG": "C", "PATH": "/usr/bin:/bin"})
+        pin()
+        after = observe(registry, runtime, vm_id=vm_id, process_check_id=str(uuid.uuid4()), lease=lease)
+        release.require(all(before[key] == after[key] for key in (
+            "process_pid", "process_start_ticks", "disk_device", "disk_inode", "record_sha256")),
+            "Qualification VM changed while transferring the complete registry")
+    if result.returncode:
+        raise ValueError("Guest registry handoff failed: " + os.fsdecode(result.stderr[-2200:]))
+    observed = json.loads(result.stdout)
+    readback = {ref: item["id"] for ref, item in observed["images"].items()} if keep_images else observed["images"]
+    release.require(readback == expected and observed["guest_registry_retired"] is True,
+                    "Guest registry observation does not match the owned host image closure and retirement")
+    rootless = observed["engine"]
+    initial = readiness["guest"]
+    release.require(rootless["engine_id"] == initial["docker_engine_id"]
+                    and rootless["runtime"] == initial["runtime"]
+                    and rootless["rootless_resource_controls"] == initial["rootless_resource_controls"]
+                    and rootless["docker_memory_bytes"] == initial["docker_memory_bytes"]
+                    and rootless["docker_data_filesystem"]["device"] == initial["docker_data_filesystem"]["device"],
+                    "Inspected guest did not retain the exact initial rootless engine and filesystem")
+    rootless["guest_memory_bytes"] = initial["guest_memory_bytes"]
+    return {**observed, "archive_bytes": size, "archive_sha256": sha256}
