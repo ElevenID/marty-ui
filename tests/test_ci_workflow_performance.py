@@ -5443,6 +5443,56 @@ def test_packaged_keycloak_receipt_requires_exact_passing_case(tmp_path, outcome
         assert "Exact packaged Keycloak qualification did not pass" in result.stderr
 
 
+def test_installer_pr_reuses_verified_public_seed_without_extra_probe_fetch() -> None:
+    _, ci = _workflow(CI_PATH)
+    jobs = ci["jobs"]
+    job = jobs["rust-lint-policy"]
+    steps = {step.get("name"): step for step in job["steps"]}
+    fetch = steps["Fetch locked private fork dependencies"]
+    assert fetch["run"] == (
+        'python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"'
+    )
+    # Keep the full workspace fetch for the all-target metadata policy check;
+    # the independent frozen probe owns its own locked manifest acquisition.
+    assert fetch["if"] == "vars.PRIVATE_FORKS_ENABLED == 'true'"
+    probe = next(
+        step for step in jobs["test-rust-feature-probe"]["steps"]
+        if step.get("name") == "Fetch locked private fork dependencies"
+    )
+    assert probe["run"] == (
+        'python3 ".github/scripts/private-forks.py" fetch '
+        '--manifest-path ".github/feature-regression/rust-probe/Cargo.toml" --target host-tuple'
+    )
+    restore = steps["Restore the attested public seed for installer tests"]
+    assert restore["id"] == "restore-installer-public-seed"
+    assert restore["if"] == (
+        "(github.event_name == 'merge_group' || "
+        "(github.event_name == 'pull_request' && "
+        "github.event.pull_request.head.repo.full_name == github.repository && "
+        "github.event.pull_request.base.ref == 'main')) && "
+        "runner.arch == 'X64' && "
+        "github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true' && "
+        "(needs.changes.outputs.rust_runtime == 'true' || needs.changes.outputs.acme_fixture_only == 'true')"
+    )
+    assert restore["env"] == {"CARGO_TERM_COLOR": "always", "GH_TOKEN": "${{ github.token }}"}
+    assert restore["run"] == (
+        'python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"'
+    )
+    assert job["permissions"] == {"actions": "read", "attestations": "read", "contents": "read"}
+    assert not restore.get("continue-on-error", False)
+    names = list(steps)
+    assert names.index("Lint Rust services") < names.index(restore["name"])
+    assert names.index(restore["name"]) < names.index("Test embedded ACME installer fixtures")
+    assert names.index(restore["name"]) < names.index(
+        "Test the opt-in unsigned installer development boundary"
+    )
+    report = steps["Report installer public compiler cache counters"]
+    assert report["if"] == (
+        "always() && steps.restore-installer-public-seed.outputs.restored == 'true'"
+    )
+    assert "sanitize_sccache_stats.py" in report["run"]
+
+
 def test_acme_fixture_proof_uses_the_packaging_owner():
     _, workflow = _workflow(CI_PATH)
     jobs = workflow["jobs"]
