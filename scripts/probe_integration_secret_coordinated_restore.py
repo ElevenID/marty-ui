@@ -50,12 +50,8 @@ PASSWORD = "disposable-test-only"
 RUST_PREPARATION_PHASES = (
     "signing_keys_binary",
     "signing_keys_holder_proof",
-    "issuance_library",
-    "issuance_secret_postgres",
-    "issuance_remote_kms",
-    "flow_haip_live_signing",
-    "flow_haip_remote_http",
-    "flow_haip_expired_http",
+    "issuance_recovery_targets",
+    "flow_haip_targets",
 )
 CACHE_SNAPSHOT_PHASES = ("preparation_baseline",) + RUST_PREPARATION_PHASES
 PUBLIC_CACHE_COUNTERS = frozenset(
@@ -168,6 +164,10 @@ def build_rust() -> Path:
     jobs = os.environ.get("MARTY_RECOVERY_BUILD_JOBS", "1")
     if jobs not in {"1", "2"}:
         raise ValueError("Recovery preparation requires one or two Cargo workers")
+    # Keep the standalone binary and each package's test feature graph separate.
+    # Within a package, selecting the same named test targets in a single Cargo
+    # invocation avoids repeated graph setup and lets Cargo schedule independent
+    # targets together. Live test execution remains separately scoped below.
     commands = (
         [
             "cargo",
@@ -202,52 +202,31 @@ def build_rust() -> Path:
             "-p",
             "marty-issuance-service",
             "--lib",
-            "--no-run",
-            "-j",
-            jobs,
-        ],
-        [
-            "cargo",
-            "+1.95.0",
-            "test",
-            "--locked",
-            "-p",
-            "marty-issuance-service",
             "--test",
             "integration_secret_restore_contract",
-            "--no-run",
-            "-j",
-            jobs,
-        ],
-        [
-            "cargo",
-            "+1.95.0",
-            "test",
-            "--locked",
-            "-p",
-            "marty-issuance-service",
             "--test",
             "didcomm_remote_kms_live",
             "--no-run",
             "-j",
             jobs,
         ],
-        *(
-            [
-                "cargo",
-                "+1.95.0",
-                "test",
-                "--locked",
-                "-p",
-                "marty-flow",
-                "--test",
-                target,
-                "--no-run",
-                "-j",
-                jobs,
-            ]
-            for target in ("haip_live_signing", "haip_remote_http", "haip_expired_http")
-        ),
+        [
+            "cargo",
+            "+1.95.0",
+            "test",
+            "--locked",
+            "-p",
+            "marty-flow",
+            "--test",
+            "haip_live_signing",
+            "--test",
+            "haip_remote_http",
+            "--test",
+            "haip_expired_http",
+            "--no-run",
+            "-j",
+            jobs,
+        ],
     )
     cache_available = record_preparation_cache("preparation_baseline")
     for phase, command in zip(RUST_PREPARATION_PHASES, commands, strict=True):
