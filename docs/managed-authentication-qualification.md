@@ -1,4 +1,50 @@
-# Managed authentication qualification — 2026-12-13
+# Managed authentication qualification
+
+## December 19 qualification checkpoint
+
+The protected preview qualified packaged startup for draft source
+`a78d438c563bef43d69206ed3815cd8b108c79ec`. The prepared stack started with fresh
+PostgreSQL and Redis, scoped OpenBao workload identities, the owner services, a
+shared provider registry, an active organization-managed Flow binding, and a
+trusted HTTPS issuer. All ten Auth health components passed. The retained
+evidence also covers retirement of the preview resources.
+[Protected preview run 50513745195](https://github.com/ElevenID/marty-ui/actions/runs/50513745195)
+
+The operator build and protected collector selected the same draft source.
+Qualification restored all eight locked Linux/amd64 images to a disposable
+rootless guest and staged the five exact private files, including the operator.
+The audit retains the image restore and staging observations after guest
+retirement.
+[Operator run 50513752458](https://github.com/ElevenID/marty-ui/actions/runs/50513752458)
+[Collector run 50519250001](https://github.com/ElevenID/marty-ui/actions/runs/50519250001)
+
+Protected `main` has the `managed-auth` release authorization operation under
+`stack-release`. The separate stage permit authorizes preparation for an exact
+owner review on a disposable installation. The permit reader passed scoped
+Linux tests and a serialization check against the protected producer using
+archived staging inputs and an unsigned test fixture. Live permit verification
+and consumption still require a fresh staged target, trusted provider roots and
+an independently approved request.
+[Release authorization PR #2314](https://github.com/ElevenID/marty-ui/pull/2314)
+[Stage evidence PR #2336](https://github.com/ElevenID/marty-ui/pull/2336)
+
+The direct Supabase provider fixture exercised trusted HTTPS, the gateway key
+check, and password plus TOTP with real GoTrue. The protected hosted run still
+needs to verify the route from inside the rootless guest against the pinned
+draft. The installed provider journeys require separate qualification.
+[Hosted route support PR #2337](https://github.com/ElevenID/marty-ui/pull/2337)
+
+Release acceptance still requires the installed authorization and signed
+bootstrap, continuation, reconciliation, refusal cases and rollback. Run the
+installed Keycloak and direct Supabase journeys through Gateway and the active
+organization-managed Flow. Verify membership and identity ownership, assurance,
+credentials, approval, consent, recovery, logout, cancellation, expiry and
+replay refusal, current binding enforcement, and Keycloak issuance and refresh.
+Keep the draft through acceptance, then resolve review feedback and complete the
+protected checks and merge queue for the final candidate. Verify the accepted
+changes on `main` and close out the qualification resources.
+
+## December 13 checkpoint
 
 This record tracks local qualification of PR
 [#2253](https://github.com/ElevenID/marty-ui/pull/2253). The original build/test
