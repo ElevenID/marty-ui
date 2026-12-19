@@ -23,7 +23,7 @@ from installer_candidate_controller import ControllerLease
 from installer_candidate_vm_create import _bytes, _read_record, create_overlay
 from installer_candidate_dispatch import executable, ssh_options
 from installer_host_probe import command
-from installer_candidate_vm_launch import _start_ticks, launch
+from installer_candidate_vm_launch import _start_ticks, launch, observe_existing
 from installer_candidate_vm_live_observe import ROOTLESS_GUEST_SCHEMA, observe
 from installer_candidate_vm_policy import RESOLUTE_IMAGE, ROOTLESS_STARTUP_PROFILE
 from installer_candidate_vm_runtime import transfer
@@ -155,8 +155,18 @@ def run() -> dict:
         transfer(source, registry, overlays, runtime, vm_id=vm_id, uid=identity.pw_uid, gid=identity.pw_gid)
         seed = prepare(source, registry, overlays, runtime, vm_id=vm_id, ssh_port=available_port(),
                        resource_profile=ROOTLESS_STARTUP_PROFILE)
-        launched = launch(source, registry, overlays, runtime, vm_id=vm_id,
-                          resource_profile=ROOTLESS_STARTUP_PROFILE)
+        try:
+            launched = launch(source, registry, overlays, runtime, vm_id=vm_id,
+                              resource_profile=ROOTLESS_STARTUP_PROFILE)
+        except ValueError as error:
+            if str(error) != "VM launch process identity differs":
+                raise
+            # Reobserve the same created process through its root-owned PID record.
+            time.sleep(1)
+            launched = observe_existing(registry, runtime, vm_id=vm_id)
+            release.require(launched.get("resource_profile") == ROOTLESS_STARTUP_PROFILE,
+                            "Reobserved VM launch resource profile differs")
+            print("Reverified the existing VM launch under its recorded process identity", flush=True)
         deadline = time.monotonic() + 300
         diagnostic_after = time.monotonic() + 30
         while True:
