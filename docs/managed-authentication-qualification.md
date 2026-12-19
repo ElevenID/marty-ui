@@ -24,7 +24,9 @@ owner review on a disposable installation. The permit reader passed scoped
 Linux tests and a serialization check against the protected producer using
 archived staging inputs and an unsigned test fixture. Live permit verification
 and consumption still require a fresh staged target, trusted provider roots and
-an independently approved request.
+an independently approved request. Before consuming the permit, the controller
+resolves each locked Linux/amd64 image reference on the live rootless engine and
+checks that it still identifies the exact image observed during staging.
 
 The native `external-oidc verify-stage-permit` command requires `--assets-dir`
 with the exact five staged files. It checks their sizes, hashes and private

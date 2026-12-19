@@ -44,12 +44,14 @@ def bind_live_images(observed: dict, reviewed_runtime: dict, binding: dict) -> N
         "Live staged VM engine, socket, disk or workload boundary differs",
     )
     current_images = resources["images"]
+    reviewed_images = reviewed_runtime["images"]
     require(isinstance(current_images, list)
             and all(isinstance(value, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", value)
                     for value in current_images)
-            and set(reviewed_runtime["images"].values()) <= set(current_images)
-            and bool(reviewed_runtime["images"]),
-            "Live staged VM does not contain the complete reviewed image closure")
+            and isinstance(reviewed_images, dict) and bool(reviewed_images)
+            and observed.get("locked_images") == reviewed_images
+            and set(reviewed_images.values()) <= set(current_images),
+            "Live staged VM image references or image IDs differ from the reviewed closure")
 
 
 def observe_vm_stage(lease: ControllerLease, reviewed: dict, *, runtime_parent: Path,
@@ -66,6 +68,7 @@ def observe_vm_stage(lease: ControllerLease, reviewed: dict, *, runtime_parent: 
     inputs = release.decode(private_bytes(qualification_inputs, MAX_RECORD_BYTES))
     require(digest(canonical(inputs)) == reviewed["qualification_inputs_sha256"],
             "Selected qualification inputs differ from the independently reviewed record")
+    reviewed_runtime = inputs["observed_staged_runtime"]
     initial, _ = _read_record(lease.parent, vm_id + ".guest-readiness.json")
     chain = {name.replace("-", "_"): _read_record(lease.parent, vm_id + "." + name + ".json")[0]
              for name in RECORDS}
@@ -80,9 +83,9 @@ def observe_vm_stage(lease: ControllerLease, reviewed: dict, *, runtime_parent: 
     context = reviewed["context"]
     require(first["target"] == {key: context[key] for key in TARGET_FIELDS},
             "Live VM process, disk, engine or assigned installation differs before inspection")
-    raw = probe(first, harness_source_sha)
+    raw = probe(first, harness_source_sha, image_references=tuple(reviewed_runtime["images"]))
     observed = release.decode(raw)
-    bind_live_images(observed, inputs["observed_staged_runtime"], first)
+    bind_live_images(observed, reviewed_runtime, first)
     final = live()
     require(all(final[key] == first[key] for key in
                 {"target", "ssh", "provisioning_sha256", "initial_guest_readiness_sha256"}
