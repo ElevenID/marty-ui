@@ -64,7 +64,7 @@ their completed containers remain as evidence.
 
 ### Review, protected signing and local application
 
-The native command family is under `marty-deploy oidc`. The implementation is
+The native command family is under `marty-deploy external-oidc`. The implementation is
 in [`installer_managed_auth.rs`](../rust/crates/deployment-catalog/src/installer_managed_auth.rs)
 and [`installer_managed_auth_runtime.rs`](../rust/crates/deployment-catalog/src/installer_managed_auth_runtime.rs).
 These interfaces describe the source contract, not commands to run before the
