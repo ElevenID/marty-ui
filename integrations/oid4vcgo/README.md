@@ -29,13 +29,20 @@ decompression. Only the original compact JWE crosses to OpenBao. The
 issuer checks the response scope, size and authenticated plaintext
 before parsing credential and deferred requests.
 
-For a verifier, resolve `ResponseKey` from trusted request state, publish
-the public JWK and retain the version with the frozen DCQL query. `Parse`
-checks the envelope and key ID before the remote call and uses OID4VCgo
-to parse the authenticated response against the query. The fixture uses
-an opaque presentation. Matching state, verifying signatures and nonce,
-checking disclosure and consuming the transaction still belong to the
-verification flow.
+For a verifier, resolve `ResponseKey` from trusted request state. Publish
+the public key and key ID with the signed request and retain the version
+with the frozen DCQL query. `Parse` checks the envelope and key ID before
+the remote call and parses the authenticated response against that query.
+It does not verify credentials or consume a transaction.
+
+The test uses OID4VCgo’s direct request builders and wallet APIs for both
+redirect and DC API with A128GCM and A256GCM. The wallet verifies the
+request, then presents only the requested given name from a synthetic
+mDL. The verifier checks state, issuer trust, revocation, device binding,
+nonce and disclosure. Negative cases cover an unrequested credential,
+wrong nonce, revoked document signer, unexpected DC API origin, retired
+access and service outage. Only test issuer, device and request signing
+keys are local. The response private key stays in OpenBao.
 
 ## Reproduce
 
@@ -54,8 +61,13 @@ server on loopback. The plugin process requires local Unix sockets.
 The test uses synthetic requests and separate scoped policies.
 Latency numbers describe this loopback test only.
 
-The isolated module pins [fork #6](https://github.com/ElevenID/OID4VCgo/pull/6)
-on top of [#3](https://github.com/ElevenID/OID4VCgo/pull/3) by commit.
-Drop the replacement when both provider hooks ship upstream.
-This test does not authorize issuance, redeem a proof, or change any
-production decisions.
+The isolated module pins an [integration commit](https://github.com/ElevenID/OID4VCgo/commit/e2524e46bd335070f441e0cbe414a075ca465057)
+combining fork PRs [#3](https://github.com/ElevenID/OID4VCgo/pull/3),
+[#4](https://github.com/ElevenID/OID4VCgo/pull/4),
+[#6](https://github.com/ElevenID/OID4VCgo/pull/6) and
+[#7](https://github.com/ElevenID/OID4VCgo/pull/7).
+Remove the replacement once these APIs ship upstream.
+
+This pilot calls the plugin directly. Production still needs the Marty
+signing service, tenant and policy checks, and atomic transaction
+consumption. The test neither authorizes issuance nor changes live routes.

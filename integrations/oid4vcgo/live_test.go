@@ -4,24 +4,32 @@ package pilot
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
-	jose "github.com/go-jose/go-jose/v4"
 	fapi "github.com/idfoundry/fapigo"
 	oid4vci "github.com/idfoundry/oid4vcgo"
+	"github.com/idfoundry/oid4vcgo/certrevocation"
+	"github.com/idfoundry/oid4vcgo/credential/mdoc"
 	"github.com/idfoundry/oid4vcgo/dcql"
 	"github.com/idfoundry/oid4vcgo/verifier"
 	"github.com/idfoundry/oid4vcgo/verifier/verifiertest"
+	"github.com/idfoundry/oid4vcgo/wallet"
 	api "github.com/openbao/openbao/api/v2"
 )
 
@@ -155,49 +163,182 @@ func TestLiveRecipient(t *testing.T) {
 	rejected(t, t.Context(), rotated, fresh)
 }
 
-// The wallet encrypts an opaque test presentation. Parsing it does not
-// establish the validity of the presentation or authorize a transaction.
+// Test credentials and request signers use disposable certificates. The
+// response private key is generated and used only by the OpenBao plugin.
 func TestLiveResponse(t *testing.T) {
-	admin, stop := start(t)
-	ctx := t.Context()
-	ref, client := provision(t, admin, verifierMount, "verify")
-	key, err := ref.ResponseKey(ctx, client.Logical())
-	check(t, err)
-	if _, err := ref.Encryption(ctx, client.Logical()); err == nil {
-		t.Fatal("verifier grant opened an issuer recipient")
+	for _, flow := range []string{"redirect", "dcapi"} {
+		for _, enc := range []oid4vci.JWEEnc{oid4vci.A128GCM, oid4vci.A256GCM} {
+			slot := flow + "_" + strings.ToLower(string(enc))
+			t.Run(slot, func(t *testing.T) {
+				admin, stop := start(t)
+				ref, client := provision(t, admin, verifierMount, slot)
+				key, err := ref.ResponseKey(t.Context(), client.Logical())
+				check(t, err)
+				if _, err := ref.Encryption(t.Context(), client.Logical()); err == nil {
+					t.Fatal("verifier grant opened an issuer recipient")
+				}
+				// Isolate revocation from outage so one cannot mask the other.
+				parse := signedExchange(t, key, flow == "dcapi", enc)
+				if flow == "dcapi" {
+					stop()
+					if parse() == nil {
+						t.Fatal("response accepted during outage")
+					}
+				} else {
+					check(t, admin.Sys().PutPolicy(slot, `path "didcomm/*" { capabilities=["deny"] }`))
+					if parse() == nil {
+						t.Fatal("retired grant accepted")
+					}
+				}
+			})
+		}
 	}
-	cert, signer := verifiertest.ContractSelfSignedLeaf(t, "verifier.example")
+}
+
+const (
+	mdlType      = "org.iso.18013.5.1.mDL"
+	mdlNamespace = "org.iso.18013.5.1"
+)
+
+func testLicence(t *testing.T) (wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver) {
+	t.Helper()
+	ca, caKey := verifiertest.ContractCA(t, "issuer root")
+	// Reissue the generic test certificates with the matching country
+	// required by ISO 18013-5 Annex B. Preserve the document signer EKU.
+	withCountry := func(template, parent *x509.Certificate) *x509.Certificate {
+		template.RawSubject = nil
+		template.Subject.Country = []string{"US"}
+		der, err := x509.CreateCertificate(rand.Reader, template, parent, template.PublicKey, caKey)
+		check(t, err)
+		cert, err := x509.ParseCertificate(der)
+		check(t, err)
+		return cert
+	}
+	ca = withCountry(ca, ca)
+	cert, signer := verifiertest.ContractDocumentSignerLeaf(t, "issuer", ca, caKey)
+	cert = withCountry(cert, ca)
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	device, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(t, err)
+	now := time.Now().Add(-time.Minute)
+	signed, err := mdoc.Issue(signer, oid4vci.COSEES256, mdoc.Claims{
+		DocType: mdlType, DeviceKey: &device.PublicKey, Signed: now, ValidFrom: now, ValidUntil: now.Add(time.Hour),
+		NameSpaces: map[string]map[string]any{mdlNamespace: {"given_name": "Alice", "family_name": "Undisclosed"}},
+	}, mdoc.IssueOptions{X5Chain: [][]byte{cert.Raw}})
+	check(t, err)
+	encoded, err := signed.Marshal()
+	check(t, err)
+	resolver := func(number int64, entries ...x509.RevocationListEntry) verifier.X5ChainIssuerKeyResolver {
+		der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+			Number: big.NewInt(number), ThisUpdate: now, NextUpdate: now.Add(time.Hour), RevokedCertificateEntries: entries,
+		}, ca, caKey)
+		check(t, err)
+		crl, err := x509.ParseRevocationList(der)
+		check(t, err)
+		return verifier.X5ChainIssuerKeyResolver{RootsByDocType: map[string]*x509.CertPool{mdlType: roots},
+			Revocation: certrevocation.CRLs{Lists: func(context.Context) ([]*x509.RevocationList, error) { return []*x509.RevocationList{crl}, nil }}}
+	}
+	return wallet.HeldCredential{Format: mdoc.CredentialFormat, Credential: base64.RawURLEncoding.EncodeToString(encoded), HolderKey: device, MdocDocType: mdlType},
+		resolver(1), resolver(2, x509.RevocationListEntry{SerialNumber: cert.SerialNumber, RevocationTime: now})
+}
+
+// Exercise the public APIs on both sides. Use only the verified request
+// for wallet presentation, and only frozen verifier state for acceptance.
+func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc) func() error {
+	t.Helper()
+	ctx := t.Context()
+	ca, caKey := verifiertest.ContractCA(t, "verifier root")
+	cert, signer := verifiertest.ContractLeaf(t, "verifier.example", ca, caKey)
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	trust := wallet.X5CVerifierRoots{Roots: roots}
 	uri, err := fapi.ParseEndpointURL("https://verifier.example/response")
 	check(t, err)
 	v, err := verifier.New(verifier.Config{
-		Assurance: verifier.AssuranceDevelopment, ClientCertificate: cert,
-		ResponseURI: uri, SigningAlg: oid4vci.ES256,
-		EncValuesSupported: []oid4vci.JWEEnc{oid4vci.A128GCM, oid4vci.A256GCM},
-		VPFormatsSupported: map[string]any{"dc+sd-jwt": map[string]any{"sd-jwt_alg_values": []string{"ES256"}}},
+		Assurance: verifier.AssuranceDevelopment, ClientCertificate: cert, ResponseURI: uri, SigningAlg: oid4vci.ES256,
+		EncValuesSupported: []oid4vci.JWEEnc{enc}, VPFormatsSupported: verifier.MdocFormatSupport(),
 	}, verifier.Dependencies{Signer: signer, Random: rand.Reader})
 	check(t, err)
-	meta, err := dcql.NewSDJWTVCMeta(dcql.SDJWTVCMeta{VCTValues: []string{"https://issuer.example/badge"}})
+	meta, err := dcql.NewMdocMeta(dcql.MdocMeta{DoctypeValue: mdlType})
 	check(t, err)
-	query := dcql.Query{Credentials: []dcql.CredentialQuery{{ID: "badge", Format: "dc+sd-jwt", Meta: meta}}}
-	var compact string
-	for _, enc := range []jose.ContentEncryption{jose.A128GCM, jose.A256GCM} {
-		compact = string(encrypted(t, key.Public(), enc, `{"vp_token":{"badge":["opaque"]},"state":"test-state"}`))
-		response, err := key.Parse(ctx, v, query, compact)
+	query := dcql.Query{Credentials: []dcql.CredentialQuery{{ID: "mdl", Format: mdoc.CredentialFormat, Meta: meta,
+		Claims: []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey(mdlNamespace), dcql.PathKey("given_name")}}}}}}
+	point, err := key.point.ECDH()
+	check(t, err)
+	recipient := &verifier.ResponseEncryptionRecipient{PublicKey: point, KeyID: key.Public().Kid}
+	held, issuer, revoked := testLicence(t)
+	verify := verifier.VerifyResponseRequest{Query: query, MdocIssuerKeys: issuer, ResponseEncryptionPublicKey: point}
+	var request wallet.AuthorizationRequest
+	state := ""
+	if dc {
+		verify.Origin = "https://verifier.example"
+		verify.ExpectedOrigins = []string{verify.Origin}
+		built, err := v.BuildDCAPIAuthorizationRequest(verifier.BuildDCAPIAuthorizationRequestRequest{
+			Query: query, ExpectedOrigins: verify.ExpectedOrigins, ResponseRecipient: recipient})
 		check(t, err)
-		if response.State != "test-state" || !slices.Equal(response.VPToken["badge"], []string{"opaque"}) {
-			t.Fatal("parsed response differs")
+		if built.ResponseDecryptionKey != nil {
+			t.Fatal("unexpected local DC API response private key")
+		}
+		verify.ExpectedNonce = built.Nonce
+		request, err = wallet.ParseDCAPIRequestContext(ctx, wallet.ParseDCAPIRequestParams{Request: built.RequestObject, Origin: verify.Origin, VerifierTrust: trust})
+		check(t, err)
+	} else {
+		state = rand.Text()
+		built, err := v.BuildAuthorizationRequest(verifier.BuildAuthorizationRequestRequest{Query: query, State: state, ResponseRecipient: recipient})
+		check(t, err)
+		if built.ResponseDecryptionKey != nil {
+			t.Fatal("unexpected local redirect response private key")
+		}
+		verify.ExpectedNonce = built.Nonce
+		request, err = wallet.ParseAuthorizationRequestContext(ctx, wallet.ParseAuthorizationRequestParams{RequestObject: built.RequestObject, ClientID: v.ClientID(), VerifierTrust: trust})
+		check(t, err)
+	}
+	if request.ResponseEncryptionKey == nil || request.ResponseEncryptionKeyID != recipient.KeyID || !key.point.Equal(request.ResponseEncryptionKey) || request.ResponseEncryptionEnc != string(enc) {
+		t.Fatal("wallet selected a different response key or algorithm")
+	}
+	vp, err := wallet.PresentCredentials(ctx, wallet.PresentationRequest{Query: request.Query, Credentials: []wallet.HeldCredential{held},
+		Nonce: request.Nonce, Audience: request.ClientID, Origin: request.Origin, ResponseURI: request.ResponseURI, ResponseEncryptionKey: request.ResponseEncryptionKey})
+	check(t, err)
+	compact, err := wallet.BuildDirectPostResponse(wallet.BuildDirectPostResponseParams{VPToken: vp, State: request.State,
+		EncryptionKey: request.ResponseEncryptionKey, EncryptionKeyID: request.ResponseEncryptionKeyID, EncryptionEnc: request.ResponseEncryptionEnc})
+	check(t, err)
+	verify.Response, err = key.Parse(ctx, v, query, compact)
+	check(t, err)
+	other := query
+	other.Credentials = slices.Clone(query.Credentials)
+	other.Credentials[0].ID = "other"
+	if _, err := key.Parse(ctx, v, other, compact); err == nil {
+		t.Fatal("accepted an unrequested presentation")
+	}
+	if verify.Response.State != state {
+		t.Fatal("response state mismatch")
+	}
+	result, err := v.VerifyResponse(ctx, verify)
+	check(t, err)
+	if len(result.Credentials) != 1 || result.Credentials[0].CredentialQueryID != "mdl" || len(result.Discarded) != 0 {
+		t.Fatal("unexpected verification result")
+	}
+	claims := result.Credentials[0].Claims
+	shown, ok := claims[mdlNamespace].(map[string]any)
+	if !ok || len(claims) != 1 || len(shown) != 1 || shown["given_name"] != "Alice" {
+		t.Fatal("disclosure differs from the request")
+	}
+	if dc {
+		wrongOrigin := verify
+		wrongOrigin.Origin = "https://other.example"
+		if _, err := v.VerifyResponse(ctx, wrongOrigin); err == nil {
+			t.Fatal("accepted an unexpected DC API origin")
 		}
 	}
-	unrequested := string(encrypted(t, key.Public(), jose.A128GCM, `{"vp_token":{"other":["opaque"]}}`))
-	if _, err := key.Parse(ctx, v, query, unrequested); err == nil {
-		t.Fatal("accepted unrequested credential")
+	verify.MdocIssuerKeys = revoked
+	if _, err := v.VerifyResponse(ctx, verify); err == nil {
+		t.Fatal("accepted a revoked document signer")
 	}
-	check(t, admin.Sys().PutPolicy(ref.Slot, `path "didcomm/*" { capabilities=["deny"] }`))
-	if _, err := key.Parse(ctx, v, query, compact); err == nil {
-		t.Fatal("retired grant accepted")
+	verify.MdocIssuerKeys = issuer
+	verify.ExpectedNonce = rand.Text()
+	if _, err := v.VerifyResponse(ctx, verify); err == nil {
+		t.Fatal("accepted another request's nonce")
 	}
-	stop()
-	if _, err := key.Parse(ctx, v, query, compact); err == nil {
-		t.Fatal("response accepted during outage")
-	}
+	return func() error { _, err := key.Parse(ctx, v, query, compact); return err }
 }
