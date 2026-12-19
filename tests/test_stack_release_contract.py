@@ -1907,9 +1907,12 @@ def test_managed_auth_operator_build_is_a_draft_only_preparation() -> None:
     assert 'pulls/2253' in steps_by_name["Bind the reviewed draft"]["run"]
     assert "and .draft" in steps_by_name["Bind the reviewed draft"]["run"]
     draft_checkout = next(step for step in steps if step.get("with", {}).get("path") == "candidate")
+    check = steps_by_name["Authorize private fork access"]
     fetch = steps_by_name["Fetch protected workspace dependencies"]
     compile_step = steps_by_name["Build and test the draft Linux operator"]
-    assert steps.index(fetch) < steps.index(draft_checkout) < steps.index(compile_step)
+    assert steps.index(check) < steps.index(fetch) < steps.index(draft_checkout) < steps.index(compile_step)
+    assert check["if"] == fetch["if"]
+    assert "env" not in check
     assert draft_checkout["with"]["ref"] == "${{ inputs.source_sha }}"
     assert draft_checkout["with"]["persist-credentials"] is False
     assert "env" not in compile_step
