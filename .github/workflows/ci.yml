@@ -2442,7 +2442,8 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml" --manifest-path ".github/feature-regression/rust-probe/Cargo.toml"
+        # The independent feature-regression job acquires its own frozen manifest.
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
       - name: Use mold linker
         shell: bash
         run: bash scripts/ci/install-pinned-mold.sh
@@ -2467,10 +2468,13 @@ jobs:
       - name: Lint Rust services
         working-directory: rust
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Restore the attested public seed for protected installer tests
+      - name: Restore the attested public seed for installer tests
         id: restore-installer-public-seed
         if: >-
-          github.event_name == 'merge_group' && runner.arch == 'X64' &&
+          (github.event_name == 'merge_group' ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'main')) &&
+          runner.arch == 'X64' &&
           github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true' &&
           (needs.changes.outputs.rust_runtime == 'true' || needs.changes.outputs.acme_fixture_only == 'true')
         env:
@@ -2628,7 +2632,7 @@ jobs:
           else
             echo 'Optional compiler cache stats unavailable; Rust lint remains authoritative.'
           fi
-      - name: Report protected installer public compiler cache counters
+      - name: Report installer public compiler cache counters
         if: always() && steps.restore-installer-public-seed.outputs.restored == 'true'
         shell: bash
         run: |
