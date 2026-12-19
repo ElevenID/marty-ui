@@ -44,11 +44,16 @@ pub fn run(args: &[String]) -> Result<String, String> {
             "prepare-bootstrap"
                 | "prepare-qualification-bootstrap"
                 | "inspect-bootstrap"
+                | "inspect-qualification-bootstrap"
                 | "apply-bootstrap"
                 | "resume-bootstrap"
                 | "rollback-bootstrap"
                 | "reconcile-bootstrap"
                 | "reconcile-bootstrap-rollback"
+                | "apply-qualification-bootstrap"
+                | "rollback-qualification-bootstrap"
+                | "reconcile-qualification-bootstrap"
+                | "reconcile-qualification-bootstrap-rollback"
         )
     }) {
         return crate::installer_managed_auth::run(args);

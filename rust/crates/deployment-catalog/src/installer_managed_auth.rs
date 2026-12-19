@@ -19,6 +19,8 @@ use std::{
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 use uuid::Uuid;
 
+#[path = "installer_managed_auth_qualification.rs"]
+mod qualification;
 #[path = "installer_managed_auth_runtime.rs"]
 mod runtime;
 #[path = "installer_managed_auth_status.rs"]
@@ -32,6 +34,9 @@ const AUTHENTICATED: &str = "managed-auth-authenticated.json";
 const RESULT: &str = "managed-auth-result.json";
 const ROLLBACK: &str = "managed-auth-rollback-result.json";
 const SCHEMA: &str = "elevenid.installer-managed-auth-authorization/v1";
+const QUALIFICATION_AUTHORIZATION: &str =
+    "elevenid.installer-managed-auth-qualification-authorization/v1";
+const QUALIFICATION_REVIEW: &str = "elevenid.installer-managed-auth-qualification-review/v1";
 fn zero(value: &u64) -> bool {
     *value == 0
 }
@@ -192,16 +197,53 @@ struct Boundary {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct QualificationStage {
+    permit_sha256: String,
+    controller_consumption_sha256: String,
+    signer_source_sha: String,
+    signer_run_id: u64,
+    signer_run_attempt: u64,
+    context_sha256: String,
+    approved_request_sha256: String,
+    qualification_inputs_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Authorization {
     schema: String,
     boundary: Boundary,
     review: Review,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage: Option<QualificationStage>,
 }
 impl Authorization {
+    fn is_qualification(&self) -> bool {
+        self.schema == QUALIFICATION_AUTHORIZATION
+    }
+    fn matches_scope(&self, scope: &ExecutionScope) -> bool {
+        match (self.schema.as_str(), self.stage.as_ref(), scope) {
+            (SCHEMA, None, ExecutionScope::Unclassified) => true,
+            (
+                QUALIFICATION_AUTHORIZATION,
+                Some(stage),
+                ExecutionScope::ManagedAuthOwnerReview(owner),
+            ) => {
+                stage.permit_sha256 == owner.permit_sha256
+                    && stage.controller_consumption_sha256 == owner.controller_consumption_sha256
+                    && stage.context_sha256 == owner.context_sha256
+                    && stage.qualification_inputs_sha256 == owner.qualification_inputs_sha256
+            }
+            _ => false,
+        }
+    }
     fn validate(&self, boundary: &Boundary, live: bool) -> Result<()> {
         self.review.validate(true)?;
         require(
-            self.schema == SCHEMA
+            (self.schema == SCHEMA && self.stage.is_none()
+                || self.is_qualification()
+                    && self.stage.is_some()
+                    && self.review.approval_run_attempt == 1)
                 && &self.boundary == boundary
                 && self.review.member_id == boundary.member_id
                 && instant(&self.review.created_at)? >= instant(&boundary.created_at)?
@@ -275,6 +317,18 @@ impl Authorization {
 
 fn boundary(view: &LockedInspection, installation: &Path) -> Result<Boundary> {
     bound_review(view, installation, false)
+}
+
+fn authorization_boundary(
+    view: &LockedInspection,
+    installation: &Path,
+    grant: &Authorization,
+) -> Result<Boundary> {
+    require(grant.matches_scope(view.journal().execution_scope()))?;
+    if let Some(stage) = &grant.stage {
+        require(*stage == qualification::retained_stage(view)?)?;
+    }
+    bound_review(view, installation, grant.is_qualification())
 }
 
 fn bound_review(
@@ -480,8 +534,12 @@ fn record_owner_boundary(
     Ok(())
 }
 
-pub(crate) fn require_review_boundary(view: &LockedInspection, installation: &Path) -> Result<()> {
-    boundary(view, installation)?;
+pub(crate) fn require_review_boundary(
+    view: &LockedInspection,
+    installation: &Path,
+    qualification: bool,
+) -> Result<()> {
+    bound_review(view, installation, qualification)?;
     let saved = crate::installer_doctor::load_session(view, installation)?;
     require(saved.receipt.command_succeeded && saved.receipt.observation_validated)
 }
@@ -494,6 +552,7 @@ fn prepare_review(installation: &Path, input: &Path, qualification: bool) -> Res
         schema: "elevenid.installer-managed-auth-review/v1".into(),
         boundary,
         review,
+        stage: None,
     };
     value.review.validate(false)?;
     let now = OffsetDateTime::now_utc();
@@ -508,53 +567,30 @@ fn prepare_review(installation: &Path, input: &Path, qualification: bool) -> Res
     )?;
     value.validate_registry(&view.read_evidence("managed-auth-provider-registry.json")?)?;
     if qualification {
-        let ExecutionScope::ManagedAuthOwnerReview(scope) = view.journal().execution_scope() else {
-            return Err(REFUSED.into());
-        };
-        let permit_raw = view.read_evidence("managed-auth-stage-permit.json")?;
-        let controller = view.read_evidence("managed-auth-stage-consumption.json")?;
-        let qualification_inputs = view.read_evidence("managed-auth-qualification-inputs.json")?;
-        let request = view.read_evidence("managed-auth-stage-request.json")?;
-        let permit: Value = decode(&permit_raw)?;
+        let stage = qualification::retained_stage(&view)?;
         let saved = crate::installer_doctor::load_session(&view, installation)?;
         require(
-            hash(&permit_raw) == scope.permit_sha256
-                && hash(&controller) == scope.controller_consumption_sha256
-                && hash(&qualification_inputs) == scope.qualification_inputs_sha256
-                && permit["context_sha256"] == scope.context_sha256
-                && permit["approved_request_sha256"] == hash(&request)
-                && permit["qualification_inputs_sha256"] == scope.qualification_inputs_sha256
-                && installer_verify::operator_digest(&installation.join("marty-deploy"))?
-                    == value.boundary.operator_sha256
+            installer_verify::operator_digest(&installation.join("marty-deploy"))?
+                == value.boundary.operator_sha256
                 && saved.receipt.command_succeeded
                 && saved.receipt.observation_validated,
         )?;
         view.require_unchanged()?;
-        return String::from_utf8(encode(&json!({
-            "schema": "elevenid.installer-managed-auth-qualification-review/v1",
-            "boundary": value.boundary,
-            "review": value.review,
-            "stage": {
-                "permit_sha256": scope.permit_sha256,
-                "controller_consumption_sha256": scope.controller_consumption_sha256,
-                "signer_source_sha": permit["signer_source_sha"],
-                "signer_run_id": permit["signer_run_id"],
-                "signer_run_attempt": permit["signer_run_attempt"],
-                "context_sha256": scope.context_sha256,
-                "approved_request_sha256": permit["approved_request_sha256"],
-                "qualification_inputs_sha256": scope.qualification_inputs_sha256,
-            },
-        }))?)
-        .map_err(|_| REFUSED.into());
+        let exported = Authorization {
+            schema: QUALIFICATION_REVIEW.into(),
+            stage: Some(stage),
+            ..value
+        };
+        return String::from_utf8(encode(&exported)?).map_err(|_| REFUSED.into());
     }
     // The protected producer preserves these reviewed semantic values and adds
     // its own signing invocation. This unsigned document carries no authority.
     String::from_utf8(encode(&value)?).map_err(|_| REFUSED.into())
 }
 
-fn inspect(installation: &Path) -> Result<String> {
+fn inspect(installation: &Path, qualification: bool) -> Result<String> {
     let view = LockedInspection::open(installation)?;
-    let bound = boundary(&view, installation)?;
+    let bound = bound_review(&view, installation, qualification)?;
     let applied = view.diagnostic_record(RESULT, true)?;
     let rolled_back = view.diagnostic_record(ROLLBACK, true)?;
     let public = view.diagnostic_record("managed-auth-public-session.json", true)?;
@@ -566,14 +602,20 @@ fn inspect(installation: &Path) -> Result<String> {
         require(registry.registrations.len() == 1)?;
         Some(registry.registrations[0].reference().map_err(|_| REFUSED)?)
     };
+    let schema = if qualification {
+        "elevenid.installer-managed-auth-qualification-status/v1"
+    } else {
+        "elevenid.installer-managed-auth-status/v1"
+    };
     serde_json::to_string(&json!({
-        "schema":"elevenid.installer-managed-auth-status/v1", "installation_id":bound.installation_id,
+        "schema":schema, "installation_id":bound.installation_id,
         "request_id":bound.request_id, "applied_receipt_sha256":applied.as_deref().map(hash),
         "rollback_receipt_sha256":rolled_back.as_deref().map(hash),
         "public_session_sha256":public.as_deref().map(hash),
         "review_boundary":bound, "provider_registration":registration,
         "stored_evidence_only":true, "installation_ready":false, "automatic_replay_allowed":false,
-    })).map_err(|_| REFUSED.into())
+    }))
+    .map_err(|_| REFUSED.into())
 }
 
 type VerifiedAuthorization = (Authorization, Vec<u8>, release::Inventory, [Vec<u8>; 2]);
@@ -588,6 +630,7 @@ fn authenticate_authorization(
     let bound = boundary(view, installation)?;
     let raw = installer_verify::read_private_record(path)?;
     let authorization: Authorization = decode(&raw)?;
+    require(authorization.matches_scope(view.journal().execution_scope()))?;
     let retained = view.diagnostic_record(AUTHORIZATION, true)?;
     authorization.validate(&bound, applying && retained.is_none())?;
     authorization.validate_registry(&view.read_evidence("managed-auth-provider-registry.json")?)?;
@@ -696,7 +739,7 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
         }
         "inspect-bootstrap" => {
             if values.is_empty() {
-                return inspect(&installation);
+                return inspect(&installation, false);
             }
             let authorization = values.remove("--authorization-file").ok_or(REFUSED)?;
             let docker = values.remove("--docker-bin").ok_or(REFUSED)?;
@@ -704,6 +747,10 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
             let gh = values.remove("--gh-bin").ok_or(REFUSED)?;
             require(values.is_empty())?;
             status::inspect_live(&installation, &authorization, &docker, &staging, &gh)
+        }
+        "inspect-qualification-bootstrap" => {
+            require(values.is_empty())?;
+            inspect(&installation, true)
         }
         "apply-bootstrap"
         | "resume-bootstrap"
@@ -725,7 +772,8 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
             let (grant, raw, inventory, proofs) =
                 authenticate_authorization(&view, &installation, &authorization, &tools, applying)?;
             let identity = view.journal().identity().clone();
-            let mut state = InstallerState::continue_managed_auth(view, &installation, &identity)?;
+            let mut state =
+                InstallerState::continue_managed_auth(view, &installation, &identity, false)?;
             if operation == "resume-bootstrap" {
                 return runtime::resume(&docker, &installation, &mut state, &grant, &raw);
             }
@@ -739,7 +787,7 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
                     &mut state,
                     &grant,
                     &raw,
-                    &inventory,
+                    &inventory.images,
                     applying,
                 );
             }
@@ -750,8 +798,26 @@ pub(crate) fn run(args: &[String]) -> Result<String> {
                 &mut state,
                 &grant,
                 &raw,
-                &inventory,
+                &inventory.images,
                 applying,
+            )
+        }
+        "apply-qualification-bootstrap"
+        | "rollback-qualification-bootstrap"
+        | "reconcile-qualification-bootstrap"
+        | "reconcile-qualification-bootstrap-rollback" => {
+            let authorization = values.remove("--authorization-file").ok_or(REFUSED)?;
+            let docker = values.remove("--docker-bin").ok_or(REFUSED)?;
+            let staging = values.remove("--verification-tools-dir").ok_or(REFUSED)?;
+            let gh = values.remove("--gh-bin").ok_or(REFUSED)?;
+            require(values.is_empty())?;
+            qualification::run(
+                operation,
+                &installation,
+                &authorization,
+                &docker,
+                &staging,
+                &gh,
             )
         }
         _ => Err(REFUSED.into()),
@@ -842,6 +908,72 @@ mod owner_selection_tests {
                 "owner phase accepted {role}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod grant_scope_tests {
+    use super::*;
+
+    fn grant() -> Authorization {
+        decode(&encode(&json!({
+            "schema": QUALIFICATION_AUTHORIZATION,
+            "boundary": {
+                "schema": "elevenid.installer-managed-auth-review-boundary/v1",
+                "installation_id": "22222222-2222-4222-8222-222222222222",
+                "request_id": "33333333-3333-4333-8333-333333333333",
+                "source_sha": "a".repeat(40), "release_tag": format!("qualification-{}", "a".repeat(40)),
+                "inventory_sha256": "d".repeat(64), "operator_sha256": "b".repeat(64),
+                "installation_sha256": "c".repeat(64), "compose_session_sha256": "e".repeat(64),
+                "organization_inspection_sha256": "f".repeat(64),
+                "member_id": "55555555-5555-4555-8555-555555555555", "external_selection_sha256": "7".repeat(64),
+                "provider_registry_sha256": "8".repeat(64), "organization_id": "44444444-4444-4444-8444-444444444444",
+                "issuer": "https://tenant.invalid/auth/v1", "client_id": "thread-client", "application_id": "oidc-login",
+                "created_at": "2026-12-13T00:00:00Z",
+            },
+            "review": {
+                "member_id": "55555555-5555-4555-8555-555555555555",
+                "principal_id": "66666666-6666-4666-8666-666666666666", "subject": "provider-account",
+                "provider_identity_evidence_sha256": "c".repeat(64),
+                "provider_identity_verified_at": "2026-12-13T00:00:00Z",
+                "flow_definition_id": "77777777-7777-4777-8777-777777777777",
+                "flow_definition_version": 1, "flow_definition_name": "Account login",
+                "provider_registration": {"id":"tenant", "revision":1, "configuration_digest":format!("sha256:{}", "f".repeat(64))},
+                "created_at": "2026-12-13T00:00:00Z", "expires_at": "2026-12-13T00:05:00Z",
+                "approval_source_sha": "d".repeat(40), "approval_run_id": 91, "approval_run_attempt": 1,
+            },
+            "stage": {
+                "permit_sha256": "a".repeat(64), "controller_consumption_sha256": "b".repeat(64),
+                "signer_source_sha": "b".repeat(40), "signer_run_id": 87, "signer_run_attempt": 1,
+                "context_sha256": "c".repeat(64), "approved_request_sha256": "e".repeat(64),
+                "qualification_inputs_sha256": "d".repeat(64),
+            }
+        })).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn qualification_grant_cannot_cross_the_release_boundary_or_another_stage() {
+        let mut grant = grant();
+        let scope =
+            ExecutionScope::ManagedAuthOwnerReview(crate::installer_state::ManagedAuthOwnerScope {
+                permit_sha256: "a".repeat(64),
+                controller_consumption_sha256: "b".repeat(64),
+                context_sha256: "c".repeat(64),
+                qualification_inputs_sha256: "d".repeat(64),
+                guest_consumption_sha256: "f".repeat(64),
+            });
+        assert!(grant.matches_scope(&scope));
+        assert!(!grant.matches_scope(&ExecutionScope::Unclassified));
+        assert!(grant.validate(&grant.boundary, false).is_ok());
+        grant.review.approval_run_attempt = 2;
+        assert!(grant.validate(&grant.boundary, false).is_err());
+        grant.stage.as_mut().unwrap().controller_consumption_sha256 = "0".repeat(64);
+        assert!(!grant.matches_scope(&scope));
+        grant.schema = SCHEMA.into();
+        assert!(!grant.matches_scope(&scope));
+        assert!(!grant.matches_scope(&ExecutionScope::Unclassified));
+        grant.stage = None;
+        assert!(grant.matches_scope(&ExecutionScope::Unclassified));
     }
 }
 

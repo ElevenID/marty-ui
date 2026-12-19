@@ -2899,15 +2899,24 @@ impl InstallerState {
         inspection: LockedInspection,
         installation: &Path,
         identity: &Identity,
+        qualification: bool,
     ) -> Result<Self> {
-        identity.validate()?;
+        identity.validate_for_scope(inspection.journal.execution_scope())?;
         inspection.require_path_binding(installation)?;
-        if inspection.journal.identity() != identity
-            || inspection.journal.phase() != Phase::Provisioning
-            || !matches!(
+        let expected_scope = if qualification {
+            matches!(
+                inspection.journal.execution_scope(),
+                ExecutionScope::ManagedAuthOwnerReview(_)
+            )
+        } else {
+            matches!(
                 inspection.journal.execution_scope(),
                 ExecutionScope::Unclassified
             )
+        };
+        if inspection.journal.identity() != identity
+            || inspection.journal.phase() != Phase::Provisioning
+            || !expected_scope
             || maintenance_started(&inspection.directory)?
         {
             return Err(
@@ -2915,7 +2924,11 @@ impl InstallerState {
                     .into(),
             );
         }
-        crate::installer_managed_auth::require_review_boundary(&inspection, installation)?;
+        crate::installer_managed_auth::require_review_boundary(
+            &inspection,
+            installation,
+            qualification,
+        )?;
         Ok(Self {
             directory: inspection.directory,
             journal: inspection.journal,

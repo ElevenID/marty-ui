@@ -514,7 +514,7 @@ pub(super) fn require_applied_owners(
     require(
         hash(&authorization) == authorization_sha256
             && decode::<Authorization>(&authorization)? == *grant
-            && boundary(view, installation)? == grant.boundary,
+            && authorization_boundary(view, installation, grant)? == grant.boundary,
     )?;
     let applied =
         retained_result(view, installation, grant, authorization_sha256, true)?.ok_or(REFUSED)?;
@@ -547,7 +547,7 @@ pub(super) fn require_applied_owners(
     }
     require(
         view.read_evidence(AUTHORIZATION)? == authorization
-            && boundary(view, installation)? == grant.boundary,
+            && authorization_boundary(view, installation, grant)? == grant.boundary,
     )?;
     view.require_unchanged()?;
     Ok(applied.value)

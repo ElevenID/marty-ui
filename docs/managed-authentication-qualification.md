@@ -71,8 +71,11 @@ for the separate `managed-auth-qualification` operation in the protected
 verify the provider account evidence. The signer rechecks the completed stage
 invocation, its permit and controller receipt attestations, and the original
 qualification inputs. The resulting grant is scoped to the disposable draft.
-Applying that grant on the installed stack still requires its native
-qualification path and live evidence.
+The native qualification commands apply and roll back the two owner operations
+only after authenticating that grant and rechecking the stored stage, package,
+operator and review. The explicit reconciliation commands inspect the retained
+helper instead of creating it again. `inspect-qualification-bootstrap` reports
+the recorded receipts. The public login startup is a separate qualification step.
 [Release authorization PR #2314](https://github.com/ElevenID/marty-ui/pull/2314)
 [Stage evidence PR #2336](https://github.com/ElevenID/marty-ui/pull/2336)
 

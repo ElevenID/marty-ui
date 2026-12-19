@@ -365,14 +365,14 @@ pub(crate) fn validate_inputs(inputs: &ComposeInputs) -> Result<bool> {
     )?;
     let journal = InstallerState::inspect(&inputs.installation)?;
     require(
-        matches!(journal.execution_scope(), ExecutionScope::Unclassified)
-            && journal.external_oidc_selection_sha256().is_some()
+        journal.external_oidc_selection_sha256().is_some()
             && journal.feature_profile_sha256().is_none()
             && journal.external_postgres_selection_sha256().is_none(),
     )?;
     let evidence = fs::directory(&inputs.installation.join("evidence"), REFUSED)?;
     let grant_raw = fs::read_entry(&evidence, AUTHORIZATION, 0o600, false, REFUSED)?;
     let grant: Authorization = decode(&grant_raw)?;
+    require(grant.matches_scope(journal.execution_scope()))?;
     let boundary_raw = fs::read_entry(&evidence, BOUNDARY, 0o600, false, REFUSED)?;
     let bound: Boundary = decode(&boundary_raw)?;
     grant.validate(&bound, false)?;
@@ -957,7 +957,7 @@ fn public_continuation(
     grant: &Authorization,
     raw: &[u8],
 ) -> Result<PublicContinuation> {
-    require(boundary(view, installation)? == grant.boundary)?;
+    require(authorization_boundary(view, installation, grant)? == grant.boundary)?;
     let authorization_sha256 = hash(raw);
     require_native_owner_requests(view, grant, &authorization_sha256)?;
     let records = [
@@ -1074,6 +1074,7 @@ pub(super) fn resume(
     raw: &[u8],
 ) -> Result<String> {
     state.require_live_phase(Phase::Provisioning)?;
+    require(!grant.is_qualification())?;
     let before = state.with_inspection(|view| {
         confirmed_public_continuation(view, installation, docker, grant, raw)
     })?;
@@ -1524,7 +1525,7 @@ fn setup_snapshot(
     raw: &[u8],
     applying: bool,
 ) -> Result<SetupContinuation> {
-    require(boundary(view, installation)? == grant.boundary)?;
+    require(authorization_boundary(view, installation, grant)? == grant.boundary)?;
     let authorization_sha256 = hash(raw);
     let service = if applying { APPLY } else { UNDO };
     let session_name = if applying {
@@ -1771,7 +1772,7 @@ pub(super) fn reconcile(
     state: &mut InstallerState,
     grant: &Authorization,
     raw: &[u8],
-    inventory: &release::Inventory,
+    images: &BTreeMap<String, String>,
     applying: bool,
 ) -> Result<String> {
     state.require_live_phase(Phase::Provisioning)?;
@@ -1789,13 +1790,16 @@ pub(super) fn reconcile(
         Some(&bao),
         inputs.clone(),
         service,
-        inventory.images.get("gateway").ok_or(REFUSED)?,
+        images.get("gateway").ok_or(REFUSED)?,
         &grant.boundary.operator_sha256,
         |view| {
             before.recheck(view, installation, None)?;
             // Retaining an old grant does not renew permission for a first
             // apply start. Exact owned rollback keeps its existing semantics.
-            grant.validate(&boundary(view, installation)?, applying)
+            grant.validate(
+                &authorization_boundary(view, installation, grant)?,
+                applying,
+            )
         },
     )?;
     state.with_inspection(|view| before.recheck(view, installation, None))?;
@@ -1825,7 +1829,7 @@ pub(super) fn execute(
     state: &mut InstallerState,
     grant: &Authorization,
     raw: &[u8],
-    inventory: &release::Inventory,
+    images: &BTreeMap<String, String>,
     applying: bool,
 ) -> Result<String> {
     state.require_live_phase(Phase::Provisioning)?;
@@ -1857,7 +1861,10 @@ pub(super) fn execute(
             }
             require(!fs::file_names(view.installation_directory(), REFUSED)?.contains(OUTPUT))?;
         }
-        grant.validate(&boundary(view, installation)?, applying)?;
+        grant.validate(
+            &authorization_boundary(view, installation, grant)?,
+            applying,
+        )?;
         value.recheck(view, installation, None)?;
         Ok((value, prepared))
     })?;
@@ -1935,15 +1942,18 @@ pub(super) fn execute(
         Some(&bao),
         inputs.clone(),
         service,
-        inventory.images.get("gateway").ok_or(REFUSED)?,
+        images.get("gateway").ok_or(REFUSED)?,
         &grant.boundary.operator_sha256,
-        !prepared,
+        !prepared && !grant.is_qualification(),
         |view| {
             before.recheck(view, installation, None)?;
             output.recheck(false)?;
             // An original retained authorization does not renew mutation
             // authority. Check again just before both first create and start.
-            grant.validate(&boundary(view, installation)?, applying)
+            grant.validate(
+                &authorization_boundary(view, installation, grant)?,
+                applying,
+            )
         },
     )?;
     state.with_inspection(|view| before.recheck(view, installation, None))?;
@@ -1964,7 +1974,7 @@ pub(super) fn execute(
             output.recheck(true)
         },
     )?;
-    if applying {
+    if applying && !grant.is_qualification() {
         return resume(docker, installation, state, grant, raw);
     }
     Ok(encoded)
