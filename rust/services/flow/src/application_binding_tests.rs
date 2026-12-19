@@ -250,6 +250,7 @@ impl Fixture {
                 version: definition.version,
             },
             issuer_did: ISSUER.into(),
+            oidc: None,
             policy_configuration_digest: dependencies
                 .resolved
                 .policy
@@ -261,6 +262,7 @@ impl Fixture {
             updated_at: now,
             definition_snapshot: definition.clone(),
             dependency_configuration_digest: dependencies.digest,
+            composition_definition_snapshot: None,
         };
         Self {
             providers,
@@ -313,6 +315,7 @@ fn update(binding: &ApplicationFlowBinding, enabled: bool) -> UpdateApplicationF
         flow_definition_id: binding.definition.definition_id.clone(),
         flow_definition_version: binding.definition.version,
         issuer_did: binding.issuer_did.clone(),
+        oidc: binding.oidc.clone(),
         account_policy: binding.account_policy.clone(),
         enabled,
         expected_revision: binding.revision,

@@ -32,6 +32,11 @@ pub enum OrganizationEventKind {
     RoleDeleted,
     RoleAssigned,
     RoleRemovedFromMember,
+    IdentityOwnershipEvidenceRecorded,
+    IdentityLinkRegistered,
+    IdentityLinkRevoked,
+    IdentityLinkMigrated,
+    IdentityLinkRecovered,
 }
 
 impl OrganizationEventKind {
@@ -51,6 +56,11 @@ impl OrganizationEventKind {
             Self::RoleDeleted => "role.deleted.event",
             Self::RoleAssigned => "role.assigned.event",
             Self::RoleRemovedFromMember => "role.removed.from.member.event",
+            Self::IdentityOwnershipEvidenceRecorded => "identity.ownership.evidence.recorded.event",
+            Self::IdentityLinkRegistered => "identity.link.registered.event",
+            Self::IdentityLinkRevoked => "identity.link.revoked.event",
+            Self::IdentityLinkMigrated => "identity.link.migrated.event",
+            Self::IdentityLinkRecovered => "identity.link.recovered.event",
         }
     }
 
@@ -75,6 +85,26 @@ impl OrganizationEventKind {
             Self::RoleDeleted => &["role_id", "role_name", "deleted_by"],
             Self::RoleAssigned => &["member_id", "role_id", "role_name", "assigned_by"],
             Self::RoleRemovedFromMember => &["member_id", "role_id", "role_name", "removed_by"],
+            Self::IdentityOwnershipEvidenceRecorded
+            | Self::IdentityLinkRegistered
+            | Self::IdentityLinkMigrated
+            | Self::IdentityLinkRecovered => &[
+                "member_id",
+                "principal_id",
+                "actor_id",
+                "identity_digest",
+                "purpose",
+                "ownership_evidence_id",
+                "revoked_identity_digests",
+            ],
+            Self::IdentityLinkRevoked => &[
+                "member_id",
+                "principal_id",
+                "actor_id",
+                "identity_digest",
+                "purpose",
+                "revoked_identity_digests",
+            ],
         }
     }
 }
@@ -395,6 +425,59 @@ impl OrganizationEvent {
             }
             OrganizationEventKind::RoleRemovedFromMember => {
                 self.role_descriptor("team.role.removed", "removed_by", "removed", true, true)?
+            }
+            OrganizationEventKind::IdentityOwnershipEvidenceRecorded
+            | OrganizationEventKind::IdentityLinkRegistered
+            | OrganizationEventKind::IdentityLinkRevoked
+            | OrganizationEventKind::IdentityLinkMigrated
+            | OrganizationEventKind::IdentityLinkRecovered => {
+                let (action, message, severity) = match self.kind {
+                    OrganizationEventKind::IdentityOwnershipEvidenceRecorded => (
+                        "team.identity.ownership.verified",
+                        "External account ownership evidence recorded",
+                        "info",
+                    ),
+                    OrganizationEventKind::IdentityLinkRegistered => (
+                        "team.identity.registered",
+                        "External identity linked to existing member",
+                        "info",
+                    ),
+                    OrganizationEventKind::IdentityLinkRevoked => (
+                        "team.identity.revoked",
+                        "External identity link revoked",
+                        "warning",
+                    ),
+                    OrganizationEventKind::IdentityLinkMigrated => (
+                        "team.identity.migrated",
+                        "External identity link migrated",
+                        "warning",
+                    ),
+                    OrganizationEventKind::IdentityLinkRecovered => (
+                        "team.identity.recovered",
+                        "Member external identities recovered",
+                        "warning",
+                    ),
+                    _ => unreachable!("identity lifecycle variants are matched above"),
+                };
+                let mut descriptor = AuditDescriptor::new(
+                    action,
+                    "team",
+                    "member_identity_link",
+                    Some(self.text("identity_digest")?.into()),
+                    None,
+                    Some(self.text("actor_id")?.into()),
+                    "user",
+                    severity,
+                    message.into(),
+                );
+                descriptor.changes = Some(json!({
+                    "member_id": self.value("member_id")?,
+                    "identity_digest": self.value("identity_digest")?,
+                    "revoked_identity_digests": self.value("revoked_identity_digests")?,
+                    "expected_identity_digest": self.data.get("expected_identity_digest"),
+                    "purpose": self.value("purpose")?,
+                }));
+                descriptor
             }
         };
         Ok(descriptor)

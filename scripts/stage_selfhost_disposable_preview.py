@@ -22,6 +22,7 @@ try:
     )
     from generate_selfhost_disposable_credentials import generate, write_operator_password
     from record_selfhost_bundle_preparation import extract_owned_zip, file_digest
+    from verify_auth_preview import verify_preview
 except ModuleNotFoundError as error:
     if error.name in {"jsonschema", "yaml"}:
         print("disposable preview staging failed [TOOLS_MISSING]: install "
@@ -107,7 +108,7 @@ def clean_source_sha(source: Path) -> str:
 
 
 def stage(assets: Path, source: Path, private_root: Path,
-          *, with_operator_password: bool = False) -> dict:
+          *, with_operator_password: bool = False, auth_preview_run_id: str | None = None) -> dict:
     if os.name != "posix" or os.geteuid() == 0:
         raise ValueError("disposable staging requires a non-root Linux operator")
     if private_root.exists():
@@ -124,15 +125,19 @@ def stage(assets: Path, source: Path, private_root: Path,
             or any(root == target or root in target.parents or target in root.parents
                    for root in (source, assets))):
         raise ValueError("preview staging paths overlap")
-    verify_checksums(assets)
+    if auth_preview_run_id is None:
+        verify_checksums(assets)
     archive = assets / "prepared-selfhost-bundle.zip"
     lock = assets / "prepared-selfhost-images.json"
     transaction = assets / "selfhost-preparation-transaction.json"
     receipt = assets / "prepared-selfhost-bundle.json"
     descriptor = assets / "prepared-selfhost-product-descriptor.json"
     source_sha = clean_source_sha(source)
-    verify_descriptor(archive, lock, transaction, receipt, descriptor)
-    bound = verify_receipt(archive, lock, transaction, receipt, source_sha)
+    if auth_preview_run_id is None:
+        verify_descriptor(archive, lock, transaction, receipt, descriptor)
+        bound = verify_receipt(archive, lock, transaction, receipt, source_sha)
+    else:
+        bound = verify_preview(assets, source_sha, auth_preview_run_id)
     private_root.mkdir(mode=0o700)
     owned = private_root.lstat()
     try:
@@ -162,6 +167,8 @@ def stage(assets: Path, source: Path, private_root: Path,
             "install_root": str(install_root),
             "next_step": "provision disposable OpenBao and run installed journey",
         }
+        if auth_preview_run_id is not None:
+            report["auth_preview_run_id"] = auth_preview_run_id
         with (private_root / "stage.json").open("x", encoding="utf-8") as output:
             json.dump(report, output, sort_keys=True, indent=2)
             output.write("\n")
@@ -182,10 +189,12 @@ def main() -> int:
     parser.add_argument("--private-root", required=True, type=Path)
     parser.add_argument("--with-operator-password", action="store_true",
                         help="also create a private synthetic operator password file")
+    parser.add_argument("--auth-preview-run-id", help="Admit a separately attested disposable Auth preview")
     args = parser.parse_args()
     try:
+        options = {"auth_preview_run_id": args.auth_preview_run_id} if args.auth_preview_run_id is not None else {}
         report = stage(args.assets_dir, args.source_checkout, args.private_root,
-                       with_operator_password=args.with_operator_password)
+                       with_operator_password=args.with_operator_password, **options)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError,
             zipfile.BadZipFile) as error:
         print(safe_failure(error), file=sys.stderr)

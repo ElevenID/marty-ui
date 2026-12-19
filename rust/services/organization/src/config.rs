@@ -29,6 +29,8 @@ pub struct OrganizationServiceConfig {
     pub http_addr: SocketAddr,
     pub grpc_addr: SocketAddr,
     pub grpc_server_tls: Option<OrganizationGrpcServerTls>,
+    /// Optional private, mutually authenticated Auth workload listener.
+    pub auth_grpc: Option<(SocketAddr, PathBuf)>,
     pub database_url: String,
     pub database_max_connections: u32,
     pub redis_url: String,
@@ -85,6 +87,35 @@ impl OrganizationServiceConfig {
             return Err(invalid("ORGANIZATION_GRPC_ADDR"));
         }
         let grpc_server_tls = grpc_server_tls(&values)?;
+        let auth_grpc = match (
+            value(&values, "ORGANIZATION_AUTH_GRPC_ADDR"),
+            value(&values, "ORGANIZATION_AUTH_GRPC_CA_CERT"),
+        ) {
+            (None, None) => None,
+            (Some(address), Some(ca)) => {
+                let address: SocketAddr = address
+                    .parse()
+                    .map_err(|_| invalid("ORGANIZATION_AUTH_GRPC_ADDR"))?;
+                if address.port() == 0
+                    || address.port() == http_addr.port()
+                    || address.port() == grpc_addr.port()
+                    || grpc_server_tls.is_none()
+                {
+                    return Err(invalid("ORGANIZATION_AUTH_GRPC_ADDR"));
+                }
+                Some((address, PathBuf::from(ca)))
+            }
+            (Some(_), None) => {
+                return Err(OrganizationConfigError::Missing {
+                    name: "ORGANIZATION_AUTH_GRPC_CA_CERT",
+                });
+            }
+            (None, Some(_)) => {
+                return Err(OrganizationConfigError::Missing {
+                    name: "ORGANIZATION_AUTH_GRPC_ADDR",
+                });
+            }
+        };
         let database_url = value(&values, "DATABASE_URL")
             .ok_or(OrganizationConfigError::Missing {
                 name: "DATABASE_URL",
@@ -139,7 +170,7 @@ impl OrganizationServiceConfig {
         } else {
             None
         };
-        if environment.is_deployed() && service_token.is_none() {
+        if (environment.is_deployed() || auth_grpc.is_some()) && service_token.is_none() {
             return Err(OrganizationConfigError::Missing {
                 name: "GRPC_SERVICE_TOKEN",
             });
@@ -188,6 +219,7 @@ impl OrganizationServiceConfig {
             http_addr,
             grpc_addr,
             grpc_server_tls,
+            auth_grpc,
             database_url,
             database_max_connections,
             redis_url,
@@ -530,6 +562,40 @@ mod tests {
             panic!("omitted provider must preserve OpenBao");
         };
         assert_eq!(identity.kms_key_version, 1);
+        assert!(OrganizationServiceConfig::from_values(values.clone())
+            .unwrap()
+            .auth_grpc
+            .is_none());
+        let mut private = values.clone();
+        private.insert("ORGANIZATION_AUTH_GRPC_ADDR".into(), "0.0.0.0:19002".into());
+        assert_eq!(
+            OrganizationServiceConfig::from_values(private.clone()),
+            Err(OrganizationConfigError::Missing {
+                name: "ORGANIZATION_AUTH_GRPC_CA_CERT"
+            })
+        );
+        private.insert(
+            "ORGANIZATION_AUTH_GRPC_CA_CERT".into(),
+            "workload-ca.pem".into(),
+        );
+        assert_eq!(
+            OrganizationServiceConfig::from_values(private.clone()),
+            Err(OrganizationConfigError::Missing {
+                name: "GRPC_SERVICE_TOKEN"
+            })
+        );
+        private.insert("GRPC_SERVICE_TOKEN".into(), "s".repeat(32));
+        assert_eq!(
+            OrganizationServiceConfig::from_values(private.clone())
+                .unwrap()
+                .auth_grpc,
+            Some((
+                "0.0.0.0:19002".parse().unwrap(),
+                PathBuf::from("workload-ca.pem")
+            ))
+        );
+        private.insert("ORGANIZATION_AUTH_GRPC_ADDR".into(), "0.0.0.0:9002".into());
+        assert!(OrganizationServiceConfig::from_values(private).is_err());
         values.insert(
             "GRPC_WORKLOAD_TLS_SERVER_KMS_ADDR".into(),
             "http://bao:8200".into(),

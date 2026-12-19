@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 PUBLIC_ROUTES = (
     "/login",
     "/auth/callback",
+    "/auth/continue",
     "/verify",
     "/apply",
     "/apply/*",

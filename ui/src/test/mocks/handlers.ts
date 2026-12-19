@@ -130,7 +130,7 @@ export const handlers = [
   http.get('*/v1/auth/provider', () => HttpResponse.json({
     provider_mode: 'keycloak',
     provider_name: 'Keycloak',
-    registration_supported: true,
+    registration_supported: false,
     passkey_enrollment_supported: true,
     provider_logout_supported: true,
     account_url: null,

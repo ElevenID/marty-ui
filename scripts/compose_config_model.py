@@ -16,12 +16,15 @@ BUNDLE = "docker-compose.selfhost.bundle.override.yml"
 def environment_mapping(value):
     if isinstance(value, dict):
         return dict(value)
-    assert isinstance(value, list)
+    if not isinstance(value, list):
+        raise AssertionError
     result = {}
     for item in value:
-        assert isinstance(item, str)
+        if not isinstance(item, str):
+            raise AssertionError
         key, separator, content = item.partition("=")
-        assert key and key not in result
+        if not key or key in result:
+            raise AssertionError
         result[key] = content if separator else None
     return result
 
@@ -34,14 +37,19 @@ def native_dispatcher_model(service):
     pinned 5.4 renders []. Both retain this exact nonempty dispatcher entrypoint.
     Source reset identity is independently guarded; never accept a missing key
     or normalize an executable/string/boolean into an empty command.
+    Startup also consumes this check, so validation must survive Python -O.
     """
-    assert (
+    if (
         environment_mapping(service.get("environment", {})).get("SERVICE_NAME")
-        == "issuance_native"
-    )
-    assert service.get("entrypoint") == ["/app/services/entrypoint.sh"]
-    assert "command" in service
-    assert service["command"] is None or service["command"] == []
+        != "issuance_native"
+    ):
+        raise AssertionError
+    if service.get("entrypoint") != ["/app/services/entrypoint.sh"]:
+        raise AssertionError
+    if "command" not in service:
+        raise AssertionError
+    if service["command"] is not None and service["command"] != []:
+        raise AssertionError
     result = deepcopy(service)
     result["command"] = []
     return result

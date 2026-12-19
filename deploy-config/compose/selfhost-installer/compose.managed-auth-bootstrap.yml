@@ -1,0 +1,81 @@
+# Selected only after the authenticated installer has verified the exact
+# installation-bound first-administrator grant. Never part of ordinary restart.
+x-managed-auth-job: &managed-auth-job
+  image: ${MARTY_INSTALLER_SERVICES_IMAGE:?approved services image required}
+  profiles: [setup]
+  user: "0:0"
+  init: true
+  read_only: true
+  restart: "no"
+  mem_limit: 512m
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [default]
+  environment:
+    AWS_EC2_METADATA_DISABLED: "true"
+    MARTY_ORG_ID: ${MARTY_ORG_ID:?installation organization required}
+    MARTY_DB_PASSWORD_FILE: /input/marty-db-password
+    DATABASE_URL_TEMPLATE: "postgresql://marty:$${MARTY_DB_PASSWORD}@postgres:5432/marty"
+    OIDC_PROVIDER_REGISTRY_FILE: ${MARTY_MANAGED_AUTH_REGISTRY_FILE:-}
+  labels:
+    com.elevenid.installer.id: ${MARTY_INSTALLATION_ID:?installation identity required}
+    com.elevenid.installer.phase: setup
+  volumes:
+    - type: bind
+      source: ${MARTY_INSTALLATION_DIR:?}/evidence/managed-auth-organization-apply.json
+      target: /input/organization-apply.json
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${MARTY_INSTALLATION_DIR:?}/evidence/managed-auth-flow-apply.json
+      target: /input/flow-apply.json
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${MARTY_INSTALLATION_DIR:?}/evidence/managed-auth-flow-rollback.json
+      target: /input/flow-rollback.json
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${MARTY_INSTALLATION_DIR:?}/evidence/managed-auth-organization-rollback.json
+      target: /input/organization-rollback.json
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${MARTY_INSTALLATION_DIR:?}/evidence/managed-auth-provider-registry.json
+      target: /input/provider-registry.json
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${MARTY_INSTALLATION_DIR:?}/secrets/marty_db_password
+      target: /input/marty-db-password
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${MARTY_INSTALLATION_DIR:?}/managed-auth-output
+      target: /output
+      bind: {create_host_path: false}
+
+services:
+  installer-managed-auth-apply:
+    <<: *managed-auth-job
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        set -C
+        . /app/load-secrets-env.sh
+        /usr/local/bin/marty-organization installer-auth-bootstrap < /input/organization-apply.json > /output/organization-applied.json
+        exec /usr/local/bin/marty-flow installer-auth-bootstrap < /input/flow-apply.json > /output/flow-applied.json
+  installer-managed-auth-rollback:
+    <<: *managed-auth-job
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        set -C
+        . /app/load-secrets-env.sh
+        /usr/local/bin/marty-flow installer-auth-bootstrap < /input/flow-rollback.json > /output/flow-rolled-back.json
+        exec /usr/local/bin/marty-organization installer-auth-bootstrap < /input/organization-rollback.json > /output/organization-rolled-back.json

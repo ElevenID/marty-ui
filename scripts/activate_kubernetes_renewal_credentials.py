@@ -19,7 +19,6 @@ import shutil
 import subprocess
 import tarfile
 import time
-from urllib.parse import urlsplit
 
 import activate_kubernetes_application_credentials as application
 import bootstrap_kubernetes_openbao as bootstrap
@@ -89,8 +88,6 @@ REQUIRED = {row[0] for row in TLS_BINDINGS} | set(CA_PROJECTIONS) | {"keycloak"}
 RESOURCE_TYPES = application.RESOURCE_TYPES + ",configmaps"
 AUTH_PROVIDER = "marty.elevenid.com/auth-provider"
 AUTH_SELECTION = "marty.elevenid.com/auth-selection-sha256"
-OIDC_SECRET_VOLUME = "external-oidc-client"
-OIDC_SECRET_DIRECTORY = "/var/run/secrets/marty/external-oidc"
 RETIRED_CREDENTIAL_LOGIN_SETTINGS = frozenset({
     "CREDENTIAL_LOGIN_MODE", "CREDENTIAL_LOGIN_POLICY_ID",
     "CREDENTIAL_LOGIN_TRUST_PROFILE_ID", "CREDENTIAL_LOGIN_TRUST_FRAMEWORK_ID",
@@ -110,56 +107,13 @@ DELIVERY_FILE = (
 )
 
 
-def authentication_key(name: str) -> bool:
-    return name.startswith(("OIDC_", "KEYCLOAK_", "KC_", "MARTY_API_CLIENT_", "MARTY_ORG_ADMIN_")) or name in RETIRED_CREDENTIAL_LOGIN_SETTINGS
-
-
-def external_environment(selected: dict) -> dict[str, str]:
-    oidc = selected["external"]
-    return {
-        "OIDC_PROVIDER_MODE": "external", "OIDC_CLIENT_ID": oidc["clientId"],
-        **{key: oidc["issuerUrl"] for key in ("OIDC_ISSUER_URL", "OIDC_ISSUER_URL_INTERNAL",
-                                           "OIDC_ISSUER_URL_EXTERNAL", "OIDC_EXTERNAL_ISSUER_URL")},
-        "OIDC_ALLOWED_ALGORITHMS": ",".join(oidc["allowedAlgorithms"]),
-        "OIDC_TRUSTED_ENDPOINT_ORIGINS": ",".join(oidc["trustedEndpointOrigins"]),
-        "OIDC_SCOPES": ",".join(oidc["scopes"]),
-        "OIDC_REDIRECT_URI": selected["redirectUri"],
-        "OIDC_POST_LOGOUT_REDIRECT_URI": selected["postLogoutRedirectUri"],
-        "KEYCLOAK_ADMIN_URL": "", "KEYCLOAK_TOKEN_EXCHANGE_ENABLED": "false",
-        "KEYCLOAK_PASSKEYS_ENABLED": "false",
-        **{env: str(oidc[key]) for key, env in (
-            ("clientAuthMethod", "OIDC_TOKEN_ENDPOINT_AUTH_METHOD"),
-            ("userinfoMode", "OIDC_USERINFO_MODE"), ("maxAge", "OIDC_MAX_AGE_SECONDS"),
-            ("providerName", "OIDC_PROVIDER_NAME"), ("accountUrl", "OIDC_ACCOUNT_URL"),
-            ("recoveryUrl", "OIDC_RECOVERY_URL")) if key in oidc},
-        **({"OIDC_PROMPT": " ".join(oidc["prompt"])} if "prompt" in oidc else {}),
-    }
-
-
-def https_input(value: object, *, origin: bool = False, display_link: bool = False) -> str:
-    bootstrap.require(isinstance(value, str) and 0 < len(value.encode()) <= 2048
-                      and value.startswith("https://") and not re.search(r"[\s\\]", value)
-                      and (display_link or not re.search(r"[?#]", value)),
-                      "external OIDC HTTPS input differs")
-    url = urlsplit(value)
-    host = url.hostname or ""
-    bootstrap.require(url.scheme == "https" and url.username is None and url.password is None
-                      and re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", host) is not None
-                      and all(0 < len(label) <= 63 and not label.startswith("-") and not label.endswith("-")
-                              for label in host.split(".")) and len(host) <= 253,
-                      "external OIDC host differs")
-    port = url.port
-    bootstrap.require(port is None or 1 <= port <= 65535, "external OIDC HTTPS port differs")
-    canonical = "https://" + host + (":" + str(port) if port not in {None, 443} else "")
-    if origin:
-        bootstrap.require(value == canonical, "external OIDC origin must be canonical")
-    return value
-
-
 def authentication_selection(entries: list[dict], namespace: str) -> dict | None:
-    """A missing marker preserves the old managed graph; it never selects external."""
+    """Only the organization-managed Keycloak runtime may adopt renewed credentials."""
     maps = {item["metadata"]["name"]: item for item in entries if item.get("kind") == "ConfigMap"}
-    bootstrap.require(not RETIRED_CREDENTIAL_LOGIN_SETTINGS.intersection(maps.get("marty-config", {}).get("data", {})),
+    config = maps.get("marty-config", {}).get("data", {})
+    bootstrap.require(config.get("OIDC_PROVIDER_MODE", "keycloak") == "keycloak",
+                      "direct external OIDC requires migration to an organization-managed Flow")
+    bootstrap.require(not RETIRED_CREDENTIAL_LOGIN_SETTINGS.intersection(config),
                       "retired credential login settings require an application Flow binding")
     marker = maps.get("marty-auth-selection")
     if marker is None:
@@ -179,134 +133,13 @@ def authentication_selection(entries: list[dict], namespace: str) -> dict | None
     bootstrap.require(isinstance(raw, str) and len(raw.encode()) <= 16384,
                       "authentication selection size differs")
     selected = application.json_bytes(raw.encode(), 16384)
-    provider = selected.get("provider")
-    bootstrap.require(selected.get("schema") == "marty.kubernetes-auth-selection/v1"
-                      and provider in {"keycloak", "external"}, "authentication selection schema differs")
-    result = {"selectionUid": meta["uid"], "releaseName": release,
-              "selectionSha256": hashlib.sha256(raw.encode()).hexdigest(), "selection": selected}
-    if provider == "keycloak":
-        bootstrap.require(set(selected) == {"schema", "provider"}, "managed authentication selection differs")
-        return result
-    bootstrap.require(set(selected) == {"schema", "provider", "external", "adminEmail", "redirectUri", "postLogoutRedirectUri"},
-                      "external authentication selection fields differ")
-    oidc = selected["external"]
-    required = {"issuerUrl", "clientId", "allowedAlgorithms", "trustedEndpointOrigins", "scopes", "clientSecret"}
-    optional = {"clientAuthMethod", "userinfoMode", "prompt", "maxAge", "providerName", "accountUrl", "recoveryUrl"}
-    bootstrap.require(isinstance(oidc, dict) and required <= set(oidc) <= required | optional,
-        "external OIDC selection fields differ")
-    https_input(oidc["issuerUrl"])
-    bootstrap.require(isinstance(oidc["clientId"], str) and 0 < len(oidc["clientId"].encode()) <= 256
-                      and re.search(r"[\s\x00-\x1f\x7f]", oidc["clientId"]) is None,
-                      "external OIDC client identifier differs")
-    for name, maximum in (("allowedAlgorithms", 9), ("trustedEndpointOrigins", 8), ("scopes", 32)):
-        values = oidc[name]
-        bootstrap.require(isinstance(values, list) and len(values) <= maximum
-                          and all(isinstance(value, str) for value in values) and len(set(values)) == len(values),
-                          "external OIDC selection list differs")
-    bootstrap.require(oidc["allowedAlgorithms"] and set(oidc["allowedAlgorithms"]) <= {
-        "ES256", "ES384", "EdDSA", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"},
-        "external OIDC signing algorithms differ")
-    for origin in oidc["trustedEndpointOrigins"]:
-        https_input(origin, origin=True)
-    bootstrap.require("openid" in oidc["scopes"] and len(",".join(oidc["scopes"])) <= 2048
-                      and all(0 < len(value) <= 128 and all(33 <= ord(char) <= 126 and char not in '\"\'\\,'
-                              for char in value) for value in oidc["scopes"]), "external OIDC scopes differ")
-    secret = oidc["clientSecret"]
-    bootstrap.require(isinstance(secret, dict) and (not secret or (set(secret) == {"name", "key"}
-                      and isinstance(secret["name"], str) and len(secret["name"]) <= 253
-                      and re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", secret["name"]) is not None
-                      and isinstance(secret["key"], str) and len(secret["key"]) <= 253
-                      and re.fullmatch(r"[A-Za-z0-9._-]+", secret["key"]) is not None)),
-                      "external OIDC Secret reference differs")
-    if "clientAuthMethod" in oidc:
-        method = oidc["clientAuthMethod"]
-        bootstrap.require(method in {"none", "client_secret_post", "client_secret_basic"}
-                          and (method != "none") == bool(secret),
-                          "external OIDC client authentication method differs")
-    if "userinfoMode" in oidc:
-        bootstrap.require(oidc["userinfoMode"] in {"disabled", "fallback"},
-                          "external OIDC UserInfo mode differs")
-    if "prompt" in oidc:
-        prompt = oidc["prompt"]
-        bootstrap.require(isinstance(prompt, list) and len(prompt) <= 4
-                          and all(isinstance(value, str) for value in prompt)
-                          and len(set(prompt)) == len(prompt)
-                          and set(prompt) <= {"login", "consent", "select_account", "none"}
-                          and ("none" not in prompt or len(prompt) == 1),
-                          "external OIDC authorization prompt differs")
-    if "maxAge" in oidc:
-        age = oidc["maxAge"]
-        bootstrap.require(age == "omit" or (type(age) is int and 0 <= age <= 86400),
-                          "external OIDC maximum authentication age differs")
-    if "providerName" in oidc:
-        name = oidc["providerName"]
-        bootstrap.require(isinstance(name, str) and 0 < len(name.encode()) <= 80
-                          and name.strip() == name and not re.search(r"[\x00-\x1f\x7f-\x9f]", name),
-                          "external OIDC provider name differs")
-    def link_origin(value: str) -> str:
-        parsed = urlsplit(value)
-        return "https://" + parsed.hostname + (":" + str(parsed.port) if parsed.port not in {None, 443} else "")
-    allowed_origins = {link_origin(oidc["issuerUrl"]), *oidc["trustedEndpointOrigins"]}
-    for key in ("accountUrl", "recoveryUrl"):
-        if key in oidc:
-            link = https_input(oidc[key], display_link=True)
-            bootstrap.require(link_origin(link) in allowed_origins,
-                              "external OIDC provider link origin differs")
-    email = selected["adminEmail"]
-    bootstrap.require(isinstance(email, str) and re.fullmatch(r"[^\s@]+@[^\s@]+", email) is not None
-                      and email.lower() not in {"admin@example.com", "user@example.com", "example@example.com"}
-                      and not email.lower().startswith("change-me"), "external OIDC administrator differs")
-    origin = https_input(selected["postLogoutRedirectUri"])
-    bootstrap.require(urlsplit(origin).path == "" and selected["redirectUri"] == origin + "/v1/auth/callback",
-                      "external OIDC callback differs")
-    config = maps.get("marty-config", {})
-    config_meta = application.metadata(config, "ConfigMap", namespace)
-    bootstrap.require(config_meta.get("labels", {}).get("app.kubernetes.io/instance") == release
-                      and config_meta.get("annotations", {}).get("meta.helm.sh/release-name") == release
-                      and config_meta.get("annotations", {}).get("meta.helm.sh/release-namespace") == namespace,
-                      "external authentication configuration ownership differs")
-    data = config.get("data", {})
-    expected = {**external_environment(selected), "MARTY_ORG_ADMIN_EMAIL": email}
-    bootstrap.require(isinstance(data, dict) and {key: value for key, value in data.items() if authentication_key(key)} == expected,
-                      "external authentication ConfigMap inputs differ")
-    result["configurationUid"] = config_meta["uid"]
-    return result
+    bootstrap.require(selected == {"schema": "marty.kubernetes-auth-selection/v1", "provider": "keycloak"},
+                      "authentication selection requires an organization-managed Flow")
+    return {"selectionUid": meta["uid"], "releaseName": release,
+            "selectionSha256": hashlib.sha256(raw.encode()).hexdigest(), "selection": selected}
 
 
-def external_auth_consumer(spec: dict, binding: dict) -> None:
-    selected = binding["selection"]
-    container = spec["containers"][0]
-    expected = external_environment(selected)
-    secret = selected["external"]["clientSecret"]
-    if secret:
-        expected["OIDC_CLIENT_SECRET_FILE"] = OIDC_SECRET_DIRECTORY + "/client-secret"
-    actual = {entry["name"]: entry for entry in container.get("env", []) if authentication_key(entry["name"])}
-    bootstrap.require(actual == {key: {"name": key, "value": value.replace("$", "$$")} for key, value in expected.items()}
-                      and container.get("envFrom") == [{"configMapRef": {"name": "marty-config"}}],
-                      "external authentication runtime environment differs")
-    volumes = [entry for entry in spec.get("volumes", []) if entry.get("name") == OIDC_SECRET_VOLUME]
-    mounts = [entry for entry in container.get("volumeMounts", []) if entry.get("name") == OIDC_SECRET_VOLUME]
-    expected_volumes = [{"name": OIDC_SECRET_VOLUME, "secret": {"secretName": secret["name"],
-        "defaultMode": 0o440, "items": [{"key": secret["key"], "path": "client-secret"}]}}] if secret else []
-    expected_mounts = [{"name": OIDC_SECRET_VOLUME, "mountPath": OIDC_SECRET_DIRECTORY, "readOnly": True}] if secret else []
-    bootstrap.require(volumes == expected_volumes and mounts == expected_mounts,
-                      "external authentication client Secret projection differs")
-    if secret:
-        names = {secret["name"]}
-        bootstrap.require([entry for entry in spec.get("volumes", []) if references({"volumes": [entry]}, names)] == expected_volumes
-                          and not references({"containers": [container]}, names)
-                          and not any(entry.get("name") != OIDC_SECRET_VOLUME and isinstance(entry.get("mountPath"), str)
-                                      and (entry["mountPath"] == OIDC_SECRET_DIRECTORY
-                                           or entry["mountPath"].startswith(OIDC_SECRET_DIRECTORY + "/"))
-                                      for entry in container.get("volumeMounts", [])),
-                          "external OIDC Secret has an additional or shadowed projection")
-    for entry in spec.get("initContainers", []) + spec.get("ephemeralContainers", []):
-        bootstrap.require(not any(mount.get("name") == OIDC_SECRET_VOLUME for mount in entry.get("volumeMounts", []))
-                          and (not secret or not references({"containers": [entry]}, {secret["name"]})),
-                          "external OIDC Secret has another container consumer")
-
-
-def provider_binding(resource: dict, name: str, authentication: dict | None) -> None:
+def provider_binding(resource: dict, authentication: dict | None) -> None:
     if authentication is None:
         return
     template = resource if resource["kind"] == "Pod" else resource.get("spec", {}).get("template", {})
@@ -315,14 +148,6 @@ def provider_binding(resource: dict, name: str, authentication: dict | None) -> 
     bootstrap.require(annotations.get(AUTH_PROVIDER) == selected["provider"]
                       and annotations.get(AUTH_SELECTION) == authentication["selectionSha256"],
                       "runtime authentication selection annotation differs")
-    if selected["provider"] == "external":
-        spec = application.pod_spec(resource)
-        if name == "auth":
-            external_auth_consumer(spec, authentication)
-        else:
-            secret = selected["external"]["clientSecret"]
-            bootstrap.require(not secret or not references(spec, {secret["name"]}),
-                              "external OIDC Secret has another workload consumer")
 
 
 def observe_resources(context: dict, destination: Path, *, timeout: int = 60) -> dict:
@@ -457,6 +282,12 @@ def consumer_bindings(spec: dict, name: str, image: str, contract: dict) -> None
                       and len({item["name"] for item in environments}) == len(environments),
                       "Renewal consumer environment is ambiguous")
     env = {item["name"]: item for item in environments}
+    if name == "auth":
+        bootstrap.require("OIDC_PROVIDER_MODE" not in env
+                          or env["OIDC_PROVIDER_MODE"] == {"name": "OIDC_PROVIDER_MODE", "value": "keycloak"},
+                          "direct external OIDC requires migration to an organization-managed Flow")
+        bootstrap.require(not RETIRED_CREDENTIAL_LOGIN_SETTINGS.intersection(env),
+                          "retired credential login settings require an application Flow binding")
     inputs = input_map(contract)
     if name == "keycloak":
         bootstrap.require(container.get("command") == ["/opt/keycloak/bin/kc.sh"]
@@ -495,7 +326,7 @@ def consumer_bindings(spec: dict, name: str, image: str, contract: dict) -> None
 def deployment_snapshot(value: dict, namespace: str, images: dict, runtime: dict, contract: dict,
                         authentication: dict | None = None) -> tuple[str, dict]:
     name = value.get("metadata", {}).get("name")
-    provider_binding(value, name, authentication)
+    provider_binding(value, authentication)
     image = images["keycloak" if name == "keycloak" else "services"]
     return application.deployment_snapshot(value, namespace, image, runtime, allowed_names=REQUIRED,
         component_label_required=name != "keycloak",
@@ -544,21 +375,15 @@ def configurator_complete(job: dict, namespace: str, release_name: str, images: 
 def preflight_resources(value: dict, namespace: str, images: dict, runtime: dict, contract: dict) -> dict:
     entries = application.list_items(value)
     authentication = authentication_selection(entries, namespace)
-    external = authentication is not None and authentication["selection"]["provider"] == "external"
-    required = REQUIRED - {"keycloak"} if external else REQUIRED
     deployments = {item["metadata"]["name"]: item for item in entries if item.get("kind") == "Deployment"}
-    bootstrap.require(required <= set(deployments), "required Renewal Deployment is missing")
+    bootstrap.require(REQUIRED <= set(deployments), "required Renewal Deployment is missing")
     if authentication is None:
         bootstrap.require(not any(AUTH_PROVIDER in deployment.get("spec", {}).get("template", {}).get("metadata", {}).get("annotations", {})
                                   or AUTH_SELECTION in deployment.get("spec", {}).get("template", {}).get("metadata", {}).get("annotations", {})
                                   for deployment in deployments.values()),
                           "typed authentication selection ConfigMap is missing")
-    if not external:
-        env = application.pod_spec(deployments["auth"]).get("containers", [{}])[0].get("env", [])
-        bootstrap.require(not any(entry.get("name") == "OIDC_PROVIDER_MODE" and entry.get("value") != "keycloak" for entry in env),
-                          "external Auth runtime requires its retained authentication selection")
     targets, releases = {}, set()
-    for name in sorted(required):
+    for name in sorted(REQUIRED):
         release, target = deployment_snapshot(deployments[name], namespace, images, runtime, contract, authentication)
         targets[name] = target
         releases.add(release)
@@ -576,19 +401,12 @@ def preflight_resources(value: dict, namespace: str, images: dict, runtime: dict
                               "application migrations are incomplete")
             migrations[item["metadata"]["uid"]] = item
         elif component == "keycloak-configurator":
-            bootstrap.require(not external, "external authentication cannot retain a Keycloak configurator")
             bootstrap.require(configurator_complete(item, namespace, release, images),
                               "Keycloak configuration has not completed")
             configurators[item["metadata"]["uid"]] = item
-    bootstrap.require(migrations and (external or configurators), "completed migration or Keycloak evidence is unavailable")
+    bootstrap.require(migrations and configurators, "completed migration or Keycloak evidence is unavailable")
     replica_sets = {item.get("metadata", {}).get("uid"): item for item in entries if item.get("kind") == "ReplicaSet"}
     names = secret_names(contract)
-    if external:
-        secret = authentication["selection"]["external"]["clientSecret"]
-        if secret:
-            bootstrap.require(secret["name"] not in names | {"marty-secrets", "marty-operator", "marty-redis-tls"},
-                              "external OIDC Secret must be separate from bootstrap credentials")
-            names = names | {secret["name"]}
     for item in entries:
         kind = item.get("kind")
         if kind == "ConfigMap":
@@ -598,11 +416,6 @@ def preflight_resources(value: dict, namespace: str, images: dict, runtime: dict
                           "unsupported Renewal workload kind")
         application.metadata(item, kind, namespace)
         spec = application.pod_spec(item)
-        if external:
-            bootstrap.require(item["metadata"]["name"] != "keycloak"
-                              and item["metadata"].get("labels", {}).get("app.kubernetes.io/component") not in {"keycloak", "keycloak-configurator"}
-                              and not any(container.get("image") == images["keycloak"] for group in ("containers", "initContainers", "ephemeralContainers")
-                                          for container in spec.get(group, [])), "external authentication cannot retain a Keycloak workload")
         if not references(spec, names):
             continue
         if kind == "Deployment" and item["metadata"]["name"] in targets:
@@ -611,14 +424,14 @@ def preflight_resources(value: dict, namespace: str, images: dict, runtime: dict
         if kind == "ReplicaSet" and owner and owner[0] == "Deployment" and owner[1] in targets:
             bootstrap.require(owner[2] == targets[owner[1]]["uid"], "Renewal ReplicaSet owner changed")
             consumer_bindings(spec, owner[1], images["keycloak" if owner[1] == "keycloak" else "services"], contract)
-            provider_binding(item, owner[1], authentication)
+            provider_binding(item, authentication)
             continue
         if kind == "Pod" and owner and owner[0] == "ReplicaSet" and owner[2] in replica_sets:
             parent = application.controller(replica_sets[owner[2]])
             bootstrap.require(parent and parent[0] == "Deployment" and parent[1] in targets
                               and parent[2] == targets[parent[1]]["uid"], "Renewal Pod owner changed")
             consumer_bindings(spec, parent[1], images["keycloak" if parent[1] == "keycloak" else "services"], contract)
-            provider_binding(item, parent[1], authentication)
+            provider_binding(item, authentication)
             continue
         raise bootstrap.BootstrapError("an unsupported workload consumes Renewal Secrets")
     return {"releaseName": release, "deployments": targets,

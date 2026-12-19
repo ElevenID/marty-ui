@@ -1,7 +1,23 @@
 #[path = "postgres_application_binding.rs"]
 mod application_binding;
+#[path = "postgres_authentication_approval.rs"]
+pub(crate) mod authentication_approval;
+#[path = "postgres_authentication_composition.rs"]
+pub(crate) mod authentication_composition;
+#[path = "postgres_authentication_credential.rs"]
+mod authentication_credential;
+#[path = "postgres_installer_auth_bootstrap.rs"]
+mod installer_auth_bootstrap;
+#[path = "postgres_installer_auth_status.rs"]
+mod installer_auth_status;
 #[path = "postgres_issuance_prerequisite.rs"]
 mod issuance_prerequisite;
+#[path = "postgres_oidc_credential.rs"]
+mod oidc_credential;
+#[path = "postgres_oidc_issuer.rs"]
+mod oidc_issuer;
+#[path = "postgres_oidc_selection.rs"]
+mod oidc_selection;
 #[path = "postgres_public_retention.rs"]
 mod public_retention;
 #[path = "postgres_registered_verification.rs"]
@@ -356,65 +372,8 @@ impl PostgresFlowRepository {
         &self,
         definition: &FlowDefinitionRecord,
     ) -> Result<(), RepositoryError> {
-        validate_definition_numbers(definition)?;
-        sqlx::query(
-            "INSERT INTO flow_service.flow_definitions (id, organization_id, name, description, \
-             status, flow_type, steps, transitions, start_step_id, credential_template_id, \
-             application_template_id, presentation_policy_id, delivery_destination_profile_id, \
-             deployment_profile_id, deployment_profile_ids, trust_profile_id, approval_strategy, \
-             hooks, trigger, extension, preconditions, default_timeout_seconds, max_retries, \
-             retry_cooldown_minutes, enable_resume, version, created_at, updated_at) VALUES \
-             ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21, \
-              $22,$23,$24,$25,$26,$27,$28) ON CONFLICT (id) DO UPDATE SET \
-             organization_id=EXCLUDED.organization_id, name=EXCLUDED.name, \
-             description=EXCLUDED.description, status=EXCLUDED.status, flow_type=EXCLUDED.flow_type, \
-             steps=EXCLUDED.steps, transitions=EXCLUDED.transitions, \
-             start_step_id=EXCLUDED.start_step_id, credential_template_id=EXCLUDED.credential_template_id, \
-             application_template_id=EXCLUDED.application_template_id, \
-             presentation_policy_id=EXCLUDED.presentation_policy_id, \
-             delivery_destination_profile_id=EXCLUDED.delivery_destination_profile_id, \
-             deployment_profile_id=EXCLUDED.deployment_profile_id, \
-             deployment_profile_ids=EXCLUDED.deployment_profile_ids, \
-             trust_profile_id=EXCLUDED.trust_profile_id, approval_strategy=EXCLUDED.approval_strategy, \
-             hooks=EXCLUDED.hooks, trigger=EXCLUDED.trigger, extension=EXCLUDED.extension, \
-             preconditions=EXCLUDED.preconditions, \
-             default_timeout_seconds=EXCLUDED.default_timeout_seconds, max_retries=EXCLUDED.max_retries, \
-             retry_cooldown_minutes=EXCLUDED.retry_cooldown_minutes, \
-             enable_resume=EXCLUDED.enable_resume, version=EXCLUDED.version, \
-             updated_at=EXCLUDED.updated_at",
-        )
-        .bind(&definition.id)
-        .bind(&definition.organization_id)
-        .bind(&definition.name)
-        .bind(&definition.description)
-        .bind(enum_string(definition.status)?)
-        .bind(enum_string(definition.flow_type)?)
-        .bind(json(&definition.steps)?)
-        .bind(json(&definition.transitions)?)
-        .bind(&definition.start_step_id)
-        .bind(&definition.credential_template_id)
-        .bind(&definition.application_template_id)
-        .bind(&definition.presentation_policy_id)
-        .bind(&definition.delivery_destination_profile_id)
-        .bind(&definition.deployment_profile_id)
-        .bind(json(&definition.deployment_profile_ids)?)
-        .bind(&definition.trust_profile_id)
-        .bind(enum_string(definition.approval_strategy)?)
-        .bind(json(&definition.hooks)?)
-        .bind(&definition.trigger)
-        .bind(&definition.extension)
-        .bind(json(&definition.preconditions)?)
-        .bind(i32::try_from(definition.default_timeout_seconds).map_err(number_storage)?)
-        .bind(i32::try_from(definition.max_retries).map_err(number_storage)?)
-        .bind(i32::try_from(definition.retry_cooldown_minutes).map_err(number_storage)?)
-        .bind(definition.enable_resume)
-        .bind(i32::try_from(definition.version).map_err(number_storage)?)
-        .bind(definition.created_at)
-        .bind(definition.updated_at)
-        .execute(&self.pool)
-        .await
-        .map_err(storage)?;
-        Ok(())
+        let mut connection = self.pool.acquire().await.map_err(storage)?;
+        write_definition(&mut connection, definition, false).await
     }
 
     pub async fn definition(
@@ -456,6 +415,8 @@ impl PostgresFlowRepository {
         instance: &FlowInstanceRecord,
     ) -> Result<bool, RepositoryError> {
         reject_delegation_context(instance)?;
+        reject_oidc_context(instance)?;
+        reject_oidc_credential_context(instance)?;
         validate_instance_record(instance)?;
         // Generic persistence can advance an existing owner-bound request, but
         // cannot create, replace or remove its issuance/application binding.
@@ -481,6 +442,9 @@ impl PostgresFlowRepository {
              AND organization_id=$3 AND flow_definition_id=$2 \
              AND created_at=$18 AND expires_at IS NOT DISTINCT FROM $15 \
              AND NOT (context::jsonb ? '_marty_delegation_oid4vp_v1') \
+             AND NOT (context::jsonb ? '_marty_oidc_authentication_v1') \
+             AND NOT (context::jsonb ? '_marty_authentication_composition_v1') \
+             AND NOT (context::jsonb ? '_marty_oidc_credential_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_verifier_client_id_v1')"
         } else {
             "INSERT INTO flow_service.flow_instances (id, flow_definition_id, organization_id, \
@@ -500,6 +464,9 @@ impl PostgresFlowRepository {
              AND NOT (flow_instances.context::jsonb ? '_marty_issuance_prerequisite_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_application_flow_binding_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_delegation_oid4vp_v1') \
+             AND NOT (flow_instances.context::jsonb ? '_marty_oidc_authentication_v1') \
+             AND NOT (flow_instances.context::jsonb ? '_marty_authentication_composition_v1') \
+             AND NOT (flow_instances.context::jsonb ? '_marty_oidc_credential_v1') \
              AND NOT (flow_instances.context::jsonb ? '_marty_delegation_verifier_client_id_v1')"
         };
         let result = bind_instance_write(statement, instance)?
@@ -594,6 +561,8 @@ impl PostgresFlowRepository {
         delegated: Option<&crate::delegation_start::PreparedDelegatedVerificationStart>,
         application_binding: Option<&crate::application_binding::PreparedBoundVerification>,
     ) -> Result<bool, RepositoryError> {
+        reject_oidc_context(instance)?;
+        reject_oidc_credential_context(instance)?;
         if delegated.is_none() {
             reject_delegation_context(instance)?;
         } else if artifact.is_some()
@@ -711,7 +680,7 @@ impl PostgresFlowRepository {
                 return Err(RepositoryError::PublicVerificationCapacityExceeded);
             }
         }
-        if !insert_started_instance(&mut transaction, instance).await? {
+        if !insert_instance(&mut transaction, instance).await? {
             transaction.rollback().await.map_err(storage)?;
             return Ok(false);
         }
@@ -926,6 +895,8 @@ impl PostgresFlowRepository {
         expected_status: FlowInstanceStatus,
         expected_updated_at: time::OffsetDateTime,
     ) -> Result<bool, RepositoryError> {
+        reject_oidc_context(instance)?;
+        reject_oidc_credential_context(instance)?;
         validate_instance_record(instance)?;
         if instance
             .context
@@ -949,6 +920,9 @@ impl PostgresFlowRepository {
              external_reference=$10, application_flow_key_hash=$11, started_at=$12, \
              completed_at=$13, expires_at=$14, result=$15, error=$16, updated_at=$17 \
              WHERE id=$18 AND status=$19 AND updated_at=$20 \
+             AND NOT (context::jsonb ? '_marty_oidc_authentication_v1') \
+             AND NOT (context::jsonb ? '_marty_authentication_composition_v1') \
+             AND NOT (context::jsonb ? '_marty_oidc_credential_v1') \
              AND status NOT IN ('completed','failed','cancelled','expired') \
              AND (context::jsonb->'_marty_issuance_prerequisite_v1') IS NOT DISTINCT FROM \
                  ($5::jsonb->'_marty_issuance_prerequisite_v1') \
@@ -1009,6 +983,8 @@ impl PostgresFlowRepository {
         now: time::OffsetDateTime,
     ) -> Result<bool, RepositoryError> {
         reject_delegation_context(instance)?;
+        reject_oidc_context(instance)?;
+        reject_oidc_credential_context(instance)?;
         validate_instance_record(instance)?;
         validate_artifact_record(artifact)?;
         if artifact.flow_instance_id != instance.id || instance.updated_at <= expected_updated_at {
@@ -1018,6 +994,9 @@ impl PostgresFlowRepository {
         let updated = sqlx::query(
             "UPDATE flow_service.flow_instances SET context=$1, updated_at=$2 \
              WHERE id=$3 AND updated_at=$4 AND organization_id=$5 \
+             AND NOT (context::jsonb ? '_marty_oidc_authentication_v1') \
+             AND NOT (context::jsonb ? '_marty_authentication_composition_v1') \
+             AND NOT (context::jsonb ? '_marty_oidc_credential_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_oid4vp_v1') \
              AND NOT (context::jsonb ? '_marty_delegation_verifier_client_id_v1') \
              AND NOT (context::jsonb ? '_marty_managed_oid4vp_evidence_v2') \
@@ -1119,7 +1098,9 @@ impl PostgresFlowRepository {
              jsonb_build_array(jsonb_build_object('prior_state', status, \
              'new_state', 'cancelled', 'timestamp', $4, 'actor', $3, \
              'event', 'flow_cancelled')))::json WHERE id=$1 AND status NOT IN \
-             ('completed','failed','cancelled','expired') RETURNING *",
+             ('completed','failed','cancelled','expired') \
+             AND NOT (context::jsonb ? '_marty_authentication_composition_v1') \
+             AND NOT (context::jsonb ? '_marty_oidc_credential_v1') RETURNING *",
         )
         .bind(id)
         .bind(now)
@@ -1307,6 +1288,16 @@ impl PostgresFlowRepository {
         // grant-revision and consuming-operation final-use authorization.
         reject_delegation_context(instance)?;
         reject_delegation_context(expected)?;
+        reject_oidc_context(instance)?;
+        reject_oidc_context(expected)?;
+        let credential_marker = crate::oidc_credential::OIDC_CREDENTIAL_CONTEXT;
+        if instance.context.get(credential_marker) != expected.context.get(credential_marker)
+            || instance.context.get(credential_marker).is_some() && callback.is_some()
+        {
+            return Err(record(
+                "OIDC credential finalization must preserve its private owner",
+            ));
+        }
         if let Some(prepared) = receipt_preparation {
             validate_instance_shape(instance)?;
             prepared
@@ -1315,6 +1306,8 @@ impl PostgresFlowRepository {
                 .ok_or(RepositoryError::InvalidVerificationReceipt)?
                 .validate_prepared(prepared)?;
         } else {
+            reject_oidc_credential_context(instance)?;
+            reject_oidc_credential_context(expected)?;
             validate_instance_record(instance)?;
         }
         crate::issuance_prerequisite::validate_preserved_intent(expected, instance)?;
@@ -1354,6 +1347,10 @@ impl PostgresFlowRepository {
         .map_err(storage)?;
         let stored = row.as_ref().map(instance_from_row).transpose()?;
         if let Some(stored) = stored.as_ref() {
+            reject_oidc_context(stored)?;
+            if receipt_preparation.is_none() {
+                reject_oidc_credential_context(stored)?;
+            }
             crate::issuance_prerequisite::validate_preserved_intent(stored, instance)?;
             if reject_delegation_context(stored).is_err() {
                 transaction.rollback().await.map_err(storage)?;
@@ -1702,26 +1699,6 @@ fn timestamp(value: u64) -> Result<time::OffsetDateTime, RepositoryError> {
         .ok_or_else(|| RepositoryError::Storage("timestamp is out of range".into()))
 }
 
-async fn insert_started_instance(
-    connection: &mut sqlx::PgConnection,
-    instance: &FlowInstanceRecord,
-) -> Result<bool, RepositoryError> {
-    Ok(bind_instance_write(
-        "INSERT INTO flow_service.flow_instances (id, flow_definition_id, organization_id, \
-             status, current_step_id, context, step_history, state_history, subject_id, subject_type, \
-             external_reference, application_flow_key_hash, started_at, completed_at, expires_at, \
-             result, error, created_at, updated_at) VALUES \
-             ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) \
-             ON CONFLICT DO NOTHING",
-        instance,
-    )?
-    .execute(connection)
-    .await
-    .map_err(storage)?
-    .rows_affected()
-        == 1)
-}
-
 fn bind_instance_write<'a>(
     statement: &'static str,
     instance: &'a FlowInstanceRecord,
@@ -2027,6 +2004,55 @@ fn reject_delegation_context(instance: &FlowInstanceRecord) -> Result<(), Reposi
     }
 }
 
+fn reject_oidc_context(instance: &FlowInstanceRecord) -> Result<(), RepositoryError> {
+    if instance
+        .context
+        .get(crate::oidc_authentication::OIDC_CONTEXT)
+        .is_some()
+        || instance
+            .context
+            .get(crate::authentication_composition::AUTHENTICATION_COMPOSITION_CONTEXT)
+            .is_some()
+    {
+        return Err(record("Authentication requires its admitted owner"));
+    }
+    Ok(())
+}
+
+fn reject_oidc_credential_context(instance: &FlowInstanceRecord) -> Result<(), RepositoryError> {
+    if instance
+        .context
+        .get(crate::oidc_credential::OIDC_CREDENTIAL_CONTEXT)
+        .is_some()
+    {
+        return Err(record(
+            "OIDC credential requires its private owner or canonical receipt finalization",
+        ));
+    }
+    Ok(())
+}
+
+async fn insert_instance(
+    connection: &mut sqlx::PgConnection,
+    instance: &FlowInstanceRecord,
+) -> Result<bool, RepositoryError> {
+    validate_instance_record(instance)?;
+    Ok(bind_instance_write(
+        "INSERT INTO flow_service.flow_instances (id, flow_definition_id, organization_id, \
+         status, current_step_id, context, step_history, state_history, subject_id, subject_type, \
+         external_reference, application_flow_key_hash, started_at, completed_at, expires_at, \
+         result, error, created_at, updated_at) VALUES \
+         ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) \
+         ON CONFLICT DO NOTHING",
+        instance,
+    )?
+    .execute(connection)
+    .await
+    .map_err(storage)?
+    .rows_affected()
+        == 1)
+}
+
 fn validate_instance_shape(instance: &FlowInstanceRecord) -> Result<(), RepositoryError> {
     crate::issuance_prerequisite::bound_intent(instance)?;
     checked_public_record(instance)?;
@@ -2055,6 +2081,79 @@ fn record(field: &str) -> RepositoryError {
 
 fn number_storage(error: std::num::TryFromIntError) -> RepositoryError {
     RepositoryError::Storage(error.to_string())
+}
+
+async fn write_definition(
+    connection: &mut sqlx::PgConnection,
+    definition: &FlowDefinitionRecord,
+    insert_only: bool,
+) -> Result<(), RepositoryError> {
+    validate_definition_numbers(definition)?;
+    let mut statement = QueryBuilder::<Postgres>::new(
+        "INSERT INTO flow_service.flow_definitions (id, organization_id, name, description, \
+         status, flow_type, steps, transitions, start_step_id, credential_template_id, \
+         application_template_id, presentation_policy_id, delivery_destination_profile_id, \
+         deployment_profile_id, deployment_profile_ids, trust_profile_id, approval_strategy, \
+         hooks, trigger, extension, preconditions, default_timeout_seconds, max_retries, \
+         retry_cooldown_minutes, enable_resume, version, created_at, updated_at) VALUES \
+         ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21, \
+          $22,$23,$24,$25,$26,$27,$28)",
+    );
+    if !insert_only {
+        statement.push(
+            " ON CONFLICT (id) DO UPDATE SET \
+         organization_id=EXCLUDED.organization_id, name=EXCLUDED.name, \
+         description=EXCLUDED.description, status=EXCLUDED.status, flow_type=EXCLUDED.flow_type, \
+         steps=EXCLUDED.steps, transitions=EXCLUDED.transitions, \
+         start_step_id=EXCLUDED.start_step_id, credential_template_id=EXCLUDED.credential_template_id, \
+         application_template_id=EXCLUDED.application_template_id, \
+         presentation_policy_id=EXCLUDED.presentation_policy_id, \
+         delivery_destination_profile_id=EXCLUDED.delivery_destination_profile_id, \
+         deployment_profile_id=EXCLUDED.deployment_profile_id, \
+         deployment_profile_ids=EXCLUDED.deployment_profile_ids, \
+         trust_profile_id=EXCLUDED.trust_profile_id, approval_strategy=EXCLUDED.approval_strategy, \
+         hooks=EXCLUDED.hooks, trigger=EXCLUDED.trigger, extension=EXCLUDED.extension, \
+         preconditions=EXCLUDED.preconditions, \
+         default_timeout_seconds=EXCLUDED.default_timeout_seconds, max_retries=EXCLUDED.max_retries, \
+         retry_cooldown_minutes=EXCLUDED.retry_cooldown_minutes, \
+         enable_resume=EXCLUDED.enable_resume, version=EXCLUDED.version, \
+         updated_at=EXCLUDED.updated_at",
+        );
+    }
+    statement
+        .build()
+        .bind(&definition.id)
+        .bind(&definition.organization_id)
+        .bind(&definition.name)
+        .bind(&definition.description)
+        .bind(enum_string(definition.status)?)
+        .bind(enum_string(definition.flow_type)?)
+        .bind(json(&definition.steps)?)
+        .bind(json(&definition.transitions)?)
+        .bind(&definition.start_step_id)
+        .bind(&definition.credential_template_id)
+        .bind(&definition.application_template_id)
+        .bind(&definition.presentation_policy_id)
+        .bind(&definition.delivery_destination_profile_id)
+        .bind(&definition.deployment_profile_id)
+        .bind(json(&definition.deployment_profile_ids)?)
+        .bind(&definition.trust_profile_id)
+        .bind(enum_string(definition.approval_strategy)?)
+        .bind(json(&definition.hooks)?)
+        .bind(&definition.trigger)
+        .bind(&definition.extension)
+        .bind(json(&definition.preconditions)?)
+        .bind(i32::try_from(definition.default_timeout_seconds).map_err(number_storage)?)
+        .bind(i32::try_from(definition.max_retries).map_err(number_storage)?)
+        .bind(i32::try_from(definition.retry_cooldown_minutes).map_err(number_storage)?)
+        .bind(definition.enable_resume)
+        .bind(i32::try_from(definition.version).map_err(number_storage)?)
+        .bind(definition.created_at)
+        .bind(definition.updated_at)
+        .execute(connection)
+        .await
+        .map_err(storage)?;
+    Ok(())
 }
 
 #[cfg(test)]

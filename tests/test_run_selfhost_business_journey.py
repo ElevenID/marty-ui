@@ -567,10 +567,11 @@ def test_local_optional_secrets_follow_catalog_without_weakening_required_files(
     model = disabled_optional_model()
     assert OPTIONAL_LOCAL_SECRET_NAMES == {
         "google_analytics_measurement_id",
-        "google_client_id", "google_client_secret", "google_site_verification",
+        "google_site_verification",
         "smtp_password", "passport_tenant_api_keys",
         "personalization_bureau_api_key", "notification_resend_api_key",
     }
+    assert runner.RETIRED_GLOBAL_PROVIDER_SECRETS.isdisjoint(LOCAL_SECRET_NAMES)
     for name in LOCAL_SECRET_NAMES:
         (tmp_path / name).write_text(
             "" if name in OPTIONAL_LOCAL_SECRET_NAMES else "disposable-test-material",
@@ -581,15 +582,13 @@ def test_local_optional_secrets_follow_catalog_without_weakening_required_files(
     with pytest.raises(ValueError, match="missing: marty_db_password"):
         required_secrets(tmp_path, model)
     (tmp_path / "marty_db_password").write_text("disposable-test-material", encoding="utf-8")
-    (tmp_path / "google_client_id").write_text("change-me-oauth", encoding="utf-8")
-    with pytest.raises(ValueError, match="placeholder: google_client_id"):
+    (tmp_path / "notification_resend_api_key").write_text("change-me-mail", encoding="utf-8")
+    with pytest.raises(ValueError, match="placeholder: notification_resend_api_key"):
         required_secrets(tmp_path, model)
     assert runner.disabled_optional_secrets(model) == OPTIONAL_LOCAL_SECRET_NAMES
 
 
 @pytest.mark.parametrize("service,setting,value,rejected", [
-    ("keycloak-configurator", "KEYCLOAK_SOCIAL_LOGIN_ENABLED", "true", "google_client_id"),
-    ("keycloak-configurator", "KEYCLOAK_SOCIAL_LOGIN_ENABLED", "unexpected", "google_client_id"),
     ("keycloak-configurator", "KEYCLOAK_SMTP_USERNAME", "sender", "smtp_password"),
     ("notification", "SMTP_USERNAME", "sender", "smtp_password"),
     ("notification", "NOTIFICATION_EMAIL_PROVIDER", "resend", "notification_resend_api_key"),
@@ -624,9 +623,32 @@ def test_empty_secret_fails_closed_without_rendered_controls(tmp_path: Path) -> 
     with pytest.raises(ValueError, match="google_analytics_measurement_id"):
         required_secrets(tmp_path)
     model = disabled_optional_model()
-    del model["services"]["keycloak-configurator"]["environment"]["KEYCLOAK_SOCIAL_LOGIN_ENABLED"]
-    with pytest.raises(ValueError, match="google_client_id"):
+    del model["services"]["keycloak-configurator"]["environment"]["KEYCLOAK_SMTP_USERNAME"]
+    with pytest.raises(ValueError, match="smtp_password"):
         required_secrets(tmp_path, model)
+
+
+@pytest.mark.parametrize("setting", sorted(runner.RETIRED_GLOBAL_LOGIN_FLAGS))
+@pytest.mark.parametrize("value", ["true", "unexpected", "", None])
+def test_retired_global_login_is_rejected_without_optional_provider_credentials(setting, value):
+    model = disabled_optional_model()
+    model["services"]["keycloak-configurator"]["environment"][setting] = value
+    with pytest.raises(ValueError, match="retired global login configuration"):
+        runner.disabled_optional_secrets(model)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda model: model.update(secrets={"google_client_id": {}}),
+    lambda model: model.update(secrets={"google_client_secret": {}}),
+    lambda model: model["services"]["keycloak-configurator"]["environment"].update(GOOGLE_CLIENT_ID=""),
+    lambda model: model["services"]["keycloak-configurator"].update(environment=["GOOGLE_CLIENT_SECRET_FILE=/run/secrets/google_client_secret"]),
+    lambda model: model["services"]["keycloak-configurator"].update(environment=["KEYCLOAK_SOCIAL_LOGIN_ENABLED=true", "KEYCLOAK_SOCIAL_LOGIN_ENABLED=false"]),
+])
+def test_retired_global_provider_model_inputs_fail_closed(mutate):
+    model = disabled_optional_model()
+    mutate(model)
+    with pytest.raises(ValueError, match="retired global"):
+        runner.disabled_optional_secrets(model)
 
 
 @pytest.mark.parametrize("owner,flag", [

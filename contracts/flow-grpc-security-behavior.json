@@ -5,11 +5,23 @@
   "identity_source": "mutual_tls_certificate_uri_san",
   "bearer_identity_allowed": false,
   "sensitive_methods": {
+    "/marty.ui.flow.v1.FlowService/ConsumeBoundOidcAuthentication": [
+      "spiffe://marty.internal/service/auth"
+    ],
     "/marty.ui.flow.v1.FlowService/StartBoundVerification": [
       "spiffe://marty.internal/service/auth"
     ],
     "/marty.ui.flow.v1.FlowService/ApplicationApproved": [
       "spiffe://marty.internal/service/applicant"
+    ],
+    "/marty.ui.flow.v1.FlowService/StartBoundExternalOidcAuthentication": [
+      "spiffe://marty.internal/service/auth"
+    ],
+    "/marty.ui.flow.v1.FlowService/CompleteBoundExternalOidcAuthentication": [
+      "spiffe://marty.internal/service/auth"
+    ],
+    "/marty.ui.flow.v1.FlowService/ValidateBoundOidcAuthentication": [
+      "spiffe://marty.internal/service/auth"
     ]
   },
   "retired_methods": [

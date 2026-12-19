@@ -14,7 +14,6 @@ import { http, HttpResponse } from 'msw'
 import {
   getCurrentUser,
   initiateLogin,
-  initiateRegister,
   initiateLogout,
   isAuthenticated,
   getUserOrganizations,
@@ -22,10 +21,11 @@ import {
   updateProfilePicture,
 } from '../authApi'
 import { redirectBrowser } from '../../application/routing/appHandoff'
-import { navigateToAuthApi } from '../authApiOrigin'
+import { navigateToAuthApi, navigateToPasskeyProvider } from '../authApiOrigin'
 vi.mock('../authApiOrigin', async (importOriginal) => ({
   ...await importOriginal<typeof import('../authApiOrigin')>(),
   navigateToAuthApi: vi.fn(),
+  navigateToPasskeyProvider: vi.fn(),
 }))
 vi.mock('../../application/routing/appHandoff', () => ({ redirectBrowser: vi.fn(() => true) }))
 import { mockUsers, mockOrganization } from '@test/mocks/fixtures'
@@ -63,12 +63,12 @@ describe('authApi', () => {
     await expect(startPasskeyEnrollment()).rejects.toThrow('could not open the configured sign-in provider')
   })
 
-  it('reports a native enrollment email without navigating or exposing its link', async () => {
+  it('rejects retired email enrollment responses without navigating', async () => {
     server.use(http.post('/v1/auth/passkeys/enroll', async ({ request }) => {
       expect(await request.json()).toEqual({ redirect_uri: '/console/applicant/profile' })
       return HttpResponse.json({ email_sent: true })
     }))
-    await expect(startPasskeyEnrollment()).resolves.toEqual({ email_sent: true })
+    await expect(startPasskeyEnrollment()).rejects.toThrow('Passkey enrollment could not be started')
     expect(redirectBrowser).not.toHaveBeenCalled()
   })
   beforeEach(() => {
@@ -305,13 +305,10 @@ describe('authApi', () => {
       expect(fetchSpy).toHaveBeenCalledWith(`${api}/v1/auth/me`, expect.objectContaining({ method: 'PATCH', credentials: 'include' }))
     })
 
-    it('preserves the intended UI return and locale on login and registration', () => {
+    it('preserves the intended UI return and locale on login', () => {
       initiateLogin('/console/profile?tab=security', 'en')
-      initiateRegister('/console', 'de')
       const profileReturn = encodeURIComponent(new URL('/console/profile?tab=security', window.location.href).href)
-      const consoleReturn = encodeURIComponent(new URL('/console', window.location.href).href)
       expect(navigateToAuthApi).toHaveBeenCalledWith(`${api}/v1/auth/login?redirect_uri=${profileReturn}&ui_locales=en`, `${api}/`)
-      expect(navigateToAuthApi).toHaveBeenCalledWith(`${api}/v1/auth/register?redirect_uri=${consoleReturn}&ui_locales=de`, `${api}/`)
       expect(redirectBrowser).not.toHaveBeenCalled()
     })
 
@@ -328,9 +325,12 @@ describe('authApi', () => {
     it('uses the same API origin for enrollment without changing its POST contract', async () => {
       const fetchSpy = vi.spyOn(window, 'fetch')
         .mockRejectedValue(new Error('Unexpected authentication transport request'))
-        .mockResolvedValueOnce(HttpResponse.json({ email_sent: true }))
-      await expect(startPasskeyEnrollment()).resolves.toEqual({ email_sent: true })
+        .mockResolvedValueOnce(HttpResponse.json({ authorization_url: 'https://identity.example/realms/11id/protocol/openid-connect/auth' }))
+      await startPasskeyEnrollment()
       expect(fetchSpy).toHaveBeenCalledOnce()
+      expect(navigateToPasskeyProvider).toHaveBeenCalledWith(
+        'https://identity.example/realms/11id/protocol/openid-connect/auth', `${api}/`,
+        import.meta.env.VITE_AUTH_PROVIDER_ORIGIN)
       expect(fetchSpy).toHaveBeenCalledWith(`${api}/v1/auth/passkeys/enroll`, expect.objectContaining({
         method: 'POST', credentials: 'include',
         redirect: 'error',
@@ -340,12 +340,10 @@ describe('authApi', () => {
   })
 
   describe('same-origin navigation', () => {
-    it('preserves relative self-hosted login and registration when no API origin is configured', () => {
+    it('preserves relative self-hosted login when no API origin is configured', () => {
       vi.stubEnv('VITE_API_URL', '')
       initiateLogin('/console')
-      initiateRegister('/console')
       expect(redirectBrowser).toHaveBeenCalledWith('/v1/auth/login?redirect_uri=%2Fconsole', { replace: false })
-      expect(redirectBrowser).toHaveBeenCalledWith('/v1/auth/register?redirect_uri=%2Fconsole', { replace: false })
     })
   })
 })

@@ -3,7 +3,7 @@
   "enabled": true,
   "displayName": "${KEYCLOAK_REALM}",
   "sslRequired": "external",
-  "registrationAllowed": true,
+  "registrationAllowed": false,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
   "resetPasswordAllowed": true,
@@ -62,13 +62,20 @@
       ],
       "protocol": "openid-connect",
       "attributes": {
-        "pkce.code.challenge.method": "S256"
+        "pkce.code.challenge.method": "S256",
+        "marty.organization_id": "",
+        "marty.application_id": "oidc-login",
+        "oauth2.device.authorization.grant.enabled": "false",
+        "oidc.ciba.grant.enabled": "false",
+        "standard.token.exchange.enabled": "false",
+        "oauth2.jwt.authorization.grant.enabled": "false"
       },
       "defaultClientScopes": [
         "openid",
         "email",
         "profile"
-      ]
+      ],
+      "authenticationFlowBindingOverrides": {}
     },
     {
       "clientId": "marty-api",
@@ -100,7 +107,9 @@
           "temporary": false
         }
       ],
-      "realmRoles": ["admin"]
+      "realmRoles": [
+        "admin"
+      ]
     },
     {
       "username": "testuser",
@@ -116,12 +125,54 @@
           "temporary": false
         }
       ],
-      "realmRoles": ["member"]
+      "realmRoles": [
+        "member"
+      ]
     }
   ],
   "defaultDefaultClientScopes": [
     "openid",
     "email",
     "profile"
-  ]
+  ],
+  "firstBrokerLoginFlow": "marty-managed-first-broker",
+  "authenticationFlows": [
+    {
+      "alias": "marty-managed-first-broker",
+      "description": "Unlinked external identities require explicit organization account linking.",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "deny-access-authenticator",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
+      "alias": "marty-managed-post-broker",
+      "description": "Complete the admitted organization Flow before issuing tokens for a linked identity.",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "marty-flow-completion",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false
+        }
+      ]
+    }
+  ],
+  "authenticatorConfig": [],
+  "directGrantFlow": "marty-managed-first-broker",
+  "browserFlow": "marty-managed-first-broker",
+  "identityProviders": [],
+  "identityProviderMappers": []
 }

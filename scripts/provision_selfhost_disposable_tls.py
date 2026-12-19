@@ -9,6 +9,8 @@ workload private keys or copies the OpenBao root token into the stack secrets.
 from __future__ import annotations
 
 import argparse
+import hashlib
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -30,6 +32,9 @@ else:
 
 SERVICES_IMAGE = re.compile(
     r"ghcr\.io/elevenid/marty-ui-oss/services@sha256:[0-9a-f]{64}\Z"
+)
+AUTH_PREVIEW_SERVICES_IMAGE = re.compile(
+    r"localhost:([1-9][0-9]{0,4})/marty-auth-preview/services@sha256:[0-9a-f]{64}\Z"
 )
 OPENBAO_IMAGE = re.compile(
     r"ghcr\.io/elevenid/marty-ui-oss/openbao-didcomm@sha256:[0-9a-f]{64}\Z"
@@ -207,14 +212,23 @@ def render_tls_env_fragment(bundle: Path, metadata: dict[str, object]) -> str:
     if any(match is None for match in required):
         raise ValueError("shipped TLS KMS Compose references are invalid")
     references = [match[1] for match in required]
+    # Managed authentication reuses Flow's existing server TLS key. Admit that
+    # exact second use without allowing another role or arbitrary duplicates.
+    flow = re.search(r"^  flow:\n(.*?)(?=^  [A-Za-z0-9_-]+:|\Z)", compose, re.MULTILINE | re.DOTALL)
+    expected_references = Counter(example_values.keys())
+    for suffix in ("NAME", "VERSION"):
+        field = f"MANAGED_AUTHORITY_TLS_KMS_KEY_{suffix}"
+        matches = re.findall(rf"^      {field}: ([^\r\n]+)$", flow[1] if flow else "", re.MULTILINE)
+        selected = KMS_REQUIRED_VARIABLE.fullmatch(matches[0]) if len(matches) == 1 else None
+        if selected is None or selected[1] != f"FLOW_SERVER_TLS_KMS_KEY_{suffix}":
+            raise ValueError("shipped TLS KMS managed authentication must reuse the Flow server role")
+        expected_references[selected[1]] += 1
     names = {key for key in example_values if key.endswith("_KEY_NAME")}
     versions = {key for key in example_values if key.endswith("_KEY_VERSION")}
     if (len(names) != len(KEY_NAMES) or len(versions) != len(KEY_NAMES)
             or set(ENV_PREFIX_ROLE.values()) != set(KEY_NAMES)
             or names != {f"{prefix}_TLS_KMS_KEY_NAME" for prefix in ENV_PREFIX_ROLE}
-            or len(references) != 2 * len(KEY_NAMES)
-            or set(references) != set(example_values)
-            or len(set(references)) != len(references)
+            or Counter(references) != expected_references
             or {key.removesuffix("_NAME") + "_VERSION" for key in names} != versions
             or any(example_values[key] != "1" for key in versions)):
         raise ValueError("shipped TLS KMS example and Compose inventory differ")
@@ -258,7 +272,31 @@ def docker_json(args: list[str]) -> object:
     return json.loads(result.stdout)
 
 
-def exact_images(bundle: Path) -> tuple[str, str]:
+def auth_preview_stage(root: Path, bundle: Path) -> bool:
+    """Recognize only the explicitly staged disposable inputs for this lock."""
+    marker = root / "stage.json"
+    if not marker.exists() and not marker.is_symlink():
+        return False
+    marker = regular_input(marker)
+    if marker.stat().st_size > 8192:
+        raise ValueError("Disposable stage receipt exceeds its bound")
+    stage = json.loads(marker.read_bytes())
+    if not isinstance(stage, dict):
+        raise ValueError("Disposable stage receipt is invalid")
+    run_id = stage.get("auth_preview_run_id")
+    if run_id is None:
+        return False
+    lock = regular_input(bundle / ".marty-selfhost-images.json")
+    if (not isinstance(run_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", run_id)
+            or stage.get("run_id") != run_id or stage.get("schema") != "marty.selfhost-disposable-stage/v1"
+            or stage.get("qualification") != "unqualified" or stage.get("install_root") != str(bundle)
+            or bundle != root / "install/selfhost-prepared" or lock.stat().st_size > 64 * 1024
+            or stage.get("image_lock_sha256") != hashlib.sha256(lock.read_bytes()).hexdigest()):
+        raise ValueError("Disposable Auth preview stage does not identify the selected lock")
+    return True
+
+
+def exact_images(bundle: Path, *, auth_preview: bool = False) -> tuple[str, str]:
     lock = bundle / ".marty-selfhost-images.json"
     if lock.is_symlink() or not lock.is_file():
         raise ValueError("extracted bundle has no exact image lock")
@@ -270,7 +308,10 @@ def exact_images(bundle: Path) -> tuple[str, str]:
         raise ValueError("extracted bundle service images are invalid")
     image = services.get("gateway")
     openbao = data.get("openbao_didcomm_image")
-    if (not isinstance(image, str) or not SERVICES_IMAGE.fullmatch(image)
+    local = AUTH_PREVIEW_SERVICES_IMAGE.fullmatch(image) if auth_preview and isinstance(image, str) else None
+    services_ref = (local is not None and int(local[1]) <= 65535 if auth_preview
+                    else isinstance(image, str) and SERVICES_IMAGE.fullmatch(image) is not None)
+    if (not services_ref
             or services.get("signing-keys") != image
             or not isinstance(openbao, str) or not OPENBAO_IMAGE.fullmatch(openbao)):
         raise ValueError("extracted bundle lacks reviewed installer image digests")
@@ -328,11 +369,11 @@ def openbao_network(project: str, state_root: Path, expected_image: str,
 
 
 def verified_openbao_owner(project: str, state_root: Path, install_root: Path,
-                           port: int) -> str:
+                           port: int, *, auth_preview: bool = False) -> str:
     """Verify the selected endpoint belongs to the locked, healthy container."""
     if install_root.is_symlink() or not install_root.is_dir():
         raise ValueError("extracted self-host install is missing")
-    _, image = exact_images(install_root)
+    _, image = exact_images(install_root, auth_preview=True) if auth_preview else exact_images(install_root)
     openbao_network(project, state_root, image, expected_host_port=port)
     return image
 
@@ -351,7 +392,10 @@ def preview_openbao_owner(root: Path, state_root: Path, install_root: Path) -> t
             or not re.fullmatch(r"marty-preview-[0-9a-f]{16}", project)
             or type(port) is not int or not 1024 <= port <= 65535):
         raise ValueError("disposable OpenBao lineage is invalid")
-    image = verified_openbao_owner(project, state_root, install_root, port)
+    if auth_preview_stage(root, install_root):
+        image = verified_openbao_owner(project, state_root, install_root, port, auth_preview=True)
+    else:
+        image = verified_openbao_owner(project, state_root, install_root, port)
     if report.get("image") != image:
         raise ValueError("OpenBao runtime image differs from preview lock")
     return project, port
@@ -381,7 +425,8 @@ def provision(bundle: Path, secret_root: Path, state_root: Path, project: str) -
         raise ValueError("OpenBao TLS directory must not be a symlink")
     ca = regular_input(state_root / "tls" / "ca.crt")
     root_file = regular_input(state_root / "root.token")
-    image, openbao_image = exact_images(bundle)
+    auth_preview = auth_preview_stage(metadata_parent, bundle)
+    image, openbao_image = exact_images(bundle, auth_preview=True) if auth_preview else exact_images(bundle)
     network = openbao_network(project, state_root, openbao_image)
     if any((secret_root / name).exists() or (secret_root / name).is_symlink()
            for name in SELFHOST_TLS_FILES):
@@ -395,7 +440,7 @@ def provision(bundle: Path, secret_root: Path, state_root: Path, project: str) -
         cidfile = output.parent / f"{output.name}.cid"
         command = [
             "docker", "run", "--rm", "--cidfile", str(cidfile),
-            "--pull=missing", "--network", network,
+            "--pull=never" if auth_preview else "--pull=missing", "--network", network,
             "--user", "0:0", "--read-only", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,mode=1777",
             "--mount", f"type=bind,src={ca},dst=/input/ca.crt,readonly",

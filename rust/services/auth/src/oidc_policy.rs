@@ -35,25 +35,6 @@ impl OidcClientAuthMethod {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum OidcUserInfoMode {
-    #[default]
-    Disabled,
-    Fallback,
-}
-
-impl OidcUserInfoMode {
-    pub fn parse(value: &str) -> Result<Self, PortError> {
-        match value {
-            "disabled" => Ok(Self::Disabled),
-            "fallback" => Ok(Self::Fallback),
-            _ => Err(configuration(
-                "OIDC UserInfo mode must be disabled or fallback",
-            )),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OidcPrompt {
     None,
@@ -158,7 +139,7 @@ pub struct OidcProviderCapabilities {
 }
 
 /// Retained with one-time PKCE state so callbacks cannot silently use changed
-/// authorization policy. States created before this field existed remain valid.
+/// authorization policy. Unbound states are rejected by managed admission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OidcAuthenticationFreshness {
     pub max_age_seconds: u64,
