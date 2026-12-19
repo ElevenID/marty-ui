@@ -6,22 +6,30 @@ provider IDs without creating local material. RS256 and HS512 use
 non-exportable OpenBao Transit keys. The RSA-OAEP and generic AES providers
 still fail closed; their dependent features remain to be qualified.
 
-The pinned Keycloak `RestartLoginCookie` and CIBA request-ID paths directly
-request `SecretKey` objects and call `TokenUtil.jweDirectEncode`, which
-requires `Key.getEncoded()`. A provider SPI alone cannot make those calls
-remote. This module includes the two upstream Apache-2.0 source classes,
-patched to call `RemoteDirectJwe`. The Dockerfile builds the pinned provider
-JAR and replaces only those classes in the pinned `keycloak-services` JAR.
-The build also empties the upstream key-factory service descriptor, so the
-four remote factories are the only discovered KeyProvider factories. They
-accept only bounded, non-secret configuration fields and reject attempted
-private-key material. The Java provider JAR excludes the duplicate upstream
-classes. The shared `BaoHttp` client requires CA-verified HTTPS and reads
+The Keycloak fork is based on the 26.8.0 release. Its backend-neutral
+`InternalTokenEncryptionProvider` SPI delegates restart-cookie and CIBA
+request-ID encryption without requiring a Java `SecretKey`. The OpenBao adapter
+implements that SPI and maps the two purposes to the existing remote transport.
+
+Source: [ElevenID/keycloak](https://github.com/ElevenID/keycloak) —
+[generic SPI branch](https://github.com/ElevenID/keycloak/tree/elevenid/26.8.0-internal-token-encryption)
+and [remote-only branch](https://github.com/ElevenID/keycloak/tree/elevenid/26.8.0-openbao).
+The Dockerfile fetches the immutable remote-only commit
+`3a4d4b72ac719eb4f5526f1373422dfb854b6965` and compiles its complete
+`keycloak-services` and `keycloak-server-spi-private` modules. It compiles
+the external provider against those same locally installed Maven artifacts.
+No copied upstream Java classes or JAR-entry mutation remain.
+
+The downstream-only fork disables the built-in key factory and local
+internal encryption registrations. Only the external provider factories are
+discovered; the image explicitly selects the `openbao` encryption provider.
+They accept only bounded, non-secret configuration fields and reject attempted
+private-key material. The shared `BaoHttp` client requires CA-verified HTTPS and reads
 scoped tokens from files; it never reads an AES/HMAC CEK. The Go OpenBao
 plugin performs compact
 `dir` / `A256CBC-HS512` JWE with distinct realm and `cookie`/`ciba` keys.
 
-Build the two local images from the repository root:
+Build the two local images from the repository root (the first Keycloak source build downloads Maven dependencies):
 
 ```sh
 docker build -f openbao/didcomm-authcrypt/Dockerfile -t marty-openbao-ha-probe:local .
