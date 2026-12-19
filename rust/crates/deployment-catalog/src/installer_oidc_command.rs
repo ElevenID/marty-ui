@@ -36,7 +36,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
         .split_first()
         .map(|(operation, options)| (operation.as_str(), options))
     {
-        return stage_permit::run(options, operation == "verify-stage-consumption");
+        return stage_permit::run(options, operation == "verify-stage-consumption", None);
     }
     if args.first().is_some_and(|value| {
         matches!(
@@ -53,6 +53,10 @@ pub fn run(args: &[String]) -> Result<String, String> {
         return crate::installer_managed_auth::run(args);
     }
     Err(MIGRATION_REQUIRED.into())
+}
+
+pub fn initialize_owner_review(args: &[String], build_identity: &str) -> Result<String, String> {
+    stage_permit::run(args, true, Some(build_identity))
 }
 
 #[cfg(test)]

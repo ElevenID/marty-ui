@@ -965,10 +965,19 @@ fn run() -> Result<(), String> {
     if args.first().is_some_and(|arg| arg == "external-oidc") {
         #[cfg(target_os = "linux")]
         {
-            println!(
-                "{}",
-                marty_deployment_catalog::installer_oidc_command::run(&args[1..])?
-            );
+            use marty_deployment_catalog::installer_oidc_command;
+            let report = if args
+                .get(1)
+                .is_some_and(|arg| arg == "initialize-owner-review")
+            {
+                installer_oidc_command::initialize_owner_review(
+                    &args[2..],
+                    env!("MARTY_DEPLOY_BUILD_IDENTITY"),
+                )?
+            } else {
+                installer_oidc_command::run(&args[1..])?
+            };
+            println!("{report}");
             return Ok(());
         }
         #[cfg(not(target_os = "linux"))]

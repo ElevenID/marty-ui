@@ -13,6 +13,9 @@ use std::{
     path::Path,
 };
 
+#[path = "installer_managed_auth_stage_initialize.rs"]
+mod initialize;
+
 type Result<T> = std::result::Result<T, String>;
 const SCOPE: &str = "prepare-managed-auth-owner-review";
 const REQUEST: &str = "elevenid.managed-auth-stage-request/v1";
@@ -315,17 +318,25 @@ impl VerifiedStagePermit {
         &self,
         directory: &Path,
     ) -> Result<installer_bundle::ValidatedBundle> {
-        let expected_lock = self.inputs.assets.get(LOCK).ok_or(REFUSED)?;
-        let lock = installer_verify::read_private_record(&directory.join(LOCK))?;
-        require(lock.len() as u64 == expected_lock.size && sha256(&lock) == expected_lock.sha256)?;
-        let expected_archive = self.inputs.assets.get(ARCHIVE).ok_or(REFUSED)?;
         let scratch = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()
             .map_err(|_| "cannot create private qualification scratch")?;
+        self.extract_prepared_bundle(directory, &scratch.path().join("unpacked"))
+    }
+
+    fn extract_prepared_bundle(
+        &self,
+        directory: &Path,
+        destination: &Path,
+    ) -> Result<installer_bundle::ValidatedBundle> {
+        let expected_lock = self.inputs.assets.get(LOCK).ok_or(REFUSED)?;
+        let lock = installer_verify::read_private_record(&directory.join(LOCK))?;
+        require(lock.len() as u64 == expected_lock.size && sha256(&lock) == expected_lock.sha256)?;
+        let expected_archive = self.inputs.assets.get(ARCHIVE).ok_or(REFUSED)?;
         let root = installer_artifacts::extract_bundle(
             &directory.join(ARCHIVE),
-            &scratch.path().join("unpacked"),
+            destination,
             &expected_archive.sha256,
         )?;
         installer_bundle::validate_qualification_bundle(&root, &lock, &self.inputs.image_references)
@@ -389,7 +400,7 @@ fn now() -> Result<u64> {
     u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).map_err(|_| REFUSED.into())
 }
 
-pub(super) fn run(args: &[String], consumed: bool) -> Result<String> {
+pub(super) fn run(args: &[String], consumed: bool, build_identity: Option<&str>) -> Result<String> {
     let mut options = request_options(args)?;
     let mut take = |key| options.remove(key).ok_or(REFUSED);
     let request = Path::new(take("--request")?);
@@ -400,6 +411,9 @@ pub(super) fn run(args: &[String], consumed: bool) -> Result<String> {
     let trusted_roots = Path::new(take("--trusted-roots")?);
     let tools = Path::new(take("--verification-tools-dir")?);
     let gh = Path::new(take("--gh-bin")?);
+    let docker = build_identity
+        .map(|_| take("--docker-bin").map(Path::new))
+        .transpose()?;
     let consumption = consumed
         .then(|| take("--controller-consumption").map(Path::new))
         .transpose()?;
@@ -419,7 +433,8 @@ pub(super) fn run(args: &[String], consumed: bool) -> Result<String> {
     let input_raw = installer_verify::read_private_record(qualification)?;
     let provider_raw = installer_verify::read_private_record(provider_selection)?;
     let roots_raw = installer_verify::read_private_record(trusted_roots)?;
-    let tools = VerificationTools::new(tools, gh)?;
+    let verification_tools = tools;
+    let tools = VerificationTools::new(verification_tools, gh)?;
     let operator_sha = installer_verify::current_operator_digest()?;
     let permit_sha = sha256(&permit_raw);
     require(
@@ -461,22 +476,49 @@ pub(super) fn run(args: &[String], consumed: bool) -> Result<String> {
     let bundle = verified.verify_prepared_bundle(assets)?;
     let observed_at = now()?;
     require(observed_at < verified.permit.expires_at)?;
-    let controller_consumption_sha256 = receipt
-        .map(|(raw, digest)| {
-            verified.bind_consumption(&raw, &permit_sha, observed_at)?;
-            Ok::<_, String>(digest)
-        })
-        .transpose()?;
+    if let Some((raw, _)) = &receipt {
+        verified.bind_consumption(raw, &permit_sha, observed_at)?;
+    }
+    let installation = if let (Some(build_identity), Some(docker), Some((raw, _))) =
+        (build_identity, docker, &receipt)
+    {
+        Some(initialize::stage(
+            &verified,
+            initialize::Inputs {
+                build_identity,
+                docker,
+                verification_tools,
+                assets,
+                operator_sha: &operator_sha,
+                records: initialize::Records {
+                    request: &request_raw,
+                    permit: &permit_raw,
+                    qualification: &input_raw,
+                    consumption: raw,
+                    provider: &provider_raw,
+                    roots: &roots_raw,
+                },
+            },
+        )?)
+    } else {
+        None
+    };
+    let schema = if installation.is_some() {
+        "elevenid.managed-auth-native-owner-review-initialization/v1"
+    } else {
+        "elevenid.managed-auth-native-stage-permit-verification/v1"
+    };
     Ok(json!({
-        "schema": "elevenid.managed-auth-native-stage-permit-verification/v1",
+        "schema": schema,
         "scope": SCOPE,
         "permit_sha256": permit_sha,
-        "controller_consumption_sha256": controller_consumption_sha256,
+        "controller_consumption_sha256": receipt.map(|(_, digest)| digest),
         "approved_request_sha256": expected.request_sha,
         "context_sha256": verified.permit.context_sha256,
         "expires_at": verified.permit.expires_at,
         "staged_assets_verified": true,
         "prepared_bundle": bundle,
+        "verified_installation": installation,
         "installation_ready": false,
         "activation_authorized": false,
     })

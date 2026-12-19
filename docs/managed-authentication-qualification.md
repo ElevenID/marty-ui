@@ -53,6 +53,13 @@ registry to the invocation's draft transport. The signer checks the uploader
 and exact record, signs it in the permit's invocation, archives its evidence,
 and retires the draft. A live run must qualify this path before owner-only
 provisioning can use it.
+
+`external-oidc initialize-owner-review` uses the same protected proof and
+requires the reviewed rootless Docker socket on the disposable guest. It
+consumes the guest nonce, retains the verified bundle, and creates an
+owner-review journal in `Verified` for the approved installation ID. The
+journal uses the draft operator identity and stops at `Provisioning`. The
+owner-service start and signed activation are later steps.
 [Release authorization PR #2314](https://github.com/ElevenID/marty-ui/pull/2314)
 [Stage evidence PR #2336](https://github.com/ElevenID/marty-ui/pull/2336)
 

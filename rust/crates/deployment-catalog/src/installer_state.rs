@@ -79,6 +79,20 @@ impl Identity {
         }
         Ok(())
     }
+
+    fn validate_for_scope(&self, scope: &ExecutionScope) -> Result<()> {
+        let ExecutionScope::ManagedAuthOwnerReview(evidence) = scope else {
+            return self.validate();
+        };
+        evidence.validate()?;
+        if !digest_field(&self.source_sha, 40)
+            || self.release_tag != format!("qualification-{}", self.source_sha)
+            || self.inventory_sha256 != format!("sha256:{}", evidence.qualification_inputs_sha256)
+        {
+            return Err("invalid Managed Auth owner review identity".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +193,41 @@ pub struct CandidateTestScope {
     pub build_run_id: u64,
     pub build_run_attempt: u64,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedAuthOwnerScope {
+    pub(crate) permit_sha256: String,
+    pub(crate) controller_consumption_sha256: String,
+    pub(crate) context_sha256: String,
+    pub(crate) qualification_inputs_sha256: String,
+    pub(crate) guest_consumption_sha256: String,
+}
+
+fn digest_field(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl ManagedAuthOwnerScope {
+    fn validate(&self) -> Result<()> {
+        if [
+            &self.permit_sha256,
+            &self.controller_consumption_sha256,
+            &self.context_sha256,
+            &self.qualification_inputs_sha256,
+            &self.guest_consumption_sha256,
+        ]
+        .iter()
+        .any(|digest| !digest_field(digest, 64))
+        {
+            return Err("invalid Managed Auth owner review evidence binding".into());
+        }
+        Ok(())
+    }
+}
 #[cfg(feature = "installer-development")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -263,6 +312,7 @@ pub enum ExecutionScope {
     Unclassified,
     AcceptanceOnly(AcceptanceScope),
     CandidateTest(CandidateTestScope),
+    ManagedAuthOwnerReview(ManagedAuthOwnerScope),
     #[cfg(feature = "installer-development")]
     UnsignedDevelopment(UnsignedDevelopmentScope),
 }
@@ -333,7 +383,7 @@ impl Journal {
         format!("marty-install-{}", self.installation_id.simple())
     }
     fn validate(&self) -> Result<()> {
-        self.identity.validate()?;
+        self.identity.validate_for_scope(&self.scope)?;
         if self.feature_profile_sha256.as_ref().is_some_and(|value| {
             self.phase == Phase::Initialized
                 || self.external_postgres_selection_sha256.is_some()
@@ -424,6 +474,19 @@ impl Journal {
                 }
             }
             ExecutionScope::Unclassified => {}
+            ExecutionScope::ManagedAuthOwnerReview(_) => {
+                if self
+                    .runtime
+                    .as_ref()
+                    .is_none_or(|runtime| runtime.profile != RuntimeProfile::Rootless)
+                    || matches!(self.phase, Phase::Provisioned | Phase::Ready)
+                {
+                    return Err(
+                        "Managed Auth owner review requires rootless Provisioning or earlier"
+                            .into(),
+                    );
+                }
+            }
         }
         if !matches!(self.scope, ExecutionScope::Unclassified) && self.phase == Phase::Ready {
             return Err("test execution cannot claim installation Ready".into());
@@ -2603,6 +2666,31 @@ impl InstallerState {
             installation_id,
         )
     }
+
+    /// The caller must authenticate the protected stage and controller receipt
+    /// and durably consume the guest nonce before creating this private journal.
+    pub(crate) fn create_managed_auth_owner_review(
+        path: &Path,
+        identity: Identity,
+        runtime: RuntimeBinding,
+        scope: ManagedAuthOwnerScope,
+        installation_id: uuid::Uuid,
+    ) -> Result<Self> {
+        runtime.validate()?;
+        if runtime.profile != RuntimeProfile::Rootless
+            || installation_id.get_version_num() != 4
+            || installation_id.get_variant() != uuid::Variant::RFC4122
+        {
+            return Err("Managed Auth owner review requires the approved rootless target".into());
+        }
+        Self::create_internal(
+            path,
+            identity,
+            Some(runtime),
+            ExecutionScope::ManagedAuthOwnerReview(scope),
+            installation_id,
+        )
+    }
     /// An explicitly selected public nightly test has no consumer admission.
     /// The caller verifies the signed inventory and operator before creating it.
     pub fn create_test_with_runtime(
@@ -2655,7 +2743,7 @@ impl InstallerState {
         scope: ExecutionScope,
         installation_id: uuid::Uuid,
     ) -> Result<Self> {
-        identity.validate()?;
+        identity.validate_for_scope(&scope)?;
         let (parent, leaf) = parent(path)?;
         if unsafe { libc::mkdirat(parent.as_raw_fd(), leaf.as_ptr(), 0o700) } != 0 {
             return Err(error("create new installation directory"));
@@ -2850,6 +2938,14 @@ impl InstallerState {
         }
         if next == Phase::Ready && !matches!(self.journal.scope, ExecutionScope::Unclassified) {
             return Err("test execution requires external runtime qualification; installation Ready is not granted".into());
+        }
+        if next == Phase::Provisioned
+            && matches!(
+                self.journal.scope,
+                ExecutionScope::ManagedAuthOwnerReview(_)
+            )
+        {
+            return Err("Managed Auth owner review stops at Provisioning".into());
         }
         if !matches!(
             (self.journal.phase, next),
@@ -3369,6 +3465,72 @@ mod tests {
             &expected
         );
     }
+    #[test]
+    fn owner_review_is_separate_from_release_and_cannot_complete() {
+        let root = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let path = root.path().join("owner-review");
+        let scope = ManagedAuthOwnerScope {
+            permit_sha256: "a".repeat(64),
+            controller_consumption_sha256: "b".repeat(64),
+            context_sha256: "c".repeat(64),
+            qualification_inputs_sha256: "d".repeat(64),
+            guest_consumption_sha256: "e".repeat(64),
+        };
+        let source_sha = "f".repeat(40);
+        let identity = Identity {
+            release_tag: format!("qualification-{source_sha}"),
+            source_sha,
+            inventory_sha256: format!("sha256:{}", scope.qualification_inputs_sha256),
+        };
+        let mut runtime = acceptance_runtime();
+        runtime.profile = RuntimeProfile::Rootless;
+        let uid = unsafe { libc::geteuid() };
+        runtime.docker_host = format!("unix:///run/user/{uid}/docker.sock");
+        let installation_id = uuid::Uuid::new_v4();
+        assert!(
+            InstallerState::create_with_runtime(&path, identity.clone(), runtime.clone()).is_err()
+        );
+        assert!(!path.exists());
+        if uid == 0 {
+            assert!(InstallerState::create_managed_auth_owner_review(
+                &path,
+                identity,
+                runtime,
+                scope,
+                installation_id,
+            )
+            .is_err());
+            assert!(!path.exists());
+            return;
+        }
+        let mut state = InstallerState::create_managed_auth_owner_review(
+            &path,
+            identity.clone(),
+            runtime,
+            scope.clone(),
+            installation_id,
+        )
+        .unwrap();
+        assert_eq!(state.journal().installation_id(), installation_id);
+        assert_eq!(
+            InstallerState::inspect(&path).unwrap().execution_scope(),
+            &ExecutionScope::ManagedAuthOwnerReview(scope)
+        );
+        state.advance(Phase::Verified).unwrap();
+        state.advance(Phase::Provisioning).unwrap();
+        assert!(state.advance(Phase::Provisioned).is_err());
+        assert!(state.advance(Phase::Ready).is_err());
+        drop(state);
+        assert!(InstallerState::resume(&path, &identity).is_err());
+        assert_eq!(
+            InstallerState::inspect(&path).unwrap().phase(),
+            Phase::Provisioning
+        );
+    }
+
     #[test]
     fn public_candidate_test_scope_cannot_resume_or_claim_ready() {
         let root = tempfile::tempdir().unwrap();

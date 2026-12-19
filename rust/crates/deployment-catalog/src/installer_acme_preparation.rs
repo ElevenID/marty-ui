@@ -193,6 +193,7 @@ pub(crate) fn require_supported_scope(state: &LockedInspection) -> Result<()> {
             let evidence = crate::installer_rootless_storage_canary::require_completed(state)?;
             require_qualification_evidence(scope, &qualification_provenance(scope)?, &evidence)
         }
+        ExecutionScope::ManagedAuthOwnerReview(_) => Err(REFUSED.into()),
         #[cfg(feature = "installer-development")]
         ExecutionScope::UnsignedDevelopment(_) => Err(REFUSED.into()),
     }
@@ -433,6 +434,7 @@ fn observe(state: &LockedInspection, installation: &Path) -> Result<Preparation>
             }
             provenance
         }
+        ExecutionScope::ManagedAuthOwnerReview(_) => return Err(REFUSED.into()),
         #[cfg(feature = "installer-development")]
         ExecutionScope::UnsignedDevelopment(_) => return Err(REFUSED.into()),
     };
