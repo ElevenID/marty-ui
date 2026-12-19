@@ -15,7 +15,13 @@ start)
     mkdir -m 700 "$work"
     registry_image=docker.io/library/registry@sha256:d0fc43ca211844e3b8a41aed0c6c5c98306d4766d550d105e75b76b4a3a7c684
     docker pull --platform linux/amd64 "$registry_image" > "$work/registry-pull.log" 2>&1
-    docker run --detach --pull never --publish 127.0.0.1:5000:5000 \
+    storage=()
+    if [[ "${AUTH_PREVIEW_STAGE_ROOTLESS:-false}" == true ]]; then
+        [[ "${AUTH_PREVIEW_PR:-}" == 2253 && $(id -u) -ne 0 ]]
+        mkdir -m 700 "$work/registry-data"
+        storage=(--user "$(id -u):$(id -g)" --mount "type=bind,source=$work/registry-data,target=/var/lib/registry")
+    fi
+    docker run --detach --pull never --publish 127.0.0.1:5000:5000 "${storage[@]}" \
         --label "marty.auth-preview-run=$GITHUB_RUN_ID" "$registry_image" > "$work/registry-id"
     # A published Docker port can accept and reset a connection before the
     # registry process starts listening. Only probe the owned loopback port.
@@ -67,6 +73,9 @@ close)
         [[ "$(docker inspect --format '{{ index .Config.Labels "marty.auth-preview-run" }}' "$registry_id")" == "$GITHUB_RUN_ID" ]]
         docker rm --force --volumes "$registry_id" >/dev/null
         [[ -z "$(docker ps -aq --filter "label=marty.auth-preview-run=$GITHUB_RUN_ID")" ]]
+        if [[ "${AUTH_PREVIEW_STAGE_ROOTLESS:-false}" == true ]]; then
+            mv -- "$work/registry-id" "$work/retired-rootful-registry-id"
+        fi
     fi
     ;;
 *)

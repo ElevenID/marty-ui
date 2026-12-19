@@ -93,6 +93,17 @@ def attest(binding: bytes, producer_sha: str, run_id: str) -> None:
     raise ValueError("Auth preview preparation signature is from another invocation")
 
 
+def verify_preparation_binding(binding: dict, source_sha: str, run_id: str) -> None:
+    require(
+        set(binding) == {"schema", "source_sha", "run_id", "files"}
+        and (binding["schema"], binding["source_sha"], binding["run_id"])
+        == ("marty.auth-preview-preparation/v1", source_sha, run_id)
+        and set(binding["files"]) == BOUND_FILES
+        and all(re.fullmatch(r"[a-f0-9]{64}", value) for value in binding["files"].values()),
+        "Auth preview preparation binding differs from the exact candidate",
+    )
+
+
 def verify_completed(run_id: str, source_sha: str, producer_sha: str) -> dict:
     require(re.fullmatch(r"[1-9][0-9]{0,19}", run_id) is not None, "Invalid preview run ID")
     require(
@@ -142,14 +153,7 @@ def verify_completed(run_id: str, source_sha: str, producer_sha: str) -> dict:
     )
     members = read_artifact(data)
     binding = json.loads(members[BINDING])
-    require(
-        set(binding) == {"schema", "source_sha", "run_id", "files"}
-        and (binding["schema"], binding["source_sha"], binding["run_id"])
-        == ("marty.auth-preview-preparation/v1", source_sha, run_id)
-        and set(binding["files"]) == BOUND_FILES
-        and all(re.fullmatch(r"[a-f0-9]{64}", value) for value in binding["files"].values()),
-        "Auth preview preparation binding differs from the exact candidate",
-    )
+    verify_preparation_binding(binding, source_sha, run_id)
     attest(members[BINDING], producer_sha, run_id)
     startup = json.loads(members[STARTUP])
     counts = startup["issuer_request_counts"]

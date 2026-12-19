@@ -19,6 +19,11 @@ on:
         description: Reviewed service-to-digest JSON for independent infrastructure images
         required: true
         type: string
+      stage_rootless_images:
+        description: Observe the exact image closure on another task-owned rootless engine in this preview job
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -38,6 +43,7 @@ jobs:
     env:
       AUTH_PREVIEW_SHA: ${{ inputs.source_sha }}
       AUTH_PREVIEW_PR: ${{ inputs.pull_request }}
+      AUTH_PREVIEW_STAGE_ROOTLESS: ${{ inputs.stage_rootless_images }}
       PLATFORM_PACKAGER_SOURCE: f402f74aeaf4ab4e4563e054aa232591c64bd00a
     steps:
       - name: Bind the reviewed draft source
@@ -75,6 +81,16 @@ jobs:
           test "$(git -C platform-packager rev-parse HEAD)" = "$PLATFORM_PACKAGER_SOURCE"
           mkdir -m 700 "$RUNNER_TEMP/auth-preview-tools"
           cp scripts/ci/build_auth_preview.sh scripts/ci/run_auth_preview.sh "$RUNNER_TEMP/auth-preview-tools/"
+          if [[ "$AUTH_PREVIEW_STAGE_ROOTLESS" == true ]]; then
+            test "$AUTH_PREVIEW_PR" = 2253
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            mkdir -m 700 "$RUNNER_TEMP/auth-preview-tools/protected"
+            git archive HEAD scripts/ci/with_hosted_rootless_engine.sh scripts/ci/observe_auth_preview_rootless_images.py \
+              scripts/ci/check_managed_auth_staged_runtime.py scripts/ci/check_managed_auth_staged_files.py \
+              scripts/ci/verify_completed_auth_preview.py scripts/installer_host_probe.py \
+              scripts/check_selfhost_locked_image_platform.py scripts/build_selfhost_image_lock.py scripts/release_transaction.py |
+              tar -x -C "$RUNNER_TEMP/auth-preview-tools/protected"
+          fi
           sha256sum .github/scripts/private-forks.py services/Dockerfile services/Dockerfile.migrations \
             scripts/ci/run-public-rust-build.sh services/Dockerfile.dockerignore \
             services/Dockerfile.migrations.dockerignore > "$RUNNER_TEMP/auth-preview-tools/reader-inputs.sha256"
@@ -239,6 +255,29 @@ jobs:
             ${{ runner.temp }}/auth-preview/prepared/auth-preview-preparation.json
             ${{ runner.temp }}/auth-preview/auth-startup-result.json
             ${{ runner.temp }}/auth-preview/openbao-retirement.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Observe the complete prepared image closure on disposable rootless Docker
+        if: inputs.stage_rootless_images
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/auth-preview"
+          tools="$RUNNER_TEMP/auth-preview-tools"
+          protected="$tools/protected/scripts"
+          bash "$tools/build_auth_preview.sh" close "$work"
+          bash "$protected/ci/with_hosted_rootless_engine.sh" "$protected/installer_host_probe.py" \
+            python3 -B "$protected/ci/observe_auth_preview_rootless_images.py" "$work"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        if: inputs.stage_rootless_images
+        with:
+          subject-path: ${{ runner.temp }}/auth-preview/auth-preview-rootless-images.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.stage_rootless_images
+        with:
+          name: auth-preview-rootless-images-${{ github.run_id }}
+          path: ${{ runner.temp }}/auth-preview/auth-preview-rootless-images.json
           if-no-files-found: error
           retention-days: 2
       - name: Retire the owned loopback registry
