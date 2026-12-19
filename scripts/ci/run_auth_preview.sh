@@ -47,9 +47,15 @@ project=$(jq -er .project "$openbao")
 sudo -n env PYTHONDONTWRITEBYTECODE=1 "$operator" "$bundle/scripts/provision_selfhost_disposable_tls.py" \
     --secret-root "$private/secrets" --openbao-state-root "$private/openbao-state" --openbao-project "$project"
 
-mkdir -m 700 "$private/state/postgres" "$private/state/redis" "$private/state/applicant"
+mkdir -m 700 "$private/state/postgres" "$private/state/redis"
+# The rootful engine maps the installer's state group directly into Applicant.
+# Keep the operator as owner and give only that group access to the bind mount.
+applicant_gid=$(id -g)
+[[ "$applicant_gid" =~ ^[1-9][0-9]*$ ]]
+mkdir -m 2770 "$private/state/applicant"
+[[ "$(stat -c '%u:%g:%a' "$private/state/applicant")" == "$(id -u):$applicant_gid:2770" ]]
 touch "$private/ingress.conf"
-"$operator" - "$bundle" "$private" "$GITHUB_RUN_ID" <<'PY'
+"$operator" - "$bundle" "$private" "$GITHUB_RUN_ID" "$applicant_gid" <<'PY'
 import json
 import re
 import sys
@@ -86,7 +92,7 @@ base.update({
     "BAO_ADDR": "https://openbao:8200",
     "MARTY_INSTALLATION_DIR": str(root),
     "MARTY_INSTALLER_ID": "auth-preview-" + sys.argv[3],
-    "MARTY_INSTALLER_APPLICANT_CONTAINER_GID": "10001",
+    "MARTY_INSTALLER_APPLICANT_CONTAINER_GID": sys.argv[4],
     "MARTY_INSTALLER_HTTPS_PORT": "8443",
     "MARTY_INSTALLER_INGRESS_CONNECT_TO": "auth-preview.invalid:443:127.0.0.1:8443",
     "MARTY_INSTALLER_NGINX_CONFIG": str(root / "ingress.conf"),
