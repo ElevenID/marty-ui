@@ -81,8 +81,7 @@ def probe_images(references: set[str]) -> dict[str, str]:
     return platforms
 
 
-def probe(lock_path: Path) -> dict:
-    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+def locked_references(lock: dict) -> set[str]:
     if not isinstance(lock, dict) or lock.get("schema") != "marty.selfhost-image-lock/v1":
         raise ValueError("unsupported self-host image lock")
     services = lock.get("services")
@@ -95,7 +94,13 @@ def probe(lock_path: Path) -> dict:
     if (not isinstance(plugin, str) or EXACT_IMAGE.fullmatch(plugin) is None
             or not plugin.startswith("ghcr.io/elevenid/marty-ui-oss/openbao-didcomm@")):
         raise ValueError("self-host image lock requires the exact OpenBao DIDComm image")
-    platforms = probe_images({*services.values(), plugin})
+    return {*services.values(), plugin}
+
+
+def probe(lock_path: Path) -> dict:
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    platforms = probe_images(locked_references(lock))
+    services = lock["services"]
     return {"schema": "marty.selfhost-image-platform-preflight/v1",
             "qualification": "unqualified", "platform": "linux/amd64",
             "services": dict(sorted(services.items())), "images": platforms}

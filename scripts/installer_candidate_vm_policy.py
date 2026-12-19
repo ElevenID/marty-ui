@@ -36,7 +36,7 @@ ROOTLESS_PACKAGES = dict(PACKAGES, **{
     "dbus-user-session": "1.14.10-4ubuntu4.1",
     "apparmor": "4.0.1really4.0.1-0ubuntu0.24.04.9",
 })
-# Signed Ubuntu archive indexes for Resolute AMD64, 2026-12-06.
+# Signed Ubuntu archive indexes and the 20261212 Resolute cloud image manifest.
 RESOLUTE_ROOTLESS_PACKAGES = {
     "openssh-server": "1:10.2p1-2ubuntu3.8",
     "docker.io": "29.1.3-0ubuntu4.1",
@@ -44,10 +44,10 @@ RESOLUTE_ROOTLESS_PACKAGES = {
     "containerd": "2.2.2-0ubuntu1.2",
     "runc": "1.4.0-0ubuntu1",
     "rootlesskit": "2.0.2-2build1",
-    "uidmap": "1:4.17.4-2ubuntu3",
+    "uidmap": "1:4.17.4-2ubuntu3.2",
     "slirp4netns": "1.3.3-1",
     "fuse-overlayfs": "1.14-1build2",
-    "dbus-user-session": "1.16.2-2ubuntu4",
+    "dbus-user-session": "1.16.2-2ubuntu4.1",
     "apparmor": "5.0.2-0ubuntu1~26.04.1",
 }
 ROOTLESS_ASSET_DIRECTORY = Path(__file__).resolve().parent / "installer_candidate_vm_assets" / "moby-docker-v29.1.3"

@@ -122,6 +122,8 @@ def _verify_source_files(
 
 
 def _compose_services(path: Path) -> dict:
+    import yaml
+
     # Compose's !reset is a merge directive. For ownership analysis only the
     # service names, build presence, and image declarations are needed.
     class ComposeLoader(yaml.SafeLoader):

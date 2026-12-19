@@ -1,0 +1,111 @@
+name: Disposable Managed Auth qualification permit
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_base64:
+        description: Base64 of the exact reviewed disposable stage request
+        required: true
+        type: string
+      qualification_inputs_base64:
+        description: Base64 of the qualification input record bound by the stage request
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: managed-auth-disposable-stage-permit
+  cancel-in-progress: false
+
+jobs:
+  authorize-stage:
+    if: >-
+      github.repository == 'ElevenID/marty-ui' && github.repository_id == '1140864197' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    runs-on: ubuntu-26.04
+    environment: stack-release
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      attestations: write
+      contents: read
+      id-token: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Prepare the pinned signing and verification tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base="$RUNNER_TEMP/managed-auth-stage-permit"
+          mkdir -m 700 "$base" "$base/output"
+          bash scripts/install_web_verifiers.sh "$base/tools"
+      - name: Bind the exact protected stage approval and sign the permit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANAGED_AUTH_STAGE_APPROVAL: ${{ vars.MANAGED_AUTH_STAGE_APPROVAL }}
+          MANAGED_AUTH_REQUEST_BASE64: ${{ inputs.request_base64 }}
+          MANAGED_AUTH_INPUTS_BASE64: ${{ inputs.qualification_inputs_base64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          base="$RUNNER_TEMP/managed-auth-stage-permit"
+          output="$base/output/managed-auth-stage-permit.json"
+          PATH="$base/tools:$PATH" python3 -B scripts/ci/build_managed_auth_stage_permit.py --output "$output"
+          "$base/tools/cosign" sign-blob --yes --bundle "$output.sigstore.json" "$output" >/dev/null
+      - id: stage_provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: ${{ runner.temp }}/managed-auth-stage-permit/output/managed-auth-stage-permit.json
+      - name: Reverify the exact signing invocation before retention
+        env:
+          PROVENANCE_BUNDLE: ${{ steps.stage_provenance.outputs.bundle-path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          import sys
+          import time
+          sys.path.insert(0, "scripts/ci")
+          from verify_managed_auth_stage_permit import (
+              MAX_BUNDLE_BYTES, PERMIT, WORKFLOW, authorizer, private_bytes, provenance, release,
+          )
+
+          base = Path(os.environ["RUNNER_TEMP"]) / "managed-auth-stage-permit"
+          subject = base / "output" / PERMIT
+          source = Path(os.environ["PROVENANCE_BUNDLE"])
+          provenance.local_file(source, maximum=MAX_BUNDLE_BYTES)
+          with source.open("rb") as stream:
+              raw = stream.read(MAX_BUNDLE_BYTES + 1)
+          release.require(0 < len(raw) <= MAX_BUNDLE_BYTES, "Stage provenance exceeds its bound")
+          proof = subject.with_name(PERMIT + ".provenance.jsonl")
+          authorizer.write_exclusive(proof, raw)
+          repository = provenance.workflow_repository(os.environ, workflow=WORKFLOW)
+          provenance.verify_subject(subject, proof, gh=base / "tools/gh", cosign=base / "tools/cosign",
+              signature_bundle=subject.with_name(PERMIT + ".sigstore.json"),
+              workflow=WORKFLOW, producer_repository=repository, source_sha=os.environ["GITHUB_SHA"],
+              run_id=int(os.environ["GITHUB_RUN_ID"]), run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
+          permit = release.decode(private_bytes(subject, 65536))
+          release.require(permit["issued_at"] <= int(time.time()) < permit["expires_at"],
+                          "Signed stage permit expired before retention")
+          PY
+      - name: Archive the disposable stage permit and proofs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: managed-auth-stage-permit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/managed-auth-stage-permit/output/
+          if-no-files-found: error
+          retention-days: 1
