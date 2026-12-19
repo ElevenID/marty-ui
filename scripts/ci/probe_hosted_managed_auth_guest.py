@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 import os
@@ -29,7 +30,8 @@ from installer_candidate_vm_policy import RESOLUTE_IMAGE, ROOTLESS_STARTUP_PROFI
 from installer_candidate_vm_runtime import transfer
 from installer_candidate_vm_seed import prepare
 import installer_release as release
-from probe_auth_vm_registry_handoff import transfer_sample
+from check_managed_auth_staged_runtime import locked_images
+from probe_auth_vm_registry_handoff import image_identity, package_inputs, transfer_registry, transfer_sample
 
 
 RELEASE = "https://cloud-images.ubuntu.com/releases/resolute/release-20261212"
@@ -127,12 +129,12 @@ def cloud_init_diagnostic(registry: Path, seed: dict) -> str | None:
     pinned()
     status, _, packages = raw.decode("utf-8").partition("\n")
     value = json.loads(status)
-    print("Guest cloud-init diagnostic: " + json.dumps(value, sort_keys=True), flush=True)
-    print("Guest apt package policy:\n" + packages, flush=True)
+    print("Guest cloud-init diagnostic: " + json.dumps(value, sort_keys=True), file=sys.stderr, flush=True)
+    print("Guest apt package policy:\n" + packages, file=sys.stderr, flush=True)
     return value.get("status")
 
 
-def run() -> dict:
+def run(prepared_work: Path | None = None) -> dict:
     root = Path(tempfile.mkdtemp(prefix="managed-auth-hosted-vm-", dir="/var/tmp"))
     root.chmod(0o711)
     source, registry, overlays, runtime = (root / part for part in ("source", "control", "overlays", "runtime"))
@@ -167,7 +169,7 @@ def run() -> dict:
             launched = observe_existing(registry, runtime, vm_id=vm_id)
             release.require(launched.get("resource_profile") == ROOTLESS_STARTUP_PROFILE,
                             "Reobserved VM launch resource profile differs")
-            print("Reverified the existing VM launch under its recorded process identity", flush=True)
+            print("Reverified the existing VM launch under its recorded process identity", file=sys.stderr, flush=True)
         deadline = time.monotonic() + 300
         diagnostic_after = time.monotonic() + 30
         while True:
@@ -182,7 +184,7 @@ def run() -> dict:
                     try:
                         state = cloud_init_diagnostic(registry, seed)
                     except (OSError, ValueError) as diagnostic_error:
-                        print(f"Guest diagnostic unavailable: {diagnostic_error}", flush=True)
+                        print(f"Guest diagnostic unavailable: {diagnostic_error}", file=sys.stderr, flush=True)
                     diagnostic_after = now + 60
                 if now >= deadline or not live or state == "error":
                     raise ValueError(f"Hosted guest did not reach the pinned rootless readiness gate: {error}") from error
@@ -190,13 +192,39 @@ def run() -> dict:
         release.require(readiness["schema"] == ROOTLESS_GUEST_SCHEMA
                         and readiness["guest"]["docker_initially_empty"] is True,
                         "QEMU guest lacks the expected rootless baseline")
-        registry_transfer = transfer_sample(root, registry, runtime, seed, readiness)
-        evidence = {
+        vm = {
             "vm_id": vm_id, "image": creation["image"], "host_available_bytes": available,
-            "registry_transfer": registry_transfer,
             "guest": readiness["guest"], "process_start_ticks": readiness["process_start_ticks"],
             "rootless_guest_ready": True,
         }
+        if prepared_work is None:
+            evidence = {**vm, "registry_transfer": transfer_sample(root, registry, runtime, seed, readiness)}
+        else:
+            source_sha = os.environ["AUTH_PREVIEW_SHA"]
+            run_id = os.environ["GITHUB_RUN_ID"]
+            lock, preparation = package_inputs(prepared_work, source_sha, run_id)
+            references = locked_images(prepared_work / "prepared", lock)
+            data = prepared_work / "registry-data"
+            release.require((prepared_work / "retired-rootful-registry-id").is_file()
+                            and not (prepared_work / "registry-id").exists()
+                            and data.resolve(strict=True) == data
+                            and data.is_dir() and data.stat().st_mode & 0o777 == 0o700,
+                            "Verified prepared image storage is unavailable after rootful registry retirement")
+            config = root / "host-image-check"
+            config.mkdir(mode=0o700)
+            host = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "--config", str(config)]
+            expected = {ref: image_identity(host, ref) for ref in sorted(references)}
+            result = transfer_registry(root, data, registry, runtime, seed, readiness,
+                                       expected=expected, source=source_sha)
+            runtime_observation = {**result["engine"],
+                                   "platform": "linux/amd64", "image_lock_sha256": lock["sha256"],
+                                   "images": {ref: item["id"] for ref, item in result["images"].items()}}
+            evidence = {"schema": "elevenid.auth-preview-rootless-images/v2", "source_sha": source_sha,
+                        "run_id": int(run_id), "preparation_sha256": preparation,
+                        "registry_retired": result["guest_registry_retired"],
+                        "rootless_observation": runtime_observation,
+                        "vm_boot": vm, "registry_archive_sha256": result["archive_sha256"],
+                        "registry_archive_bytes": result["archive_bytes"]}
     finally:
         retire(registry, vm_id)
         if account_created:
@@ -206,10 +234,29 @@ def run() -> dict:
     return evidence
 
 
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prepared-work", type=Path)
+    options = parser.parse_args()
+    env = os.environ
+    release.require(os.geteuid() == 0 and env.get("GITHUB_ACTIONS") == "true"
+                    and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                    and env.get("GITHUB_REPOSITORY") == "ElevenID/marty-ui",
+                    "Only an owned hosted repository job may run the disposable VM")
+    if options.prepared_work is None:
+        release.require(env.get("GITHUB_EVENT_NAME") == "pull_request",
+                        "The public sample requires a same-repository PR job")
+    else:
+        release.require(env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+                        and env.get("GITHUB_REF") == "refs/heads/main"
+                        and env.get("GITHUB_REF_PROTECTED") == "true"
+                        and env.get("GITHUB_RUN_ATTEMPT") == "1"
+                        and env.get("AUTH_PREVIEW_PR") == "2253"
+                        and options.prepared_work.is_absolute()
+                        and options.prepared_work.resolve(strict=True) == options.prepared_work,
+                        "Full guest staging requires the exact protected Auth preview")
+    print(json.dumps(run(options.prepared_work), sort_keys=True))
+
+
 if __name__ == "__main__":
-    release.require(os.geteuid() == 0 and os.environ.get("GITHUB_ACTIONS") == "true"
-                    and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-                    and os.environ.get("GITHUB_REPOSITORY") == "ElevenID/marty-ui"
-                    and os.environ.get("GITHUB_EVENT_NAME") == "pull_request",
-                    "Only an owned hosted PR job may run this diagnostic")
-    print(json.dumps(run(), sort_keys=True))
+    main()

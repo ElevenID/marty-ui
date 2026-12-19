@@ -20,7 +20,7 @@ on:
         required: true
         type: string
       stage_rootless_images:
-        description: Observe the exact image closure on another task-owned rootless engine in this preview job
+        description: Observe the exact image closure inside the task-owned rootless qualification VM
         required: false
         default: false
         type: boolean
@@ -34,7 +34,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.run_attempt == 1
     runs-on: ubuntu-26.04
-    timeout-minutes: 100
+    timeout-minutes: ${{ inputs.stage_rootless_images && 120 || 100 }}
     permissions:
       contents: read
       pull-requests: read
@@ -85,10 +85,7 @@ jobs:
             test "$AUTH_PREVIEW_PR" = 2253
             test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
             mkdir -m 700 "$RUNNER_TEMP/auth-preview-tools/protected"
-            git archive HEAD scripts/ci/with_hosted_rootless_engine.sh scripts/ci/observe_auth_preview_rootless_images.py \
-              scripts/ci/check_managed_auth_staged_runtime.py scripts/ci/check_managed_auth_staged_files.py \
-              scripts/ci/verify_completed_auth_preview.py scripts/installer_host_probe.py \
-              scripts/check_selfhost_locked_image_platform.py scripts/build_selfhost_image_lock.py scripts/release_transaction.py |
+            git archive HEAD scripts |
               tar -x -C "$RUNNER_TEMP/auth-preview-tools/protected"
           fi
           sha256sum .github/scripts/private-forks.py services/Dockerfile services/Dockerfile.migrations \
@@ -267,8 +264,12 @@ jobs:
           tools="$RUNNER_TEMP/auth-preview-tools"
           protected="$tools/protected/scripts"
           bash "$tools/build_auth_preview.sh" close "$work"
-          bash "$protected/ci/with_hosted_rootless_engine.sh" "$protected/installer_host_probe.py" \
-            python3 -B "$protected/ci/observe_auth_preview_rootless_images.py" "$work"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils cloud-init gpgv
+          sudo apt-get install -y -qq --reinstall ubuntu-keyring
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF,GITHUB_REF_PROTECTED,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,AUTH_PREVIEW_PR,AUTH_PREVIEW_SHA \
+            /usr/bin/python3 -B "$protected/ci/probe_hosted_managed_auth_guest.py" --prepared-work "$work" \
+            > "$work/auth-preview-rootless-images.json"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         if: inputs.stage_rootless_images
         with:

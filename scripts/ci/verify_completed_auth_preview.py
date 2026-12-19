@@ -136,9 +136,14 @@ def verify_rootless_observation(raw: bytes, lock: bytes, *, source_sha: str, run
                 for ref in refs), "Rootless artifact contains a mutable or malformed image reference")
     observed = json.loads(raw)
     require(
-        set(observed) == {"schema", "source_sha", "run_id", "preparation_sha256",
-                          "registry_retired", "rootless_observation"}
-        and observed["schema"] == "elevenid.auth-preview-rootless-images/v1"
+        set(observed) == {"schema", "source_sha", "run_id", "preparation_sha256", "registry_retired",
+                          "rootless_observation", "vm_boot", "registry_archive_sha256", "registry_archive_bytes",
+                          "qemu_process_and_scratch_retired"}
+        and observed["schema"] == "elevenid.auth-preview-rootless-images/v2"
+        and observed["qemu_process_and_scratch_retired"] is True
+        and observed["vm_boot"]["rootless_guest_ready"] is True
+        and type(observed["registry_archive_bytes"]) is int and observed["registry_archive_bytes"] > 0
+        and re.fullmatch(r"[a-f0-9]{64}", observed["registry_archive_sha256"])
         and observed["source_sha"] == source_sha and type(observed["run_id"]) is int
         and observed["run_id"] == int(run_id) and observed["preparation_sha256"] == preparation_sha256
         and observed["registry_retired"] is True,
@@ -148,8 +153,14 @@ def verify_rootless_observation(raw: bytes, lock: bytes, *, source_sha: str, run
     socket = facts["runtime"]
     disk = facts["docker_data_filesystem"]
     images = facts["images"]
+    guest = observed["vm_boot"]["guest"]
     require(
         facts["image_lock_sha256"] == lock_sha256 and facts["platform"] == "linux/amd64"
+        and guest["cloud_init_status"] == "done"
+        and guest["docker_initially_empty"] is True and guest["docker_engine_id"] == facts["engine_id"]
+        and guest["runtime"] == socket and guest["docker_memory_bytes"] == facts["docker_memory_bytes"]
+        and guest["guest_memory_bytes"] == facts["guest_memory_bytes"]
+        and guest["docker_data_filesystem"]["device"] == disk["device"]
         and isinstance(images, dict) and set(images) == refs
         and all(isinstance(value, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", value) for value in images.values())
         and isinstance(facts["engine_id"], str) and re.fullmatch(r"[A-Za-z0-9:_-]{1,128}", facts["engine_id"])
