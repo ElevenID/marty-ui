@@ -1,17 +1,18 @@
 # Organization-managed OIDC browser acceptance
 
 This operator-assisted runner exercises a **new managed login** through the
-registered Marty Keycloak client and its approved organization Flow. Keycloak
-performs local authentication or brokers the upstream provider selected by that
-binding. Use it after the [managed OIDC migration](managed-oidc-migration.md).
+registered Keycloak or direct Supabase client and its approved organization
+Flow. Keycloak performs local authentication or brokers the upstream provider
+selected by that binding. Use it after the [managed OIDC migration](managed-oidc-migration.md).
 
 ## Prerequisites
 
 Complete the managed transport, client registration, existing-subject mapping
 and active organization/application binding described in the migration guide.
-Obtain the exact **downstream Keycloak** authorization endpoint and Marty client
-ID from that installation. The upstream provider's authorization endpoint belongs
-to Keycloak's broker configuration and is not the endpoint supplied to this runner.
+For Keycloak, obtain its exact downstream authorization endpoint and Marty client
+ID from that installation. For direct Supabase, obtain the registered GoTrue
+authorization endpoint, Marty client ID, and the approved native Supabase login
+UI origin from the installed Flow and registry.
 Keep beta and production clients, callbacks, accounts and evidence separate.
 
 Use a Linux/macOS desktop with Node 24 and the repository's existing
@@ -47,14 +48,19 @@ node tests/scripts/run-managed-oidc-login.cjs \
 `--required-role EXACT_ROLE` optionally asserts an application role from
 `/v1/auth/me`; there is no provider-specific role-name assumption.
 `--timeout-seconds` defaults to 300 and accepts 30 through 900.
+Keycloak is the default. For direct Supabase, set `--provider-mode supabase-direct`,
+set `--native-ui-origin` to the exact registered HTTPS origin, and give the
+registered GoTrue authorization endpoint to `--authorization-endpoint`.
 
 ## What a pass means
 
-The runner establishes an explicit anonymous baseline, requires the managed
-Keycloak provider, observes Marty's authorization redirect and the actual
+The runner establishes an explicit anonymous baseline, checks the expected
+provider mode, observes Marty's authorization redirect and the actual
 main-frame navigation to the configured endpoint, checks the client/callback,
-code flow, S256 PKCE, state and nonce, and observes the correlated GET callback.
-It rejects the retired native POST callback. The resulting session must contain
+code flow, S256 PKCE, state and nonce, and observes the correlated callback.
+Keycloak uses a GET callback. Direct Supabase uses a form POST from the exact
+registered native UI origin with matching state, an authorization code and the
+native proof. Auth independently verifies the proof. The resulting session must contain
 the exact operator email/user ID and organization, and the expected organization
 must appear once in `/v1/organizations/mine`.
 
@@ -77,8 +83,9 @@ claim that the upstream IdP session was revoked.
 
 A private `receipt.json` with schema
 `elevenid.managed-oidc-browser-qualification/v1` records separate gate results.
-Its configuration digest binds the origin, endpoint, client, expected email/user/organization, optional role
-and declared source SHA. It contains no email, raw tokens, authorization codes,
+Its configuration digest binds the origin, endpoint, client, provider mode,
+native UI origin, expected email/user/organization, optional role, and declared
+source SHA. It contains no email, raw tokens, authorization codes,
 nonce, state, cookie values, screenshots or page bodies. The source SHA is an
 **operator declaration**, not an independently measured deployment identity;
 `sourceDeploymentVerified` remains false. Keep release admission evidence alongside
