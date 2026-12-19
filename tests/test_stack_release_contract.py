@@ -1921,4 +1921,12 @@ def test_managed_auth_operator_build_is_a_draft_only_preparation() -> None:
     assert "elevenid.managed-auth-operator-build/v1" in compile_step["run"]
     with pytest.raises(stack_tag_gate.StackTagGateError):
         stack_tag_gate.classify_release_tag("qualification-" + "a" * 40)
-    assert steps[-1]["with"]["path"] == "${{ runner.temp }}/managed-auth-operator-build.json"
+    receipt_dir = "managed-auth-operator-receipt"
+    receipt_name = "managed-auth-operator-build.json"
+    assert f'receipt_dir="$RUNNER_TEMP/{receipt_dir}"' in compile_step["run"]
+    assert 'umask 077' in compile_step["run"]
+    assert 'mkdir -m 700 "$receipt_dir"' in compile_step["run"]
+    assert f'> "$receipt_dir/{receipt_name}"' in compile_step["run"]
+    seal_step = steps_by_name["Seal the tested operator to the approved qualification receiver"]
+    assert f'--receipt-file "$RUNNER_TEMP/{receipt_dir}/{receipt_name}"' in seal_step["run"]
+    assert steps[-1]["with"]["path"] == f"${{{{ runner.temp }}}}/{receipt_dir}/{receipt_name}"
