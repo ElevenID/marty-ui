@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
 import base64
 import hashlib
 import http.client
@@ -30,6 +29,7 @@ DISCOVERY = "/.well-known/openid-configuration"
 JWKS = "/.well-known/jwks.json"
 MAX_DOCUMENT = 65_536
 ENV = {"PATH": "/usr/bin:/bin", "LANG": "C"}
+OPENSSL = "/usr/bin/openssl"
 
 
 def require(condition: bool, reason: str) -> None:
@@ -93,56 +93,56 @@ class FixtureEngine:
         return retired
 
 
+def openssl(*args, key: bytes | None = None) -> bytes:
+    process = subprocess.run([OPENSSL, *map(str, args)], input=key, capture_output=True, env=ENV, timeout=20)
+    require(process.returncode == 0, "OpenSSL could not prepare disposable provider fixture material")
+    return process.stdout
+
+
 def tls(directory: Path) -> tuple[ssl.SSLContext, str, str]:
-    # The protected workflow installs the distro cryptography package in this optional lane.
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Marty disposable Supabase preview CA")])
-    ca_key = ec.generate_private_key(ec.SECP256R1())
-    server_key = ec.generate_private_key(ec.SECP256R1())
-    now = datetime.now(timezone.utc)
-
-    def certificate(subject, key):
-        return (x509.CertificateBuilder().subject_name(subject).issuer_name(name).public_key(key.public_key())
-                .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=2))
-                .not_valid_after(now + timedelta(minutes=30)))
-
-    ca = (certificate(name, ca_key).add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-          .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
-          .sign(ca_key, hashes.SHA256()))
-    leaf = (certificate(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, HOST_ADDRESS)]), server_key)
-            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(HOST_ADDRESS))]),
-                           critical=False)
-            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
-            .sign(ca_key, hashes.SHA256()))
-    root = ca.public_bytes(serialization.Encoding.PEM)
-    chain, key = directory / "tls-chain.pem", directory / "tls-key.pem"
-    chain.write_bytes(leaf.public_bytes(serialization.Encoding.PEM) + root)
-    with key.open("xb") as stream:
-        stream.write(server_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                              serialization.NoEncryption()))
-    key.chmod(0o600)
+    ca, ca_key = directory / "fixture-ca.pem", directory / "fixture-ca-key.pem"
+    leaf, leaf_key, csr = (directory / filename for filename in ("issuer.pem", "issuer-key.pem", "issuer.csr"))
+    config = directory / "request.cnf"
+    config.write_text("[req]\ndistinguished_name = subject\n[subject]\n", encoding="ascii")
+    openssl("req", "-config", config, "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc", "-days", "1",
+            "-subj", "/CN=Owned Supabase preview CA", "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-keyout", ca_key, "-out", ca)
+    openssl("req", "-config", config, "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc",
+            "-subj", f"/CN={HOST_ADDRESS}", "-keyout", leaf_key, "-out", csr)
+    extensions = directory / "issuer.ext"
+    extensions.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                          "extendedKeyUsage=serverAuth\n"
+                          f"subjectAltName=IP:{ipaddress.ip_address(HOST_ADDRESS)}\n", encoding="ascii")
+    openssl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-CAcreateserial", "-days", "1",
+            "-extfile", extensions, "-out", leaf)
+    ca_key.unlink()
+    root = ca.read_bytes()
+    chain = directory / "tls-chain.pem"
+    chain.write_bytes(leaf.read_bytes() + root)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.load_cert_chain(chain, key)
-    key.unlink()
-    return context, root.decode("ascii"), hashlib.sha256(leaf.public_bytes(serialization.Encoding.DER)).hexdigest()
+    context.load_cert_chain(chain, leaf_key)
+    leaf_key.unlink()
+    return context, root.decode("ascii"), hashlib.sha256(openssl("x509", "-in", leaf, "-outform", "DER")).hexdigest()
 
 
 def signing_jwk() -> dict:
-    from cryptography.hazmat.primitives.asymmetric import ec
+    encoded = openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256")
+    rendered = openssl("pkey", "-text", "-noout", key=encoded).decode("ascii").replace("\r\n", "\n")
+    # Translate OpenSSL's named P-256 key to the serialized JWK accepted by GoTrue.
+    components = re.fullmatch(r"Private-Key: \(256 bit\)\npriv:\n([\s0-9a-f:]+)pub:\n([\s0-9a-f:]+)"
+                              r"ASN1 OID: prime256v1\nNIST CURVE: P-256\n?", rendered)
+    require(components is not None, "OpenSSL did not return the selected P-256 key representation")
+    private, public = [bytes.fromhex(re.sub(r"[:\s]", "", value)) for value in components.groups()]
+    require(len(private) == 32 and len(public) == 65 and public[0] == 4,
+            "OpenSSL returned a different P-256 point or scalar representation")
 
-    def encode(number):
-        return base64.urlsafe_b64encode(number.to_bytes(32, "big")).decode("ascii").rstrip("=")
+    def encode(value):
+        return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
 
-    key = ec.generate_private_key(ec.SECP256R1()).private_numbers()
     return {"kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig", "key_ops": ["sign", "verify"],
-            "kid": str(uuid.uuid4()), "x": encode(key.public_numbers.x), "y": encode(key.public_numbers.y),
-            "d": encode(key.private_value)}
+            "kid": str(uuid.uuid4()), "x": encode(public[1:33]), "y": encode(public[33:]),
+            "d": encode(private)}
 
 
 class AuthRoutes(BaseHTTPRequestHandler):

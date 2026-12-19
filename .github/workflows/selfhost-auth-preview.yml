@@ -295,7 +295,6 @@ jobs:
           sudo apt-get install -y -qq --reinstall ubuntu-keyring
           supabase=()
           if [[ "$AUTH_PREVIEW_SUPABASE_ROUTE" == true ]]; then
-            sudo apt-get install -y -qq --no-install-recommends python3-cryptography
             supabase=(--supabase-evidence "$work/auth-preview-supabase-route.json")
           fi
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF,GITHUB_REF_PROTECTED,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,AUTH_PREVIEW_PR,AUTH_PREVIEW_SHA \
