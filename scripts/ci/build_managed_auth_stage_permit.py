@@ -73,9 +73,7 @@ def admit_evidence(review: dict, inputs: dict, signer_sha: str) -> None:
     runtime = inputs["observed_staged_runtime"]
     require(
         runtime["image_lock_sha256"] == protected_runtime["image_lock_sha256"]
-        and set(runtime["images"]) == set(protected_runtime["images"])
-        and all(isinstance(value, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", value)
-                for value in runtime["images"].values()),
+        and runtime["images"] == protected_runtime["images"],
         "Reviewed stage does not cover the authenticated full prepared image closure",
     )
 

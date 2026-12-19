@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +13,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "ci"))
 import check_managed_auth_staged_runtime as stage
+import collect_managed_auth_qualification_inputs as collector
+from check_managed_auth_staged_files import OPERATOR
+from verify_completed_auth_preview import BOUND_FILES
 
 
 ENGINE = str(uuid.uuid4())
@@ -103,3 +107,87 @@ def test_refuses_unavailable_or_changed_runtime(tmp_path, runtime, change):
         inspected[PLUGIN]["digests"] = [POSTGRES]
     with pytest.raises((ValueError, subprocess.CalledProcessError)):
         stage.observe_staged_runtime(tmp_path, recorded, ENGINE)
+
+
+@pytest.fixture
+def stage_claim():
+    source = "a" * 40
+    package = {name: "b" * 64 for name in BOUND_FILES}
+    operator = {"sha256": "c" * 64, "size": 512}
+    checked = {
+        "source_sha": source,
+        "source_ref": collector.SOURCE_REF,
+        "platform": "linux/amd64",
+        "completed_packaged_preview": {
+            "prepared_files": package,
+            "preview_run_id": 12,
+            "preview_producer_sha": "d" * 40,
+            "rootless_images": {"observation": {"rootless_observation": {
+                "image_lock_sha256": package[collector.LOCK], "images": IDS,
+            }}},
+        },
+        "candidate_operator_receipt": {"build": operator, "run_id": 13, "producer_sha": "e" * 40},
+    }
+    staged_files = {name: {"sha256": value, "size": 100} for name, value in package.items()}
+    staged_files[OPERATOR] = operator
+    runtime = {"engine_id": ENGINE, "platform": "linux/amd64", "runtime": {"profile": "rootless"},
+               "images": dict(IDS), "image_lock_sha256": package[collector.LOCK]}
+    context = {
+        "schema": "elevenid.managed-auth-stage-context/v1",
+        "source_sha": source,
+        "phase": "staged",
+        "runtime": "rootless",
+        "guest_id": str(uuid.uuid4()),
+        "disk_id": "pinned-disk",
+        "engine_id": ENGINE,
+        "installation_id": str(uuid.uuid4()),
+        "nonce": "f" * 64,
+        "provider_selection_sha256": "1" * 64,
+        "trusted_roots_sha256": "2" * 64,
+    }
+    evidence = {**checked, "observed_private_staging": staged_files, "observed_staged_runtime": runtime}
+    return checked, evidence, context
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Linux private output custody")
+def test_collector_retains_exact_stage_evidence_once(tmp_path, monkeypatch, capsys, stage_claim):
+    checked, evidence, context = stage_claim
+    output_directory = tmp_path / "private"
+    output_directory.mkdir(mode=0o700)
+    output = output_directory / "qualification-inputs.json"
+    monkeypatch.setattr(collector, "collect", lambda **_: copy.deepcopy(checked))
+    monkeypatch.setattr(collector, "verify_draft", lambda _: None)
+    monkeypatch.setattr(collector, "context_from_file", lambda _: context)
+    monkeypatch.setattr(collector, "verify_staged_files", lambda *_: evidence["observed_private_staging"])
+    monkeypatch.setattr(collector, "observe_staged_runtime", lambda *_: evidence["observed_staged_runtime"])
+    monkeypatch.setattr(sys, "argv", [
+        "collector", "--source-sha", checked["source_sha"], "--preview-run-id", "12",
+        "--preview-producer-sha", "d" * 40, "--operator-run-id", "13",
+        "--operator-producer-sha", "e" * 40, "--assets-dir", str(tmp_path),
+        "--stage-context", str(tmp_path / "stage.json"), "--stage-evidence-out", str(output),
+    ])
+
+    collector.main()
+    request = json.loads(capsys.readouterr().out)
+    retained = output.read_bytes()
+    assert retained == collector.canonical(evidence)
+    assert request["qualification_inputs_sha256"] == hashlib.sha256(retained).hexdigest()
+    assert output.stat().st_mode & 0o777 == 0o600
+
+    with pytest.raises(SystemExit):
+        collector.main()
+    assert not capsys.readouterr().out
+    assert output.read_bytes() == retained
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Linux stage signer")
+def test_signer_refuses_substituted_image_id_even_when_request_hash_matches(monkeypatch, stage_claim):
+    import build_managed_auth_stage_permit as signer
+
+    checked, evidence, context = stage_claim
+    monkeypatch.setattr(signer, "collect", lambda *_args, **_kwargs: checked)
+    monkeypatch.setattr(signer, "verify_producer_ancestor", lambda *_: None)
+    signer.admit_evidence(collector.stage_request(evidence, context), evidence, "3" * 40)
+    evidence["observed_staged_runtime"]["images"][POSTGRES] = "sha256:" + "4" * 64
+    with pytest.raises(ValueError, match="authenticated full prepared image closure"):
+        signer.admit_evidence(collector.stage_request(evidence, context), evidence, "3" * 40)
