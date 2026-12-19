@@ -11,6 +11,8 @@ mod crypto_provider;
 pub mod grpc_request;
 #[cfg(feature = "https")]
 pub mod https;
+#[cfg(feature = "oid4vcgo-shadow")]
+pub mod oid4vcgo_shadow;
 mod secret_kms;
 pub mod startup;
 mod tls;

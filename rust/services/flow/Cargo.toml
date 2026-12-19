@@ -8,6 +8,9 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+oid4vcgo-shadow = ["marty-service-runtime/oid4vcgo-shadow"]
+
 [dependencies]
 marty-service-contracts = { path = "../../crates/service-contracts" }
 marty-service-runtime = { path = "../../crates/service-runtime", features = ["workload-identity", "https"] }

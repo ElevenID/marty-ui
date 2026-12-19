@@ -1,0 +1,41 @@
+name: OID4VCgo observer
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - integrations/oid4vcgo-shadow/**
+      - contracts/issuance-static-discovery.json
+      - rust/crates/service-runtime/src/oid4vcgo_shadow.rs
+      - rust/services/flow/src/verification_request.rs
+      - rust/services/issuance/src/http.rs
+      - .github/workflows/oid4vcgo-shadow.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  observer:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+      - name: Check released parsers and the one-way Rust pipe
+        working-directory: integrations/oid4vcgo-shadow
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go mod download
+          bash check.sh

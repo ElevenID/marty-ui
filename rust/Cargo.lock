@@ -5305,6 +5305,7 @@ dependencies = [
  "mmf-platform",
  "mmf-runtime",
  "mmf-security",
+ "serde_json",
  "tokio",
  "tokio-rustls",
  "tokio-stream",
