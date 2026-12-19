@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import uuid
 
 from verify_completed_auth_preview import require, verify_completed
 
@@ -21,6 +22,8 @@ from probe_auth_vm_registry_handoff import transfer_registry_archive
 def restore(archive: Path, registry: Path, runtime: Path, vm_id: str, *, run_id: str,
             source: str, producer: str) -> dict:
     require(os.geteuid() == 0, "Live archive restore requires the owned root controller")
+    identity = uuid.UUID(vm_id)
+    require(identity.version == 4 and str(identity) == vm_id, "Invalid live qualification VM identity")
     verified = verify_completed(run_id, source, producer, require_rootless=True)
     closure = verified["rootless_images"]["observation"]
     observed = closure["rootless_observation"]

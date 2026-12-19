@@ -143,8 +143,10 @@ def guest_main(contract: dict) -> None:
             "--mount", f"type=bind,source={data},target=/var/lib/registry,readonly",
             "--mount", f"type=bind,source={config},target=/etc/distribution/config.yml,readonly", registry)
         retained = {}
+        attempted = []
         try:
             for ref, identity in sorted(expected.items()):
+                attempted.append(ref)
                 for attempt in range(5):
                     result = subprocess.run([*docker, "pull", "--platform", "linux/amd64", ref],
                                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=180)
@@ -176,6 +178,13 @@ def guest_main(contract: dict) -> None:
                     if capacity.f_bavail * capacity.f_frsize < contract["reserve"]:
                         raise ValueError("Guest storage reserve was consumed during live image import")
                 retained[ref] = actual
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if keep_images:
+                # Only refs explicitly attempted on the initially empty owned engine are eligible.
+                for ref in attempted:
+                    subprocess.run([*docker, "image", "rm", ref], timeout=35, check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            raise
         finally:
             run("stop", name)
             run("rm", name)
