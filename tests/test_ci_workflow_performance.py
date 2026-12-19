@@ -66,7 +66,7 @@ RELEASE_TEST_COMMAND = (
     'if [[ "$UI_DEPENDENCY_SECURITY_SELECTED" == true ]]; then\n'
     '  pytest_exclusions+=("--ignore=tests/test_ui_dependency_security.py")\n'
     'fi\n'
-    'python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20 "${pytest_exclusions[@]}"\n'
+    'python -X faulthandler -m pytest tests -n 3 --dist=loadscope -v --tb=short --durations=20 "${pytest_exclusions[@]}"\n'
 )
 ROOT_OPTIONAL_SECRET_CASES = (
     "test_creates_exact_seven_empty_private_files",

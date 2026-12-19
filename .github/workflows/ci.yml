@@ -3774,7 +3774,7 @@ jobs:
           if [[ "$UI_DEPENDENCY_SECURITY_SELECTED" == true ]]; then
             pytest_exclusions+=("--ignore=tests/test_ui_dependency_security.py")
           fi
-          python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20 "${pytest_exclusions[@]}"
+          python -X faulthandler -m pytest tests -n 3 --dist=loadscope -v --tb=short --durations=20 "${pytest_exclusions[@]}"
       - name: Exercise root-owned disposable TLS staging contracts
         if: needs.changes.outputs.release_policy_test_only != 'true' && needs.changes.outputs.k8s_policy_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         shell: bash
