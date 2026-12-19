@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import pwd
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -19,7 +20,9 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from installer_candidate_controller import ControllerLease
-from installer_candidate_vm_create import _read_record, create_overlay
+from installer_candidate_vm_create import _bytes, _read_record, create_overlay
+from installer_candidate_dispatch import executable, ssh_options
+from installer_host_probe import command
 from installer_candidate_vm_launch import _start_ticks, launch
 from installer_candidate_vm_live_observe import ROOTLESS_GUEST_SCHEMA, observe
 from installer_candidate_vm_policy import RESOLUTE_IMAGE, ROOTLESS_STARTUP_PROFILE
@@ -83,6 +86,47 @@ def retire(registry: Path, vm_id: str) -> None:
             os.close(handle)
 
 
+def cloud_init_diagnostic(registry: Path, seed: dict) -> str | None:
+    """Report only fixed, bounded bootstrap data over the pinned guest identity."""
+    directory = Path(seed["control_dir"])
+    release.require(directory.parent == registry and directory.name.endswith(".control"),
+                    "Guest diagnostic control directory differs")
+    key, hosts = directory / "controller_ed25519", directory / "known_hosts"
+
+    def pinned() -> None:
+        for path, bound, maximum in (
+            (key, seed["controller_private_sha256"], 8192),
+            (hosts, seed["known_hosts_sha256"], 4096),
+        ):
+            release.require(release.digest(_bytes(path, maximum)) == bound,
+                            "Guest diagnostic identity material changed")
+
+    pinned()
+    ssh = Path("/usr/bin/ssh")
+    executable(ssh)
+    options = ssh_options(key, hosts, seed["ssh_port"])
+    options.extend(["-o", "HostKeyAlgorithms=ssh-ed25519"])
+    names = sorted(seed["packages"])
+    release.require(all(name.isascii() and name.replace("-", "").replace(".", "").isalnum()
+                        for name in names), "Guest diagnostic package name invalid")
+    summary = ("import json, subprocess; "
+               "result = subprocess.run(['/usr/bin/cloud-init','status','--format','json'], "
+               "capture_output=True, timeout=5); data = json.loads(result.stdout); "
+               "print(json.dumps({k:data.get(k) for k in ('status','extended_status','errors','recoverable_errors')}))")
+    remote = ("/usr/bin/python3 -I -c " + shlex.quote(summary)
+              + "; /usr/bin/apt-cache policy " + " ".join(shlex.quote(name) for name in names))
+    with tempfile.TemporaryDirectory(prefix="managed-auth-guest-diagnostic-") as home:
+        raw = command([str(ssh), *options, "-T", "installer@127.0.0.1", remote],
+                      timeout=20, limit=16_384,
+                      env={"HOME": home, "PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
+    pinned()
+    status, _, packages = raw.decode("utf-8").partition("\n")
+    value = json.loads(status)
+    print("Guest cloud-init diagnostic: " + json.dumps(value, sort_keys=True), flush=True)
+    print("Guest apt package policy:\n" + packages, flush=True)
+    return value.get("status")
+
+
 def run() -> dict:
     root = Path(tempfile.mkdtemp(prefix="managed-auth-hosted-vm-", dir="/var/tmp"))
     root.chmod(0o711)
@@ -105,17 +149,27 @@ def run() -> dict:
         account_created = True
         identity = pwd.getpwnam(account)
         transfer(source, registry, overlays, runtime, vm_id=vm_id, uid=identity.pw_uid, gid=identity.pw_gid)
-        prepare(source, registry, overlays, runtime, vm_id=vm_id, ssh_port=available_port(),
-                resource_profile=ROOTLESS_STARTUP_PROFILE)
+        seed = prepare(source, registry, overlays, runtime, vm_id=vm_id, ssh_port=available_port(),
+                       resource_profile=ROOTLESS_STARTUP_PROFILE)
         launched = launch(source, registry, overlays, runtime, vm_id=vm_id,
                           resource_profile=ROOTLESS_STARTUP_PROFILE)
         deadline = time.monotonic() + 300
+        diagnostic_after = time.monotonic() + 30
         while True:
             try:
                 readiness = observe(registry, runtime, vm_id=vm_id, guest_readiness=True)
                 break
             except (OSError, ValueError) as error:
-                if time.monotonic() >= deadline or _start_ticks(launched["pid"]) != launched["start_ticks"]:
+                now = time.monotonic()
+                live = _start_ticks(launched["pid"]) == launched["start_ticks"]
+                state = None
+                if live and now >= diagnostic_after:
+                    try:
+                        state = cloud_init_diagnostic(registry, seed)
+                    except (OSError, ValueError) as diagnostic_error:
+                        print(f"Guest diagnostic unavailable: {diagnostic_error}", flush=True)
+                    diagnostic_after = now + 60
+                if now >= deadline or not live or state == "error":
                     raise ValueError(f"Hosted guest did not reach the pinned rootless readiness gate: {error}") from error
                 time.sleep(5)
         release.require(readiness["schema"] == ROOTLESS_GUEST_SCHEMA
