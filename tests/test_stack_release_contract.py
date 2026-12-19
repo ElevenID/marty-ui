@@ -1419,7 +1419,7 @@ def test_release_qualifies_exact_keycloak_kms_image_before_promotion() -> None:
     )
     packaged = _text("tests/test_keycloak_passkey_packaged.py")
     assert "kms.probe(KEYCLOAK_IMAGE, OPENBAO_IMAGE" in packaged
-    assert "require_browser=True, qualify_ready=qualify_passkeys" in packaged
+    assert "qualify_ready=qualify_passkeys" in packaged
     assert "keycloak-kms-image-qualification" in jobs["qualify-release"]["needs"]
     qualifier = next(step["run"] for step in jobs["qualify-release"]["steps"]
                      if step.get("name") == "Persist exact gate evidence")

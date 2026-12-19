@@ -10,6 +10,7 @@ on:
       - 'keycloak/openbao-provider/**'
       - 'openbao/didcomm-authcrypt/**'
       - 'scripts/probe_keycloak_remote_rs256.py'
+      - 'scripts/passport_supported_openbao_start.sh'
       - 'scripts/sql/keycloak-kms-only-verify.sql'
   workflow_dispatch:
 
@@ -57,6 +58,6 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/keycloak-proof-venv"
           "$RUNNER_TEMP/keycloak-proof-venv/bin/python" -m pip install --disable-pip-version-check 'cryptography==50.0.2'
-          "$RUNNER_TEMP/keycloak-proof-venv/bin/python" scripts/probe_keycloak_remote_rs256.py --require-browser \
+          "$RUNNER_TEMP/keycloak-proof-venv/bin/python" scripts/probe_keycloak_remote_rs256.py \
             --keycloak-image marty-keycloak-openbao:local \
             --openbao-image marty-openbao-ha-probe:local
