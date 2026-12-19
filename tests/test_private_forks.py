@@ -58,6 +58,40 @@ class PrivateForkAccessTests(unittest.TestCase):
                 continue
             self.assertNotIn("PRIVATE_FORKS_READ_TOKEN", step.get("env", {}))
 
+    def test_target_scoped_fetch_remains_in_exact_native_ci_jobs(self):
+        import yaml
+        workflow = yaml.safe_load((HELPER.parents[2] / ".github/workflows/ci.yml").read_text())
+        expected = {
+            "test-rust-feature-probe": (".github/feature-regression/rust-probe/Cargo.toml", "host-tuple"),
+            "test-openbao-didcomm-plugin": ("rust/Cargo.toml", "host-tuple"),
+            "test-rust-services": ("rust/Cargo.toml", "host-tuple"),
+            "test-rust-service-images": ("rust/Cargo.toml", "host-tuple"),
+            "test-native-operator": ("rust/Cargo.toml", "host-tuple --target x86_64-unknown-linux-musl"),
+        }
+        scoped = {}
+        for name, job in workflow["jobs"].items():
+            for step in job.get("steps", []):
+                command = step.get("run", "")
+                if 'private-forks.py" fetch' not in command or "--target" not in command:
+                    continue
+                self.assertNotIn(name, scoped)
+                scoped[name] = command
+                self.assertEqual(step["if"], "vars.PRIVATE_FORKS_ENABLED == 'true'")
+                self.assertEqual(step["env"], {"PRIVATE_FORKS_READ_TOKEN": "${{ secrets.PRIVATE_FORKS_READ_TOKEN }}"})
+        self.assertEqual(scoped, {
+            name: f'python3 ".github/scripts/private-forks.py" fetch --manifest-path "{manifest}" --target {targets}'
+            for name, (manifest, targets) in expected.items()
+        })
+        for job_name, command in (
+            ("test-rust-feature-probe", 'cargo fetch --locked --offline --manifest-path "$manifest" --target host-tuple'),
+            ("test-rust-services", "cargo fetch --locked --offline --target host-tuple"),
+            ("test-rust-service-images", "cargo fetch --locked --offline --target host-tuple"),
+        ):
+            runs = [step.get("run", "") for step in workflow["jobs"][job_name]["steps"]]
+            self.assertTrue(any(command in run for run in runs))
+            self.assertFalse(any(line.strip() in ('cargo fetch --locked', 'cargo fetch --locked --manifest-path "$manifest"')
+                                 for run in runs for line in run.splitlines()))
+
     def context(self, name="pull_request"):
         env = {
             "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "ElevenID/marty-ui",
