@@ -10,7 +10,7 @@ import re
 import uuid
 
 from installer_candidate_vm_launch_evidence import bind_provisioned_launch
-from installer_candidate_vm_live_observe import bind_pre_dispatch
+from installer_candidate_vm_live_observe import bind_pre_dispatch, bind_process_check
 from installer_candidate_vm_guest_readiness import ROOTLESS_FACT_FIELDS, validate_rootless_facts
 from installer_candidate_vm_policy import ROOTLESS_UID, seed_profile
 import installer_release as release
@@ -27,7 +27,8 @@ GUEST_FIELDS = {
 
 
 def bind_target(records: dict[str, bytes], initial_raw: bytes, current: dict,
-                *, observation_id: str, installation_id: str, now: int) -> dict:
+                *, observation_id: str, installation_id: str, now: int,
+                staged: bool = False) -> dict:
     """Return only coordinates proved consistent with an exact v2 launch chain."""
     release.exact(records, RECORDS, "VM provisioning records")
     release.require(type(now) is int and now > 0,
@@ -41,8 +42,10 @@ def bind_target(records: dict[str, bytes], initial_raw: bytes, current: dict,
                     "VM initial evidence is not canonical")
     bound = bind_provisioned_launch(**records,
                                     boot_id=initial["controller_boot_id"])
-    bind_pre_dispatch(initial_raw, current, observation_id=observation_id,
-                      now=now)
+    if staged:
+        bind_process_check(initial_raw, current, observation_id=observation_id, now=now)
+    else:
+        bind_pre_dispatch(initial_raw, current, observation_id=observation_id, now=now)
     release.require(initial["record_sha256"] == current["record_sha256"]
                     == bound, "VM evidence does not bind provisioning bytes")
     creation = release.decode(records["creation_receipt"])
@@ -50,7 +53,9 @@ def bind_target(records: dict[str, bytes], initial_raw: bytes, current: dict,
     seed = release.decode(records["seed_receipt"])
     resource_profile = seed_profile(seed)
     launch = release.decode(records["launch_receipt"])
-    guest = current["guest"]
+    release.require(not staged or resource_profile is not None,
+                    "Staged owner review requires a provisioned rootless VM")
+    guest = initial["guest"] if staged else current["guest"]
     release.exact(guest, GUEST_FIELDS | (ROOTLESS_FACT_FIELDS if resource_profile else set()),
                   "VM guest readiness")
     if resource_profile:
@@ -102,9 +107,10 @@ def bind_target(records: dict[str, bytes], initial_raw: bytes, current: dict,
                  known_hosts_sha256=seed["known_hosts_sha256"]),
         provisioning_sha256=bound,
         initial_guest_readiness_sha256=release.digest(initial_raw),
-        pre_dispatch_sha256=release.digest(release.encode(current)),
         qualified=False, dispatch_authorized=False,
     )
+    observation_hash = "stage_process_sha256" if staged else "pre_dispatch_sha256"
+    result[observation_hash] = release.digest(release.encode(current))
     if resource_profile:
         result.update({key: guest[key] for key in ROOTLESS_FACT_FIELDS})
     return result
