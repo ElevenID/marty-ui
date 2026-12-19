@@ -40,15 +40,19 @@ def test_ci_retries_transient_public_wheel_errors_without_skipping_digests() -> 
             step["run"] for step in jobs[job_id]["steps"]
             if step.get("name") in {"Install dependencies", "Install released test dependencies"}
         )
+        assert "set -euo pipefail" in install
+        # A single bounded parallel transfer must fail if any wheel cannot be
+        # downloaded, and each independently locked digest must still match.
+        command = next(
+            line for line in install.replace("\\\n", " ").splitlines()
+            if line.startswith("curl ")
+        )
+        assert "curl --parallel --parallel-immediate --parallel-max 3 --fail-early --fail --location --silent --show-error" in command
+        assert "--connect-timeout 15 --max-time 60 --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120" in command
         for name in ("marty_rs", "verification", "iso18013"):
-            assert (
-                "curl --fail --location --silent --show-error --connect-timeout 15 "
-                "--max-time 60 --retry 5 --retry-all-errors "
-                "--retry-delay 2 --retry-max-time 120 "
-                f'"${name}_uri" --output "${name}_wheel"'
-            ) in install
-            assert f'echo "${{{name}_digest#sha256:}}  ${name}_wheel" | sha256sum --check --strict' in install
-
+            assert f'"${name}_uri" --output "${name}_wheel"' in command
+            digest_check = f'echo "${{{name}_digest#sha256:}}  ${name}_wheel" | sha256sum --check --strict'
+            assert install.index("curl ") < install.index(digest_check) < install.index("uv pip install")
 
 def test_every_workflow_run_download_binds_the_repository_explicitly() -> None:
     commands: list[tuple[Path, str]] = []
