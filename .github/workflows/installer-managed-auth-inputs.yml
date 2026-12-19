@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/installer-managed-auth-inputs.yml'
       - 'scripts/installer_host_probe.py'
+      - 'scripts/ci/probe_auth_preview_registry_handoff.sh'
   workflow_dispatch:
     inputs:
       source_sha:
@@ -162,3 +163,4 @@ jobs:
             engine_id, runtime, rootless_resource_controls, docker_version, compose_version,
             docker_memory_bytes, guest_memory_bytes, docker_data_filesystem, resource_counts
           }' <<<"$observation"
+          bash scripts/ci/probe_auth_preview_registry_handoff.sh
