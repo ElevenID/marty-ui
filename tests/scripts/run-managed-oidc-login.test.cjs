@@ -158,6 +158,24 @@ test('accepts an origin-bound direct Supabase form and rejects callback replay',
   journey.response(NATIVE_CALLBACK, 303, ORIGIN + '/', 'POST', nativeForm());
   assert.throws(() => journey.assertHealthy(), /unexpected_callback/);
 });
+test('the native form accepts the Auth proof size limit without widening other parameters', () => {
+  const form = nativeForm();
+  const fields = new URLSearchParams(form.body);
+  fields.set('native_access_token', `a.${'b'.repeat(16380)}.c`);
+  const accepted = startedJourney(directConfig());
+  accepted.response(NATIVE_CALLBACK, 303, ORIGIN + '/', 'POST', { ...form, body: fields.toString() });
+  assert.equal(accepted.complete, true);
+
+  for (const [field, value] of [
+    ['native_access_token', `a.${'b'.repeat(16381)}.c`], ['code', 'c'.repeat(2049)],
+  ]) {
+    const oversized = new URLSearchParams(fields);
+    oversized.set(field, value);
+    const rejected = startedJourney(directConfig());
+    rejected.response(NATIVE_CALLBACK, 303, ORIGIN + '/', 'POST', { ...form, body: oversized.toString() });
+    assert.throws(() => rejected.assertHealthy(), { code: 'authorization_parameter_invalid' });
+  }
+});
 for (const [label, url, method, form, code] of [
   ['GET callback', callbackUrl(), 'GET', undefined, 'unexpected_callback'],
   ['callback query', callbackUrl(), 'POST', nativeForm(), 'native_callback_transport_mismatch'],

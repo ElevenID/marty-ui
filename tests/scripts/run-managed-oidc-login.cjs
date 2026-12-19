@@ -60,9 +60,9 @@ function options(argv) {
   return cfg;
 }
 
-function single(query, key) {
+function single(query, key, maximum = 2048) {
   const values = query.getAll(key);
-  check(values.length === 1 && text(values[0], 2048), 'authorization_parameter_invalid');
+  check(values.length === 1 && text(values[0], maximum), 'authorization_parameter_invalid');
   return values[0];
 }
 function authorization(location, cfg) {
@@ -132,8 +132,8 @@ function createJourney(cfg) {
               && typeof form.body === 'string' && form.body.length <= 24576, 'native_callback_transport_mismatch');
             fields = new URLSearchParams(form.body);
             check([...fields.keys()].length === 3, 'native_callback_fields_mismatch');
-            const token = single(fields, 'native_access_token');
-            check(token.length <= 16384 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token),
+            const token = single(fields, 'native_access_token', 16384);
+            check(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token),
               'native_callback_token_required');
           }
           check(!fields.has('error') && !fields.has('error_description'), 'provider_rejected_login');
