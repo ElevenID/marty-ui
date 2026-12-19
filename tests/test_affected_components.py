@@ -852,3 +852,51 @@ def test_manual_dispatch_cannot_claim_the_shared_cold_image_route():
     needs["test-rust-service-images"]["outputs"]["shared_selfhost_result"] = "success"
     with pytest.raises(ValueError, match="invalid shared cold image route"):
         CI.check_results(value, needs, environment("workflow_dispatch"))
+
+
+@pytest.mark.parametrize("path", [
+    "scripts/ci/build_auth_preview.sh",
+    "scripts/ci/run_auth_preview.sh",
+    "tests/test_auth_preview_script_contract.py",
+])
+@pytest.mark.parametrize(("event", "change", "scoped"), [
+    ("pull_request", "regular", True),
+    ("pull_request", "added", False),
+    ("pull_request", "deleted", False),
+    ("pull_request", "mode", False),
+    ("pull_request", "mixed_unknown", False),
+    ("merge_group", "regular", False),
+])
+def test_auth_preview_scope_exact_regular_entries(tmp_path, path, event, change, scoped):
+    repo, git, base = fixture_repo(tmp_path)
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if change != "added":
+        target.write_text("base\n")
+        git("add", ".")
+        git("commit", "-qm", "record preview source")
+        base = git("rev-parse", "HEAD")
+    if change == "deleted":
+        target.unlink()
+    else:
+        target.write_text("changed\n")
+    if change == "mixed_unknown":
+        (repo / "scripts/unknown-preview-input.sh").write_text("changed\n")
+    git("add", "-A")
+    if change == "mode":
+        git("update-index", "--chmod=+x", path)
+    git("commit", "-qm", "change preview input")
+    head = git("rev-parse", "HEAD")
+    output = tmp_path / "outputs"
+    output.touch()
+    env = {**os.environ, **environment(event), "BASE_SHA": base,
+           "SOURCE_SHA": head, "HEAD_SHA": head,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo,
+                   env=env, check=True, capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert value["selected_jobs"] == (
+        ["changes", "public-protocol-contract", "security", "test-release-contracts"]
+        if scoped else sorted(CI.JOB_FLAGS)
+    )
+    CI.check_results(value, results(value), env)
