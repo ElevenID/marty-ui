@@ -19,6 +19,20 @@ on:
         description: Reviewed service-to-digest JSON for independent infrastructure images
         required: true
         type: string
+      stage_rootless_images:
+        description: Observe the exact image closure inside the task-owned rootless qualification VM
+        required: false
+        default: false
+        type: boolean
+      retain_rootless_images:
+        description: Seal the observed rootless image archive for the approved qualification receiver
+        required: false
+        default: false
+        type: boolean
+      image_recipient_sha256:
+        description: SHA-256 fingerprint of the reviewed image-transfer recipient certificate
+        required: false
+        type: string
 
 permissions: {}
 
@@ -29,7 +43,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.run_attempt == 1
     runs-on: ubuntu-26.04
-    timeout-minutes: 100
+    timeout-minutes: ${{ inputs.stage_rootless_images && 120 || 100 }}
     permissions:
       contents: read
       pull-requests: read
@@ -38,14 +52,23 @@ jobs:
     env:
       AUTH_PREVIEW_SHA: ${{ inputs.source_sha }}
       AUTH_PREVIEW_PR: ${{ inputs.pull_request }}
+      AUTH_PREVIEW_STAGE_ROOTLESS: ${{ inputs.stage_rootless_images }}
       PLATFORM_PACKAGER_SOURCE: f402f74aeaf4ab4e4563e054aa232591c64bd00a
     steps:
       - name: Bind the reviewed draft source
         env:
           GH_TOKEN: ${{ github.token }}
+          RETAIN_ROOTLESS_IMAGES: ${{ inputs.retain_rootless_images }}
+          APPROVED_IMAGE_RECIPIENT_SHA256: ${{ inputs.image_recipient_sha256 }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$RETAIN_ROOTLESS_IMAGES" == true ]]; then
+            [[ "$AUTH_PREVIEW_STAGE_ROOTLESS" == true && "$AUTH_PREVIEW_PR" == 2253 ]]
+            [[ "$APPROVED_IMAGE_RECIPIENT_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          else
+            test -z "$APPROVED_IMAGE_RECIPIENT_SHA256"
+          fi
           [[ "$AUTH_PREVIEW_PR" =~ ^[1-9][0-9]*$ && "$AUTH_PREVIEW_SHA" =~ ^[a-f0-9]{40}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/pulls/$AUTH_PREVIEW_PR" |
             jq -e --arg sha "$AUTH_PREVIEW_SHA" --arg repository "$GITHUB_REPOSITORY" '
@@ -75,6 +98,13 @@ jobs:
           test "$(git -C platform-packager rev-parse HEAD)" = "$PLATFORM_PACKAGER_SOURCE"
           mkdir -m 700 "$RUNNER_TEMP/auth-preview-tools"
           cp scripts/ci/build_auth_preview.sh scripts/ci/run_auth_preview.sh "$RUNNER_TEMP/auth-preview-tools/"
+          if [[ "$AUTH_PREVIEW_STAGE_ROOTLESS" == true ]]; then
+            test "$AUTH_PREVIEW_PR" = 2253
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            mkdir -m 700 "$RUNNER_TEMP/auth-preview-tools/protected"
+            git archive HEAD scripts |
+              tar -x -C "$RUNNER_TEMP/auth-preview-tools/protected"
+          fi
           sha256sum .github/scripts/private-forks.py services/Dockerfile services/Dockerfile.migrations \
             scripts/ci/run-public-rust-build.sh services/Dockerfile.dockerignore \
             services/Dockerfile.migrations.dockerignore > "$RUNNER_TEMP/auth-preview-tools/reader-inputs.sha256"
@@ -241,6 +271,63 @@ jobs:
             ${{ runner.temp }}/auth-preview/openbao-retirement.json
           if-no-files-found: error
           retention-days: 2
+      - name: Observe the complete prepared image closure on disposable rootless Docker
+        if: inputs.stage_rootless_images
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/auth-preview"
+          tools="$RUNNER_TEMP/auth-preview-tools"
+          protected="$tools/protected/scripts"
+          bash "$tools/build_auth_preview.sh" close "$work"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils cloud-init gpgv
+          sudo apt-get install -y -qq --reinstall ubuntu-keyring
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF,GITHUB_REF_PROTECTED,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,AUTH_PREVIEW_PR,AUTH_PREVIEW_SHA \
+            /usr/bin/python3 -B "$protected/ci/probe_hosted_managed_auth_guest.py" --prepared-work "$work" \
+            | tee "$work/auth-preview-rootless-images.json" >/dev/null
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        if: inputs.stage_rootless_images
+        with:
+          subject-path: ${{ runner.temp }}/auth-preview/auth-preview-rootless-images.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.stage_rootless_images
+        with:
+          name: auth-preview-rootless-images-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/auth-preview/auth-preview-rootless-images.json
+            ${{ runner.temp }}/auth-preview/prepared/prepared-selfhost-images.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Seal the exact observed registry archive
+        if: inputs.retain_rootless_images
+        env:
+          APPROVED_IMAGE_RECIPIENT_SHA256: ${{ inputs.image_recipient_sha256 }}
+          MANAGED_AUTH_IMAGE_RECIPIENT_PEM: ${{ vars.MANAGED_AUTH_IMAGE_RECIPIENT_PEM }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/auth-preview"
+          protected="$RUNNER_TEMP/auth-preview-tools/protected/scripts"
+          /usr/bin/python3 -B "$protected/ci/retain_auth_preview_registry.py" \
+            --work "$work" --output "$work/encrypted-registry-transfer" \
+            --approved-recipient "$APPROVED_IMAGE_RECIPIENT_SHA256"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        if: inputs.retain_rootless_images
+        with:
+          subject-path: ${{ runner.temp }}/auth-preview/encrypted-registry-transfer/auth-preview-registry-transfer.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.retain_rootless_images
+        with:
+          name: auth-preview-encrypted-registry-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/auth-preview/encrypted-registry-transfer/auth-preview-registry-transfer.json
+            ${{ runner.temp }}/auth-preview/encrypted-registry-transfer/auth-preview-registry.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - name: Retire the owned loopback registry
         if: always()
         shell: bash

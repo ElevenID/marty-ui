@@ -1,0 +1,166 @@
+name: Managed Auth candidate operator
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact reviewed head of draft PR 2253
+        required: true
+        type: string
+      retain_encrypted_operator:
+        description: Retain only an encrypted operator for the approved disposable receiver
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'ElevenID/marty-ui' && github.repository_id == '1140864197' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      CANDIDATE_SHA: ${{ inputs.source_sha }}
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Bind the reviewed draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/2253" |
+            jq -e --arg sha "$CANDIDATE_SHA" --arg repository "$GITHUB_REPOSITORY" '
+              .number == 2253 and .head.sha == $sha and .state == "open" and .draft and
+              .head.repo.full_name == $repository and .base.repo.full_name == $repository and
+              .head.repo.id == 1140864197 and .base.repo.id == 1140864197 and .base.ref == "main"
+            ' >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+          targets: x86_64-unknown-linux-musl
+      - name: Prepare the native build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          df -h "$RUNNER_TEMP"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends musl-tools cmake
+      - name: Authorize private fork access
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 ".github/scripts/private-forks.py" check
+      - name: Fetch protected workspace dependencies
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Build and test the draft Linux operator
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          test -z "${PRIVATE_FORKS_READ_TOKEN:-}"
+          target="$RUNNER_TEMP/managed-auth-operator-target"
+          export MARTY_DEPLOY_SOURCE_SHA="$CANDIDATE_SHA"
+          export MARTY_DEPLOY_RELEASE_TAG="qualification-$CANDIDATE_SHA"
+          cargo fetch --locked --manifest-path rust/Cargo.toml
+          export CARGO_NET_OFFLINE=true
+          cargo test --locked --manifest-path rust/Cargo.toml \
+            --target-dir "$target" -p marty-deployment-catalog
+          bash scripts/ci/qualify-installer-compose-model.sh "$target"
+          CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release \
+            --manifest-path rust/Cargo.toml --target-dir "$target" \
+            --target x86_64-unknown-linux-musl -p marty-deployment-catalog --bin marty-deploy
+          operator="$target/x86_64-unknown-linux-musl/release/marty-deploy"
+          identity="$(timeout 10 "$operator" --build-identity)"
+          test "$identity" = "$CANDIDATE_SHA:$MARTY_DEPLOY_RELEASE_TAG"
+          readelf --program-headers "$operator" > "$RUNNER_TEMP/managed-auth-operator-headers"
+          if grep -q INTERP "$RUNNER_TEMP/managed-auth-operator-headers"; then
+            echo 'The candidate deployment operator is not static.' >&2
+            exit 1
+          fi
+          bytes="$(stat -c %s "$operator")"
+          [[ "$bytes" =~ ^[1-9][0-9]{0,8}$ && "$bytes" -le 134217728 ]]
+          digest="$(sha256sum "$operator" | cut -d ' ' -f 1)"
+          receipt_dir="$RUNNER_TEMP/managed-auth-operator-receipt"
+          mkdir -m 700 "$receipt_dir"
+          jq -n --arg source "$CANDIDATE_SHA" --arg producer "$GITHUB_SHA" \
+            --arg repo "$GITHUB_REPOSITORY" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg identity "$identity" --arg bytes "$bytes" --arg digest "$digest" '
+              {schema:"elevenid.managed-auth-operator-build/v1",
+               repository:$repo,pull_request:2253,source_sha:$source,producer_sha:$producer,
+               run_id:($run|tonumber),run_attempt:($attempt|tonumber),platform:"linux/amd64",
+               operator:{identity:$identity,size:($bytes|tonumber),sha256:$digest}}
+            ' > "$receipt_dir/managed-auth-operator-build.json"
+      - name: Seal the tested operator to the approved qualification receiver
+        if: inputs.retain_encrypted_operator
+        env:
+          MANAGED_AUTH_RECEIVER_CERT_PEM: ${{ vars.MANAGED_AUTH_OPERATOR_RECIPIENT_PEM }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -n "$MANAGED_AUTH_RECEIVER_CERT_PEM"
+          staging=$(mktemp -d "$RUNNER_TEMP/managed-auth-operator-transfer.XXXXXXXX")
+          trap 'rm -f -- "$staging/marty-deploy-linux-amd64"; rmdir -- "$staging"' EXIT
+          install -m 700 \
+            "$RUNNER_TEMP/managed-auth-operator-target/x86_64-unknown-linux-musl/release/marty-deploy" \
+            "$staging/marty-deploy-linux-amd64"
+          output="$RUNNER_TEMP/managed-auth-encrypted-operator"
+          mkdir -m 700 "$output"
+          env -i PATH=/usr/bin:/bin LANG=C \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REPOSITORY_ID="$GITHUB_REPOSITORY_ID" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_REF_PROTECTED="$GITHUB_REF_PROTECTED" \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_WORKFLOW_REF="$GITHUB_WORKFLOW_REF" \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            MANAGED_AUTH_RECEIVER_CERT_PEM="$MANAGED_AUTH_RECEIVER_CERT_PEM" \
+            /usr/bin/python3 -B scripts/managed_auth_operator_transport.py seal \
+              --operator "$staging/marty-deploy-linux-amd64" \
+              --receipt-file "$RUNNER_TEMP/managed-auth-operator-receipt/managed-auth-operator-build.json" --output "$output"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.retain_encrypted_operator
+        with:
+          name: managed-auth-encrypted-operator-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/managed-auth-encrypted-operator/managed-auth-operator.cms
+            ${{ runner.temp }}/managed-auth-encrypted-operator/managed-auth-operator-transfer.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: managed-auth-operator-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/managed-auth-operator-receipt/managed-auth-operator-build.json
+          if-no-files-found: error
+          retention-days: 7

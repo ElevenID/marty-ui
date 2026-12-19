@@ -439,6 +439,21 @@ else
           all=true
         fi
         ;;
+      scripts/ci/build_auth_preview.sh|scripts/ci/run_auth_preview.sh|tests/test_auth_preview_script_contract.py)
+        # These exact preview-only entry points are consumed by the protected,
+        # manually dispatched Auth preview workflow, not a product image.
+        # Root release pytest exercises their fail-closed shell contract; keep
+        # security scanning and public protocol checks. Unproved changes stay full.
+        before_mode=$(git ls-tree "$BASE_SHA" -- "$path" | cut -d ' ' -f 1)
+        after_mode=$(git ls-tree HEAD -- "$path" | cut -d ' ' -f 1)
+        if [[ "$before_mode" == "$after_mode" &&
+              ( "$after_mode" == 100644 || "$after_mode" == 100755 ) ]]; then
+          release=true
+          security=true
+        else
+          all=true
+        fi
+        ;;
       tests/*|scripts/*|.github/workflows/*|.github/codeql/*|.dockerignore)
         all=true
         ;;

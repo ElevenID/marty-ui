@@ -2166,7 +2166,7 @@ def test_native_operator_acquires_locked_targets_before_single_offline_execution
         "shell": "bash",
         "working-directory": "${{ github.workspace }}",
         "env": {"PRIVATE_FORKS_READ_TOKEN": "${{ secrets.PRIVATE_FORKS_READ_TOKEN }}"},
-        "run": 'python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"',
+        "run": 'python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml" --target host-tuple --target x86_64-unknown-linux-musl',
     }
     assert steps[position + 1] is exercise
     assert steps[0]["with"]["persist-credentials"] is False

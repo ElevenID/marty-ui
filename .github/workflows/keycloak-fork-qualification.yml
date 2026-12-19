@@ -1,21 +1,28 @@
 name: Keycloak fork qualification
 
-# Candidate-only: no deployment, registry push, secrets, or paid runners.
+# No deployment, registry push, secrets, or paid runners.
 on:
-  push:
-    branches: [elevenid/keycloak-fork-openbao]
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/keycloak-fork-qualification.yml'
+      - '.dockerignore'
+      - 'keycloak/openbao-provider/**'
+      - 'openbao/didcomm-authcrypt/**'
+      - 'scripts/probe_keycloak_remote_rs256.py'
+      - 'scripts/sql/keycloak-kms-only-verify.sql'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: keycloak-fork-qualification-${{ github.ref }}
+  group: keycloak-fork-qualification-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   qualify:
-    if: github.repository == 'ElevenID/marty-ui' && github.ref == 'refs/heads/elevenid/keycloak-fork-openbao'
+    if: github.repository == 'ElevenID/marty-ui'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:

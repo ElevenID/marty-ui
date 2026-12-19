@@ -1,0 +1,159 @@
+name: Managed Auth qualification inputs
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/installer-managed-auth-inputs.yml'
+      - 'scripts/installer_host_probe.py'
+      - 'scripts/ci/probe_auth_preview_registry_handoff.sh'
+      - 'scripts/ci/with_hosted_rootless_engine.sh'
+      - 'scripts/ci/probe_hosted_managed_auth_guest.py'
+      - 'scripts/ci/probe_auth_vm_registry_handoff.py'
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact reviewed head of draft PR 2253
+        required: true
+        type: string
+      preview_run_id:
+        description: Successful protected packaged Auth preview run
+        required: true
+        type: string
+      preview_producer_sha:
+        description: Reviewed protected producer SHA for the packaged preview
+        required: true
+        type: string
+      operator_run_id:
+        description: Successful protected native operator build run
+        required: true
+        type: string
+      operator_producer_sha:
+        description: Reviewed protected producer SHA for the native operator
+        required: true
+        type: string
+      require_rootless:
+        description: Require the independently verified rootless image staging receipt from the preview run
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  collect:
+    if: >-
+      github.repository == 'ElevenID/marty-ui' && github.repository_id == '1140864197' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Collect protected qualification input evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ inputs.source_sha }}
+          PREVIEW_RUN_ID: ${{ inputs.preview_run_id }}
+          PREVIEW_PRODUCER_SHA: ${{ inputs.preview_producer_sha }}
+          OPERATOR_RUN_ID: ${{ inputs.operator_run_id }}
+          OPERATOR_PRODUCER_SHA: ${{ inputs.operator_producer_sha }}
+          REQUIRE_ROOTLESS: ${{ inputs.require_rootless }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          for producer in "$PREVIEW_PRODUCER_SHA" "$OPERATOR_PRODUCER_SHA"; do
+            [[ "$producer" =~ ^[a-f0-9]{40}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/compare/$producer...$GITHUB_SHA" |
+              jq -e --arg base "$producer" '
+                .base_commit.sha == $base and .merge_base_commit.sha == $base and
+                (.status == "ahead" or .status == "identical")
+              ' >/dev/null
+          done
+          rootless=()
+          if [[ "$REQUIRE_ROOTLESS" == true ]]; then
+            rootless=(--require-rootless)
+          fi
+          python3 scripts/ci/collect_managed_auth_qualification_inputs.py "${rootless[@]}" \
+            --source-sha "$CANDIDATE_SHA" \
+            --preview-run-id "$PREVIEW_RUN_ID" --preview-producer-sha "$PREVIEW_PRODUCER_SHA" \
+            --operator-run-id "$OPERATOR_RUN_ID" --operator-producer-sha "$OPERATOR_PRODUCER_SHA" \
+            > "$RUNNER_TEMP/managed-auth-qualification-inputs.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: managed-auth-qualification-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/managed-auth-qualification-inputs.json
+          if-no-files-found: error
+          retention-days: 7
+
+  hosted-rootless:
+    name: Measure disposable hosted rootless runtime
+    if: >-
+      github.repository == 'ElevenID/marty-ui' && github.repository_id == '1140864197' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.id == 1140864197
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Observe a disposable rootless engine and verify retirement
+        shell: bash
+        run: |
+          bash scripts/ci/with_hosted_rootless_engine.sh scripts/installer_host_probe.py \
+            bash scripts/ci/probe_auth_preview_registry_handoff.sh
+
+      - name: Measure disposable KVM availability
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo /usr/bin/python3 -I - <<'PY'
+          import fcntl
+          import os
+
+          KVM_GET_API_VERSION = 0xAE00
+          KVM_CREATE_VM = 0xAE01
+          try:
+              node = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+              try:
+                  version = fcntl.ioctl(node, KVM_GET_API_VERSION, 0)
+                  if version != 12:
+                      print(f"Hosted KVM unavailable: unsupported API version {version}")
+                  else:
+                      vm = fcntl.ioctl(node, KVM_CREATE_VM, 0)
+                      os.close(vm)
+                      print("Hosted KVM created and released an empty VM")
+              finally:
+                  os.close(node)
+          except OSError as error:
+              print(f"Hosted KVM unavailable: {error.strerror} (errno {error.errno})")
+          PY
+
+      - name: Boot the signed Ubuntu rootless qualification guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils cloud-init gpgv
+          keyring=/usr/share/keyrings/ubuntu-cloudimage-keyring.gpg
+          stat -c 'Hosted image keyring before package refresh: %F owner=%u mode=%a links=%h size=%s' "$keyring"
+          sudo apt-get install -y -qq --reinstall ubuntu-keyring
+          stat -c 'Hosted image keyring after package refresh: %F owner=%u mode=%a links=%h size=%s' "$keyring"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_EVENT_NAME \
+            /usr/bin/python3 -B scripts/ci/probe_hosted_managed_auth_guest.py

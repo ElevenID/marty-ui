@@ -40,15 +40,19 @@ def test_ci_retries_transient_public_wheel_errors_without_skipping_digests() -> 
             step["run"] for step in jobs[job_id]["steps"]
             if step.get("name") in {"Install dependencies", "Install released test dependencies"}
         )
+        assert "set -euo pipefail" in install
+        # A single bounded parallel transfer must fail if any wheel cannot be
+        # downloaded, and each independently locked digest must still match.
+        command = next(
+            line for line in install.replace("\\\n", " ").splitlines()
+            if line.startswith("curl ")
+        )
+        assert "curl --parallel --parallel-immediate --parallel-max 3 --fail-early --fail --location --silent --show-error" in command
+        assert "--connect-timeout 15 --max-time 60 --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120" in command
         for name in ("marty_rs", "verification", "iso18013"):
-            assert (
-                "curl --fail --location --silent --show-error --connect-timeout 15 "
-                "--max-time 60 --retry 5 --retry-all-errors "
-                "--retry-delay 2 --retry-max-time 120 "
-                f'"${name}_uri" --output "${name}_wheel"'
-            ) in install
-            assert f'echo "${{{name}_digest#sha256:}}  ${name}_wheel" | sha256sum --check --strict' in install
-
+            assert f'"${name}_uri" --output "${name}_wheel"' in command
+            digest_check = f'echo "${{{name}_digest#sha256:}}  ${name}_wheel" | sha256sum --check --strict'
+            assert install.index("curl ") < install.index(digest_check) < install.index("uv pip install")
 
 def test_every_workflow_run_download_binds_the_repository_explicitly() -> None:
     commands: list[tuple[Path, str]] = []
@@ -1885,3 +1889,44 @@ def test_generic_release_provenance_only_omits_exact_dedicated_archives() -> Non
         original["type"] = "other"
         assert selected_uris() == residual | {original["uri"]}
         original["type"] = "release" if component["name"] == "marty-integration-tests" else "npm"
+
+
+def test_managed_auth_operator_build_is_a_draft_only_preparation() -> None:
+    workflow = _text(".github/workflows/installer-managed-auth-operator.yml")
+    document = yaml.safe_load(workflow)
+    assert set(document[True]) == {"workflow_dispatch"}
+    assert document["permissions"] == {}
+    assert set(document["jobs"]) == {"prepare"}
+    job = document["jobs"]["prepare"]
+    assert "github.ref == 'refs/heads/main' && github.ref_protected" in job["if"]
+    assert "github.run_attempt == 1" in job["if"]
+    assert "environment" not in job
+    assert job["permissions"] == {"contents": "read", "pull-requests": "read"}
+    steps = job["steps"]
+    steps_by_name = {step["name"]: step for step in steps if "name" in step}
+    assert 'pulls/2253' in steps_by_name["Bind the reviewed draft"]["run"]
+    assert "and .draft" in steps_by_name["Bind the reviewed draft"]["run"]
+    draft_checkout = next(step for step in steps if step.get("with", {}).get("path") == "candidate")
+    check = steps_by_name["Authorize private fork access"]
+    fetch = steps_by_name["Fetch protected workspace dependencies"]
+    compile_step = steps_by_name["Build and test the draft Linux operator"]
+    assert steps.index(check) < steps.index(fetch) < steps.index(draft_checkout) < steps.index(compile_step)
+    assert check["if"] == fetch["if"]
+    assert "env" not in check
+    assert draft_checkout["with"]["ref"] == "${{ inputs.source_sha }}"
+    assert draft_checkout["with"]["persist-credentials"] is False
+    assert "env" not in compile_step
+    assert "qualify-installer-compose-model.sh" in compile_step["run"]
+    assert 'MARTY_DEPLOY_RELEASE_TAG="qualification-$CANDIDATE_SHA"' in compile_step["run"]
+    assert "elevenid.managed-auth-operator-build/v1" in compile_step["run"]
+    with pytest.raises(stack_tag_gate.StackTagGateError):
+        stack_tag_gate.classify_release_tag("qualification-" + "a" * 40)
+    receipt_dir = "managed-auth-operator-receipt"
+    receipt_name = "managed-auth-operator-build.json"
+    assert f'receipt_dir="$RUNNER_TEMP/{receipt_dir}"' in compile_step["run"]
+    assert 'umask 077' in compile_step["run"]
+    assert 'mkdir -m 700 "$receipt_dir"' in compile_step["run"]
+    assert f'> "$receipt_dir/{receipt_name}"' in compile_step["run"]
+    seal_step = steps_by_name["Seal the tested operator to the approved qualification receiver"]
+    assert f'--receipt-file "$RUNNER_TEMP/{receipt_dir}/{receipt_name}"' in seal_step["run"]
+    assert steps[-1]["with"]["path"] == f"${{{{ runner.temp }}}}/{receipt_dir}/{receipt_name}"

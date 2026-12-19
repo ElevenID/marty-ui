@@ -84,6 +84,12 @@ class ControllerLease:
             authorization, inventory, expected=expected, guest_id=guest_id, disk_id=disk_id,
             engine_id=engine_id, installation_id=installation_id, consumed_at=consumed_at,
             now=now)
+        return self._persist(receipt["nonce"], receipt)
+
+    def _persist(self, nonce: str, receipt: dict) -> bytes:
+        release.require(self.parent is not None and self.owner_pid == os.getpid(),
+                        "controller lease is not held by this process")
+        release.sha(nonce, 64)
         raw = release.encode(receipt)
         release.require(len(raw) <= release.acceptance.MAX_REPORT_BYTES,
                         "controller receipt exceeds bound")
@@ -94,7 +100,7 @@ class ControllerLease:
                             "controller registry changed")
         finally:
             os.close(current)
-        fd = os.open(receipt["nonce"] + ".json",
+        fd = os.open(nonce + ".json",
                      os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o600, dir_fd=self.parent)
         try:
