@@ -9,12 +9,11 @@ import re
 import shlex
 import subprocess
 import tarfile
-import tempfile
 import time
 
 from installer_candidate_controller import ControllerLease
 from installer_candidate_dispatch import executable, ssh_options
-from installer_candidate_vm_create import _bytes, _read_record
+from installer_candidate_vm_create import _bytes
 from installer_candidate_vm_live_observe import observe
 import installer_release as release
 from check_managed_auth_staged_runtime import LOCK
@@ -268,7 +267,7 @@ def transfer_sample(root: Path, registry: Path, runtime: Path, seed: dict, readi
 
 
 def transfer_registry(root: Path, data: Path, registry: Path, runtime: Path, seed: dict,
-                      readiness: dict, *, expected: dict, source: str | None) -> dict:
+                      readiness: dict, *, expected: dict, source: str | None, keep_images: bool = False) -> dict:
     """Transfer only the owned registry data and the exact approved digest closure."""
     import shutil
 
@@ -283,7 +282,13 @@ def transfer_registry(root: Path, data: Path, registry: Path, runtime: Path, see
     with tarfile.open(archive, mode="x:") as tar:
         tar.add(local_data, arcname="docker")
     try:
-        return transfer_registry_archive(archive, registry, runtime, seed, readiness, expected=expected, source=source)
+        archive_identity = None
+        if keep_images:
+            with archive.open("rb") as stream:
+                archive_identity = (hashlib.file_digest(stream, "sha256").hexdigest(), archive.stat().st_size)
+            expected = {reference: item["id"] for reference, item in expected.items()}
+        return transfer_registry_archive(archive, registry, runtime, seed, readiness, expected=expected, source=source,
+                                         keep_images=keep_images, archive_identity=archive_identity)
     finally:
         archive.unlink()
 
