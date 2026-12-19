@@ -52,9 +52,9 @@ function options(argv) {
   check(/^[0-9]+$/.test(cfg['timeout-seconds']) && Number(cfg['timeout-seconds']) >= 30
     && Number(cfg['timeout-seconds']) <= 900, 'invalid_timeout');
   check(['true', 'false'].includes(cfg['export-session']), 'invalid_export_option');
-  check(['login', 'cancel-continuation'].includes(cfg.scenario), 'invalid_scenario');
-  check(cfg.scenario !== 'cancel-continuation' || cfg['export-session'] === 'false',
-    'continuation_cancellation_cannot_export_session');
+  check(['login', 'cancel-continuation', 'expire-continuation'].includes(cfg.scenario), 'invalid_scenario');
+  check(cfg.scenario === 'login' || cfg['export-session'] === 'false',
+    'continuation_refusal_cannot_export_session');
   check(path.isAbsolute(cfg['output-dir']) && path.resolve(cfg['output-dir']) === cfg['output-dir'],
     'absolute_output_directory_required');
   check(process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0' && !process.env.DEBUG
@@ -185,6 +185,7 @@ async function api(request, origin, route, method = 'GET') {
       return null;
     }
     if (status === 401 && route === '/v1/auth/me') return { authenticated: false };
+    if (status === 401 && route === '/v1/auth/continuation') return null;
     check(status === 200, 'application_api_failed');
     const headers = response.headers();
     check(/^application\/json(?:\s*;|$)/i.test(headers['content-type'] || ''), 'application_json_required');
@@ -299,6 +300,28 @@ async function browserLogin(context, cfg, notify, sleep) {
     }
     journey.assertHealthy();
     const cancelContinuation = cfg.scenario === 'cancel-continuation';
+    if (cfg.scenario === 'expire-continuation') {
+      check(journey.requiresContinuation, 'continuation_required_for_expiry');
+      const route = '/v1/auth/continuation';
+      const active = await api(context.request, cfg.origin, route);
+      const expiry = active?.expires_at_unix_ms;
+      const remaining = expiry - Date.now();
+      check(active?.schema_version === 1 && Number.isSafeInteger(expiry)
+        && ['credential_required', 'awaiting_approval', 'ready'].includes(active.status)
+        && remaining > 0 && remaining <= 900_000, 'live_continuation_required_for_expiry');
+      notify({ event: 'wait_for_application_continuation_expiry', expiresAt: new Date(expiry).toISOString() });
+      const waitUntil = performance.now() + remaining + 1000;
+      while (performance.now() < waitUntil) {
+        journey.assertHealthy();
+        check(!page.isClosed() && !journey.continued, 'continuation_interrupted_before_expiry');
+        await sleep(Math.min(1000, Math.max(1, waitUntil - performance.now())));
+      }
+      journey.assertHealthy();
+      check(!page.isClosed() && !journey.continued, 'continuation_interrupted_before_expiry');
+      check(await api(context.request, cfg.origin, route) === null, 'expired_continuation_not_refused');
+      anonymous(await api(context.request, cfg.origin, '/v1/auth/me'));
+      return false;
+    }
     check(!cancelContinuation || journey.requiresContinuation, 'continuation_required_for_cancellation');
     if (journey.requiresContinuation) {
       notify({ event: cancelContinuation ? 'cancel_application_continuation_in_isolated_test_browser'
@@ -334,7 +357,7 @@ async function qualify(cfg, playwright, notify = () => {}, sleep = ms => new Pro
     declaredSourceSha: cfg['source-sha'], providerMode: cfg['provider-mode'], scenario: cfg.scenario,
     sourceDeploymentVerified: false,
     result: 'stopped', loginVerified: false, sessionVerified: false, membershipVerified: false,
-    continuationCompleted: false, continuationCancellationVerified: false,
+    continuationCompleted: false, continuationCancellationVerified: false, continuationExpiryVerified: false,
     requiredRoleVerified: false, localLogoutVerified: false, oldSessionRejected: false,
     providerLogoutVerified: false, mfaVerified: false, tokenClaimsIndependentlyInspected: false,
     issuanceVerified: false, persistenceVerified: false, rotationVerified: false,
@@ -357,6 +380,8 @@ async function qualify(cfg, playwright, notify = () => {}, sleep = ms => new Pro
     receipt.continuationCompleted = await browserLogin(context, cfg, notify, sleep);
     if (cfg.scenario === 'cancel-continuation') {
       receipt.continuationCancellationVerified = true;
+    } else if (cfg.scenario === 'expire-continuation') {
+      receipt.continuationExpiryVerified = true;
     } else {
       receipt.loginVerified = receipt.sessionVerified = receipt.membershipVerified = true;
       receipt.requiredRoleVerified = Boolean(cfg['required-role']);
@@ -412,7 +437,7 @@ async function main(argv) {
       + '  --organization-id EXPECTED_ORG_ID --source-sha DECLARED_40_HEX_SHA\n'
       + '  --output-dir NEW_ABSOLUTE_DIRECTORY [--required-role EXACT_ROLE]\n'
       + '  [--provider-mode keycloak|supabase-direct] [--native-ui-origin HTTPS_ORIGIN]\n'
-      + '  [--scenario login|cancel-continuation]\n'
+      + '  [--scenario login|cancel-continuation|expire-continuation]\n'
       + '  [--timeout-seconds 30..900] [--export-session true|false]\n'
       + 'Run on a Linux/macOS desktop with the existing tests Playwright install.\n'
       + 'Output parent must be owned, mode 0700, and outside the checkout.\n'

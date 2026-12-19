@@ -65,7 +65,12 @@ test('accepts canonical, isolated configuration', () => assert.deepEqual(options
 test('continuation cancellation is a separate scenario without session export', () => {
   const cfg = config(undefined, { scenario: 'cancel-continuation' });
   assert.deepEqual(options(args(cfg)), cfg);
-  assert.throws(() => options(args({ ...cfg, 'export-session': 'true' })), /cancellation_cannot_export/);
+  assert.throws(() => options(args({ ...cfg, 'export-session': 'true' })), /refusal_cannot_export/);
+});
+test('continuation expiry is a separate scenario without session export', () => {
+  const cfg = config(undefined, { scenario: 'expire-continuation' });
+  assert.deepEqual(options(args(cfg)), cfg);
+  assert.throws(() => options(args({ ...cfg, 'export-session': 'true' })), /refusal_cannot_export/);
 });
 test('direct Supabase requires an explicit canonical native UI origin', () => {
   assert.deepEqual(options(args(directConfig())), directConfig());
@@ -275,6 +280,8 @@ function fakePlaywright(cfg, faults = {}) {
     closed: false,
     async newContext(opts) {
       assert.deepEqual(opts, { ignoreHTTPSErrors: false, serviceWorkers: 'block' });
+      let continuationReads = 0;
+      let expiry;
       const context = { jar: [], closed: false,
         async cookies() { return context.jar; },
         async addCookies(cookies) { context.jar = cookies.map(c => ({ ...c })); },
@@ -320,6 +327,20 @@ function fakePlaywright(cfg, faults = {}) {
         if (route === '/v1/auth/provider') return response(200, {
           provider_mode: faults.unmanaged || cfg['provider-mode'] === 'supabase-direct' ? 'external' : 'keycloak',
         });
+        if (route === '/v1/auth/continuation') {
+          assert.equal(opts.method, 'GET');
+          continuationReads++;
+          if (faults.expiryAlreadyRefused) return response(401, {});
+          if (continuationReads === 1) {
+            expiry = Date.now() + 25;
+            return response(200, { schema_version: 1, status: 'ready', expires_at_unix_ms: expiry });
+          }
+          assert.ok(Date.now() >= expiry);
+          if (faults.expiryStillActive) return response(200, { schema_version: 1, status: 'ready', expires_at_unix_ms: expiry });
+          if (faults.expiryUnavailable) return response(503, {});
+          if (faults.authenticatedAfterExpiry) context.jar = [cookie()];
+          return response(401, {});
+        }
         if (route === '/v1/auth/me') {
           if (faults.afterLogout503 && revoked.size) return response(503, {});
           if (faults.alreadyAuthenticated || (session && !revoked.has(session))) {
@@ -403,6 +424,21 @@ for (const [faults, code] of [[{ continuation: 'cancel' }, undefined],
     for (const key of ['loginVerified', 'sessionVerified', 'membershipVerified',
       'localLogoutVerified', 'oldSessionRejected', 'exportedSession']) assert.equal(receipt[key], false);
     assert.equal(fs.existsSync(path.join(cfg['output-dir'], 'session-export.json')), false);
+  });
+}
+for (const [faults, code] of [[{}, undefined], [{ expiryAlreadyRefused: true }, 'live_continuation_required_for_expiry'],
+  [{ expiryStillActive: true }, 'expired_continuation_not_refused'], [{ expiryUnavailable: true }, 'application_api_failed'],
+  [{ authenticatedAfterExpiry: true }, 'anonymous_session_required']]) {
+  test('requires live status followed by server refusal after expiry: ' + (code ?? 'success'), async t => {
+    const cfg = { ...directConfig(freshDir(t)), scenario: 'expire-continuation' };
+    const pw = fakePlaywright(cfg, { continuation: 'expire', ...faults });
+    const receipt = await qualify(cfg, pw);
+    assert.equal(receipt.result, code ? 'stopped' : 'passed');
+    assert.equal(receipt.code, code);
+    assert.equal(receipt.continuationExpiryVerified, !code);
+    assert.equal(receipt.continuationCancellationVerified, false);
+    assert.equal(receipt.loginVerified, false);
+    assert.equal(receipt.exportedSession, false);
   });
 }
 for (const fault of ['networkFailure', 'unmanaged', 'badState', 'wrongAccount', 'missingMembership', 'alreadyAuthenticated', 'logoutDoesNotRevoke', 'afterLogout503', 'cleanupFailure']) {

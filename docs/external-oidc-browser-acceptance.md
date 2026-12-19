@@ -78,6 +78,13 @@ reports `continuationCancellationVerified`, and login, membership and logout
 checks apply only to the login scenario. Session export is unavailable for a
 cancellation run.
 
+For expiry, use `--scenario expire-continuation` with a new output directory.
+Leave the continuation page open without finishing or cancelling. The runner
+reads the active continuation's expiry from the application, waits for that
+deadline in the same browser, and requires HTTP 401 on a fresh status read and
+an anonymous identity response. A pass sets `continuationExpiryVerified` and
+records the browser-facing expiry result. Session export is unavailable.
+
 Keycloak owns upstream OIDC protocol validation. Auth validates the downstream
 Keycloak ID token, consumes the bound managed Flow result and resolves the
 existing active organization member before creating the application session.
