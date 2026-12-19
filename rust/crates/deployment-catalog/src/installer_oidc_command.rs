@@ -5,6 +5,9 @@
 use crate::installer_state::{InstallerState, Phase};
 use std::path::Path;
 
+#[path = "installer_managed_auth_stage_permit.rs"]
+mod stage_permit;
+
 pub(crate) const MIGRATION_REQUIRED: &str = "external OIDC installation activation is not qualified; register the organization-scoped managed provider, explicitly link existing members, and activate its application Flow binding before cutover; preserve existing installation evidence";
 
 /// Source implementation does not admit an unqualified external installation.
@@ -29,6 +32,12 @@ pub(crate) fn before_provisioning(
 }
 
 pub fn run(args: &[String]) -> Result<String, String> {
+    if let Some(("verify-stage-permit", options)) = args
+        .split_first()
+        .map(|(operation, options)| (operation.as_str(), options))
+    {
+        return stage_permit::run(options);
+    }
     if args.first().is_some_and(|value| {
         matches!(
             value.as_str(),
