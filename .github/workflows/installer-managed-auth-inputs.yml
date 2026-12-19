@@ -1,6 +1,12 @@
 name: Managed Auth qualification inputs
 
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/installer-managed-auth-inputs.yml'
+      - 'scripts/installer_host_probe.py'
   workflow_dispatch:
     inputs:
       source_sha:
@@ -78,3 +84,65 @@ jobs:
           path: ${{ runner.temp }}/managed-auth-qualification-inputs.json
           if-no-files-found: error
           retention-days: 7
+
+  hosted-rootless:
+    name: Measure disposable hosted rootless runtime
+    if: >-
+      github.repository == 'ElevenID/marty-ui' && github.repository_id == '1140864197' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.id == 1140864197
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Observe a disposable rootless engine and verify retirement
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          test "$(id -u)" -ne 0
+          version=$(dpkg-query -W -f='${Version}' docker-ce)
+          if ! command -v dockerd-rootless-setuptool.sh >/dev/null || ! command -v newuidmap >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends uidmap slirp4netns "docker-ce-rootless-extras=$version"
+          fi
+
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/rootless-docker-config.XXXXXXXX")
+          unset DOCKER_CONTEXT DOCKER_HOST
+          sudo systemctl start "user@$(id -u).service"
+          test ! -e "$XDG_RUNTIME_DIR/docker.sock"
+          test "$(systemctl --user show docker.service -p LoadState --value)" = not-found
+
+          retire() {
+            status=$?
+            trap - EXIT
+            if ! dockerd-rootless-setuptool.sh uninstall; then
+              status=1
+            fi
+            if systemctl --user is-active --quiet docker.service || test -S "$XDG_RUNTIME_DIR/docker.sock"; then
+              echo "Disposable rootless daemon still running" >&2
+              status=1
+            fi
+            exit "$status"
+          }
+          trap retire EXIT
+          dockerd-rootless-setuptool.sh install --force
+          observation=$(python3 -B scripts/installer_host_probe.py --docker-bin /usr/bin/docker)
+          jq -e '
+            .runtime.profile == "rootless" and
+            .rootless_resource_controls == {"cgroup_version":"2","cgroup_driver":"systemd","memory_limit":true} and
+            .predicates.initial_docker_clean and
+            .docker_data_filesystem.free_bytes >= 21474836480 and
+            .docker_memory_bytes >= 7516192768 and .guest_memory_bytes >= 7516192768
+          ' <<<"$observation" >/dev/null
+          jq '{
+            engine_id, runtime, rootless_resource_controls, docker_version, compose_version,
+            docker_memory_bytes, guest_memory_bytes, docker_data_filesystem, resource_counts
+          }' <<<"$observation"
