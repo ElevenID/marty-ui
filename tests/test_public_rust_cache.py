@@ -599,3 +599,26 @@ def test_release_context_restores_only_after_attestation_and_preserves_signed_co
         assert (output / "objects" / OBJECT).read_bytes() == cache_object.read_bytes()
         assert marker.read_text() == "restored=true\n"
     assert calls == ["release artifact metadata lookup", "download", "attestation verification"]
+
+
+def test_release_fanout_reuses_only_the_verified_registry_seed():
+    dockerfile = (ROOT / "services/Dockerfile").read_text()
+    seed_mount = (
+        "--mount=type=bind,from=marty-release-compiler-seed,source=/,"
+        "target=/run/marty-release-seed,ro"
+    )
+    cache_mount = "--mount=type=tmpfs,target=/run/marty-release-sccache"
+    for stage, selection in (
+        ("approval", "approval"),
+        ("delegated-use", "delegated-use"),
+        ("acceptance", "primary"),
+    ):
+        body = dockerfile.split(
+            f"FROM rust-service-primary-libraries AS rust-service-{stage}-builder\n", 1
+        )[1].split("\nFROM ", 1)[0]
+        assert f"run-public-rust-build build-rust-service-binaries {selection}\n" in body
+        assert "id=private_forks_read_token" not in body
+        assert body.count(seed_mount) == (0 if stage == "acceptance" else 1)
+        assert body.count(cache_mount) == (0 if stage == "acceptance" else 1)
+        assert "sharing=private" in body
+        assert "type=cache,id=marty-release" not in body
