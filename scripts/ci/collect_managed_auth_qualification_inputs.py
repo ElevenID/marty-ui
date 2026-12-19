@@ -142,9 +142,10 @@ def collect(
     preview_producer_sha: str,
     operator_run_id: str,
     operator_producer_sha: str,
+    require_rootless: bool = False,
 ) -> dict:
     verify_draft(source_sha)
-    preview = verify_completed(preview_run_id, source_sha, preview_producer_sha)
+    preview = verify_completed(preview_run_id, source_sha, preview_producer_sha, require_rootless=require_rootless)
     operator = verify_operator(operator_run_id, source_sha, operator_producer_sha)
     verify_draft(source_sha)
     return {
@@ -164,6 +165,7 @@ def main() -> None:
     parser.add_argument("--preview-producer-sha", required=True)
     parser.add_argument("--operator-run-id", required=True)
     parser.add_argument("--operator-producer-sha", required=True)
+    parser.add_argument("--require-rootless", action="store_true")
     parser.add_argument("--assets-dir", type=Path)
     parser.add_argument("--stage-context", type=Path)
     options = vars(parser.parse_args())

@@ -277,7 +277,9 @@ jobs:
         if: inputs.stage_rootless_images
         with:
           name: auth-preview-rootless-images-${{ github.run_id }}
-          path: ${{ runner.temp }}/auth-preview/auth-preview-rootless-images.json
+          path: |
+            ${{ runner.temp }}/auth-preview/auth-preview-rootless-images.json
+            ${{ runner.temp }}/auth-preview/prepared/prepared-selfhost-images.json
           if-no-files-found: error
           retention-days: 2
       - name: Retire the owned loopback registry

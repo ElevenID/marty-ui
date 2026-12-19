@@ -22,6 +22,8 @@ BINDING = "prepared/auth-preview-preparation.json"
 STARTUP = "auth-startup-result.json"
 RETIREMENT = "openbao-retirement.json"
 MEMBERS = {BINDING, STARTUP, RETIREMENT}
+ROOTLESS = "auth-preview-rootless-images.json"
+ROOTLESS_LOCK = "prepared/prepared-selfhost-images.json"
 BOUND_FILES = {
     "prepared-selfhost-bundle.json",
     "prepared-selfhost-bundle.zip",
@@ -54,23 +56,23 @@ def api(path: str) -> dict:
     return json.loads(github("api", f"repos/{REPOSITORY}/{path}"))
 
 
-def read_artifact(data: bytes) -> dict[str, bytes]:
+def read_artifact(data: bytes, *, expected: set[str] = MEMBERS, maximum: int = 16_384) -> dict[str, bytes]:
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         members = archive.infolist()
         require(
-            len(members) == len(MEMBERS) and {item.filename for item in members} == MEMBERS,
+            len(members) == len(expected) and {item.filename for item in members} == expected,
             "Auth preview artifact has an unexpected file set",
         )
         require(
-            all(0 < item.file_size <= 16_384 for item in members),
+            all(0 < item.file_size <= maximum for item in members),
             "Auth preview artifact contains an invalid file size",
         )
         return {item.filename: archive.read(item) for item in members}
 
 
-def attest(binding: bytes, producer_sha: str, run_id: str) -> None:
+def attest(binding: bytes, producer_sha: str, run_id: str, *, subject_name: str = Path(BINDING).name) -> None:
     with tempfile.TemporaryDirectory(prefix="completed-auth-preview-") as scratch:
-        subject = Path(scratch) / Path(BINDING).name
+        subject = Path(scratch) / subject_name
         subject.write_bytes(binding)
         proofs = json.loads(github(
             "attestation", "verify", str(subject), "--repo", REPOSITORY,
@@ -90,7 +92,7 @@ def attest(binding: bytes, producer_sha: str, run_id: str) -> None:
                     for row in statement.get("subject", []))
         ):
             return
-    raise ValueError("Auth preview preparation signature is from another invocation")
+    raise ValueError(f"Auth preview signature for {subject_name} is from another invocation")
 
 
 def verify_preparation_binding(binding: dict, source_sha: str, run_id: str) -> None:
@@ -104,7 +106,87 @@ def verify_preparation_binding(binding: dict, source_sha: str, run_id: str) -> N
     )
 
 
-def verify_completed(run_id: str, source_sha: str, producer_sha: str) -> dict:
+def verified_artifact(artifacts: dict, name: str) -> tuple[dict, bytes]:
+    matches = [item for item in artifacts["artifacts"]
+               if item["name"] == name]
+    require(len(matches) == 1, f"Auth preview artifact is missing or ambiguous: {name}")
+    artifact = matches[0]
+    require(
+        artifact["expired"] is False and 0 < artifact["size_in_bytes"] <= 100_000,
+        "Auth preview preparation artifact is expired or oversized",
+    )
+    data = github("api", f"repos/{REPOSITORY}/actions/artifacts/{int(artifact['id'])}/zip")
+    require(
+        len(data) == artifact["size_in_bytes"] and artifact["digest"] == f"sha256:{digest(data)}",
+        "Auth preview artifact bytes differ from the GitHub run record",
+    )
+    return artifact, data
+
+
+def verify_rootless_observation(raw: bytes, lock: bytes, *, source_sha: str, run_id: str,
+                                preparation_sha256: str, lock_sha256: str) -> dict:
+    """Authenticate the contents of an already identified rootless observation."""
+    require(digest(lock) == lock_sha256, "Rootless artifact contains a different prepared image lock")
+    image_lock = json.loads(lock)
+    require(image_lock.get("schema") == "marty.selfhost-image-lock/v1"
+            and isinstance(image_lock.get("services"), dict) and image_lock["services"],
+            "Rootless artifact does not contain the prepared service image closure")
+    refs = {*image_lock["services"].values(), image_lock["openbao_didcomm_image"]}
+    require(all(isinstance(ref, str) and re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}", ref)
+                for ref in refs), "Rootless artifact contains a mutable or malformed image reference")
+    observed = json.loads(raw)
+    require(
+        set(observed) == {"schema", "source_sha", "run_id", "preparation_sha256",
+                          "registry_retired", "rootless_observation"}
+        and observed["schema"] == "elevenid.auth-preview-rootless-images/v1"
+        and observed["source_sha"] == source_sha and type(observed["run_id"]) is int
+        and observed["run_id"] == int(run_id) and observed["preparation_sha256"] == preparation_sha256
+        and observed["registry_retired"] is True,
+        "Rootless observation does not match the successful prepared preview and registry retirement",
+    )
+    facts = observed["rootless_observation"]
+    socket = facts["runtime"]
+    disk = facts["docker_data_filesystem"]
+    images = facts["images"]
+    require(
+        facts["image_lock_sha256"] == lock_sha256 and facts["platform"] == "linux/amd64"
+        and isinstance(images, dict) and set(images) == refs
+        and all(isinstance(value, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", value) for value in images.values())
+        and isinstance(facts["engine_id"], str) and re.fullmatch(r"[A-Za-z0-9:_-]{1,128}", facts["engine_id"])
+        and socket["profile"] == "rootless" and type(socket["uid"]) is int and socket["uid"] > 0
+        and socket["docker_host"] == f'unix:///run/user/{socket["uid"]}/docker.sock'
+        and type(socket["socket_device"]) is int and socket["socket_device"] >= 0
+        and type(socket["socket_inode"]) is int and socket["socket_inode"] > 0
+        and facts["rootless_resource_controls"] == {
+            "cgroup_version": "2", "cgroup_driver": "systemd", "memory_limit": True}
+        and facts["rootless_resource_controls"]["memory_limit"] is True
+        and type(disk["device"]) is int and disk["device"] >= 0
+        and type(disk["free_bytes"]) is int and disk["free_bytes"] >= 20 * 1024**3
+        and all(type(facts[key]) is int and facts[key] >= 7 * 1024**3
+                for key in ("guest_memory_bytes", "docker_memory_bytes")),
+        "Rootless observation lacks the complete locked Linux/amd64 image set or measured engine capacity",
+    )
+    return observed
+
+
+def verify_rootless(artifacts: dict, steps: list[dict], *, source_sha: str, producer_sha: str,
+                    run_id: str, binding: dict, binding_sha256: str) -> dict:
+    matches = [row for row in steps
+               if row["name"] == "Observe the complete prepared image closure on disposable rootless Docker"]
+    require(len(matches) == 1 and matches[0]["conclusion"] == "success",
+            "Protected rootless image staging or daemon retirement did not complete")
+    artifact, data = verified_artifact(artifacts, f"auth-preview-rootless-images-{run_id}")
+    members = read_artifact(data, expected={ROOTLESS, ROOTLESS_LOCK}, maximum=32_768)
+    observed = verify_rootless_observation(
+        members[ROOTLESS], members[ROOTLESS_LOCK], source_sha=source_sha, run_id=run_id,
+        preparation_sha256=binding_sha256, lock_sha256=binding["files"]["prepared-selfhost-images.json"],
+    )
+    attest(members[ROOTLESS], producer_sha, run_id, subject_name=ROOTLESS)
+    return {"artifact_id": artifact["id"], "artifact_digest": artifact["digest"],
+            "observation_sha256": digest(members[ROOTLESS]), "observation": observed}
+
+
+def verify_completed(run_id: str, source_sha: str, producer_sha: str, *, require_rootless: bool = False) -> dict:
     require(re.fullmatch(r"[1-9][0-9]{0,19}", run_id) is not None, "Invalid preview run ID")
     require(
         all(re.fullmatch(r"[a-f0-9]{40}", value) for value in (source_sha, producer_sha)),
@@ -138,19 +220,7 @@ def verify_completed(run_id: str, source_sha: str, producer_sha: str) -> dict:
     )
     artifacts = api(f"{run_path}/artifacts?per_page=100")
     require(artifacts["total_count"] <= 100, "Auth preview artifact listing is incomplete")
-    matches = [item for item in artifacts["artifacts"]
-               if item["name"] == f"auth-preview-preparation-{run_id}"]
-    require(len(matches) == 1, "Auth preview preparation artifact is missing or ambiguous")
-    artifact = matches[0]
-    require(
-        artifact["expired"] is False and 0 < artifact["size_in_bytes"] <= 100_000,
-        "Auth preview preparation artifact is expired or oversized",
-    )
-    data = github("api", f"repos/{REPOSITORY}/actions/artifacts/{int(artifact['id'])}/zip")
-    require(
-        len(data) == artifact["size_in_bytes"] and artifact["digest"] == f"sha256:{digest(data)}",
-        "Auth preview artifact bytes differ from the GitHub run record",
-    )
+    artifact, data = verified_artifact(artifacts, f"auth-preview-preparation-{run_id}")
     members = read_artifact(data)
     binding = json.loads(members[BINDING])
     verify_preparation_binding(binding, source_sha, run_id)
@@ -168,7 +238,7 @@ def verify_completed(run_id: str, source_sha: str, producer_sha: str) -> dict:
         and json.loads(members[RETIREMENT]) == {"preview_openbao_retired": True},
         "Auth preview packaged runtime or its retirement did not meet qualification inputs",
     )
-    return {
+    result = {
         "schema": "elevenid.completed-auth-preview/v1",
         "source_sha": source_sha,
         "preview_producer_sha": producer_sha,
@@ -182,6 +252,12 @@ def verify_completed(run_id: str, source_sha: str, producer_sha: str) -> dict:
         "openbao_retirement_sha256": digest(members[RETIREMENT]),
         "prepared_files": binding["files"],
     }
+    if require_rootless:
+        result["rootless_images"] = verify_rootless(
+            artifacts, prepared[0]["steps"], source_sha=source_sha, producer_sha=producer_sha,
+            run_id=run_id, binding=binding, binding_sha256=result["preparation_sha256"],
+        )
+    return result
 
 
 def main() -> None:
@@ -189,9 +265,11 @@ def main() -> None:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--producer-sha", required=True)
+    parser.add_argument("--require-rootless", action="store_true")
     options = parser.parse_args()
     try:
-        result = verify_completed(options.run_id, options.source_sha, options.producer_sha)
+        result = verify_completed(options.run_id, options.source_sha, options.producer_sha,
+                                  require_rootless=options.require_rootless)
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Could not verify completed Auth preview: {error}\n")
     print(json.dumps(result, indent=2, sort_keys=True))

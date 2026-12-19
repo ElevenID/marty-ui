@@ -31,6 +31,11 @@ on:
         description: Reviewed protected producer SHA for the native operator
         required: true
         type: string
+      require_rootless:
+        description: Require the independently verified rootless image staging receipt from the preview run
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -62,6 +67,7 @@ jobs:
           PREVIEW_PRODUCER_SHA: ${{ inputs.preview_producer_sha }}
           OPERATOR_RUN_ID: ${{ inputs.operator_run_id }}
           OPERATOR_PRODUCER_SHA: ${{ inputs.operator_producer_sha }}
+          REQUIRE_ROOTLESS: ${{ inputs.require_rootless }}
         shell: bash
         run: |
           set -euo pipefail
@@ -75,7 +81,11 @@ jobs:
                 (.status == "ahead" or .status == "identical")
               ' >/dev/null
           done
-          python3 scripts/ci/collect_managed_auth_qualification_inputs.py \
+          rootless=()
+          if [[ "$REQUIRE_ROOTLESS" == true ]]; then
+            rootless=(--require-rootless)
+          fi
+          python3 scripts/ci/collect_managed_auth_qualification_inputs.py "${rootless[@]}" \
             --source-sha "$CANDIDATE_SHA" \
             --preview-run-id "$PREVIEW_RUN_ID" --preview-producer-sha "$PREVIEW_PRODUCER_SHA" \
             --operator-run-id "$OPERATOR_RUN_ID" --operator-producer-sha "$OPERATOR_PRODUCER_SHA" \
