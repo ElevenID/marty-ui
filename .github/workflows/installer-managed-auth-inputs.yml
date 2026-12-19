@@ -107,8 +107,21 @@ jobs:
           test "$(id -u)" -ne 0
           version=$(dpkg-query -W -f='${Version}' docker-ce)
           if ! command -v dockerd-rootless-setuptool.sh >/dev/null || ! command -v newuidmap >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends uidmap slirp4netns "docker-ce-rootless-extras=$version"
+            (
+              apt_source=$(mktemp -d /tmp/managed-auth-apt.XXXXXXXX)
+              trap 'rm -f -- "$apt_source/docker.list" "$apt_source/docker.asc"; rmdir -- "$apt_source"' EXIT
+              chmod 755 "$apt_source"
+              curl -fsSL --retry 2 --max-time 20 https://download.docker.com/linux/ubuntu/gpg -o "$apt_source/docker.asc"
+              chmod 644 "$apt_source/docker.asc"
+              fingerprint=$(gpg --batch --show-keys --with-colons "$apt_source/docker.asc" |
+                awk -F: '$1 == "pub" { primary=1; next } primary && $1 == "fpr" { print $10; primary=0 }')
+              test "$fingerprint" = 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+              docker_repo=https://download.docker.com/linux/ubuntu
+              printf 'deb [arch=amd64 signed-by=%s] %s resolute stable\n' "$apt_source/docker.asc" "$docker_repo" > "$apt_source/docker.list"
+              apt_options=(-o "Dir::Etc::sourcelist=$apt_source/docker.list" -o Dir::Etc::sourceparts=/etc/apt/sources.list.d)
+              sudo apt-get "${apt_options[@]}" update -qq
+              sudo apt-get "${apt_options[@]}" install -y -qq --no-install-recommends uidmap slirp4netns "docker-ce-rootless-extras=$version"
+            )
           fi
 
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
