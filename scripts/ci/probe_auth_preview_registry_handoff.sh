@@ -19,6 +19,7 @@ transfer=$(mktemp -d "$RUNNER_TEMP/auth-preview-registry.XXXXXXXX")
 rootful_registry=
 rootless_registry=
 rootful_image=
+rootful_locked=
 rootless_image=
 prefix="${transfer##*/}"
 
@@ -43,7 +44,10 @@ retire() {
     if [[ -n "$rootless_image" ]]; then
         "${rootless[@]}" image rm "$rootless_image" >/dev/null || cleanup=1
     fi
-    if [[ -n "$rootful_image" ]]; then
+    if [[ -n "$rootful_locked" ]]; then
+        "${rootful[@]}" image rm "$rootful_locked" >/dev/null || cleanup=1
+    fi
+    if [[ -n "$rootful_image" ]] && "${rootful[@]}" image inspect "$rootful_image" >/dev/null 2>&1; then
         "${rootful[@]}" image rm "$rootful_image" >/dev/null || cleanup=1
     fi
     if [[ $cleanup == 0 ]]; then
@@ -64,7 +68,6 @@ trap retire EXIT
 "${rootful[@]}" pull --platform linux/amd64 "$registry" >/dev/null
 "${rootless[@]}" pull --platform linux/amd64 "$registry" >/dev/null
 "${rootful[@]}" pull --platform linux/amd64 "$image" >/dev/null
-config_id=$("${rootful[@]}" image inspect --format '{{.Id}}' "$image")
 rootful_registry=$("${rootful[@]}" run --detach --pull never --network host --name "$prefix-rootful" \
     --user "$(id -u):$(id -g)" --mount "type=bind,source=$transfer,target=/var/lib/registry" \
     --env REGISTRY_HTTP_ADDR=127.0.0.1:5000 "$registry")
@@ -74,8 +77,18 @@ curl --fail --silent --show-error --noproxy '*' --retry 10 --retry-all-errors --
 rootful_image="$reference:seed"
 pushed=$("${rootful[@]}" push --platform linux/amd64 "$rootful_image")
 digest=$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size: [0-9]+.*$/\1/p' <<<"$pushed")
-[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$config_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
 locked="$reference@$digest"
+"${rootful[@]}" pull --platform linux/amd64 "$locked" >/dev/null
+rootful_locked="$locked"
+image_identity() {
+    "$@" image inspect --format '{{json .}}' "$locked" |
+        jq -ce --arg locked "$locked" '
+            select(.Os == "linux" and .Architecture == "amd64" and (.RepoDigests | index($locked) != null)) |
+            {id:.Id, os:.Os, architecture:.Architecture, layers:.RootFS.Layers}
+        '
+}
+rootful_identity=$(image_identity "${rootful[@]}")
 "${rootful[@]}" stop "$rootful_registry" >/dev/null
 "${rootful[@]}" rm "$rootful_registry" >/dev/null
 rootful_registry=
@@ -111,8 +124,10 @@ if [[ "$rootless_image" != "$locked" ]]; then
     "${rootless[@]}" logs --tail 20 "$rootless_registry" >&2 || true
     exit 1
 fi
-"${rootless[@]}" image inspect --format '{{json .}}' "$rootless_image" |
-    jq -e --arg locked "$locked" --arg id "$config_id" '
-        .Id == $id and .Os == "linux" and .Architecture == "amd64" and (.RepoDigests | index($locked) != null)
-    ' >/dev/null
-printf 'Observed identical Linux/amd64 manifest and image ID after handoff: %s %s\n' "$locked" "$config_id"
+
+rootless_identity=$(image_identity "${rootless[@]}")
+if [[ "$rootful_identity" != "$rootless_identity" ]]; then
+    printf 'Rootful and rootless image observations differ: %s %s\n' "$rootful_identity" "$rootless_identity" >&2
+    exit 1
+fi
+printf 'Observed identical Linux/amd64 manifest and image identity after handoff: %s %s\n' "$locked" "$rootless_identity"
