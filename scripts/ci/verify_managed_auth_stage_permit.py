@@ -138,6 +138,7 @@ def verify_permit(*, request: Path, approved_sha256: str, grant_dir: Path, gh: P
         "permit_sha256": digest(inputs[PERMIT]),
         "context_sha256": accepted["context_sha256"],
         "producer_invocation": proof["runInvocationURI"],
+        "issued_at": permit["issued_at"],
         "expires_at": permit["expires_at"],
     }
 
