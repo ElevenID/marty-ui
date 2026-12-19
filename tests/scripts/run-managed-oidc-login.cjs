@@ -92,6 +92,8 @@ function createJourney(cfg) {
   let pending = null;
   let visited = false;
   let completed = false;
+  let requiresContinuation = false;
+  let continued = false;
   let failure = null;
   const native = cfg['provider-mode'] === 'supabase-direct';
   const loginUrl = cfg.origin + '/v1/auth/login?redirect_uri=%2F';
@@ -141,13 +143,29 @@ function createJourney(cfg) {
           check(text(location, 8192), 'callback_failed');
           const destination = httpsUrl(new URL(location, cfg.origin).href);
           check(destination.origin === cfg.origin && !destination.searchParams.has('auth_error'), 'callback_failed');
+          requiresContinuation = destination.pathname === '/auth/continue';
+          check(!requiresContinuation || (!destination.search && !destination.hash), 'continuation_redirect_invalid');
           completed = true;
           pending = null;
         }
       });
     },
+    continuationResponse(raw, status, method) {
+      if (!requiresContinuation || continued || method !== 'POST') return;
+      guard(() => {
+        if (raw === cfg.origin + '/v1/auth/continuation/cancel' && status === 204) {
+          throw new QualificationError('continuation_cancelled');
+        }
+        if (raw === cfg.origin + '/v1/auth/continuation/finish' && status !== 409) {
+          check(status === 200, 'continuation_finish_refused');
+          continued = true;
+        }
+      });
+    },
     assertHealthy() { if (failure) throw failure; },
     get complete() { return completed && !failure; },
+    get requiresContinuation() { return requiresContinuation; },
+    get continued() { return continued && !failure; },
   };
 }
 
@@ -240,8 +258,14 @@ async function browserLogin(context, cfg, notify, sleep) {
   const onRequest = request => { if (isMain(request)) journey.request(request.url(), request.method()); };
   const onResponse = async response => {
     const request = response.request();
-    if (!isMain(request)) return;
     const url = response.url();
+    if (!isMain(request)) {
+      if (journey.requiresContinuation && url.startsWith(cfg.origin + '/v1/auth/continuation/')
+          && request.frame() === page.mainFrame()) {
+        journey.continuationResponse(url, response.status(), request.method());
+      }
+      return;
+    }
     let form;
     if (cfg['provider-mode'] === 'supabase-direct' && request.method() === 'POST'
         && url === cfg.origin + '/v1/auth/callback') {
@@ -268,8 +292,18 @@ async function browserLogin(context, cfg, notify, sleep) {
       await sleep(200);
     }
     journey.assertHealthy();
+    if (journey.requiresContinuation) {
+      notify({ event: 'complete_application_continuation_in_isolated_test_browser' });
+      while (!journey.continued) {
+        journey.assertHealthy();
+        check(!page.isClosed(), 'test_browser_closed');
+        check(Date.now() < deadline, 'continuation_timeout');
+        await sleep(200);
+      }
+    }
     identity(await api(context.request, cfg.origin, '/v1/auth/me'), cfg);
     membership(await api(context.request, cfg.origin, '/v1/organizations/mine'), cfg);
+    return journey.continued;
   } finally {
     page.off('request', onRequest); page.off('response', onResponse);
     await page.close().catch(() => {});
@@ -285,6 +319,7 @@ async function qualify(cfg, playwright, notify = () => {}, sleep = ms => new Pro
     schema: 'elevenid.managed-oidc-browser-qualification/v1', runId: randomUUID(),
     declaredSourceSha: cfg['source-sha'], providerMode: cfg['provider-mode'], sourceDeploymentVerified: false,
     result: 'stopped', loginVerified: false, sessionVerified: false, membershipVerified: false,
+    continuationCompleted: false,
     requiredRoleVerified: false, localLogoutVerified: false, oldSessionRejected: false,
     providerLogoutVerified: false, mfaVerified: false, tokenClaimsIndependentlyInspected: false,
     issuanceVerified: false, persistenceVerified: false, rotationVerified: false,
@@ -304,7 +339,7 @@ async function qualify(cfg, playwright, notify = () => {}, sleep = ms => new Pro
     const expectedMode = cfg['provider-mode'] === 'supabase-direct' ? 'external' : 'keycloak';
     check(provider?.provider_mode === expectedMode, 'managed_provider_required');
     stage = 'provider_login';
-    await browserLogin(context, cfg, notify, sleep);
+    receipt.continuationCompleted = await browserLogin(context, cfg, notify, sleep);
     receipt.loginVerified = receipt.sessionVerified = receipt.membershipVerified = true;
     receipt.requiredRoleVerified = Boolean(cfg['required-role']);
     stage = 'session_replay_baseline';

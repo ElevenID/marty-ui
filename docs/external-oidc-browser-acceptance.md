@@ -64,6 +64,12 @@ native proof. Auth independently verifies the proof. The resulting session must 
 the exact operator email/user ID and organization, and the expected organization
 must appear once in `/v1/organizations/mine`.
 
+If Auth redirects to `/auth/continue`, complete the requested steps in the same
+isolated browser. The runner waits within the original login deadline for the
+application's continuation finish response before checking the session and
+membership. The receipt records observed completion. A cancelled or refused
+continuation stops the run before it can report a verified login.
+
 Keycloak owns upstream OIDC protocol validation. Auth validates the downstream
 Keycloak ID token, consumes the bound managed Flow result and resolves the
 existing active organization member before creating the application session.

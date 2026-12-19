@@ -259,6 +259,17 @@ function fakePlaywright(cfg, faults = {}) {
         async newPage() {
           const page = new EventEmitter(); const frame = {};
           page.mainFrame = () => frame; page.isClosed = () => false; page.close = async () => {};
+          const signIn = () => {
+            context.jar = [cookie({ value: 'test-session-' + (++serial) }), cookie({ domain: 'identity.example.invalid', value: SECRET_SENTINEL })];
+          };
+          context.completeContinuation = () => {
+            const action = faults.continuation === 'cancel' ? 'cancel' : 'finish';
+            const status = { finish: 200, cancel: 204, expire: 401 }[faults.continuation];
+            page.emit('response', { url: () => ORIGIN + '/v1/auth/continuation/' + action,
+              status: () => status, request: () => ({ method: () => 'POST', frame: () => frame,
+                isNavigationRequest: () => false }) });
+            if (faults.continuation === 'finish') signIn();
+          };
           page.goto = async loginUrl => {
             const request = (url, method = 'GET', form) => ({ url: () => url, method: () => method,
               isNavigationRequest: () => true, frame: () => frame, postData: () => form?.body,
@@ -267,12 +278,13 @@ function fakePlaywright(cfg, faults = {}) {
               url: () => url, status: () => status, headers: () => ({ location }), request: () => request(url, method, form) });
             emitResponse(loginUrl, authUrl(cfg)); page.emit('request', request(authUrl(cfg)));
             const state = faults.badState ? 'WRONG' : undefined;
+            const destination = cfg.origin + (faults.continuation ? '/auth/continue' : '/');
             if (cfg['provider-mode'] === 'supabase-direct') {
-              emitResponse(NATIVE_CALLBACK, cfg.origin + '/', 'POST', 303, nativeForm(state));
+              emitResponse(NATIVE_CALLBACK, destination, 'POST', 303, nativeForm(state));
             } else {
-              emitResponse(callbackUrl(state), cfg.origin + '/');
+              emitResponse(callbackUrl(state), destination);
             }
-            context.jar = [cookie({ value: 'test-session-' + (++serial) }), cookie({ domain: 'identity.example.invalid', value: SECRET_SENTINEL })];
+            if (!faults.continuation) signIn();
           };
           return page;
         },
@@ -333,6 +345,23 @@ test('executes the direct Supabase browser path without retaining native proof b
   assert.ok(pw.contexts.every(c => c.closed));
   assert.equal(fs.readFileSync(path.join(cfg['output-dir'], 'receipt.json'), 'utf8').includes(SECRET_SENTINEL), false);
 });
+for (const [action, result, code] of [['finish', 'passed', undefined],
+  ['cancel', 'stopped', 'continuation_cancelled'], ['expire', 'stopped', 'continuation_finish_refused']]) {
+  test('observes application continuation ' + action + ' after the provider callback', async t => {
+    const cfg = directConfig(freshDir(t));
+    const pw = fakePlaywright(cfg, { continuation: action });
+    const receipt = await qualify(cfg, pw, ({ event }) => {
+      if (event === 'complete_application_continuation_in_isolated_test_browser') {
+        pw.contexts[0].completeContinuation();
+      }
+    }, async () => {});
+    assert.equal(receipt.result, result);
+    assert.equal(receipt.code, code);
+    assert.equal(receipt.continuationCompleted, action === 'finish');
+    assert.equal(receipt.loginVerified, action === 'finish');
+    assert.equal(receipt.mfaVerified, false);
+  });
+}
 for (const fault of ['networkFailure', 'unmanaged', 'badState', 'wrongAccount', 'missingMembership', 'alreadyAuthenticated', 'logoutDoesNotRevoke', 'afterLogout503', 'cleanupFailure']) {
   test('orchestration stops and closes resources for ' + fault, async t => {
     const cfg = config(freshDir(t)); const pw = fakePlaywright(cfg, { [fault]: true });
