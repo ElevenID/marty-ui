@@ -13,6 +13,7 @@ import zipfile
 from pathlib import Path
 
 from check_managed_auth_staged_files import verify_staged_files
+from managed_auth_stage_request import SOURCE_REF, context_from_file, stage_request
 from verify_completed_auth_preview import (
     REPOSITORY,
     REPOSITORY_ID,
@@ -35,6 +36,7 @@ def verify_draft(source_sha: str) -> None:
         and draft["state"] == "open"
         and draft["draft"] is True
         and draft["head"]["sha"] == source_sha
+        and f"refs/heads/{draft['head']['ref']}" == SOURCE_REF
         and draft["base"]["ref"] == "main"
         and all(draft[key]["repo"]["id"] == REPOSITORY_ID
                 and draft[key]["repo"]["full_name"] == REPOSITORY for key in ("head", "base")),
@@ -148,6 +150,7 @@ def collect(
         "schema": "elevenid.managed-auth-qualification-inputs/v1",
         "source_sha": source_sha,
         "platform": "linux/amd64",
+        "source_ref": SOURCE_REF,
         "candidate_operator_receipt": operator,
         "completed_packaged_preview": preview,
     }
@@ -161,13 +164,17 @@ def main() -> None:
     parser.add_argument("--operator-run-id", required=True)
     parser.add_argument("--operator-producer-sha", required=True)
     parser.add_argument("--assets-dir", type=Path)
+    parser.add_argument("--stage-context", type=Path)
     options = vars(parser.parse_args())
     assets_dir = options.pop("assets_dir")
+    stage_context = options.pop("stage_context")
     try:
         inputs = collect(**options)
         if assets_dir is not None:
             inputs["observed_private_staging"] = verify_staged_files(assets_dir, inputs)
             verify_draft(options["source_sha"])
+        if stage_context is not None:
+            inputs = stage_request(inputs, context_from_file(stage_context))
     except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError,
             zipfile.BadZipFile) as error:
         parser.exit(1, f"Could not collect Managed Auth qualification inputs: {error}\n")
