@@ -30,7 +30,7 @@ is complete.
 The existing command retains its file-only behavior:
 
 ```sh
-marty-deploy oidc inspect-bootstrap --install-dir /absolute/installation
+marty-deploy external-oidc inspect-bootstrap --install-dir /absolute/installation
 ```
 
 It returns the existing `elevenid.installer-managed-auth-status/v1` schema with
@@ -40,7 +40,7 @@ The live source path requires the same explicit verification inputs used by
 the signed bootstrap consumer:
 
 ```sh
-marty-deploy oidc inspect-bootstrap \
+marty-deploy external-oidc inspect-bootstrap \
   --install-dir /absolute/installation \
   --authorization-file /absolute/managed-auth-authorization.json \
   --docker-bin /absolute/docker \
@@ -354,14 +354,14 @@ boundary: apply reconciliation publishes its aggregate and requires a separate
 Two separate gated commands select the original apply or rollback direction:
 
 ```sh
-marty-deploy oidc reconcile-bootstrap \
+marty-deploy external-oidc reconcile-bootstrap \
   --install-dir /absolute/installation \
   --authorization-file /absolute/managed-auth-authorization.json \
   --docker-bin /absolute/docker \
   --verification-tools-dir /absolute/verification-tools \
   --gh-bin /absolute/gh
 
-marty-deploy oidc reconcile-bootstrap-rollback \
+marty-deploy external-oidc reconcile-bootstrap-rollback \
   --install-dir /absolute/installation \
   --authorization-file /absolute/managed-auth-authorization.json \
   --docker-bin /absolute/docker \

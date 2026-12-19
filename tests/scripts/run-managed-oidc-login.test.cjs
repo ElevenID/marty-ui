@@ -11,16 +11,28 @@ const { options, authorization, createJourney, api, anonymous, identity, members
 
 const ORIGIN = 'https://beta.example.invalid';
 const ENDPOINT = 'https://identity.example.invalid/realms/11id/protocol/openid-connect/auth';
+const NATIVE_UI = 'https://supabase-login.example.invalid';
+const NATIVE_CALLBACK = ORIGIN + '/v1/auth/callback';
 const SECRET_SENTINEL = 'NEVER_PRINT_RAW_TOKEN_OR_PASSWORD';
 function config(output = '/private/new-run', overrides = {}) {
   return { origin: ORIGIN, 'authorization-endpoint': ENDPOINT, 'client-id': 'test-client',
     email: 'operator@example.invalid', 'user-id': 'marty-user-1', 'organization-id': 'org-1',
     'source-sha': 'a'.repeat(40), 'output-dir': output, 'required-role': 'administrator',
-    'timeout-seconds': '30', 'export-session': 'false', ...overrides };
+    'timeout-seconds': '30', 'export-session': 'false', 'provider-mode': 'keycloak',
+    'native-ui-origin': '', ...overrides };
+}
+function directConfig(output) {
+  return config(output, { 'provider-mode': 'supabase-direct', 'native-ui-origin': NATIVE_UI,
+    'authorization-endpoint': 'https://supabase.example.invalid/auth/v1/oauth/authorize' });
+}
+function nativeForm(state = 's'.repeat(32)) {
+  const fields = new URLSearchParams({ code: 'synthetic-code', state,
+    native_access_token: `synthetic.${SECRET_SENTINEL}.signature` });
+  return { origin: NATIVE_UI, contentType: 'application/x-www-form-urlencoded', body: fields.toString() };
 }
 function args(cfg = config()) { return Object.entries(cfg).flatMap(([key, value]) => ['--' + key, value]); }
 function authUrl(cfg = config()) {
-  const url = new URL(ENDPOINT);
+  const url = new URL(cfg['authorization-endpoint']);
   url.search = new URLSearchParams({ client_id: cfg['client-id'], response_type: 'code',
     redirect_uri: cfg.origin + '/v1/auth/callback', scope: 'openid email profile',
     code_challenge_method: 'S256', code_challenge: 'a'.repeat(43), state: 's'.repeat(32), nonce: 'n'.repeat(32) });
@@ -42,14 +54,22 @@ function freshDir(t) {
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   return path.join(parent, 'run');
 }
-function startedJourney() {
-  const journey = createJourney(config());
-  journey.response(journey.loginUrl, 302, authUrl(), 'GET');
-  journey.request(authUrl(), 'GET');
+function startedJourney(cfg = config()) {
+  const journey = createJourney(cfg);
+  journey.response(journey.loginUrl, 302, authUrl(cfg), 'GET');
+  journey.request(authUrl(cfg), 'GET');
   return journey;
 }
 
 test('accepts canonical, isolated configuration', () => assert.deepEqual(options(args()), config()));
+test('direct Supabase requires an explicit canonical native UI origin', () => {
+  assert.deepEqual(options(args(directConfig())), directConfig());
+  for (const cfg of [config(undefined, { 'provider-mode': 'external', 'native-ui-origin': NATIVE_UI }),
+    config(undefined, { 'native-ui-origin': NATIVE_UI }),
+    { ...directConfig(), 'native-ui-origin': NATIVE_UI + '/login' }]) {
+    assert.throws(() => options(args(cfg)));
+  }
+});
 for (const [key, value] of [['origin', 'http://beta.example.invalid'], ['origin', ORIGIN + '/'],
   ['origin', 'https://name:password@beta.example.invalid'], ['authorization-endpoint', ENDPOINT + '?preset=yes'],
   ['source-sha', 'main'], ['timeout-seconds', '0'], ['timeout-seconds', '901'],
@@ -130,6 +150,47 @@ test('rejects the retired native POST callback', () => {
   assert.throws(() => journey.assertHealthy(), /unexpected_callback/);
   assert.equal(journey.complete, false);
 });
+test('accepts an origin-bound direct Supabase form and rejects callback replay', () => {
+  const journey = startedJourney(directConfig());
+  journey.response(NATIVE_CALLBACK, 303, ORIGIN + '/', 'POST', nativeForm());
+  journey.assertHealthy(); assert.equal(journey.complete, true);
+  assert.equal(JSON.stringify(journey).includes(SECRET_SENTINEL), false);
+  journey.response(NATIVE_CALLBACK, 303, ORIGIN + '/', 'POST', nativeForm());
+  assert.throws(() => journey.assertHealthy(), /unexpected_callback/);
+});
+test('the native form accepts the Auth proof size limit without widening other parameters', () => {
+  const form = nativeForm();
+  const fields = new URLSearchParams(form.body);
+  fields.set('native_access_token', `a.${'b'.repeat(16380)}.c`);
+  const accepted = startedJourney(directConfig());
+  accepted.response(NATIVE_CALLBACK, 303, ORIGIN + '/', 'POST', { ...form, body: fields.toString() });
+  assert.equal(accepted.complete, true);
+
+  for (const [field, value] of [
+    ['native_access_token', `a.${'b'.repeat(16381)}.c`], ['code', 'c'.repeat(2049)],
+  ]) {
+    const oversized = new URLSearchParams(fields);
+    oversized.set(field, value);
+    const rejected = startedJourney(directConfig());
+    rejected.response(NATIVE_CALLBACK, 303, ORIGIN + '/', 'POST', { ...form, body: oversized.toString() });
+    assert.throws(() => rejected.assertHealthy(), { code: 'authorization_parameter_invalid' });
+  }
+});
+for (const [label, url, method, form, code] of [
+  ['GET callback', callbackUrl(), 'GET', undefined, 'unexpected_callback'],
+  ['callback query', callbackUrl(), 'POST', nativeForm(), 'native_callback_transport_mismatch'],
+  ['foreign origin', NATIVE_CALLBACK, 'POST', { ...nativeForm(), origin: ORIGIN }, 'native_callback_transport_mismatch'],
+  ['wrong state', NATIVE_CALLBACK, 'POST', nativeForm('not-the-reviewed-state'), 'callback_state_mismatch'],
+  ['duplicate state', NATIVE_CALLBACK, 'POST', { ...nativeForm(), body: nativeForm().body + '&state=other' }, 'native_callback_fields_mismatch'],
+  ['missing token', NATIVE_CALLBACK, 'POST', { ...nativeForm(), body: 'code=synthetic-code&state=' + 's'.repeat(32) }, 'native_callback_fields_mismatch'],
+]) {
+  test('direct Supabase refuses ' + label, () => {
+    const journey = startedJourney(directConfig());
+    journey.response(url, 303, ORIGIN + '/', method, form);
+    assert.throws(() => journey.assertHealthy(), { code });
+    assert.equal(journey.complete, false);
+  });
+}
 test('does not accept a replayed callback', () => {
   const journey = startedJourney(); journey.response(callbackUrl(), 302, ORIGIN, 'GET');
   journey.response(callbackUrl(), 302, ORIGIN, 'GET'); assert.throws(() => journey.assertHealthy());
@@ -216,14 +277,32 @@ function fakePlaywright(cfg, faults = {}) {
         async newPage() {
           const page = new EventEmitter(); const frame = {};
           page.mainFrame = () => frame; page.isClosed = () => false; page.close = async () => {};
-          page.goto = async loginUrl => {
-            const request = url => ({ url: () => url, method: () => 'GET', isNavigationRequest: () => true, frame: () => frame });
-            const emitResponse = (url, location) => page.emit('response', {
-              url: () => url, status: () => 302, headers: () => ({ location }), request: () => request(url) });
-            emitResponse(loginUrl, authUrl(cfg)); page.emit('request', request(authUrl(cfg)));
-            const callback = faults.badState ? callbackUrl('WRONG') : callbackUrl();
-            emitResponse(callback, cfg.origin + '/');
+          const signIn = () => {
             context.jar = [cookie({ value: 'test-session-' + (++serial) }), cookie({ domain: 'identity.example.invalid', value: SECRET_SENTINEL })];
+          };
+          context.completeContinuation = () => {
+            const action = faults.continuation === 'cancel' ? 'cancel' : 'finish';
+            const status = { finish: 200, cancel: 204, expire: 401 }[faults.continuation];
+            page.emit('response', { url: () => ORIGIN + '/v1/auth/continuation/' + action,
+              status: () => status, request: () => ({ method: () => 'POST', frame: () => frame,
+                isNavigationRequest: () => false }) });
+            if (faults.continuation === 'finish') signIn();
+          };
+          page.goto = async loginUrl => {
+            const request = (url, method = 'GET', form) => ({ url: () => url, method: () => method,
+              isNavigationRequest: () => true, frame: () => frame, postData: () => form?.body,
+              headerValue: async name => ({ origin: form?.origin, 'content-type': form?.contentType })[name] });
+            const emitResponse = (url, location, method, status = 302, form) => page.emit('response', {
+              url: () => url, status: () => status, headers: () => ({ location }), request: () => request(url, method, form) });
+            emitResponse(loginUrl, authUrl(cfg)); page.emit('request', request(authUrl(cfg)));
+            const state = faults.badState ? 'WRONG' : undefined;
+            const destination = cfg.origin + (faults.continuation ? '/auth/continue' : '/');
+            if (cfg['provider-mode'] === 'supabase-direct') {
+              emitResponse(NATIVE_CALLBACK, destination, 'POST', 303, nativeForm(state));
+            } else {
+              emitResponse(callbackUrl(state), destination);
+            }
+            if (!faults.continuation) signIn();
           };
           return page;
         },
@@ -233,7 +312,9 @@ function fakePlaywright(cfg, faults = {}) {
         const route = new URL(url).pathname;
         if (faults.networkFailure) throw new Error(SECRET_SENTINEL);
         const session = context.jar.find(c => c.domain === new URL(ORIGIN).hostname)?.value;
-        if (route === '/v1/auth/provider') return response(200, { provider_mode: faults.unmanaged ? 'external' : 'keycloak' });
+        if (route === '/v1/auth/provider') return response(200, {
+          provider_mode: faults.unmanaged || cfg['provider-mode'] === 'supabase-direct' ? 'external' : 'keycloak',
+        });
         if (route === '/v1/auth/me') {
           if (faults.afterLogout503 && revoked.size) return response(503, {});
           if (faults.alreadyAuthenticated || (session && !revoked.has(session))) {
@@ -270,6 +351,35 @@ test('executes login, membership, logout and independent old-cookie rejection', 
   assert.equal(JSON.stringify(result).includes(SECRET_SENTINEL), false);
   assert.equal(JSON.stringify(result).includes(cfg.email), false);
 });
+test('executes the direct Supabase browser path without retaining native proof bytes', async t => {
+  const cfg = directConfig(freshDir(t));
+  const pw = fakePlaywright(cfg);
+  const result = await qualify(cfg, pw, () => {}, async () => {});
+  assert.equal(result.result, 'passed');
+  assert.equal(result.providerMode, 'supabase-direct');
+  assert.equal(result.loginVerified, true);
+  assert.equal(result.oldSessionRejected, true);
+  assert.equal(result.mfaVerified, false);
+  assert.ok(pw.contexts.every(c => c.closed));
+  assert.equal(fs.readFileSync(path.join(cfg['output-dir'], 'receipt.json'), 'utf8').includes(SECRET_SENTINEL), false);
+});
+for (const [action, result, code] of [['finish', 'passed', undefined],
+  ['cancel', 'stopped', 'continuation_cancelled'], ['expire', 'stopped', 'continuation_finish_refused']]) {
+  test('observes application continuation ' + action + ' after the provider callback', async t => {
+    const cfg = directConfig(freshDir(t));
+    const pw = fakePlaywright(cfg, { continuation: action });
+    const receipt = await qualify(cfg, pw, ({ event }) => {
+      if (event === 'complete_application_continuation_in_isolated_test_browser') {
+        pw.contexts[0].completeContinuation();
+      }
+    }, async () => {});
+    assert.equal(receipt.result, result);
+    assert.equal(receipt.code, code);
+    assert.equal(receipt.continuationCompleted, action === 'finish');
+    assert.equal(receipt.loginVerified, action === 'finish');
+    assert.equal(receipt.mfaVerified, false);
+  });
+}
 for (const fault of ['networkFailure', 'unmanaged', 'badState', 'wrongAccount', 'missingMembership', 'alreadyAuthenticated', 'logoutDoesNotRevoke', 'afterLogout503', 'cleanupFailure']) {
   test('orchestration stops and closes resources for ' + fault, async t => {
     const cfg = config(freshDir(t)); const pw = fakePlaywright(cfg, { [fault]: true });

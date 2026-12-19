@@ -27,6 +27,7 @@ function text(value, maximum = 256) {
 function options(argv) {
   const cfg = { origin: '', 'authorization-endpoint': '', 'client-id': '', email: '',
     'user-id': '', 'organization-id': '', 'source-sha': '', 'output-dir': '',
+    'provider-mode': 'keycloak', 'native-ui-origin': '',
     'required-role': '', 'timeout-seconds': '300', 'export-session': 'false' };
   const seen = new Set();
   for (let i = 0; i < argv.length; i += 2) {
@@ -38,6 +39,12 @@ function options(argv) {
   for (const key of ['origin', 'authorization-endpoint', 'client-id', 'email', 'user-id',
     'organization-id', 'source-sha', 'output-dir']) check(text(cfg[key], 2048), 'required_argument_missing');
   check(httpsUrl(cfg.origin).origin === cfg.origin, 'canonical_origin_required');
+  check(['keycloak', 'supabase-direct'].includes(cfg['provider-mode']), 'invalid_provider_mode');
+  if (cfg['provider-mode'] === 'supabase-direct') {
+    check(httpsUrl(cfg['native-ui-origin']).origin === cfg['native-ui-origin'], 'native_ui_origin_required');
+  } else {
+    check(cfg['native-ui-origin'] === '', 'native_ui_origin_requires_supabase');
+  }
   check(!httpsUrl(cfg['authorization-endpoint']).search, 'bare_authorization_endpoint_required');
   check(['client-id', 'email', 'user-id', 'organization-id'].every(key => text(cfg[key])), 'invalid_identity_configuration');
   check(!cfg['required-role'] || text(cfg['required-role'], 80), 'invalid_required_role');
@@ -53,9 +60,9 @@ function options(argv) {
   return cfg;
 }
 
-function single(query, key) {
+function single(query, key, maximum = 2048) {
   const values = query.getAll(key);
-  check(values.length === 1 && text(values[0], 2048), 'authorization_parameter_invalid');
+  check(values.length === 1 && text(values[0], maximum), 'authorization_parameter_invalid');
   return values[0];
 }
 function authorization(location, cfg) {
@@ -85,7 +92,10 @@ function createJourney(cfg) {
   let pending = null;
   let visited = false;
   let completed = false;
+  let requiresContinuation = false;
+  let continued = false;
   let failure = null;
+  const native = cfg['provider-mode'] === 'supabase-direct';
   const loginUrl = cfg.origin + '/v1/auth/login?redirect_uri=%2F';
   function guard(fn) {
     if (failure) return;
@@ -106,7 +116,7 @@ function createJourney(cfg) {
         }
       });
     },
-    response(raw, status, location, method) {
+    response(raw, status, location, method, form) {
       guard(() => {
         const url = new URL(raw);
         if (url.href === loginUrl) {
@@ -114,21 +124,48 @@ function createJourney(cfg) {
           pending = authorization(location, cfg);
         } else if (url.origin === cfg.origin && url.pathname === '/v1/auth/callback') {
           httpsUrl(raw);
-          check(pending && visited && !completed && method === 'GET', 'unexpected_callback');
-          check(!url.searchParams.has('error') && !url.searchParams.has('error_description'), 'provider_rejected_login');
-          check(single(url.searchParams, 'state') === pending.state, 'callback_state_mismatch');
-          single(url.searchParams, 'code');
-          check([302, 303].includes(status), 'callback_failed');
+          check(pending && visited && !completed && method === (native ? 'POST' : 'GET'), 'unexpected_callback');
+          let fields = url.searchParams;
+          if (native) {
+            check(!url.search && form?.origin === cfg['native-ui-origin']
+              && /^application\/x-www-form-urlencoded(?:\s*;|$)/i.test(form?.contentType || '')
+              && typeof form.body === 'string' && form.body.length <= 24576, 'native_callback_transport_mismatch');
+            fields = new URLSearchParams(form.body);
+            check([...fields.keys()].length === 3, 'native_callback_fields_mismatch');
+            const token = single(fields, 'native_access_token', 16384);
+            check(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token),
+              'native_callback_token_required');
+          }
+          check(!fields.has('error') && !fields.has('error_description'), 'provider_rejected_login');
+          check(single(fields, 'state') === pending.state, 'callback_state_mismatch');
+          single(fields, 'code');
+          check(native ? status === 303 : [302, 303].includes(status), 'callback_failed');
           check(text(location, 8192), 'callback_failed');
           const destination = httpsUrl(new URL(location, cfg.origin).href);
           check(destination.origin === cfg.origin && !destination.searchParams.has('auth_error'), 'callback_failed');
+          requiresContinuation = destination.pathname === '/auth/continue';
+          check(!requiresContinuation || (!destination.search && !destination.hash), 'continuation_redirect_invalid');
           completed = true;
           pending = null;
         }
       });
     },
+    continuationResponse(raw, status, method) {
+      if (!requiresContinuation || continued || method !== 'POST') return;
+      guard(() => {
+        if (raw === cfg.origin + '/v1/auth/continuation/cancel' && status === 204) {
+          throw new QualificationError('continuation_cancelled');
+        }
+        if (raw === cfg.origin + '/v1/auth/continuation/finish' && status !== 409) {
+          check(status === 200, 'continuation_finish_refused');
+          continued = true;
+        }
+      });
+    },
     assertHealthy() { if (failure) throw failure; },
     get complete() { return completed && !failure; },
+    get requiresContinuation() { return requiresContinuation; },
+    get continued() { return continued && !failure; },
   };
 }
 
@@ -219,9 +256,29 @@ async function browserLogin(context, cfg, notify, sleep) {
   const journey = createJourney(cfg);
   const isMain = request => request.isNavigationRequest() && request.frame() === page.mainFrame();
   const onRequest = request => { if (isMain(request)) journey.request(request.url(), request.method()); };
-  const onResponse = response => {
+  const onResponse = async response => {
     const request = response.request();
-    if (isMain(request)) journey.response(response.url(), response.status(), response.headers().location, request.method());
+    const url = response.url();
+    if (!isMain(request)) {
+      if (journey.requiresContinuation && url.startsWith(cfg.origin + '/v1/auth/continuation/')
+          && request.frame() === page.mainFrame()) {
+        journey.continuationResponse(url, response.status(), request.method());
+      }
+      return;
+    }
+    let form;
+    if (cfg['provider-mode'] === 'supabase-direct' && request.method() === 'POST'
+        && url === cfg.origin + '/v1/auth/callback') {
+      try {
+        const [origin, contentType] = await Promise.all([
+          request.headerValue('origin'), request.headerValue('content-type'),
+        ]);
+        form = { origin, contentType, body: request.postData() };
+      } catch {
+        // The observer refuses a native callback without its transport evidence.
+      }
+    }
+    journey.response(url, response.status(), response.headers().location, request.method(), form);
   };
   page.on('request', onRequest); page.on('response', onResponse);
   try {
@@ -235,8 +292,18 @@ async function browserLogin(context, cfg, notify, sleep) {
       await sleep(200);
     }
     journey.assertHealthy();
+    if (journey.requiresContinuation) {
+      notify({ event: 'complete_application_continuation_in_isolated_test_browser' });
+      while (!journey.continued) {
+        journey.assertHealthy();
+        check(!page.isClosed(), 'test_browser_closed');
+        check(Date.now() < deadline, 'continuation_timeout');
+        await sleep(200);
+      }
+    }
     identity(await api(context.request, cfg.origin, '/v1/auth/me'), cfg);
     membership(await api(context.request, cfg.origin, '/v1/organizations/mine'), cfg);
+    return journey.continued;
   } finally {
     page.off('request', onRequest); page.off('response', onResponse);
     await page.close().catch(() => {});
@@ -246,11 +313,13 @@ async function browserLogin(context, cfg, notify, sleep) {
 async function qualify(cfg, playwright, notify = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
   const write = prepareOutput(cfg['output-dir']);
   const binding = Object.fromEntries(['origin', 'authorization-endpoint', 'client-id', 'email',
-    'user-id', 'organization-id', 'required-role', 'source-sha'].map(key => [key, cfg[key]]));
+    'user-id', 'organization-id', 'required-role', 'source-sha', 'provider-mode', 'native-ui-origin']
+    .map(key => [key, cfg[key]]));
   const receipt = { configurationSha256: createHash('sha256').update(JSON.stringify(binding)).digest('hex'),
     schema: 'elevenid.managed-oidc-browser-qualification/v1', runId: randomUUID(),
-    declaredSourceSha: cfg['source-sha'], sourceDeploymentVerified: false,
+    declaredSourceSha: cfg['source-sha'], providerMode: cfg['provider-mode'], sourceDeploymentVerified: false,
     result: 'stopped', loginVerified: false, sessionVerified: false, membershipVerified: false,
+    continuationCompleted: false,
     requiredRoleVerified: false, localLogoutVerified: false, oldSessionRejected: false,
     providerLogoutVerified: false, mfaVerified: false, tokenClaimsIndependentlyInspected: false,
     issuanceVerified: false, persistenceVerified: false, rotationVerified: false,
@@ -267,9 +336,10 @@ async function qualify(cfg, playwright, notify = () => {}, sleep = ms => new Pro
     anonymous(await api(context.request, cfg.origin, '/v1/auth/me'));
     stage = 'managed_provider';
     const provider = await api(context.request, cfg.origin, '/v1/auth/provider');
-    check(provider?.provider_mode === 'keycloak', 'managed_provider_required');
+    const expectedMode = cfg['provider-mode'] === 'supabase-direct' ? 'external' : 'keycloak';
+    check(provider?.provider_mode === expectedMode, 'managed_provider_required');
     stage = 'provider_login';
-    await browserLogin(context, cfg, notify, sleep);
+    receipt.continuationCompleted = await browserLogin(context, cfg, notify, sleep);
     receipt.loginVerified = receipt.sessionVerified = receipt.membershipVerified = true;
     receipt.requiredRoleVerified = Boolean(cfg['required-role']);
     stage = 'session_replay_baseline';
@@ -323,6 +393,7 @@ async function main(argv) {
       + '  --client-id CLIENT_ID --email EXPECTED_EMAIL --user-id EXPECTED_MARTY_ID\n'
       + '  --organization-id EXPECTED_ORG_ID --source-sha DECLARED_40_HEX_SHA\n'
       + '  --output-dir NEW_ABSOLUTE_DIRECTORY [--required-role EXACT_ROLE]\n'
+      + '  [--provider-mode keycloak|supabase-direct] [--native-ui-origin HTTPS_ORIGIN]\n'
       + '  [--timeout-seconds 30..900] [--export-session true|false]\n'
       + 'Run on a Linux/macOS desktop with the existing tests Playwright install.\n'
       + 'Output parent must be owned, mode 0700, and outside the checkout.\n'

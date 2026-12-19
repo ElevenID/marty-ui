@@ -71,4 +71,3 @@ Partial preparation and ambiguous execution remain explicit refusal boundaries. 
 - [Earlier description through `3250b46d`](https://github.com/ElevenID/marty-ui/blob/9c57d9a1ceb2b0733b2c7176492eedf28dbb8698/docs/history/pr-2253-through-3250b46d.md)
 
 Provenance: implementation, regression coverage and source review were AI-assisted.
-
