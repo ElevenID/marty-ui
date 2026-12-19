@@ -78,6 +78,13 @@ impl StageContext {
                 .all(|name| hex(name, 64)),
         )
     }
+
+    fn verify_provider_material(&self, selection: &[u8], trusted_roots: &[u8]) -> Result<()> {
+        require(
+            sha256(selection) == self.provider_selection_sha256
+                && sha256(trusted_roots) == self.trusted_roots_sha256,
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -150,7 +157,7 @@ fn bound(
     expected: &Invocation<'_>,
     operator_sha: &str,
     now: u64,
-) -> Result<StagePermit> {
+) -> Result<(StagePermit, StageContext)> {
     let request: StageRequest = serde_json::from_slice(request_raw).map_err(|_| REFUSED)?;
     let permit: StagePermit = serde_json::from_slice(permit_raw).map_err(|_| REFUSED)?;
     request.context.validate()?;
@@ -176,7 +183,7 @@ fn bound(
             && permit.expires_at - permit.issued_at <= 900,
     )?;
     verify_inputs(inputs, &request, operator_sha)?;
-    Ok(permit)
+    Ok((permit, request.context))
 }
 
 fn request_options(args: &[String]) -> Result<BTreeMap<&str, &str>> {
@@ -197,6 +204,8 @@ pub(super) fn run(args: &[String]) -> Result<String> {
     let request = Path::new(take("--request")?);
     let permit = Path::new(take("--permit")?);
     let qualification = Path::new(take("--qualification-inputs")?);
+    let provider_selection = Path::new(take("--provider-selection")?);
+    let trusted_roots = Path::new(take("--trusted-roots")?);
     let tools = Path::new(take("--verification-tools-dir")?);
     let gh = Path::new(take("--gh-bin")?);
     let expected = Invocation {
@@ -213,15 +222,25 @@ pub(super) fn run(args: &[String]) -> Result<String> {
     let request_raw = installer_verify::read_private_record(request)?;
     let permit_raw = installer_verify::read_private_record(permit)?;
     let input_raw = installer_verify::read_private_record(qualification)?;
+    let provider_raw = installer_verify::read_private_record(provider_selection)?;
+    let roots_raw = installer_verify::read_private_record(trusted_roots)?;
     let tools = VerificationTools::new(tools, gh)?;
     let operator_sha = installer_verify::current_operator_digest()?;
     require(
         tools.verify_managed_auth_stage(permit, expected.signer_sha, expected.signer_run)?
             == sha256(&permit_raw),
     )?;
+    require(
+        installer_verify::read_private_record(request)? == request_raw
+            && installer_verify::read_private_record(permit)? == permit_raw
+            && installer_verify::read_private_record(qualification)? == input_raw
+            && installer_verify::read_private_record(provider_selection)? == provider_raw
+            && installer_verify::read_private_record(trusted_roots)? == roots_raw
+            && installer_verify::current_operator_digest()? == operator_sha,
+    )?;
     let now =
         u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).map_err(|_| REFUSED)?;
-    let accepted = bound(
+    let (accepted, context) = bound(
         &request_raw,
         &permit_raw,
         &input_raw,
@@ -229,12 +248,7 @@ pub(super) fn run(args: &[String]) -> Result<String> {
         &operator_sha,
         now,
     )?;
-    require(
-        installer_verify::read_private_record(request)? == request_raw
-            && installer_verify::read_private_record(permit)? == permit_raw
-            && installer_verify::read_private_record(qualification)? == input_raw
-            && installer_verify::current_operator_digest()? == operator_sha,
-    )?;
+    context.verify_provider_material(&provider_raw, &roots_raw)?;
     Ok(json!({
         "schema": "elevenid.managed-auth-native-stage-permit-verification/v1",
         "scope": SCOPE,
@@ -330,5 +344,22 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn reviewed_provider_selection_and_trusted_roots_must_match_the_local_bytes() {
+        let (request, _, _) = records();
+        let mut context = serde_json::from_slice::<StageRequest>(&request)
+            .unwrap()
+            .context;
+        let selection = br#"{"issuer":"https://issuer.example/auth/v1"}"#;
+        let roots = b"observed trust bundle";
+        context.provider_selection_sha256 = sha256(selection);
+        context.trusted_roots_sha256 = sha256(roots);
+        assert!(context.verify_provider_material(selection, roots).is_ok());
+        assert!(context.verify_provider_material(b"{}", roots).is_err());
+        assert!(context
+            .verify_provider_material(selection, b"another trust bundle")
+            .is_err());
     }
 }
