@@ -9,7 +9,7 @@ run-name: Verify installer admission for ${{ inputs.release_tag }}
         required: true
         type: choice
         default: admission
-        options: [admission, channel, managed-auth]
+        options: [admission, channel, managed-auth, managed-auth-qualification]
       source_sha:
         description: Exact original installer source SHA
         required: true
@@ -48,6 +48,14 @@ run-name: Verify installer admission for ${{ inputs.release_tag }}
         type: string
       managed_auth_review_sha256:
         description: SHA-256 of the exact reviewed JSON bytes; never a provider email or discovery result
+        required: false
+        type: string
+      managed_auth_stage_request_base64:
+        description: Exact approved disposable stage request bytes for qualification bootstrap
+        required: false
+        type: string
+      managed_auth_qualification_inputs_base64:
+        description: Exact disposable qualification inputs bound by the consumed stage permit
         required: false
         type: string
       platform_inventory_sha256:
@@ -402,6 +410,101 @@ jobs:
         path: ${{ runner.temp }}/installer-managed-auth/output/
         if-no-files-found: error
         retention-days: 30
+
+  approve-managed-auth-qualification:
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      github.repository_id == '1140864197' && github.repository == 'ElevenID/marty-ui' &&
+      inputs.operation == 'managed-auth-qualification' && github.run_attempt == 1
+    runs-on: ubuntu-26.04
+    environment: stack-release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      id-token: write
+      attestations: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: '3.12'
+    - name: Prepare pinned signing and verification tools
+      shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        base="$RUNNER_TEMP/managed-auth-qualification-bootstrap"
+        mkdir -m 700 "$base" "$base/output"
+        bash scripts/install_web_verifiers.sh "$base/tools"
+    - name: Bind and sign the reviewed disposable bootstrap approval
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SOURCE_SHA: ${{ inputs.source_sha }}
+        RELEASE_TAG: ${{ inputs.release_tag }}
+        MARTY_MANAGED_AUTH_REVIEW: ${{ inputs.managed_auth_review }}
+        MANAGED_AUTH_QUALIFICATION_BOOTSTRAP_APPROVAL: ${{ vars.MANAGED_AUTH_QUALIFICATION_BOOTSTRAP_APPROVAL }}
+        MANAGED_AUTH_REQUEST_BASE64: ${{ inputs.managed_auth_stage_request_base64 }}
+        MANAGED_AUTH_INPUTS_BASE64: ${{ inputs.managed_auth_qualification_inputs_base64 }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        base="$RUNNER_TEMP/managed-auth-qualification-bootstrap"
+        subject="$base/output/managed-auth-qualification-authorization.json"
+        python3 -B scripts/ci/build_managed_auth_qualification_approval.py \
+          --output "$subject" --gh "$base/tools/gh" --cosign "$base/tools/cosign"
+        "$base/tools/cosign" sign-blob --yes --bundle "$subject.sigstore.json" "$subject" >/dev/null
+    - id: qualification_provenance
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+      with:
+        subject-path: ${{ runner.temp }}/managed-auth-qualification-bootstrap/output/managed-auth-qualification-authorization.json
+    - name: Verify the protected qualification signing invocation
+      env:
+        PROVENANCE_BUNDLE: ${{ steps.qualification_provenance.outputs.bundle-path }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        PYTHONPATH=scripts python3 -B - <<'PY'
+        import os
+        from pathlib import Path
+        from time import time_ns
+        import installer_managed_auth_authorize as approval
+        import installer_release as release
+        import verify_installer_provenance as provenance
+        from installer_candidate_authorize import read_record, write_exclusive
+
+        base = Path(os.environ["RUNNER_TEMP"]) / "managed-auth-qualification-bootstrap"
+        subject = base / "output" / "managed-auth-qualification-authorization.json"
+        source = Path(os.environ["PROVENANCE_BUNDLE"])
+        provenance.local_file(source, maximum=1048576)
+        with source.open("rb") as stream:
+            bundle = stream.read(1048577)
+        release.require(0 < len(bundle) <= 1048576, "Qualification provenance exceeds bound")
+        proof = subject.with_name(subject.name + ".provenance.jsonl")
+        write_exclusive(proof, bundle)
+        repository = provenance.workflow_repository(os.environ, workflow=release.PROMOTION_WORKFLOW)
+        provenance.verify_subject(subject, proof, gh=base / "tools/gh", cosign=base / "tools/cosign",
+            signature_bundle=subject.with_name(subject.name + ".sigstore.json"),
+            workflow=release.PROMOTION_WORKFLOW, producer_repository=repository,
+            source_sha=os.environ["GITHUB_SHA"], run_id=int(os.environ["GITHUB_RUN_ID"]), run_attempt=1)
+        authorization = release.decode(read_record(subject))
+        release.require(authorization["schema"] == approval.QUALIFICATION_AUTHORIZATION
+                        and time_ns() < approval.instant_ns(authorization["review"]["expires_at"]),
+                        "Qualification bootstrap approval expired before retention")
+        PY
+    - name: Archive the disposable qualification approval
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: managed-auth-qualification-authorization-${{ github.run_id }}
+        path: ${{ runner.temp }}/managed-auth-qualification-bootstrap/output/
+        if-no-files-found: error
+        retention-days: 1
 
   sign-channel:
     if: >-

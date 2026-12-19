@@ -12,6 +12,7 @@ import sys
 import time
 import uuid
 
+from managed_auth_stage_consumption import SCHEMA, TARGET_FIELDS, VM_EVIDENCE_FIELDS, bind
 from managed_auth_stage_request import canonical
 from verify_managed_auth_stage_permit import MAX_RECORD_BYTES, SCOPE, private_bytes, verify_permit, verify_request
 from verify_completed_auth_preview import digest, require
@@ -25,11 +26,6 @@ from installer_candidate_vm_host_probe import probe
 from installer_candidate_vm_live_observe import RECORDS, observe
 from installer_candidate_vm_target import bind_target
 import installer_release as release
-
-
-SCHEMA = "elevenid.managed-auth-stage-consumption/v1"
-TARGET_FIELDS = {"guest_id", "disk_id", "engine_id", "installation_id"}
-VM_EVIDENCE_FIELDS = {"host_observation_sha256", "first_process_check_sha256", "final_process_check_sha256"}
 
 
 def bind_live_images(observed: dict, reviewed_runtime: dict, binding: dict) -> None:
@@ -116,17 +112,8 @@ def consume(*, registry: Path, observe_target, request: Path, approved_sha256: s
         observed = observe_target(lease, reviewed)
         target = observed["target"]
         evidence = {key: observed[key] for key in VM_EVIDENCE_FIELDS}
-        require(
-            isinstance(target, dict) and set(target) == TARGET_FIELDS
-            and all(target[field] == context[field] for field in TARGET_FIELDS)
-            and all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
-                    for value in evidence.values()),
-            "Observed target or live evidence differs from the approved disposable stage",
-        )
         now = int(time.time())
-        require(verified["issued_at"] <= now < verified["expires_at"],
-                "Stage permit is outside its validity interval at durable consumption")
-        return lease._persist(context["nonce"], {
+        receipt = {
             "schema": SCHEMA,
             "scope": SCOPE,
             "nonce": context["nonce"],
@@ -140,7 +127,9 @@ def consume(*, registry: Path, observe_target, request: Path, approved_sha256: s
             "expires_at": verified["expires_at"],
             "installation_ready": False,
             **evidence,
-        })
+        }
+        bind(receipt, reviewed, verified, approved_sha256, now)
+        return lease._persist(context["nonce"], receipt)
 
 
 def main() -> int:
