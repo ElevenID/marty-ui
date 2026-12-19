@@ -332,13 +332,15 @@ function fakePlaywright(cfg, faults = {}) {
           continuationReads++;
           if (faults.expiryAlreadyRefused) return response(401, {});
           if (continuationReads === 1) {
-            expiry = Date.now() + 25;
+            expiry = Date.now() + 250;
             return response(200, { schema_version: 1, status: 'ready', expires_at_unix_ms: expiry });
           }
           assert.ok(Date.now() >= expiry);
           if (faults.expiryStillActive) return response(200, { schema_version: 1, status: 'ready', expires_at_unix_ms: expiry });
           if (faults.expiryUnavailable) return response(503, {});
           if (faults.authenticatedAfterExpiry) context.jar = [cookie()];
+          if (faults.expiryStatus) return response(200, { schema_version: 1, status: faults.expiryStatus,
+            expires_at_unix_ms: faults.expiryExtended ? expiry + 60_000 : expiry });
           return response(401, {});
         }
         if (route === '/v1/auth/me') {
@@ -426,10 +428,14 @@ for (const [faults, code] of [[{ continuation: 'cancel' }, undefined],
     assert.equal(fs.existsSync(path.join(cfg['output-dir'], 'session-export.json')), false);
   });
 }
-for (const [faults, code] of [[{}, undefined], [{ expiryAlreadyRefused: true }, 'live_continuation_required_for_expiry'],
+for (const [faults, code] of [[{}, undefined], [{ expiryStatus: 'expired' }, undefined],
+  [{ expiryStatus: 'denied' }, 'expired_continuation_not_refused'],
+  [{ expiryStatus: 'expired', expiryExtended: true }, 'expired_continuation_not_refused'],
+  [{ expiryAlreadyRefused: true }, 'live_continuation_required_for_expiry'],
   [{ expiryStillActive: true }, 'expired_continuation_not_refused'], [{ expiryUnavailable: true }, 'application_api_failed'],
   [{ authenticatedAfterExpiry: true }, 'anonymous_session_required']]) {
-  test('requires live status followed by server refusal after expiry: ' + (code ?? 'success'), async t => {
+  const label = Object.entries(faults).map(([key, value]) => `${key}=${value}`).join(', ') || 'HTTP 401';
+  test('requires live status followed by server refusal after expiry: ' + label, async t => {
     const cfg = { ...directConfig(freshDir(t)), scenario: 'expire-continuation' };
     const pw = fakePlaywright(cfg, { continuation: 'expire', ...faults });
     const receipt = await qualify(cfg, pw);

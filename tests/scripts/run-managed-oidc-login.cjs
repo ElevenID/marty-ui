@@ -318,7 +318,10 @@ async function browserLogin(context, cfg, notify, sleep) {
       }
       journey.assertHealthy();
       check(!page.isClosed() && !journey.continued, 'continuation_interrupted_before_expiry');
-      check(await api(context.request, cfg.origin, route) === null, 'expired_continuation_not_refused');
+      const ended = await api(context.request, cfg.origin, route);
+      check(ended === null || (ended?.schema_version === 1 && ended.status === 'expired'
+        && Number.isSafeInteger(ended.expires_at_unix_ms) && ended.expires_at_unix_ms > 0
+        && ended.expires_at_unix_ms <= expiry), 'expired_continuation_not_refused');
       anonymous(await api(context.request, cfg.origin, '/v1/auth/me'));
       return false;
     }
