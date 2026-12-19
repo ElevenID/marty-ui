@@ -84,13 +84,22 @@ if curl --fail --silent --noproxy '*' --max-time 2 http://127.0.0.1:5000/v2/ >/d
     exit 1
 fi
 
+cat > "$transfer/rootless.yml" <<'REGISTRY_CONFIG'
+version: 0.1
+storage:
+  filesystem:
+    rootdirectory: /var/lib/registry
+  maintenance:
+    readonly:
+      enabled: true
+    uploadpurging:
+      enabled: false
+http:
+  addr: "[::1]:5000"
+REGISTRY_CONFIG
 rootless_registry=$("${rootless[@]}" run --detach --pull never --network host --name "$prefix-rootless" \
     --mount "type=bind,source=$transfer,target=/var/lib/registry,readonly" \
-    --env 'REGISTRY_HTTP_ADDR="[::1]:5000"' --env REGISTRY_STORAGE_MAINTENANCE_READONLY_ENABLED=true \
-    --env REGISTRY_STORAGE_MAINTENANCE_UPLOADPURGING_ENABLED=false \
-    --env REGISTRY_STORAGE_MAINTENANCE_UPLOADPURGING_AGE=168h \
-    --env REGISTRY_STORAGE_MAINTENANCE_UPLOADPURGING_INTERVAL=24h \
-    --env REGISTRY_STORAGE_MAINTENANCE_UPLOADPURGING_DRYRUN=true "$registry")
+    --mount "type=bind,source=$transfer/rootless.yml,target=/etc/distribution/config.yml,readonly" "$registry")
 for attempt in 1 2 3 4 5; do
     if "${rootless[@]}" pull --platform linux/amd64 "$locked"; then
         rootless_image="$locked"
