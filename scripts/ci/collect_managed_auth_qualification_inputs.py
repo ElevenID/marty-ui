@@ -10,6 +10,9 @@ import re
 import subprocess
 import zipfile
 
+from pathlib import Path
+
+from check_managed_auth_staged_files import verify_staged_files
 from verify_completed_auth_preview import (
     REPOSITORY,
     REPOSITORY_ID,
@@ -157,9 +160,14 @@ def main() -> None:
     parser.add_argument("--preview-producer-sha", required=True)
     parser.add_argument("--operator-run-id", required=True)
     parser.add_argument("--operator-producer-sha", required=True)
-    options = parser.parse_args()
+    parser.add_argument("--assets-dir", type=Path)
+    options = vars(parser.parse_args())
+    assets_dir = options.pop("assets_dir")
     try:
-        inputs = collect(**vars(options))
+        inputs = collect(**options)
+        if assets_dir is not None:
+            inputs["observed_private_staging"] = verify_staged_files(assets_dir, inputs)
+            verify_draft(options["source_sha"])
     except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError,
             zipfile.BadZipFile) as error:
         parser.exit(1, f"Could not collect Managed Auth qualification inputs: {error}\n")
