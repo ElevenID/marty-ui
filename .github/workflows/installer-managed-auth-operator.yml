@@ -7,6 +7,11 @@ on:
         description: Exact reviewed head of draft PR 2253
         required: true
         type: string
+      retain_encrypted_operator:
+        description: Retain only an encrypted operator for the approved disposable receiver
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -115,6 +120,42 @@ jobs:
                run_id:($run|tonumber),run_attempt:($attempt|tonumber),platform:"linux/amd64",
                operator:{identity:$identity,size:($bytes|tonumber),sha256:$digest}}
             ' > "$RUNNER_TEMP/managed-auth-operator-build.json"
+      - name: Seal the tested operator to the approved qualification receiver
+        if: inputs.retain_encrypted_operator
+        env:
+          MANAGED_AUTH_RECEIVER_CERT_PEM: ${{ vars.MANAGED_AUTH_OPERATOR_RECIPIENT_PEM }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -n "$MANAGED_AUTH_RECEIVER_CERT_PEM"
+          staging=$(mktemp -d "$RUNNER_TEMP/managed-auth-operator-transfer.XXXXXXXX")
+          trap 'rm -f -- "$staging/marty-deploy-linux-amd64"; rmdir -- "$staging"' EXIT
+          install -m 700 \
+            "$RUNNER_TEMP/managed-auth-operator-target/x86_64-unknown-linux-musl/release/marty-deploy" \
+            "$staging/marty-deploy-linux-amd64"
+          output="$RUNNER_TEMP/managed-auth-encrypted-operator"
+          mkdir -m 700 "$output"
+          env -i PATH=/usr/bin:/bin LANG=C \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REPOSITORY_ID="$GITHUB_REPOSITORY_ID" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_REF_PROTECTED="$GITHUB_REF_PROTECTED" \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_WORKFLOW_REF="$GITHUB_WORKFLOW_REF" \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            MANAGED_AUTH_RECEIVER_CERT_PEM="$MANAGED_AUTH_RECEIVER_CERT_PEM" \
+            /usr/bin/python3 -B scripts/managed_auth_operator_transport.py seal \
+              --operator "$staging/marty-deploy-linux-amd64" \
+              --receipt-file "$RUNNER_TEMP/managed-auth-operator-build.json" --output "$output"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.retain_encrypted_operator
+        with:
+          name: managed-auth-encrypted-operator-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/managed-auth-encrypted-operator/managed-auth-operator.cms
+            ${{ runner.temp }}/managed-auth-encrypted-operator/managed-auth-operator-transfer.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: managed-auth-operator-build-${{ github.run_id }}-${{ github.run_attempt }}
