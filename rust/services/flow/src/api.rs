@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use marty_verification::flow::{
     validate_graph, FlowGraphRequest, FlowGraphStep, FlowGraphTransition, TransitionOutcome,
 };
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{de::value::MapDeserializer, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 use url::{Host, Url};
@@ -26,8 +26,13 @@ pub fn parse_request<T>(payload: Value) -> Result<T, FlowApiError>
 where
     T: for<'de> Deserialize<'de> + ValidateRequest,
 {
-    let request = serde_json::from_value::<T>(payload)
-        .map_err(|error| api_error("FLOW.INVALID_REQUEST", "body", error.to_string()))?;
+    let Value::Object(fields) = payload else {
+        return Err(invalid("body", "must be a JSON object"));
+    };
+    let request = T::deserialize(MapDeserializer::<_, serde_json::Error>::new(
+        fields.into_iter(),
+    ))
+    .map_err(|error| api_error("FLOW.INVALID_REQUEST", "body", error.to_string()))?;
     request.validate()?;
     Ok(request)
 }
@@ -981,4 +986,33 @@ fn default_json_object() -> Value {
 
 const fn default_expiry_minutes() -> u16 {
     15
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_request, StartSiopFlowRequest};
+    use serde_json::json;
+
+    #[test]
+    fn request_parser_requires_named_fields_and_preserves_validation() {
+        let request =
+            parse_request::<StartSiopFlowRequest>(json!({"organization_id": "org"})).unwrap();
+        assert_eq!(request.expiry_minutes, 15);
+
+        let positional = parse_request::<StartSiopFlowRequest>(json!(["org", 15])).unwrap_err();
+        assert_eq!(positional.field, "body");
+        assert_eq!(positional.message, "must be a JSON object");
+
+        let unknown = parse_request::<StartSiopFlowRequest>(json!({
+            "organization_id": "org", "unexpected": true,
+        }))
+        .unwrap_err();
+        assert_eq!(unknown.field, "body");
+
+        let invalid = parse_request::<StartSiopFlowRequest>(json!({
+            "organization_id": "org", "expiry_minutes": 0,
+        }))
+        .unwrap_err();
+        assert_eq!(invalid.field, "expiry_minutes");
+    }
 }
