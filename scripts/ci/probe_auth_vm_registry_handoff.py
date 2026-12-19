@@ -106,6 +106,8 @@ def guest_main(contract: dict) -> None:
                 if result.returncode == 0:
                     break
                 if attempt == 4:
+                    subprocess.run([*docker, "logs", "--tail", "12", name], timeout=15,
+                                   stdout=sys.stderr, stderr=sys.stderr)
                     raise ValueError(result.stderr.decode("utf-8", "replace")[-1000:])
                 time.sleep(1)
             model = json.loads(subprocess.check_output([
@@ -178,7 +180,8 @@ def transfer_sample(root: Path, registry: Path, runtime: Path, seed: dict, readi
             sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
         contract = {"bytes": size, "sha256": sha256, "ref": ref, "identity": expected, "vm_id": vm_id,
                     "engine_id": readiness["guest"]["docker_engine_id"],
-                    "registry": REGISTRY, "registry_config": REGISTRY_CONFIG}
+                    "registry": REGISTRY,
+                        "registry_config": REGISTRY_CONFIG.replace("[::1]:5000", "127.0.0.1:5000")}
         control = Path(seed["control_dir"])
         key, hosts = control / "controller_ed25519", control / "known_hosts"
         ssh = Path("/usr/bin/ssh")
