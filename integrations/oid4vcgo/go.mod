@@ -29,4 +29,4 @@ require (
 	golang.org/x/time v0.15.0 // indirect
 )
 
-replace github.com/idfoundry/oid4vcgo => github.com/ElevenID/OID4VCgo v0.0.0-20261219201956-2f6174570c9d
+replace github.com/idfoundry/oid4vcgo => github.com/ElevenID/OID4VCgo v0.0.0-20261219232533-a1415f34d336

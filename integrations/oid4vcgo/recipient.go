@@ -1,4 +1,4 @@
-// Package pilot connects the OID4VCgo issuer parser to Marty's OpenBao
+// Package pilot connects the OID4VCgo issuer and verifier parsers to Marty's OpenBao
 // extension. The caller supplies trusted configuration for one tenant.
 package pilot
 
@@ -12,21 +12,24 @@ import (
 	"time"
 
 	oid4vci "github.com/idfoundry/oid4vcgo"
+	"github.com/idfoundry/oid4vcgo/dcql"
 	"github.com/idfoundry/oid4vcgo/issuer"
+	"github.com/idfoundry/oid4vcgo/verifier"
 	api "github.com/openbao/openbao/api/v2"
 )
 
 // A distinct mount separates issuer keys, storage and ACLs from the
 // existing didcomm/haip verifier response keys.
 const issuerMount = "oid4vci/haip/"
+const verifierMount = "didcomm/haip/"
 
 var (
 	component    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	keyVersion   = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	errRecipient = errors.New("issuer recipient unavailable")
+	errRecipient = errors.New("recipient unavailable")
 )
 
-// Recipient identifies one immutable issuer key. A new slot provisions a
+// Recipient identifies one immutable key. A new slot provisions a
 // fresh key on rotation. Never derive these fields from a wallet request.
 type Recipient struct {
 	Tenant, Slot, Version string
@@ -40,13 +43,60 @@ func (r Recipient) matches(s *api.Secret) bool {
 // trusted OpenBao origin with TLS, no redirects, a finite timeout and a
 // token permitting only this version's public read and decrypt operation.
 func (r Recipient) Encryption(ctx context.Context, client *api.Logical) (*issuer.RequestEncryptionSupport, error) {
+	key, err := r.bind(ctx, client, issuerMount)
+	if err != nil {
+		return nil, err
+	}
+	point, err := key.point.ECDH()
+	if err != nil {
+		return nil, errRecipient
+	}
+
+	recipient, err := issuer.NewRemoteRequestDecryptionKey(key.public.Kid, point, key.open)
+	if err != nil {
+		return nil, errRecipient
+	}
+	// go-jose decompresses zip before returning. This provider must
+	// return authenticated bytes before decompression, so disable zip.
+	return &issuer.RequestEncryptionSupport{
+		Keys: []issuer.RequestDecryptionKey{recipient}, Required: true,
+		EncValuesSupported: []oid4vci.JWEEnc{oid4vci.A128GCM, oid4vci.A256GCM},
+	}, nil
+}
+
+// ResponseKey binds the public recipient and the authenticated opener to
+// one verifier request. Keep this binding in trusted request state.
+type ResponseKey struct {
+	public oid4vci.JWK
+	point  *ecdsa.PublicKey
+	open   func(context.Context, verifier.EncryptedResponse) ([]byte, error)
+}
+
+// ResponseKey reads the verifier key through its own mount and scoped grant.
+func (r Recipient) ResponseKey(ctx context.Context, client *api.Logical) (*ResponseKey, error) {
+	return r.bind(ctx, client, verifierMount)
+}
+
+// Public returns the public recipient for the wallet.
+func (k *ResponseKey) Public() oid4vci.JWK { return k.public }
+
+// Parse opens the response for the frozen query. The caller must still
+// verify state, nonce, trust, disclosure and holder binding before use.
+func (k *ResponseKey) Parse(ctx context.Context, v *verifier.Verifier, query dcql.Query, compact string) (verifier.ParsedResponse, error) {
+	if k == nil || v == nil {
+		return verifier.ParsedResponse{}, errRecipient
+	}
+	return v.ParseDirectPostJWTResponseWith(ctx, compact, k.public.Kid, query, k.open)
+}
+
+func (r Recipient) bind(ctx context.Context, client *api.Logical, mount string) (*ResponseKey, error) {
 	if client == nil || !component.MatchString(r.Tenant) || !component.MatchString(r.Slot) || !keyVersion.MatchString(r.Version) {
 		return nil, errRecipient
 	}
 	scope := r.Tenant + "/" + r.Slot
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	ref, err := client.ReadWithContext(ctx, issuerMount+"keys/"+scope+"/versions/"+r.Version)
+	ref, err := client.ReadWithContext(ctx, mount+"keys/"+scope+"/versions/"+r.Version)
 	if err != nil || !r.matches(ref) {
 		return nil, errRecipient
 	}
@@ -68,13 +118,8 @@ func (r Recipient) Encryption(ctx context.Context, client *api.Logical) (*issuer
 	if err != nil || !ok {
 		return nil, errRecipient
 	}
-	point, err := ec.ECDH()
-	if err != nil {
-		return nil, errRecipient
-	}
-
-	path := issuerMount + "decrypt/" + scope + "/" + r.Version
-	key, err := issuer.NewRemoteRequestDecryptionKey(jwk.Kid, point, func(ctx context.Context, m issuer.EncryptedRequest) ([]byte, error) {
+	path := mount + "decrypt/" + scope + "/" + r.Version
+	open := func(ctx context.Context, m verifier.EncryptedResponse) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		reply, err := client.WriteWithContext(ctx, path, map[string]any{"jwe": m.Compact()})
@@ -91,14 +136,6 @@ func (r Recipient) Encryption(ctx context.Context, client *api.Logical) (*issuer
 			return nil, errRecipient
 		}
 		return plain, nil
-	})
-	if err != nil {
-		return nil, errRecipient
 	}
-	// go-jose decompresses zip before returning. This provider must
-	// return authenticated bytes before decompression, so disable zip.
-	return &issuer.RequestEncryptionSupport{
-		Keys: []issuer.RequestDecryptionKey{key}, Required: true,
-		EncValuesSupported: []oid4vci.JWEEnc{oid4vci.A128GCM, oid4vci.A256GCM},
-	}, nil
+	return &ResponseKey{public: jwk, point: ec, open: open}, nil
 }

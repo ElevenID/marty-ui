@@ -16,6 +16,12 @@ import (
 	"testing"
 	"time"
 
+	jose "github.com/go-jose/go-jose/v4"
+	fapi "github.com/idfoundry/fapigo"
+	oid4vci "github.com/idfoundry/oid4vcgo"
+	"github.com/idfoundry/oid4vcgo/dcql"
+	"github.com/idfoundry/oid4vcgo/verifier"
+	"github.com/idfoundry/oid4vcgo/verifier/verifiertest"
 	api "github.com/openbao/openbao/api/v2"
 )
 
@@ -63,6 +69,7 @@ func start(t *testing.T) (*api.Client, func()) {
 			_, err = admin.Logical().Write("sys/plugins/catalog/secret/marty", map[string]any{"command": "marty", "sha256": fmt.Sprintf("%x", sha256.Sum256(binary))})
 			check(t, err)
 			check(t, admin.Sys().Mount("oid4vci", &api.MountInput{Type: "marty"}))
+			check(t, admin.Sys().Mount("didcomm", &api.MountInput{Type: "marty"}))
 			return admin, stop
 		}
 	}
@@ -70,10 +77,10 @@ func start(t *testing.T) (*api.Client, func()) {
 	return nil, nil
 }
 
-func provision(t *testing.T, admin *api.Client, slot string) (Recipient, *api.Client) {
+func provision(t *testing.T, admin *api.Client, mount, slot string) (Recipient, *api.Client) {
 	t.Helper()
 	const tenant = "org_a"
-	keyPath := issuerMount + "keys/" + tenant + "/" + slot
+	keyPath := mount + "keys/" + tenant + "/" + slot
 	key, err := admin.Logical().Write(keyPath, map[string]any{})
 	check(t, err)
 	version, ok := key.Data["version"].(string)
@@ -81,7 +88,7 @@ func provision(t *testing.T, admin *api.Client, slot string) (Recipient, *api.Cl
 		t.Fatal("invalid public key reference")
 	}
 	acl := `path "` + keyPath + "/versions/" + version + `" { capabilities=["read"] }
-path "` + issuerMount + "decrypt/" + tenant + "/" + slot + "/" + version + `" { capabilities=["update"] }`
+path "` + mount + "decrypt/" + tenant + "/" + slot + "/" + version + `" { capabilities=["update"] }`
 	check(t, admin.Sys().PutPolicy(slot, acl))
 	auth, err := admin.Auth().Token().Create(&api.TokenCreateRequest{Policies: []string{slot}, NoDefaultPolicy: true, TTL: "2m"})
 	check(t, err)
@@ -93,7 +100,7 @@ path "` + issuerMount + "decrypt/" + tenant + "/" + slot + "/" + version + `" { 
 
 func TestLiveRecipient(t *testing.T) {
 	admin, stop := start(t)
-	ref, client := provision(t, admin, "first")
+	ref, client := provision(t, admin, issuerMount, "first")
 	cfg, err := ref.Encryption(t.Context(), client.Logical())
 	check(t, err)
 	iss, compact := exercise(t, cfg)
@@ -120,7 +127,7 @@ func TestLiveRecipient(t *testing.T) {
 	}
 	// Rotation is a new slot and token. The old configuration remains
 	// independently usable until its grant is retired.
-	next, nextClient := provision(t, admin, "second")
+	next, nextClient := provision(t, admin, issuerMount, "second")
 	nextCfg, err := next.Encryption(t.Context(), nextClient.Logical())
 	check(t, err)
 	rotated, fresh := exercise(t, nextCfg)
@@ -146,4 +153,51 @@ func TestLiveRecipient(t *testing.T) {
 	}
 	stop()
 	rejected(t, t.Context(), rotated, fresh)
+}
+
+// The wallet encrypts an opaque test presentation. Parsing it does not
+// establish the validity of the presentation or authorize a transaction.
+func TestLiveResponse(t *testing.T) {
+	admin, stop := start(t)
+	ctx := t.Context()
+	ref, client := provision(t, admin, verifierMount, "verify")
+	key, err := ref.ResponseKey(ctx, client.Logical())
+	check(t, err)
+	if _, err := ref.Encryption(ctx, client.Logical()); err == nil {
+		t.Fatal("verifier grant opened an issuer recipient")
+	}
+	cert, signer := verifiertest.ContractSelfSignedLeaf(t, "verifier.example")
+	uri, err := fapi.ParseEndpointURL("https://verifier.example/response")
+	check(t, err)
+	v, err := verifier.New(verifier.Config{
+		Assurance: verifier.AssuranceDevelopment, ClientCertificate: cert,
+		ResponseURI: uri, SigningAlg: oid4vci.ES256,
+		EncValuesSupported: []oid4vci.JWEEnc{oid4vci.A128GCM, oid4vci.A256GCM},
+		VPFormatsSupported: map[string]any{"dc+sd-jwt": map[string]any{"sd-jwt_alg_values": []string{"ES256"}}},
+	}, verifier.Dependencies{Signer: signer, Random: rand.Reader})
+	check(t, err)
+	meta, err := dcql.NewSDJWTVCMeta(dcql.SDJWTVCMeta{VCTValues: []string{"https://issuer.example/badge"}})
+	check(t, err)
+	query := dcql.Query{Credentials: []dcql.CredentialQuery{{ID: "badge", Format: "dc+sd-jwt", Meta: meta}}}
+	var compact string
+	for _, enc := range []jose.ContentEncryption{jose.A128GCM, jose.A256GCM} {
+		compact = string(encrypted(t, key.Public(), enc, `{"vp_token":{"badge":["opaque"]},"state":"test-state"}`))
+		response, err := key.Parse(ctx, v, query, compact)
+		check(t, err)
+		if response.State != "test-state" || !slices.Equal(response.VPToken["badge"], []string{"opaque"}) {
+			t.Fatal("parsed response differs")
+		}
+	}
+	unrequested := string(encrypted(t, key.Public(), jose.A128GCM, `{"vp_token":{"other":["opaque"]}}`))
+	if _, err := key.Parse(ctx, v, query, unrequested); err == nil {
+		t.Fatal("accepted unrequested credential")
+	}
+	check(t, admin.Sys().PutPolicy(ref.Slot, `path "didcomm/*" { capabilities=["deny"] }`))
+	if _, err := key.Parse(ctx, v, query, compact); err == nil {
+		t.Fatal("retired grant accepted")
+	}
+	stop()
+	if _, err := key.Parse(ctx, v, query, compact); err == nil {
+		t.Fatal("response accepted during outage")
+	}
 }
