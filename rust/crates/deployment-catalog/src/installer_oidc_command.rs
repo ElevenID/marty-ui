@@ -55,8 +55,12 @@ pub fn run(args: &[String]) -> Result<String, String> {
     Err(MIGRATION_REQUIRED.into())
 }
 
-pub fn initialize_owner_review(args: &[String], build_identity: &str) -> Result<String, String> {
-    stage_permit::run(args, true, Some(build_identity))
+pub fn stage_owner_review(
+    args: &[String],
+    build_identity: &str,
+    start_owners: bool,
+) -> Result<String, String> {
+    stage_permit::run(args, true, Some((build_identity, start_owners)))
 }
 
 #[cfg(test)]

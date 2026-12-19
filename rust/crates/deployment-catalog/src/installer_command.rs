@@ -793,8 +793,99 @@ pub(crate) fn provision_runtime(
     invocation: RuntimeInvocation<'_>,
     port_reservation: std::net::TcpListener,
 ) -> Result<()> {
+    provision_runtime_inner(
+        docker,
+        installation,
+        bundle,
+        RuntimeAdmission::Release(inventory),
+        state,
+        invocation,
+        port_reservation,
+    )
+}
+
+enum RuntimeAdmission<'a> {
+    Release(&'a release::Inventory),
+    OwnerReview {
+        images: &'a BTreeMap<String, String>,
+        package_version: &'a str,
+    },
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Owner startup binds its protected package version separately from the draft operator."
+)]
+pub(crate) fn provision_owner_runtime(
+    docker: &Path,
+    installation: &Path,
+    bundle: &Path,
+    images: &BTreeMap<String, String>,
+    package_version: &str,
+    state: &mut InstallerState,
+    operator_sha: &str,
+    port_reservation: std::net::TcpListener,
+) -> Result<()> {
+    provision_runtime_inner(
+        docker,
+        installation,
+        bundle,
+        RuntimeAdmission::OwnerReview {
+            images,
+            package_version,
+        },
+        state,
+        RuntimeInvocation {
+            operator_sha,
+            completion: RuntimeCompletion::HoldIncomplete,
+        },
+        port_reservation,
+    )
+}
+
+fn provision_runtime_inner(
+    docker: &Path,
+    installation: &Path,
+    bundle: &Path,
+    admission: RuntimeAdmission<'_>,
+    state: &mut InstallerState,
+    invocation: RuntimeInvocation<'_>,
+    port_reservation: std::net::TcpListener,
+) -> Result<()> {
     state.require_live_phase(Phase::Verified)?;
     let hosting = state.with_inspection(crate::installer_hosting::resolve)?;
+    let (inventory, images, owner_version) = match admission {
+        RuntimeAdmission::Release(inventory) => (Some(inventory), &inventory.images, None),
+        RuntimeAdmission::OwnerReview {
+            images,
+            package_version,
+        } => (None, images, Some(package_version)),
+    };
+    let owner_review = owner_version.is_some();
+    if owner_review
+        != matches!(
+            state.journal().execution_scope(),
+            ExecutionScope::ManagedAuthOwnerReview(_)
+        )
+        || (owner_review
+            && (hosting.is_recorded()
+                || state
+                    .with_inspection(crate::installer_oidc::external)?
+                    .is_none()
+                || state
+                    .with_inspection(crate::installer_foundation::load)?
+                    .is_some()
+                || state
+                    .with_inspection(crate::installer_postgres::load)?
+                    .is_some()
+                || state
+                    .with_inspection(crate::installer_features::load)?
+                    .is_some()))
+    {
+        return Err(
+            "managed Auth owner review requires the exact local installation configuration".into(),
+        );
+    }
     // Other independently authenticated fresh entry points share these same
     // defaults. Bind them before provisioning instead of leaving an implicit
     // unrecorded application policy in candidate qualification runs.
@@ -810,21 +901,20 @@ pub(crate) fn provision_runtime(
             state,
         )?;
     }
-    if state
-        .with_inspection(crate::installer_oidc::external)?
-        .is_some()
+    if !owner_review
+        && state
+            .with_inspection(crate::installer_oidc::external)?
+            .is_some()
     {
         crate::installer_oidc_command::before_provisioning(
             installation,
             docker,
-            inventory
-                .images
-                .get("auth")
-                .ok_or("admitted Auth image missing")?,
+            images.get("auth").ok_or("admitted Auth image missing")?,
             state,
         )?;
     }
     if let Some(foundation) = state.with_inspection(crate::installer_foundation::load)? {
+        let inventory = inventory.ok_or("foundation requires an admitted release")?;
         state.advance(Phase::Provisioning)?;
         eprintln!("Marty runtime stage: local credentials and preprovisioned AWS inputs");
         state.generate_external_auth_credentials()?;
@@ -886,15 +976,13 @@ pub(crate) fn provision_runtime(
     }
     hosting.import_connector(state)?;
     drop(port_reservation);
-    let plugin = inventory
-        .images
+    let plugin = images
         .get("openbao_didcomm_image")
         .ok_or("admitted OpenBao image missing")?;
-    let services_image = inventory
-        .images
+    let services_image = images
         .get("gateway")
         .ok_or("admitted gateway image missing")?;
-    if inventory.images.get("signing-keys") != Some(services_image) {
+    if images.get("signing-keys") != Some(services_image) {
         return Err(
             "TLS bootstrap requires identical admitted gateway and signing-keys images".into(),
         );
@@ -904,7 +992,7 @@ pub(crate) fn provision_runtime(
         installation,
         bundle,
         state,
-        &inventory.images,
+        images,
         &nonce,
     )?;
     eprintln!("Marty runtime stage: OpenBao through Compose");
@@ -1014,6 +1102,7 @@ pub(crate) fn provision_runtime(
         &serde_json::to_vec(&ingress).map_err(|_| "cannot encode ingress observation")?,
     )?;
     if hosting.certificate_source() == crate::installer_hosting::CertificateSource::Acme {
+        let inventory = inventory.ok_or("ACME requires an admitted release")?;
         eprintln!("Marty runtime stage: durable application and renewal preparation before ACME");
         crate::installer_acme_preparation::prepare(state, installation)?;
         let authority = state.with_inspection(|view| {
@@ -1105,17 +1194,42 @@ pub(crate) fn provision_runtime(
         &serde_json::to_vec(&generation).map_err(|_| "cannot encode generation observation")?,
     )?;
     eprintln!("Marty runtime stage: native Compose application startup");
+    if let Some(package_version) = owner_version {
+        crate::installer_application::start_owner_review(
+            docker,
+            installation,
+            bundle,
+            state,
+            &infrastructure,
+            images,
+            &bootstrap,
+            receipt,
+            package_version,
+        )?;
+        return crate::installer_managed_auth::record_qualification_owner_boundary(
+            installation,
+            state,
+            invocation.operator_sha,
+        );
+    }
     crate::installer_application::start(
         docker,
         installation,
         bundle,
         state,
         &infrastructure,
-        &inventory.images,
+        images,
         &bootstrap,
         receipt,
     )?;
-    validate_and_complete(docker, installation, bundle, state, inventory, invocation)
+    validate_and_complete(
+        docker,
+        installation,
+        bundle,
+        state,
+        inventory.ok_or("runtime completion requires an admitted release")?,
+        invocation,
+    )
 }
 
 fn acme_continuation_command(installation: &Path, docker: &Path) -> Vec<PathBuf> {

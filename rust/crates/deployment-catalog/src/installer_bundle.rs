@@ -302,6 +302,21 @@ fn parse_image_lock(external_image_lock_bytes: &[u8]) -> Result<ImageLock> {
     Ok(external)
 }
 
+pub(crate) fn qualification_image_selection(
+    verified_lock: &[u8],
+) -> Result<(String, BTreeMap<String, String>)> {
+    let parsed = parse_image_lock(verified_lock)?;
+    let version = parsed
+        .release
+        .strip_prefix("marty-ui@")
+        .ok_or("qualification image lock identity differs")?;
+    let tag = format!("v{version}");
+    installer_release::release_tier(&tag)?;
+    let mut images = parsed.services;
+    images.insert("openbao_didcomm_image".into(), parsed.openbao_didcomm_image);
+    Ok((tag, images))
+}
+
 fn validate_contents(
     root: &Path,
     external: &ImageLock,

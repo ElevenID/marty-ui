@@ -31,6 +31,33 @@ pub(super) struct Inputs<'a> {
     pub assets: &'a Path,
     pub records: Records<'a>,
     pub operator_sha: &'a str,
+    pub start_owners: bool,
+}
+
+fn require_staged_images(docker: &installer_runtime::DockerRunner, reviewed: &Value) -> Result<()> {
+    require(
+        docker.run_checked(&["ps", "-aq"])?.trim().is_empty()
+            && docker
+                .run_checked(&["volume", "ls", "-q"])?
+                .trim()
+                .is_empty(),
+    )?;
+    let images = reviewed
+        .as_object()
+        .filter(|entries| !entries.is_empty())
+        .ok_or(REFUSED)?;
+    for (reference, expected_id) in images {
+        let output = docker.run_checked(&[
+            "image",
+            "inspect",
+            "--format",
+            "{\"id\":{{json .Id}},\"os\":{{json .Os}},\"arch\":{{json .Architecture}}}",
+            reference,
+        ])?;
+        let found: Value = installer_json::decode(output.as_bytes()).map_err(|_| REFUSED)?;
+        require(&found["id"] == expected_id && found["os"] == "linux" && found["arch"] == "amd64")?;
+    }
+    Ok(())
 }
 
 pub(super) fn stage(verified: &VerifiedStagePermit, inputs: Inputs<'_>) -> Result<PathBuf> {
@@ -52,6 +79,10 @@ pub(super) fn stage(verified: &VerifiedStagePermit, inputs: Inputs<'_>) -> Resul
     let socket_path = format!("/run/user/{uid}/docker.sock");
     let reviewed: Value =
         installer_json::decode(inputs.records.qualification).map_err(|_| REFUSED)?;
+    let provider = inputs
+        .start_owners
+        .then(|| crate::installer_oidc::prepare_reviewed(inputs.records.provider))
+        .transpose()?;
     let socket = &reviewed["observed_staged_runtime"]["runtime"];
     require(socket["uid"] == uid && socket["docker_host"] == format!("unix://{socket_path}"))?;
     let socket_identity = || -> Result<()> {
@@ -73,6 +104,9 @@ pub(super) fn stage(verified: &VerifiedStagePermit, inputs: Inputs<'_>) -> Resul
     )?;
     let observed = docker.preflight()?;
     crate::installer_compose::require_version(&observed.compose_version)?;
+    if inputs.start_owners {
+        require_staged_images(&docker, &reviewed["observed_staged_runtime"]["images"])?;
+    }
     socket_identity()?;
     require(now()? < verified.permit.expires_at)?;
     let registry = home.join(".marty-managed-auth-stage-nonces");
@@ -150,6 +184,23 @@ pub(super) fn stage(verified: &VerifiedStagePermit, inputs: Inputs<'_>) -> Resul
     )?;
     require(now()? < verified.permit.expires_at)?;
     state.advance(Phase::Verified)?;
+    if let Some(provider) = provider {
+        let (version, images) = crate::installer_bundle::qualification_image_selection(&lock)?;
+        crate::installer_oidc::select(Some(provider), &mut state)?;
+        require_staged_images(&docker, &reviewed["observed_staged_runtime"]["images"])?;
+        socket_identity()?;
+        require(now()? < verified.permit.expires_at)?;
+        installer_command::provision_owner_runtime(
+            inputs.docker,
+            &installation,
+            &installation.join("downloads/extracted/selfhost-prepared"),
+            &images,
+            &version,
+            &mut state,
+            inputs.operator_sha,
+            port,
+        )?;
+    }
     drop(consumed);
     Ok(installation)
 }

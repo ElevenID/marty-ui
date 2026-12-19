@@ -358,6 +358,35 @@ pub fn start(
         images,
         bootstrap,
         Some(prior),
+        None,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Owner startup retains exact inspected runtime inputs."
+)]
+pub(crate) fn start_owner_review(
+    docker_path: &Path,
+    installation: &Path,
+    bundle: &Path,
+    state: &mut InstallerState,
+    bao: &OpenBaoInventory,
+    images: &BTreeMap<String, String>,
+    bootstrap: &ComposeInputs,
+    prior: ComposeReceipt,
+    package_version: &str,
+) -> Result<()> {
+    start_inner(
+        docker_path,
+        installation,
+        bundle,
+        state,
+        Some(bao),
+        images,
+        bootstrap,
+        Some(prior),
+        Some(package_version),
     )
 }
 
@@ -378,6 +407,7 @@ pub(crate) fn start_aws(
         images,
         bootstrap,
         None,
+        None,
     )
 }
 
@@ -394,6 +424,7 @@ fn start_inner(
     images: &BTreeMap<String, String>,
     bootstrap: &ComposeInputs,
     prior: Option<ComposeReceipt>,
+    owner_package_version: Option<&str>,
 ) -> Result<()> {
     state.require_live_phase(Phase::Provisioning)?;
     let foundation = state.with_inspection(crate::installer_foundation::load)?;
@@ -401,6 +432,20 @@ fn start_inner(
     let external_postgres = state.with_inspection(crate::installer_postgres::load)?;
     let features = state.with_inspection(crate::installer_features::load)?;
     let hosting = state.with_inspection(crate::installer_hosting::resolve)?;
+    let owner_review = matches!(
+        state.journal().execution_scope(),
+        crate::installer_state::ExecutionScope::ManagedAuthOwnerReview(_)
+    );
+    if owner_review != owner_package_version.is_some()
+        || (owner_review
+            && (external_oidc.is_none()
+                || foundation.is_some()
+                || external_postgres.is_some()
+                || features.is_some()
+                || hosting.is_recorded()))
+    {
+        return Err("managed Auth owner startup requires the reviewed local runtime".into());
+    }
     if let Some(selection) = &features {
         state.with_inspection(|view| {
             let values =
@@ -459,7 +504,9 @@ fn start_inner(
     let parameters = ApplicationParameters {
         installation: installation.into(),
         applicant_container_group: group,
-        version: state.journal().identity().release_tag.clone(),
+        version: owner_package_version
+            .unwrap_or(&state.journal().identity().release_tag)
+            .into(),
         origin: origin.clone(),
         https_listener_port: ports[0],
         gateway_port: ports[1],
@@ -799,7 +846,12 @@ fn start_inner(
         inputs.services = crate::installer_managed_auth::owner_services(application.model())?;
     }
     let application = ComposeSession::new_generation(docker_path, &binding, inputs)?;
-    application.pull()?;
+    if !owner_review {
+        application.pull()?;
+    }
+    if owner_review && !registry {
+        return Err("managed Auth owner startup requires the shared provider registry".into());
+    }
     drop(reservations);
     let started = if registry {
         application.up_wait_managed_auth(state, false, Duration::from_secs(720))?

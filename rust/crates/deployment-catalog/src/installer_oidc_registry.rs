@@ -122,7 +122,7 @@ pub(crate) fn stage(state: &mut InstallerState, organization: &str, origin: &str
     require(
         matches!(
             state.journal().execution_scope(),
-            ExecutionScope::Unclassified
+            ExecutionScope::Unclassified | ExecutionScope::ManagedAuthOwnerReview(_)
         ) && state.journal().feature_profile_sha256().is_none()
             && state
                 .journal()
@@ -231,8 +231,10 @@ pub(crate) fn selected(inputs: &ComposeInputs) -> Result<bool> {
     )?;
     let journal = InstallerState::inspect(&inputs.installation)?;
     require(
-        matches!(journal.execution_scope(), ExecutionScope::Unclassified)
-            && journal.external_oidc_selection_sha256().is_some()
+        matches!(
+            journal.execution_scope(),
+            ExecutionScope::Unclassified | ExecutionScope::ManagedAuthOwnerReview(_)
+        ) && journal.external_oidc_selection_sha256().is_some()
             && journal.feature_profile_sha256().is_none()
             && journal.external_postgres_selection_sha256().is_none(),
     )?;

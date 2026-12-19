@@ -339,8 +339,47 @@ pub(crate) fn stage_review(
     operator_sha256: &str,
 ) -> Result<()> {
     state.require_live_phase(Phase::Provisioning)?;
-    let Some(selection) = state.with_inspection(crate::installer_oidc::load)? else {
+    if state
+        .with_inspection(crate::installer_oidc::load)?
+        .is_none()
+    {
         return Ok(());
+    }
+    require(
+        matches!(
+            state.journal().execution_scope(),
+            ExecutionScope::Unclassified
+        ) && inventory.source_sha == state.journal().identity().source_sha
+            && inventory.release_tag == state.journal().identity().release_tag
+            && inventory.artifact("marty-deploy-linux-amd64")?.sha256 == operator_sha256,
+    )?;
+    record_owner_boundary(installation, state, operator_sha256)?;
+    Err("Managed external startup awaits its installation-bound first-administrator review; retain the installation and do not repeat provisioning".into())
+}
+
+pub(crate) fn record_qualification_owner_boundary(
+    installation: &Path,
+    state: &mut InstallerState,
+    operator_sha256: &str,
+) -> Result<()> {
+    require(
+        matches!(
+            state.journal().execution_scope(),
+            ExecutionScope::ManagedAuthOwnerReview(_)
+        ) && installer_verify::operator_digest(&installation.join("marty-deploy"))?
+            == operator_sha256,
+    )?;
+    record_owner_boundary(installation, state, operator_sha256)
+}
+
+fn record_owner_boundary(
+    installation: &Path,
+    state: &mut InstallerState,
+    operator_sha256: &str,
+) -> Result<()> {
+    state.require_live_phase(Phase::Provisioning)?;
+    let Some(selection) = state.with_inspection(crate::installer_oidc::load)? else {
+        return Err(REFUSED.into());
     };
     selection
         .configuration
@@ -350,7 +389,7 @@ pub(crate) fn stage_review(
         require(
             matches!(
                 view.journal().execution_scope(),
-                ExecutionScope::Unclassified
+                ExecutionScope::Unclassified | ExecutionScope::ManagedAuthOwnerReview(_)
             ) && crate::installer_foundation::load(view)?.is_none()
                 && crate::installer_postgres::load(view)?.is_none()
                 && view.diagnostic_record(BOUNDARY, true)?.is_none(),
@@ -368,9 +407,7 @@ pub(crate) fn stage_review(
         .to_owned();
     require(
         canonical_uuid(&organization, false)
-            && saved.model["services"]["db-migrate"]["environment"]["MARTY_ORG_ID"] == organization
-            && inventory.source_sha == state.journal().identity().source_sha
-            && inventory.artifact("marty-deploy-linux-amd64")?.sha256 == operator_sha256,
+            && saved.model["services"]["db-migrate"]["environment"]["MARTY_ORG_ID"] == organization,
     )?;
     let resources = saved.receipt.resources.as_ref().ok_or(REFUSED)?;
     require(
@@ -397,8 +434,8 @@ pub(crate) fn stage_review(
         schema: "elevenid.installer-managed-auth-review-boundary/v1".into(),
         installation_id: state.journal().installation_id().to_string(),
         request_id: inspection.request_id,
-        source_sha: inventory.source_sha.clone(),
-        release_tag: inventory.release_tag.clone(),
+        source_sha: state.journal().identity().source_sha.clone(),
+        release_tag: state.journal().identity().release_tag.clone(),
         inventory_sha256: state
             .journal()
             .identity()
@@ -426,7 +463,7 @@ pub(crate) fn stage_review(
             .map_err(|_| REFUSED)?,
     };
     state.write_evidence(BOUNDARY, &encode(&value)?)?;
-    Err("Managed external startup awaits its installation-bound first-administrator review; retain the installation and do not repeat provisioning".into())
+    Ok(())
 }
 
 pub(crate) fn require_review_boundary(view: &LockedInspection, installation: &Path) -> Result<()> {
@@ -722,6 +759,34 @@ pub(crate) fn runtime_services(model: &Value) -> Result<Vec<String>> {
     Ok(selected.into_iter().collect())
 }
 
+#[cfg(test)]
+mod owner_selection_tests {
+    use super::*;
+
+    #[test]
+    fn owner_start_keeps_public_services_out_of_the_dependency_closure() {
+        let mut model = json!({"services": {
+            "organization": {"depends_on": {"postgres": {"condition": "service_healthy"}}},
+            "flow": {"depends_on": {"organization": {"condition": "service_started"},
+                                   "redis": {"condition": "service_started"}}},
+            "postgres": {}, "redis": {}, "auth": {}, "gateway": {}, "ui": {}, "edge": {},
+            "installer-ingress": {}
+        }});
+        assert_eq!(
+            owner_services(&model).unwrap(),
+            ["flow", "organization", "postgres", "redis"]
+        );
+        for role in ["auth", "gateway", "ui", "edge", "installer-ingress"] {
+            model["services"]["postgres"]["depends_on"] =
+                json!({(role): {"condition":"service_started"}});
+            assert!(
+                owner_services(&model).is_err(),
+                "owner phase accepted {role}"
+            );
+        }
+    }
+}
+
 pub(crate) fn admit_runtime_start(
     state: &InstallerState,
     inputs: &crate::installer_compose::ComposeInputs,
@@ -730,10 +795,15 @@ pub(crate) fn admit_runtime_start(
 ) -> Result<BTreeSet<String>> {
     state.require_live_phase(Phase::Provisioning)?;
     require(
-        matches!(
+        (matches!(
             state.journal().execution_scope(),
             ExecutionScope::Unclassified
-        ) && inputs.installation.is_absolute()
+        ) || (!public
+            && matches!(
+                state.journal().execution_scope(),
+                ExecutionScope::ManagedAuthOwnerReview(_)
+            )))
+            && inputs.installation.is_absolute()
             && crate::installer_oidc_registry::selected(inputs)?,
     )?;
     let expected = if public {

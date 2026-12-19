@@ -58,8 +58,12 @@ provisioning can use it.
 requires the reviewed rootless Docker socket on the disposable guest. It
 consumes the guest nonce, retains the verified bundle, and creates an
 owner-review journal in `Verified` for the approved installation ID. The
-journal uses the draft operator identity and stops at `Provisioning`. The
-owner-service start and signed activation are later steps.
+journal uses the draft operator identity and stops at `Provisioning`.
+`external-oidc prepare-owner-review` uses the same approval and starts the
+owner services in that transaction. It rechecks the locked local images,
+selects the reviewed provider and the shared registry, then records the live
+Organization inspection and the first-administrator review boundary. Public
+Auth, Gateway, UI, and ingress remain behind the signed activation stage.
 [Release authorization PR #2314](https://github.com/ElevenID/marty-ui/pull/2314)
 [Stage evidence PR #2336](https://github.com/ElevenID/marty-ui/pull/2336)
 

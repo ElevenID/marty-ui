@@ -400,7 +400,11 @@ fn now() -> Result<u64> {
     u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).map_err(|_| REFUSED.into())
 }
 
-pub(super) fn run(args: &[String], consumed: bool, build_identity: Option<&str>) -> Result<String> {
+pub(super) fn run(
+    args: &[String],
+    consumed: bool,
+    owner_review: Option<(&str, bool)>,
+) -> Result<String> {
     let mut options = request_options(args)?;
     let mut take = |key| options.remove(key).ok_or(REFUSED);
     let request = Path::new(take("--request")?);
@@ -411,7 +415,7 @@ pub(super) fn run(args: &[String], consumed: bool, build_identity: Option<&str>)
     let trusted_roots = Path::new(take("--trusted-roots")?);
     let tools = Path::new(take("--verification-tools-dir")?);
     let gh = Path::new(take("--gh-bin")?);
-    let docker = build_identity
+    let docker = owner_review
         .map(|_| take("--docker-bin").map(Path::new))
         .transpose()?;
     let consumption = consumed
@@ -479,8 +483,8 @@ pub(super) fn run(args: &[String], consumed: bool, build_identity: Option<&str>)
     if let Some((raw, _)) = &receipt {
         verified.bind_consumption(raw, &permit_sha, observed_at)?;
     }
-    let installation = if let (Some(build_identity), Some(docker), Some((raw, _))) =
-        (build_identity, docker, &receipt)
+    let installation = if let (Some((build_identity, start_owners)), Some(docker), Some((raw, _))) =
+        (owner_review, docker, &receipt)
     {
         Some(initialize::stage(
             &verified,
@@ -490,6 +494,7 @@ pub(super) fn run(args: &[String], consumed: bool, build_identity: Option<&str>)
                 verification_tools,
                 assets,
                 operator_sha: &operator_sha,
+                start_owners,
                 records: initialize::Records {
                     request: &request_raw,
                     permit: &permit_raw,
@@ -503,7 +508,10 @@ pub(super) fn run(args: &[String], consumed: bool, build_identity: Option<&str>)
     } else {
         None
     };
-    let schema = if installation.is_some() {
+    let owner_services_started = owner_review.is_some_and(|(_, start)| start);
+    let schema = if owner_services_started {
+        "elevenid.managed-auth-native-owner-review-provisioning/v1"
+    } else if installation.is_some() {
         "elevenid.managed-auth-native-owner-review-initialization/v1"
     } else {
         "elevenid.managed-auth-native-stage-permit-verification/v1"
@@ -519,6 +527,7 @@ pub(super) fn run(args: &[String], consumed: bool, build_identity: Option<&str>)
         "staged_assets_verified": true,
         "prepared_bundle": bundle,
         "verified_installation": installation,
+        "owner_services_started": owner_services_started,
         "installation_ready": false,
         "activation_authorized": false,
     })

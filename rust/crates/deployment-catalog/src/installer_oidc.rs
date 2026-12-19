@@ -563,15 +563,25 @@ pub(crate) fn prepare(path: Option<&Path>, aws_foundation: bool) -> Result<Optio
     let Some(path) = path else {
         return Ok(None);
     };
-    let raw = private_bytes(path)?;
-    let configuration: Configuration = decode(&raw)?;
+    prepare_selection(&private_bytes(path)?, false).map(Some)
+}
+
+pub(crate) fn prepare_reviewed(raw: &[u8]) -> Result<Prepared> {
+    prepare_selection(raw, true)
+}
+
+fn prepare_selection(raw: &[u8], managed: bool) -> Result<Prepared> {
+    let configuration: Configuration = decode(raw)?;
     configuration.validate()?;
+    if managed {
+        configuration.external_oidc.validate_managed_transport()?;
+    }
     let secret = fingerprint(&imported_secret(&configuration.external_oidc)?);
-    Ok(Some(Prepared {
-        source_sha256: digest(&raw),
+    Ok(Prepared {
+        source_sha256: digest(raw),
         configuration,
         secret,
-    }))
+    })
 }
 
 pub(crate) fn select(prepared: Option<Prepared>, state: &mut InstallerState) -> Result<()> {

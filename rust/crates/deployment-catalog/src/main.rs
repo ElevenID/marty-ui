@@ -966,16 +966,15 @@ fn run() -> Result<(), String> {
         #[cfg(target_os = "linux")]
         {
             use marty_deployment_catalog::installer_oidc_command;
-            let report = if args
-                .get(1)
-                .is_some_and(|arg| arg == "initialize-owner-review")
-            {
-                installer_oidc_command::initialize_owner_review(
-                    &args[2..],
-                    env!("MARTY_DEPLOY_BUILD_IDENTITY"),
-                )?
-            } else {
-                installer_oidc_command::run(&args[1..])?
+            let report = match args.get(1).map(String::as_str) {
+                Some(operation @ ("initialize-owner-review" | "prepare-owner-review")) => {
+                    installer_oidc_command::stage_owner_review(
+                        &args[2..],
+                        env!("MARTY_DEPLOY_BUILD_IDENTITY"),
+                        operation == "prepare-owner-review",
+                    )?
+                }
+                _ => installer_oidc_command::run(&args[1..])?,
             };
             println!("{report}");
             return Ok(());
