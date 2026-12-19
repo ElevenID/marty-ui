@@ -113,8 +113,12 @@ def cloud_init_diagnostic(registry: Path, seed: dict) -> str | None:
                "result = subprocess.run(['/usr/bin/cloud-init','status','--format','json'], "
                "capture_output=True, timeout=5); data = json.loads(result.stdout); "
                "print(json.dumps({k:data.get(k) for k in ('status','extended_status','errors','recoverable_errors')}))")
+    pinned_packages = [f"{name}={seed['packages'][name]}" for name in names]
     remote = ("/usr/bin/python3 -I -c " + shlex.quote(summary)
-              + "; /usr/bin/apt-cache policy " + " ".join(shlex.quote(name) for name in names))
+              + "; /usr/bin/apt-cache policy " + " ".join(shlex.quote(name) for name in names)
+              + "; printf '\nSimulated exact apt transaction (read-only):\n'; "
+                "/usr/bin/apt-get -s --assume-yes --quiet install "
+              + " ".join(shlex.quote(package) for package in pinned_packages) + " 2>&1 || true")
     with tempfile.TemporaryDirectory(prefix="managed-auth-guest-diagnostic-") as home:
         raw = command([str(ssh), *options, "-T", "installer@127.0.0.1", remote],
                       timeout=20, limit=16_384,
