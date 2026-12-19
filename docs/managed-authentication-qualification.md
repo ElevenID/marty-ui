@@ -46,9 +46,13 @@ starting services.
 The read-only `external-oidc verify-stage-consumption` command also requires a
 `--controller-consumption` receipt authenticated for the same protected signing
 invocation. It checks the permit digest, approved target, observation digests
-and expiry. The live workflow still needs to return the controller's durable
-receipt through protected signing before native owner-only provisioning can
-use it.
+and expiry. The protected workflow's optional receipt return uses the
+controller selected by `MANAGED_AUTH_STAGE_CONTROLLER_USER_ID` in
+`stack-release`. The controller publishes the record from its private nonce
+registry to the invocation's draft transport. The signer checks the uploader
+and exact record, signs it in the permit's invocation, archives its evidence,
+and retires the draft. A live run must qualify this path before owner-only
+provisioning can use it.
 [Release authorization PR #2314](https://github.com/ElevenID/marty-ui/pull/2314)
 [Stage evidence PR #2336](https://github.com/ElevenID/marty-ui/pull/2336)
 

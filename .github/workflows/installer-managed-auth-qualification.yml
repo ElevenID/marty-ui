@@ -11,6 +11,11 @@ on:
         description: Base64 of the qualification input record bound by the stage request
         required: true
         type: string
+      return_controller_receipt:
+        description: Return the approved live controller receipt for this permit
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -30,7 +35,7 @@ jobs:
     permissions:
       actions: read
       attestations: write
-      contents: read
+      contents: write
       id-token: write
       pull-requests: read
     steps:
@@ -109,3 +114,91 @@ jobs:
           path: ${{ runner.temp }}/managed-auth-stage-permit/output/
           if-no-files-found: error
           retention-days: 1
+      - name: Prepare the protected stage receipt transport
+        if: inputs.return_controller_receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANAGED_AUTH_STAGE_APPROVAL: ${{ vars.MANAGED_AUTH_STAGE_APPROVAL }}
+          MANAGED_AUTH_STAGE_CONTROLLER_USER_ID: ${{ vars.MANAGED_AUTH_STAGE_CONTROLLER_USER_ID }}
+          MANAGED_AUTH_REQUEST_BASE64: ${{ inputs.request_base64 }}
+        run: bash scripts/ci/run_managed_auth_stage_relay.sh prepare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.return_controller_receipt
+        with:
+          name: managed-auth-stage-receipt-transport-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/managed-auth-stage-permit/controller-transport.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Receive and sign the approved controller receipt
+        if: inputs.return_controller_receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANAGED_AUTH_STAGE_APPROVAL: ${{ vars.MANAGED_AUTH_STAGE_APPROVAL }}
+          MANAGED_AUTH_STAGE_CONTROLLER_USER_ID: ${{ vars.MANAGED_AUTH_STAGE_CONTROLLER_USER_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          bash scripts/ci/run_managed_auth_stage_relay.sh receive
+          base="$RUNNER_TEMP/managed-auth-stage-permit"
+          receipt="$base/output/managed-auth-stage-consumption.json"
+          "$base/tools/cosign" sign-blob --yes --bundle "$receipt.sigstore.json" "$receipt" >/dev/null
+      - id: controller_provenance
+        if: inputs.return_controller_receipt
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: ${{ runner.temp }}/managed-auth-stage-permit/output/managed-auth-stage-consumption.json
+      - name: Verify the returned controller receipt meets the same signing invocation
+        if: inputs.return_controller_receipt
+        env:
+          PROVENANCE_BUNDLE: ${{ steps.controller_provenance.outputs.bundle-path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          PYTHONPATH=scripts/ci python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          import time
+          from managed_auth_stage_rendezvous import RECEIPT
+          from verify_managed_auth_stage_permit import (
+              MAX_BUNDLE_BYTES, MAX_RECORD_BYTES, WORKFLOW,
+              authorizer, private_bytes, provenance, release,
+          )
+
+          base = Path(os.environ["RUNNER_TEMP"]) / "managed-auth-stage-permit"
+          subject = base / "output" / RECEIPT
+          source = Path(os.environ["PROVENANCE_BUNDLE"])
+          provenance.local_file(source, maximum=MAX_BUNDLE_BYTES)
+          with source.open("rb") as stream:
+              raw = stream.read(MAX_BUNDLE_BYTES + 1)
+          release.require(0 < len(raw) <= MAX_BUNDLE_BYTES, "Stage receipt provenance exceeds its bound")
+          proof = subject.with_name(RECEIPT + ".provenance.jsonl")
+          authorizer.write_exclusive(proof, raw)
+          repository = provenance.workflow_repository(os.environ, workflow=WORKFLOW)
+          provenance.verify_subject(subject, proof, gh=base / "tools/gh", cosign=base / "tools/cosign",
+              signature_bundle=subject.with_name(RECEIPT + ".sigstore.json"),
+              workflow=WORKFLOW, producer_repository=repository, source_sha=os.environ["GITHUB_SHA"],
+              run_id=int(os.environ["GITHUB_RUN_ID"]), run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
+          receipt = release.decode(private_bytes(subject, MAX_RECORD_BYTES))
+          release.require(receipt["consumed_at"] <= int(time.time()) < receipt["expires_at"],
+                          "Stage receipt expired before retention")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.return_controller_receipt
+        with:
+          name: managed-auth-stage-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/managed-auth-stage-permit/output/managed-auth-stage-consumption.json
+            ${{ runner.temp }}/managed-auth-stage-permit/output/managed-auth-stage-consumption.json.sigstore.json
+            ${{ runner.temp }}/managed-auth-stage-permit/output/managed-auth-stage-consumption.json.provenance.jsonl
+            ${{ runner.temp }}/managed-auth-stage-permit/output/managed-auth-stage-consumption.transport.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Retire the exact stage receipt draft transport
+        if: inputs.return_controller_receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANAGED_AUTH_STAGE_APPROVAL: ${{ vars.MANAGED_AUTH_STAGE_APPROVAL }}
+          MANAGED_AUTH_STAGE_CONTROLLER_USER_ID: ${{ vars.MANAGED_AUTH_STAGE_CONTROLLER_USER_ID }}
+        run: bash scripts/ci/run_managed_auth_stage_relay.sh retire
