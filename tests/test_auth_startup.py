@@ -56,6 +56,17 @@ def test_hosted_audit_retains_resource_identities_without_private_fixture_eviden
     assert "private-sentinel" not in json.dumps(record)
 
 
+def test_docker_failure_keeps_only_the_operation_and_known_reason(monkeypatch):
+    def fail(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], 1, stdout=b"private-output",
+                                           stderr=b"container is unhealthy private-stderr")
+
+    monkeypatch.setattr(startup.subprocess, "run", fail)
+    with pytest.raises(startup.FixtureCheckError) as exc:
+        startup.docker("compose", "-f", "/private-config", "up", stdin=b"private-token")
+    assert str(exc.value) == "Owned Docker compose operation failed (container unhealthy)"
+
+
 def test_preparation_requires_both_report_lineages_and_retains_exact_hashes(tmp_path):
     receipt = {"source_sha": "a" * 40, "run_id": "111", "archive_sha256": "b" * 64,
                "image_lock_sha256": "c" * 64, "transaction_sha256": "d" * 64}

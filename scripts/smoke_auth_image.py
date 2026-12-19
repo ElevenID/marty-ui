@@ -42,9 +42,13 @@ AUTH_COMPONENTS = frozenset({
 })
 
 
+class FixtureCheckError(RuntimeError):
+    """An operator-facing check with a message chosen by the fixture."""
+
+
 def require(condition: bool, message: str) -> None:
     if not condition:
-        raise RuntimeError(message)
+        raise FixtureCheckError(message)
 
 
 def read(path: Path, maximum: int = MAX_BYTES) -> bytes:
@@ -74,7 +78,18 @@ def docker(*arguments: str, stdin: bytes | None = None, timeout: int = 60) -> by
     result = subprocess.run(["docker", *arguments], input=stdin, capture_output=True, timeout=timeout)
     # Never print Docker arguments, environment, logs or stderr: these can
     # contain disposable credentials even when the product uses secret files.
-    require(result.returncode == 0, f"Owned Docker {arguments[0]} operation failed")
+    if result.returncode:
+        stderr = result.stderr.lower()
+        indicators = (
+            (b"no space left on device", "storage exhausted"),
+            (b"permission denied", "permission denied"),
+            (b"unhealthy", "container unhealthy"),
+            (b"dependency failed", "dependency failed"),
+            (b"no such file or directory", "required path absent"),
+        )
+        reason = next((description for marker, description in indicators if marker in stderr),
+                      "Docker returned an error")
+        raise FixtureCheckError(f"Owned Docker {arguments[0]} operation failed ({reason})")
     require(len(result.stdout) <= 16 * MAX_BYTES, "Docker response exceeded its limit")
     return result.stdout
 
@@ -464,6 +479,8 @@ def execute(args) -> dict:
                         f"{LABEL}={project}", project + "-private").decode().strip()
     attached = False
     outcome = None
+    phase = "issuer_setup"
+    service_name = None
     try:
         network = inspected("network", network_id)
         require(network.get("Name") == project + "-private" and network.get("Driver") == "bridge"
@@ -484,6 +501,7 @@ def execute(args) -> dict:
             write(inputs / "client-secret", secrets.token_hex(32).encode(), 0o444)
             write(inputs / "native-publishable-key", b"", 0o444)
             write(inputs / "issuer-ca.pem", read(issuer.ca_certificate), 0o444)
+            phase = "compose_validation"
             model = project_model(source, project, inputs)
             validation = dict(project=project, install_root=bundle, secret_root=secret_root,
                               state_root=state_root, expected_images=expected_images,
@@ -503,8 +521,10 @@ def execute(args) -> dict:
             for name in model["services"]:
                 require(rendered["services"][name].get("environment", {}) == model["services"][name].get("environment", {}),
                         "Frozen Compose environment changed during interpolation")
+            phase = "openbao_network_attachment"
             docker("network", "connect", "--alias", "openbao", network_id, bao["Id"])
             attached = True
+            phase = "storage_startup"
             docker(*compose, "up", "--detach", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90", "postgres", "redis", timeout=100)
 
             def container(name: str) -> dict:
@@ -526,6 +546,7 @@ def execute(args) -> dict:
                 observed_ids.update({name: record["Id"] for name, record in records.items()})
                 return records
 
+            phase = "storage_freshness"
             stores = observe("postgres", "redis")
             postgres, redis = stores["postgres"], stores["redis"]
             wait_for_postgres(postgres["Id"])
@@ -545,6 +566,8 @@ def execute(args) -> dict:
             for name in dependency_closure(model):
                 if name in {"postgres", "redis", "auth"}:
                     continue
+                service_name = name
+                phase = "owner_initializer" if name in SETUP_JOBS else "dependency_startup"
                 if name in SETUP_JOBS:
                     docker(*compose, "up", "--detach", "--no-build", "--no-deps", "--pull", "never", name)
                     record = container(name)
@@ -567,6 +590,8 @@ def execute(args) -> dict:
                 encoded = None if payload is None else json.dumps(payload, separators=(",", ":")).encode()
                 return curl(observed_ids["flow"], path, port=8011, method=method, payload=encoded, headers=headers)
 
+            phase = "owner_binding"
+            service_name = None
             owner = bootstrap_owner(organization_id=organization_id, issuer=issuer.issuer,
                                     provider_subject="owned-startup-" + secrets.token_hex(12),
                                     provider_id=PROVIDER_ID, provider_revision=1, client_id=CLIENT_ID,
@@ -574,8 +599,11 @@ def execute(args) -> dict:
                                     organization_command=organization_command, flow_request=flow_request,
                                     evidence_dir=evidence / "owner")
             before = issuer.snapshot()
+            phase = "auth_startup"
+            service_name = "auth"
             docker(*compose, "up", "--detach", "--no-build", "--no-deps", "--pull", "never",
                    "--wait", "--wait-timeout", "90", "auth", timeout=100)
+            phase = "auth_observation"
             auth = observe("auth")["auth"]
             require(docker("exec", auth["Id"], "id", "-u").strip() == b"10001",
                     "Auth did not retain its healthy runtime identity")
@@ -599,7 +627,12 @@ def execute(args) -> dict:
                        "owner": owner, "issuer": after, "auth_schema_present": True}
             write(evidence / "startup-observed.json", outcome)
     except BaseException as error:
-        write(evidence / "failure.json", {**started, "status": "failed", "error_class": type(error).__name__})
+        failure = {"phase": phase, "service": service_name, "error_class": type(error).__name__}
+        if isinstance(error, FixtureCheckError):
+            failure["check"] = str(error)
+        if preview_run:
+            print("PACKAGED_AUTH_HOSTED_FAILURE " + json.dumps(failure, sort_keys=True), file=sys.stderr)
+        write(evidence / "failure.json", {**started, "status": "failed", **failure})
         raise
     finally:
         try:
@@ -687,6 +720,9 @@ def main() -> int:
                 hosted_success_record(outcome, args.auth_preview_run_id), sort_keys=True))
     except InputError as error:
         print(f"Packaged Auth prerequisite failed: {error}", file=sys.stderr)
+        return 2
+    except FixtureCheckError as error:
+        print(f"Packaged Auth fixture check failed: {error}", file=sys.stderr)
         return 2
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         print(f"Packaged Auth startup stopped ({type(error).__name__}); retain its private evidence.", file=sys.stderr)
