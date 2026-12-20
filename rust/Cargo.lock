@@ -4443,6 +4443,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "ciborium",
  "futures-core",
  "hex",
  "http 1.5.0",

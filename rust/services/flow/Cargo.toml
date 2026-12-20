@@ -15,6 +15,7 @@ time = "=0.3.55"
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
+ciborium = "0.2.2"
 marty-api-key-policy = { path = "../../crates/api-key-policy" }
 marty-delegated-authority = { path = "../delegated-authority" }
 futures-core.workspace = true

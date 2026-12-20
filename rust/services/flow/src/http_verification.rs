@@ -667,6 +667,17 @@ async fn submit_dc_api(
     // persisted preimage used by finalization's compare-and-swap.
     let expected_instance = instance.clone();
     let mut data = Value::Object(request.data.into_iter().collect());
+    if crate::verification_submission::is_dc_api_mdl(&instance.context)
+        && (headers.get_all(header::ORIGIN).iter().count() != 1
+            || headers[header::ORIGIN].as_bytes().ends_with(b"/")
+            || !data["response"].is_string())
+    {
+        return Err(FlowHttpError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_dc_api_submission",
+            "An encrypted response and one browser origin are required",
+        ));
+    }
     let mut response_mode = None;
     if let Some(response) = data
         .get("response")

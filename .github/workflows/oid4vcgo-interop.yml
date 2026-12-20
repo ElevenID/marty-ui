@@ -21,6 +21,7 @@ on:
       - rust/services/flow/src/defined_verification.rs
       - rust/services/flow/src/http_providers.rs
       - rust/services/flow/src/http_verification.rs
+      - rust/services/flow/src/verification_submission.rs
       - rust/services/flow/src/request_object.rs
       - rust/services/flow/tests/request_object_behavior.rs
       - rust/services/gateway/src/public_verification.rs
@@ -128,6 +129,6 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p marty-flow --lib -- \
-            haip_adapter_sends_exact_scope_and_accepts_only_bound_public_response http_verification::
+            dc_api_mdl_requires_bound_origin_mode_and_key haip_adapter_sends_exact_scope_and_accepts_only_bound_public_response http_verification::
           cargo test --locked -p marty-flow --test request_object_behavior
           cargo test --locked -p marty-gateway --lib public_verification

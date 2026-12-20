@@ -233,7 +233,7 @@ pub struct Oid4vpEvaluationTransportV1 {
     /// Exact wallet field before legacy single-token selection.
     pub vp_token_raw: String,
     /// Exact verifier binding emitted with the request, independent of the
-    /// legacy evaluation audience (which is empty for DC API).
+    /// browser origin used for DC API device authentication.
     pub verifier_client_id: String,
     pub request_nonce: String,
 }

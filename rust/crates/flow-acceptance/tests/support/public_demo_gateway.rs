@@ -349,11 +349,14 @@ mod oid4vcgo {
                 .unwrap()
                 .clone(),
             );
-            if !self.dc {
+            context["oid4vp_response_encryption_jwk"] =
+                context["haip_response_encryption_public_jwk"].clone();
+            if self.dc {
+                context["dc_api_protocol"] = json!("openid4vp-v1-signed");
+                context["dc_api_response_mode"] = json!("dc_api.jwt");
+            } else {
                 context["oid4vp_expected_state"] = json!(id);
                 context["oid4vp_response_uri"] = json!(uri);
-                context["oid4vp_response_encryption_jwk"] =
-                    context["haip_response_encryption_public_jwk"].clone();
                 context["mip_messages"]["presentation_request"]["payload"]["response_uri"] =
                     json!(uri);
             }
@@ -399,12 +402,8 @@ mod oid4vcgo {
                 input.context["trust_profile_id"],
                 json!(self.policy.trust_profile_id)
             );
-            let audience = if self.dc {
-                format!("origin:{ORIGIN}")
-            } else {
-                probe.client.clone()
-            };
-            assert_eq!(input.audience, audience);
+            assert_eq!(input.audience, probe.client);
+            assert_eq!(input.context["oid4vp_client_id"], probe.client);
             let opened = self.observed.opened.lock().unwrap().take().unwrap();
             let response: Value = serde_json::from_slice(&opened).unwrap();
             let query_id = probe.query["credentials"][0]["id"].as_str().unwrap();
@@ -427,35 +426,25 @@ mod oid4vcgo {
             // The Go result is an independent test oracle. Only the Policy
             // response is returned to Flow on registered runs.
             if let Some(remote) = &self.remote {
-                let mut native;
-                let request = if self.dc {
-                    // Test-only mapping for the single mDL query. Flow's origin
-                    // audience was checked above. Policy requires the signed
-                    // client as audience and verifies the origin via DeviceAuth.
-                    assert_eq!(probe.query["credentials"][0]["format"], "mso_mdoc");
+                if self.dc {
+                    // The Go handover is an independent byte-for-byte oracle.
+                    // Only the negative control changes the request from Flow.
                     let [expected, other] = self.dc_transcripts.get().unwrap();
-                    native = input.clone();
-                    native.audience.clone_from(&probe.client);
-                    native
-                        .context
-                        .insert("oid4vp_client_id".into(), json!(probe.client));
                     let field = "mdoc_session_transcript_b64url";
+                    assert_eq!(input.context[field].as_str(), Some(expected.as_str()));
                     if attempt == 1 {
-                        native.context.insert(field.into(), json!(other));
-                        let denied = remote.client.evaluate(&native).await.unwrap();
+                        let mut wrong_origin = input.clone();
+                        wrong_origin.context.insert(field.into(), json!(other));
+                        let denied = remote.client.evaluate(&wrong_origin).await.unwrap();
                         assert_eq!(denied.decision, "deny");
                         assert!(denied.verified_claims.is_empty());
                         assert_eq!(remote.status_reads.load(Ordering::SeqCst), 0);
                     }
-                    native.context.insert(field.into(), json!(expected));
-                    &native
-                } else {
-                    input
-                };
-                if attempt == 2 {
-                    remote.check_inactive_status(request).await;
                 }
-                let result = remote.client.evaluate(request).await;
+                if attempt == 2 {
+                    remote.check_inactive_status(input).await;
+                }
+                let result = remote.client.evaluate(input).await;
                 if attempt == 1 {
                     match &result {
                         Err(FlowProviderError::Unavailable { .. }) => {}
@@ -621,6 +610,12 @@ mod oid4vcgo {
         let committed = snapshot().await.unwrap();
         let (row, nonce, event) = (&committed[0], &committed[1], &committed[2]);
         assert_eq!(row["status"], if allowed { "completed" } else { "failed" });
+        if input.dc {
+            assert_eq!(
+                row["context"]["verification_audience"],
+                format!("origin:{ORIGIN}")
+            );
+        }
         let mut result = row["result"].clone();
         assert_eq!(result["decision"], decision);
         assert_eq!(result["credential_results"][0]["signature_valid"], true);

@@ -166,11 +166,13 @@ receipt and exactly one nonce. Registered starts have no callback target.
 
 For registered DC API the test controller uses the pinned OID4VCgo
 handover builder with the frozen nonce, expected origin and published
-response key before presenting the request to the wallet. The test adapter
-checks Flow's origin audience and signed client independently, then supplies
-the signed client as Policy's audience and the origin-bound transcript for
-device authentication. Changing only the origin must deny without claims
-or a status lookup. Production Flow still needs this DC API binding.
+response key before presenting the request to the wallet. Flow builds its own
+transcript for signed, encrypted single-mDL DCQL requests and checks the
+browser origin against the request. Policy receives the signed client as
+its audience. Flow retains the origin audience in the committed record.
+The harness compares the transcript with Go byte for byte and passes
+Flow's unchanged request to Policy. Changing only the origin must deny
+without claims or a status lookup.
 
 Membership, publisher credentials and owner HTTP data remain
 fixtures. The tests exercise neither a production trust registry nor a

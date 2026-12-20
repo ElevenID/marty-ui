@@ -356,7 +356,18 @@ pub async fn prepare_verification_submission(
         evaluation_context.insert("oid4vp_verifier_context".into(), json!(true));
         evaluation_context.insert("replay_check_verified".into(), json!(true));
     }
-    if let (Some(client_id), Some(response_uri)) = (
+    let mut policy_audience = audience.clone();
+    if is_dc_api_mdl(&instance.context) {
+        // The signed verifier identifies the Policy request. The browser
+        // origin belongs in DeviceAuth and the persisted Flow audience.
+        let transcript = dc_api_transcript(context, input.audience_override.as_deref(), &nonce)?;
+        policy_audience.clone_from(&oid4vp_transport.verifier_client_id);
+        evaluation_context.insert("oid4vp_client_id".into(), json!(policy_audience));
+        evaluation_context.insert(
+            "mdoc_session_transcript_b64url".into(),
+            json!(URL_SAFE_NO_PAD.encode(transcript)),
+        );
+    } else if let (Some(client_id), Some(response_uri)) = (
         context.get("oid4vp_client_id").and_then(Value::as_str),
         context.get("oid4vp_response_uri").and_then(Value::as_str),
     ) {
@@ -417,7 +428,7 @@ pub async fn prepare_verification_submission(
         principal_id,
         presentation: vp_token.clone(),
         nonce: nonce.clone(),
-        audience: audience.clone(),
+        audience: policy_audience,
         oid4vp_transport: Some(oid4vp_transport),
         context: evaluation_context,
     };
@@ -758,6 +769,60 @@ fn parse_presentation_submission(
         return Err(FlowVerificationSubmissionError::InvalidPresentationSubmission);
     }
     Ok(Some(parsed))
+}
+
+pub(crate) fn is_dc_api_mdl(context: &Value) -> bool {
+    let payload = &context["mip_messages"]["presentation_request"]["payload"];
+    payload["response_mode"] == "dc_api.jwt"
+        && matches!(
+            payload["dcql_query"]["credentials"].as_array().map(Vec::as_slice),
+            Some([item]) if item["format"] == "mso_mdoc"
+                && item["meta"]["doctype_value"] == "org.iso.18013.5.1.mDL"
+        )
+}
+
+fn dc_api_transcript(
+    context: &Map<String, Value>,
+    audience: Option<&str>,
+    nonce: &str,
+) -> Result<Vec<u8>, FlowVerificationSubmissionError> {
+    let invalid = || FlowVerificationSubmissionError::InvalidContext("dc_api_handover");
+    let origin = required_context_string(context, "dc_api_last_origin")?;
+    let url = url::Url::parse(origin).map_err(|_| invalid())?;
+    if url.scheme() != "https"
+        || url.origin().ascii_serialization() != origin
+        || audience.and_then(|s| s.strip_prefix("origin:")) != Some(origin)
+        || !context
+            .get("dc_api_expected_origins")
+            .and_then(Value::as_array)
+            .is_some_and(|allowed| allowed.iter().any(|value| value == origin))
+        || required_context_string(context, "dc_api_protocol")? != "openid4vp-v1-signed"
+        || required_context_string(context, "dc_api_response_mode")? != "dc_api.jwt"
+        || required_context_string(context, "dc_api_last_response_mode")? != "dc_api.jwt"
+        || context
+            .get("oid4vp_response_uri")
+            .is_some_and(|v| !v.is_null())
+    {
+        return Err(invalid());
+    }
+    let key = context
+        .get("oid4vp_response_encryption_jwk")
+        .ok_or_else(invalid)?;
+    if Some(key) != context.get("haip_response_encryption_public_jwk") || key.get("d").is_some() {
+        return Err(invalid());
+    }
+    let thumbprint = marty_iso18013::openid4vp::response_encryption_jwk_thumbprint(&key.to_string())
+        .map_err(|_| invalid())?;
+    // Policy consumes the inner SessionTranscript, not the tag 24 envelope.
+    let info = (origin, nonce, ciborium::Value::Bytes(thumbprint.to_vec()));
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&info, &mut bytes).map_err(|_| invalid())?;
+    let digest = ciborium::Value::Bytes(Sha256::digest(&bytes).to_vec());
+    let null = ciborium::Value::Null;
+    let transcript = (&null, &null, ("OpenID4VPDCAPIHandover", digest));
+    bytes.clear();
+    ciborium::into_writer(&transcript, &mut bytes).map_err(|_| invalid())?;
+    Ok(bytes)
 }
 
 fn evaluation_transport(
@@ -1205,6 +1270,35 @@ pub(crate) fn constant_time_equal(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dc_api_mdl_requires_bound_origin_mode_and_key() {
+        let origin = "https://verifier.example";
+        let audience = Some("origin:https://verifier.example");
+        let key = json!({"kty":"EC","crv":"P-256","x":"x","y":"y"});
+        let mut state = json!({
+            "dc_api_last_origin":origin, "dc_api_expected_origins":[origin],
+            "dc_api_protocol":"openid4vp-v1-signed", "dc_api_response_mode":"dc_api.jwt",
+            "dc_api_last_response_mode":"dc_api.jwt",
+            "oid4vp_response_encryption_jwk":key, "haip_response_encryption_public_jwk":key
+        });
+        let context = state.as_object_mut().unwrap();
+        let expected = dc_api_transcript(context, audience, "nonce").unwrap();
+        assert_ne!(expected, dc_api_transcript(context, audience, "new").unwrap());
+        assert!(dc_api_transcript(context, None, "nonce").is_err());
+        assert!(dc_api_transcript(context, Some("origin:https://other.example"), "nonce").is_err());
+        for (name, value) in [
+            ("dc_api_expected_origins", json!(["https://other.example"])),
+            ("dc_api_last_response_mode", Value::Null),
+            ("dc_api_response_mode", json!("direct_post.jwt")),
+            ("oid4vp_response_uri", json!("https://verifier.example/post")),
+            ("haip_response_encryption_public_jwk", json!({"x":"other"})),
+        ] {
+            let mut changed = context.clone();
+            changed.insert(name.into(), value);
+            assert!(dc_api_transcript(&changed, audience, "nonce").is_err());
+        }
+    }
 
     #[test]
     fn authentication_failure_diagnostic_excludes_claims_tokens_and_warning_text() {
