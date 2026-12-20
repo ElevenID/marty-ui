@@ -511,4 +511,7 @@ pub(super) async fn run(
     owner.observed.opened.lock().unwrap().take();
     catalog.change_rule(false).await;
     check_decision(&gateway, &input, pool, &owner).await;
+    let committed = saved().await.unwrap().unwrap();
+    remote.check_inactive_status().await;
+    assert!(saved().await.unwrap().unwrap() == committed);
 }

@@ -442,7 +442,7 @@ mod oid4vcgo {
                     }
                 }
                 if attempt == 2 {
-                    remote.check_inactive_status(input).await;
+                    assert!(remote.active.set(input.clone()).is_ok());
                 }
                 let result = remote.client.evaluate(input).await;
                 if attempt == 1 {
@@ -592,7 +592,7 @@ mod oid4vcgo {
         let (status, body) = submit(gateway, input).await;
         assert_eq!(owner.calls.load(Ordering::SeqCst), 3, "HTTP {status}");
         if let Some(remote) = &owner.remote {
-            assert_eq!(remote.status_reads.load(Ordering::SeqCst), 4);
+            assert_eq!(remote.status_reads.load(Ordering::SeqCst), 2);
         }
         let allowed = owner.disclosed.lock().unwrap().expect("verified age");
         let decision = if allowed { "allow" } else { "deny" };

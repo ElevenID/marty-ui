@@ -10,6 +10,19 @@ use axum::{
 use marty_flow::{
     FlowGrpcChannelFactories, FlowWorkloadChannelFactory, GrpcPresentationPolicyProvider,
 };
+use marty_issuance_service::{
+    credential_management::{
+        CredentialLifecycleAction, CredentialLifecycleEvent, CredentialLifecycleEventSink,
+        CredentialManagementPortError, CredentialManagementService, CredentialStatusPublisher,
+        ManagedCredential,
+    },
+    credential_management_http::CredentialManagementHttpService,
+    credential_management_postgres::PostgresCredentialManagementRepository,
+    http::router_with_credential_management,
+    transport::TransportPolicy,
+    IssuanceRuntime, IssuanceServiceConfig,
+};
+use marty_oid4vci::discovery::StaticDiscoveryDocuments;
 use marty_service_runtime::{RemoteTlsIdentityFiles, TlsIdentityNames, WorkloadTlsFiles};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -20,7 +33,9 @@ pub(in super::super) struct Remote {
     pub(in super::super) binding: Value,
     pub(in super::super) status_reads: Arc<AtomicUsize>,
     pub(super) retired: Arc<AtomicBool>,
-    status: Arc<Mutex<&'static str>>,
+    status: CredentialManagementHttpService,
+    issued_id: String,
+    pub(in super::super) active: std::sync::OnceLock<PresentationEvaluationRequest>,
     servers: [tokio::task::JoinHandle<()>; 2],
 }
 
@@ -34,22 +49,93 @@ impl Drop for Remote {
 
 const STATUS_KEY: &str = "disposable-issuance-status-key-00000001";
 
-impl Remote {
-    // Counterfactual Policy calls only. Never submit a revoked record to
-    // Flow and then revive it to allow the same transaction.
-    pub(in super::super) async fn check_inactive_status(
+// Publication and event delivery stay local. Issuance owns the database
+// transitions, audit events, management authorization and status response.
+struct LocalDelivery;
+
+#[async_trait]
+impl CredentialStatusPublisher for LocalDelivery {
+    async fn publish(
         &self,
-        request: &PresentationEvaluationRequest,
-    ) {
-        for state in ["suspended", "revoked"] {
+        _: &ManagedCredential,
+        _: CredentialLifecycleAction,
+        _: Option<&str>,
+    ) -> Result<(), CredentialManagementPortError> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl CredentialLifecycleEventSink for LocalDelivery {
+    async fn emit(&self, _: CredentialLifecycleEvent) {}
+}
+
+async fn seed_issuance(pool: &PgPool, org: uuid::Uuid, reference: &str, issued: &str) -> String {
+    // Registered exchanges share the disposable database and use distinct records.
+    let fresh: bool = sqlx::query_scalar("SELECT to_regnamespace('issuance_service') IS NULL")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    if fresh {
+        for migration in [
+            include_str!("../../../../services/organization/migrations/0001_organization_schema.sql"),
+            include_str!("../../../../services/credential-template/migrations/0001_credential_template_schema.sql"),
+            include_str!("../../../../services/credential-template/migrations/0002_legacy_data_reconciliation.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(pool).await.unwrap();
+        }
+        marty_issuance_service::migration::migrate_owned_schema(pool, org)
+            .await
+            .unwrap();
+    }
+    marty_issuance_service::migration::validate(pool)
+        .await
+        .unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO issuance_service.issued_credentials
+         (id,transaction_id,organization_id,credential_template_id,issuer_did,status,
+          mdoc_status_reference,credential_jwt,credential_hash,status_updated_at,revoked,issued_at)
+         VALUES ($1,$1,$2,'pilot-mdl',$3,'active',$4,$5,$6,NOW(),false,NOW())",
+    )
+    .bind(&id)
+    .bind(org.to_string())
+    .bind(ISSUER)
+    .bind(reference)
+    .bind(issued)
+    .bind(hex::encode(Sha256::digest(issued.as_bytes())))
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+impl Remote {
+    // Re-evaluate after the committed Flow decision. Never restore a revoked row.
+    pub(super) async fn check_inactive_status(&self) {
+        let request = self.active.get().unwrap();
+        for action in [
+            CredentialLifecycleAction::Suspend,
+            CredentialLifecycleAction::Revoke,
+        ] {
+            let state = self
+                .status
+                .transition(
+                    &self.issued_id,
+                    Some(STATUS_KEY),
+                    Some(&request.organization_id),
+                    action,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(state.status, action.target_status().as_str());
             let before = self.status_reads.load(Ordering::SeqCst);
-            *self.status.lock().unwrap() = state;
             let denied = self.client.evaluate(request).await.unwrap();
             assert_eq!(self.status_reads.load(Ordering::SeqCst), before + 1);
-            assert_eq!(denied.decision, "deny", "{state}");
-            assert!(denied.verified_claims.is_empty(), "{state}");
+            assert_eq!(denied.decision, "deny", "{action:?}");
+            assert!(denied.verified_claims.is_empty(), "{action:?}");
         }
-        *self.status.lock().unwrap() = "active";
     }
 
     pub(super) async fn start(
@@ -99,35 +185,50 @@ impl Remote {
                 "doctype":MDL,"vct":null,"status":"ACTIVE"
             }))
         });
-        let status = Arc::new(Mutex::new("active"));
-        let record = status.clone();
-        let status_route = get(
-            move |headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>| {
-                let reference = reference.clone();
-                let reads = reads.clone();
-                let state = *record.lock().unwrap();
+        let issued_id = seed_issuance(pool, org, &reference, &fixture.issued).await;
+        let lifecycle = CredentialManagementService::new(
+            Arc::new(PostgresCredentialManagementRepository::new(pool.clone())),
+            Arc::new(LocalDelivery),
+            Arc::new(LocalDelivery),
+        );
+        let status = CredentialManagementHttpService::new(lifecycle, Some(STATUS_KEY));
+        let tenant = org.to_string();
+        assert!(status
+            .get_status(&reference, None, Some(&tenant))
+            .await
+            .is_err());
+        let other = uuid::Uuid::new_v4().to_string();
+        assert!(status
+            .get_status(&reference, Some(STATUS_KEY), Some(&other))
+            .await
+            .is_err());
+        let config =
+            IssuanceServiceConfig::from_values(std::iter::empty::<(String, String)>()).unwrap();
+        let runtime = IssuanceRuntime::new(&config).unwrap();
+        let issuance = router_with_credential_management(
+            runtime.state(),
+            StaticDiscoveryDocuments::new(&config.issuer_base_url, &config.issuer_display_name),
+            TransportPolicy::new(config.cors_allowed_origins),
+            status.clone(),
+        )
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let unavailable = reads.fetch_add(1, Ordering::SeqCst) == 0;
                 async move {
-                    assert_eq!(headers["x-api-key"], STATUS_KEY);
-                    assert_eq!(headers["x-organization-id"], org.to_string());
-                    if id != reference {
-                        return Err(StatusCode::NOT_FOUND);
-                    }
-                    if reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                    if unavailable {
                         return Err(StatusCode::SERVICE_UNAVAILABLE);
                     }
-                    Ok(Json(json!({
-                        "id":"test-licence","mdoc_status_reference":reference,"status":state
-                    })))
+                    Ok(next.run(request).await)
                 }
             },
-        );
+        ));
         let template_path = format!(
             "/internal/v1/organizations/{org}/credential-templates/pilot-mdl/verification-type"
         );
         let api = Router::new()
             .route(&format!("/internal/v1/trust-profiles/{profile_id}"), trust)
             .route(&template_path, template)
-            .route("/status/{id}", status_route);
+            .nest("/owner", issuance);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let sources = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
@@ -136,7 +237,7 @@ impl Remote {
             pp::NativePresentationControlPlane::connect_lazy(
                 &base,
                 &base,
-                &format!("{base}/status/{{credential_id}}"),
+                &format!("{base}/owner/v1/issuance/credentials/{{credential_id}}/status"),
                 Some(WORKLOAD),
                 Some(STATUS_KEY),
                 timeout,
@@ -229,6 +330,8 @@ impl Remote {
             retired,
             status_reads,
             status,
+            issued_id,
+            active: Default::default(),
             servers: [server, sources],
         }
     }

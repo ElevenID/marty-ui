@@ -156,13 +156,17 @@ native control plane, certificate policy and mdoc verifier. The verifier
 receives Flow's original presentation. The Go result
 is an independent comparison and supplies no claims to the service.
 
-Loopback test endpoints serve the issuer CA, template and credential
-record. The status lookup must match the reference derived at issuance.
-An unavailable status service leaves the transaction pending and the nonce
-unused. Separate Policy calls with suspended and revoked records must
-each deny without verified claims, even for an adult with a trusted signer.
-A retry with active status must persist the corresponding decision,
-receipt and exactly one nonce. Registered starts have no callback target.
+Policy reads credential status through the Issuance HTTP router and
+tenant-scoped PostgreSQL repository. The test seeds the issued mDL and
+its derived reference in the migrated schema. Missing management credentials
+and a different tenant must fail. A simulated first outage leaves the flow
+pending. An active retry commits a decision, receipt and exactly one nonce.
+Registered starts have no callback target.
+
+After completion Issuance suspends and then revokes the same row. Policy
+must deny the original presentation after each transition without verified
+claims or changes to the committed flow. The test replaces external status
+publication and event delivery with local sinks.
 
 For registered DC API the test controller uses the pinned OID4VCgo
 handover builder with the frozen nonce, expected origin and published
@@ -174,7 +178,7 @@ The harness compares the transcript with Go byte for byte and passes
 Flow's unchanged request to Policy. Changing only the origin must deny
 without claims or a status lookup.
 
-Membership, publisher credentials and owner HTTP data remain
+Membership, publisher credentials, trust profiles and template data remain
 fixtures. The tests exercise neither a production trust registry nor a
 signed external status list, delegated use or an external wallet.
 No production traffic or key material is used.

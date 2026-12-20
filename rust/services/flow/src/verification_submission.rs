@@ -811,8 +811,9 @@ fn dc_api_transcript(
     if Some(key) != context.get("haip_response_encryption_public_jwk") || key.get("d").is_some() {
         return Err(invalid());
     }
-    let thumbprint = marty_iso18013::openid4vp::response_encryption_jwk_thumbprint(&key.to_string())
-        .map_err(|_| invalid())?;
+    let thumbprint =
+        marty_iso18013::openid4vp::response_encryption_jwk_thumbprint(&key.to_string())
+            .map_err(|_| invalid())?;
     // Policy consumes the inner SessionTranscript, not the tag 24 envelope.
     let info = (origin, nonce, ciborium::Value::Bytes(thumbprint.to_vec()));
     let mut bytes = Vec::new();
@@ -1284,14 +1285,20 @@ mod tests {
         });
         let context = state.as_object_mut().unwrap();
         let expected = dc_api_transcript(context, audience, "nonce").unwrap();
-        assert_ne!(expected, dc_api_transcript(context, audience, "new").unwrap());
+        assert_ne!(
+            expected,
+            dc_api_transcript(context, audience, "new").unwrap()
+        );
         assert!(dc_api_transcript(context, None, "nonce").is_err());
         assert!(dc_api_transcript(context, Some("origin:https://other.example"), "nonce").is_err());
         for (name, value) in [
             ("dc_api_expected_origins", json!(["https://other.example"])),
             ("dc_api_last_response_mode", Value::Null),
             ("dc_api_response_mode", json!("direct_post.jwt")),
-            ("oid4vp_response_uri", json!("https://verifier.example/post")),
+            (
+                "oid4vp_response_uri",
+                json!("https://verifier.example/post"),
+            ),
             ("haip_response_encryption_public_jwk", json!({"x":"other"})),
         ] {
             let mut changed = context.clone();
