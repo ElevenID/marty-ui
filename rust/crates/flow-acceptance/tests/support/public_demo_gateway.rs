@@ -454,12 +454,18 @@ mod oid4vcgo {
         assert_eq!(observed.calls.load(Ordering::SeqCst), 0);
         let (status, body) = submit(&gateway, &input).await;
         assert_eq!(status, 400);
+        // The MMF gateway promotes a nested error code and places the
+        // remaining object under details. A string detail becomes the description.
         if input.dc {
-            assert_eq!(body["error"], "dc_api_origin_mismatch");
+            assert_eq!(body["error"], "invalid_request");
+            assert_eq!(
+                body["details"]["error_description"],
+                "Origin does not match expected_origins"
+            );
         } else {
             assert_eq!(body["error"], "verification_submission_invalid");
             assert_eq!(
-                body["detail"],
+                body["error_description"],
                 "FLOW.VERIFICATION_SUBMISSION_STATE_MISMATCH"
             );
         }
@@ -479,7 +485,10 @@ mod oid4vcgo {
         let (status, body) = submit(&gateway, &input).await;
         assert_eq!(status, 400);
         assert_eq!(body["error"], "verification_submission_invalid");
-        assert_eq!(body["detail"], "FLOW.VERIFICATION_SUBMISSION_INVALID_STATE");
+        assert_eq!(
+            body["error_description"],
+            "FLOW.VERIFICATION_SUBMISSION_INVALID_STATE"
+        );
         assert_eq!(observed.calls.load(Ordering::SeqCst), 1);
         assert!(untouched().await.unwrap() == before);
 
