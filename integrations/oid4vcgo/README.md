@@ -76,7 +76,7 @@ By default the pilot calls the plugin directly. The gateway job below
 also exercises the Marty signing service. Production adoption still needs
 fresh transaction, tenant and policy checks and atomic consumption.
 
-## Gateway replay acceptance
+## Gateway rejection and replay acceptance
 
 The additional `gateway` job builds the existing Rust Flow acceptance
 target with its locked dependencies. To run it on a development host with
@@ -94,11 +94,14 @@ bytes Flow received to the Go verifier in a private temporary directory.
 The gateway response never includes the plaintext. There is no direct
 decryption fallback in this verification step.
 
-The database contains synthetic completed flows. A conflicting submission
-must return 409. A matching retry must preserve the existing response for
-its transport (already processed on redirect, completed on DC API).
-This test covers replay handling and the custody path. It does not establish
-a new authorization decision or exercise production traffic.
+The test uses synthetic flow records. A pending request with different
+redirect state or a different expected DC API origin must reject the
+wallet response. A cancelled request must stop before the signing call.
+Both cases must preserve the stored flow and leave nonce and callback
+tables empty for that transaction. For a completed flow, a conflicting
+submission returns 409. A matching retry preserves the existing outcome
+(already processed on redirect, completed on DC API). The test makes
+no new authorization decision and uses no production traffic.
 
 The draft registers the existing Flow browser submission as a POST-only
 Gateway route for a UUID instance. It requires a single configured Origin,

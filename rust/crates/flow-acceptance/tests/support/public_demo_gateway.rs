@@ -191,8 +191,8 @@ pub async fn wrap(
 
 // The OID4VCgo pilot owns the wallet, issuer and disposable plugin. Reuse the
 // public gateway here so the Go verifier sees the bytes actually opened by
-// Flow's scoped signing provider. Only synthetic, already-finalized rows are
-// exercised. This is not an authorization decision for a new presentation.
+// Flow's scoped signing provider. Exercise rejection and terminal retries
+// on synthetic rows. No new presentation can produce an allow decision.
 mod oid4vcgo {
     use super::*;
     use axum::{
@@ -228,6 +228,7 @@ mod oid4vcgo {
     // supplying a fallback. Failure must propagate through the normal routes.
     struct Observe {
         provider: HttpSigningProvider,
+        calls: AtomicUsize,
         opened: Mutex<Option<Vec<u8>>>,
     }
 
@@ -240,6 +241,7 @@ mod oid4vcgo {
             version: &str,
             jwe: &str,
         ) -> Result<Vec<u8>, FlowProviderError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             let bytes = self
                 .provider
                 .decrypt_haip_response(tenant, flow, version, jwe)
@@ -346,16 +348,34 @@ mod oid4vcgo {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO flow_service.flow_instances
-             (id, flow_definition_id, organization_id, status, context, result, completed_at, created_at, updated_at)
-             VALUES ($1, '__verification__', $2, 'completed', $3, $4, now(), now(), now())")
-            .bind(id).bind(org).bind(json!({
-                "oid4vp_profile":"haip", "haip_response_encryption_key_reference":key.key_reference,
-                "haip_response_encryption_public_jwk":key.public_jwk, "dc_api_expected_origins":[ORIGIN]
-            })).bind(json!({"submission_digest":"0".repeat(64)})).execute(&pool).await.unwrap();
+        let context = json!({
+            "oid4vp_profile":"haip", "haip_response_encryption_key_reference":key.key_reference,
+            "haip_response_encryption_public_jwk":key.public_jwk, "dc_api_expected_origins":[ORIGIN]
+        });
+        // The signed wallet response belongs to a different pending request.
+        // DC API binds the browser origin and redirect binds the returned state.
+        let mut pending = context.clone();
+        pending["nonce"] = json!("fixture-nonce");
+        if input.dc {
+            pending["dc_api_expected_origins"] = json!(["https://other.example"]);
+        } else {
+            pending["oid4vp_expected_state"] = json!(id);
+        }
+        sqlx::query(
+            "INSERT INTO flow_service.flow_instances
+             (id, flow_definition_id, organization_id, status, context)
+             VALUES ($1, '__verification__', $2, 'awaiting_wallet', $3)",
+        )
+        .bind(id)
+        .bind(org)
+        .bind(&pending)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let observed = Arc::new(Observe {
             provider,
+            calls: AtomicUsize::new(0),
             opened: Mutex::new(None),
         });
         let flow = flow_read_router(FlowHttpState {
@@ -421,6 +441,51 @@ mod oid4vcgo {
             );
             assert!(observed.opened.lock().unwrap().is_none());
         }
+        // Compare the full stored row and require empty nonce and callback tables
+        // for this transaction. Do not print wallet or grant data on failure.
+        let untouched = || {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT to_jsonb(i) FROM flow_service.flow_instances i WHERE i.id=$1
+                 AND NOT EXISTS (SELECT 1 FROM flow_service.flow_nonce_consumptions WHERE flow_instance_id=i.id)
+                 AND NOT EXISTS (SELECT 1 FROM flow_service.flow_callback_outbox WHERE flow_instance_id=i.id)"
+            ).bind(id).fetch_one(&pool)
+        };
+        let before = untouched().await.unwrap();
+        assert_eq!(observed.calls.load(Ordering::SeqCst), 0);
+        let (status, body) = submit(&gateway, &input).await;
+        assert_eq!(status, 400);
+        if input.dc {
+            assert_eq!(body["error"], "dc_api_origin_mismatch");
+        } else {
+            assert_eq!(body["error"], "verification_submission_invalid");
+            assert_eq!(
+                body["detail"],
+                "FLOW.VERIFICATION_SUBMISSION_STATE_MISMATCH"
+            );
+        }
+        assert_eq!(observed.calls.load(Ordering::SeqCst), 1);
+        assert!(observed.opened.lock().unwrap().take().is_some());
+        assert!(untouched().await.unwrap() == before);
+
+        sqlx::query(
+            "UPDATE flow_service.flow_instances SET status='cancelled', context=$2 WHERE id=$1",
+        )
+        .bind(id)
+        .bind(&context)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let before = untouched().await.unwrap();
+        let (status, body) = submit(&gateway, &input).await;
+        assert_eq!(status, 400);
+        assert_eq!(body["error"], "verification_submission_invalid");
+        assert_eq!(body["detail"], "FLOW.VERIFICATION_SUBMISSION_INVALID_STATE");
+        assert_eq!(observed.calls.load(Ordering::SeqCst), 1);
+        assert!(untouched().await.unwrap() == before);
+
+        // Seed a separate terminal replay case with the same scoped key.
+        sqlx::query("UPDATE flow_service.flow_instances SET status='completed', result=$2, completed_at=now() WHERE id=$1")
+            .bind(id).bind(json!({"submission_digest":"0".repeat(64)})).execute(&pool).await.unwrap();
         let (status, body) = submit(&gateway, &input).await;
         assert_eq!(status, 409, "conflicting replay");
         assert_eq!(body["error"], "verification_replay_conflict");
@@ -456,8 +521,9 @@ mod oid4vcgo {
         }
         assert_eq!(
             gateway.observed.load(Ordering::SeqCst),
-            if input.dc { 3 } else { 2 }
+            if input.dc { 5 } else { 4 }
         );
+        assert_eq!(observed.calls.load(Ordering::SeqCst), 3);
         assert!(observed.opened.lock().unwrap().as_deref() == Some(bytes.as_slice()));
         server.abort();
         pool.close().await;
