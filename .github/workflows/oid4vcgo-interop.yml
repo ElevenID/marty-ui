@@ -104,3 +104,11 @@ jobs:
           go mod verify
           go vet -mod=readonly -tags=openbao_live ./...
           PATH="$work:$PATH" bash live.sh "$executable"
+      - name: Check signing response bounds and gateway routing
+        working-directory: rust
+        env:
+          CARGO_NET_OFFLINE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          cargo test --locked -p marty-flow --lib haip_adapter_sends_exact_scope_and_accepts_only_bound_public_response
+          cargo test --locked -p marty-gateway --lib public_verification

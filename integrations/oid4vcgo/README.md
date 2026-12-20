@@ -2,7 +2,7 @@
 
 This pilot uses the existing Marty OpenBao extension on separate
 `oid4vci` and `didcomm` mounts. The tests provision both on a disposable
-server. Production grants, Transit, public routes and plugin code stay
+server. Production grants, Transit and plugin code stay
 unchanged.
 
 Only trusted provisioning supplies the organization, slot and immutable
@@ -37,8 +37,10 @@ It does not verify credentials or consume a transaction.
 
 The test uses OID4VCgo’s direct request builders and wallet APIs for both
 redirect and DC API with A128GCM and A256GCM. The wallet verifies the
-request, then presents only the requested given name from a synthetic
-mDL. The verifier checks state, issuer trust, revocation, device binding,
+request and presents only the requested mDL field. The DC API A256GCM
+case uses 610 KiB of synthetic portrait bytes to exercise a compact
+response larger than 1 MiB. Other cases disclose the given name.
+The verifier checks state, issuer trust, revocation, device binding,
 nonce and disclosure. Negative cases cover an unrequested credential,
 wrong nonce, revoked document signer, unexpected DC API origin, retired
 access and service outage. Only test issuer, device and request signing
@@ -61,16 +63,18 @@ server on loopback. The plugin process requires local Unix sockets.
 The test uses synthetic requests and separate scoped policies.
 Latency numbers describe this loopback test only.
 
-The isolated module pins an [integration commit](https://github.com/ElevenID/OID4VCgo/commit/e2524e46bd335070f441e0cbe414a075ca465057)
+The isolated module pins an [integration commit](https://github.com/ElevenID/OID4VCgo/commit/39a8a9823854e6b764935528db2613a2dca8d03b)
 combining fork PRs [#3](https://github.com/ElevenID/OID4VCgo/pull/3),
 [#4](https://github.com/ElevenID/OID4VCgo/pull/4),
-[#6](https://github.com/ElevenID/OID4VCgo/pull/6) and
-[#7](https://github.com/ElevenID/OID4VCgo/pull/7).
+[#6](https://github.com/ElevenID/OID4VCgo/pull/6),
+[#7](https://github.com/ElevenID/OID4VCgo/pull/7),
+[#8](https://github.com/ElevenID/OID4VCgo/pull/8) and
+[#9](https://github.com/ElevenID/OID4VCgo/pull/9).
 Remove the replacement once these APIs ship upstream.
 
-This pilot calls the plugin directly. Production still needs the Marty
-signing service, tenant and policy checks, and atomic transaction
-consumption. The test neither authorizes issuance nor changes live routes.
+By default the pilot calls the plugin directly. The gateway job below
+also exercises the Marty signing service. Production adoption still needs
+fresh transaction, tenant and policy checks and atomic consumption.
 
 ## Gateway replay acceptance
 
@@ -100,6 +104,9 @@ The draft registers the existing Flow browser submission as a POST-only
 Gateway route for a UUID instance. It requires a single configured Origin,
 uses explicit preflight headers and keeps identity headers out of the
 upstream request. Flow rejects conflicting browser and payload origins
-before opening the response. The 2 MiB HTTP body ceiling is independent
-of the OID4VCgo 1 MiB compact-response ceiling. The 4 KiB limit for visitor
-session controls stays unchanged.
+before opening the response. The gateway limits the entire HTTP body
+to 2 MiB. This pilot opts into a 2 MiB compact limit for the remote
+OID4VCgo opener. Local and default limits remain 1 MiB. Flow allows
+base64url and JSON overhead only on the signing service HAIP decrypt
+response. Decoded plaintext is still limited to 1 MiB and visitor session
+controls to 4 KiB.

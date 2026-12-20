@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -201,7 +202,7 @@ const (
 	mdlNamespace = "org.iso.18013.5.1"
 )
 
-func testLicence(t *testing.T) (wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver) {
+func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver) {
 	t.Helper()
 	ca, caKey := verifiertest.ContractCA(t, "issuer root")
 	// Reissue the generic test certificates with the matching country
@@ -225,7 +226,7 @@ func testLicence(t *testing.T) (wallet.HeldCredential, verifier.X5ChainIssuerKey
 	now := time.Now().Add(-time.Minute)
 	signed, err := mdoc.Issue(signer, oid4vci.COSEES256, mdoc.Claims{
 		DocType: mdlType, DeviceKey: &device.PublicKey, Signed: now, ValidFrom: now, ValidUntil: now.Add(time.Hour),
-		NameSpaces: map[string]map[string]any{mdlNamespace: {"given_name": "Alice", "family_name": "Undisclosed"}},
+		NameSpaces: map[string]map[string]any{mdlNamespace: {claim: value, "family_name": "Undisclosed"}},
 	}, mdoc.IssueOptions{X5Chain: [][]byte{cert.Raw}})
 	check(t, err)
 	encoded, err := signed.Marshal()
@@ -257,18 +258,25 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	uri, err := fapi.ParseEndpointURL("https://verifier.example/v1/flows/instances/" + ref.Slot + "/submit")
 	check(t, err)
 	v, err := verifier.New(verifier.Config{
-		Assurance: verifier.AssuranceDevelopment, ClientCertificate: cert, ResponseURI: uri, SigningAlg: oid4vci.ES256,
+		MaxRemoteResponseBytes: 2 << 20, Assurance: verifier.AssuranceDevelopment, ClientCertificate: cert, ResponseURI: uri, SigningAlg: oid4vci.ES256,
 		EncValuesSupported: []oid4vci.JWEEnc{enc}, VPFormatsSupported: verifier.MdocFormatSupport(),
 	}, verifier.Dependencies{Signer: signer, Random: rand.Reader})
 	check(t, err)
 	meta, err := dcql.NewMdocMeta(dcql.MdocMeta{DoctypeValue: mdlType})
 	check(t, err)
+	// A large synthetic binary data element exercises compact and
+	// base64 JSON framing separately from the one MiB plaintext budget.
+	claim, value := "given_name", any("Alice")
+	large := dc && enc == oid4vci.A256GCM
+	if large {
+		claim, value = "portrait", make([]byte, 610<<10)
+	}
 	query := dcql.Query{Credentials: []dcql.CredentialQuery{{ID: "mdl", Format: mdoc.CredentialFormat, Meta: meta,
-		Claims: []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey(mdlNamespace), dcql.PathKey("given_name")}}}}}}
+		Claims: []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey(mdlNamespace), dcql.PathKey(claim)}}}}}}
 	point, err := key.point.ECDH()
 	check(t, err)
 	recipient := &verifier.ResponseEncryptionRecipient{PublicKey: point, KeyID: key.Public().Kid}
-	held, issuer, revoked := testLicence(t)
+	held, issuer, revoked := testLicence(t, claim, value)
 	verify := verifier.VerifyResponseRequest{Query: query, MdocIssuerKeys: issuer, ResponseEncryptionPublicKey: point}
 	var request wallet.AuthorizationRequest
 	state := ""
@@ -307,6 +315,9 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	// In the gateway lane only the response opened through Flow is eligible
 	// for credential verification. Negative plugin checks below still use
 	// their own scoped client so they cannot fail on fixture setup.
+	if large && len(compact) <= 1<<20 {
+		t.Fatal("large mDL did not exercise the compact boundary")
+	}
 	source := *key
 	if executable := os.Getenv("MARTY_TEST_GATEWAY"); executable != "" {
 		source.open = gatewayOpener(t, executable, ref, scoped, caFile, dc)
@@ -329,7 +340,7 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	}
 	claims := result.Credentials[0].Claims
 	shown, ok := claims[mdlNamespace].(map[string]any)
-	if !ok || len(claims) != 1 || len(shown) != 1 || shown["given_name"] != "Alice" {
+	if !ok || len(claims) != 1 || len(shown) != 1 || !reflect.DeepEqual(shown[claim], value) {
 		t.Fatal("disclosure differs from the request")
 	}
 	if dc {
