@@ -16,7 +16,11 @@ on:
       - rust/services/trust-profile/src/http_service.rs
       - rust/services/trust-profile/src/postgres.rs
       - rust/services/trust-profile/migrations/**
-      - rust/services/issuance/src/credential_management*.rs
+      - rust/crates/flow-acceptance/tests/support/oid4vcgo_issuance.rs
+      - rust/services/issuance/src/credential*.rs
+      - rust/services/issuance/src/token*.rs
+      - rust/services/issuance/src/proof_nonce.rs
+      - rust/services/issuance/src/ephemeral_postgres.rs
       - rust/services/issuance/src/http.rs
       - rust/services/issuance/migrations/**
       - rust/services/presentation-policy/src/control_plane.rs

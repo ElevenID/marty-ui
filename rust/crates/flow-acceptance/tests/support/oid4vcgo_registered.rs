@@ -10,6 +10,10 @@ use marty_flow::{
 use marty_trust_profile::TrustProfileRepository;
 use std::sync::atomic::AtomicBool;
 
+mod issuance {
+    include!("oid4vcgo_issuance.rs");
+}
+
 pub(super) mod policy {
     include!("oid4vcgo_policy.rs");
 }
@@ -27,7 +31,8 @@ pub(super) struct Registration {
     anchor: String,
     wallet_nonce: String,
     issuer_ca: String,
-    issued: String,
+    adult: bool,
+    suspend_pending: bool,
     workload: BTreeMap<String, String>,
 }
 
@@ -61,14 +66,17 @@ impl Catalog {
         self.changed.store(changed, Ordering::SeqCst);
     }
 
-    // The private socket also carries the controller's one-shot provisioning
-    // and request-signing exchanges. Neither private key crosses it.
     fn exchange(&self, value: Value) -> String {
-        let mut stream = std::os::unix::net::UnixStream::connect(&self.owner.socket).unwrap();
-        serde_json::to_writer(&mut stream, &value).unwrap();
-        stream.shutdown(std::net::Shutdown::Write).unwrap();
-        serde_json::from_reader(stream).unwrap()
+        exchange(&self.owner.socket, value)
     }
+}
+
+// One-shot controller calls. Private signing keys stay with their owners.
+fn exchange(socket: &Path, value: Value) -> String {
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    serde_json::to_writer(&mut stream, &value).unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    serde_json::from_reader(stream).unwrap()
 }
 
 #[async_trait]
@@ -400,7 +408,8 @@ pub(super) async fn run(
         opened: Mutex::new(None),
     });
     let mut owner = Owner::new(&input, registration.anchor.clone(), observed, work);
-    owner.remote = Some(policy::Remote::start(pool, &owner.policy, &registration).await);
+    owner.remote =
+        Some(policy::Remote::start(pool, &owner.policy, &registration, &owner.socket).await);
     let owner = Arc::new(owner);
     let request_object = RequestObjectOptions {
         client_id_scheme: Oid4vpClientIdScheme::X509Hash,
@@ -515,6 +524,25 @@ pub(super) async fn run(
     input.jwe = catalog.exchange(
         json!({"jwt":jwt,"query":query,"nonce":frozen["nonce"],"client":params["client_id"]}),
     );
+    if catalog.registration.suspend_pending {
+        remote.suspend_profile(&owner.policy).await;
+        let (status, _) = submit(&gateway, &input).await;
+        assert_eq!(status, 403, "suspension after request retrieval");
+        assert_eq!(owner.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(remote.status_reads.load(Ordering::SeqCst), 0);
+        assert!(saved().await.unwrap().unwrap() == stored);
+        let untouched: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS (SELECT 1 FROM flow_service.flow_nonce_consumptions
+             WHERE flow_instance_id=$1) AND NOT EXISTS (SELECT 1 FROM
+             flow_service.flow_callback_outbox WHERE flow_instance_id=$1)",
+        )
+        .bind(&input.flow)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(untouched);
+        return;
+    }
     catalog.change_rule(true).await;
     let (status, _) = submit(&gateway, &input).await;
     assert_eq!(status, 409, "changed policy at submission");

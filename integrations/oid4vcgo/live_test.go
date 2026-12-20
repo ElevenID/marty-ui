@@ -198,13 +198,16 @@ func TestLiveResponse(t *testing.T) {
 				}
 				if os.Getenv("MARTY_TEST_GATEWAY") != "" && enc == oid4vci.A256GCM {
 					workload := provisionPolicyTLS(t, admin, ca)
+					t.Run("registered/suspended_pending", func(t *testing.T) {
+						registeredExchange(t, admin, ca, flow == "dcapi", "", true, true, workload)
+					})
 					for _, adult := range []bool{true, false} {
 						t.Run(fmt.Sprintf("registered/age_over_18=%t", adult), func(t *testing.T) {
-							registeredExchange(t, admin, ca, flow == "dcapi", "", adult, workload)
+							registeredExchange(t, admin, ca, flow == "dcapi", "", adult, false, workload)
 						})
 						if flow == "redirect" {
 							t.Run(fmt.Sprintf("registered_post/age_over_18=%t", adult), func(t *testing.T) {
-								registeredExchange(t, admin, ca, false, rand.Text(), adult, workload)
+								registeredExchange(t, admin, ca, false, rand.Text(), adult, false, workload)
 							})
 						}
 					}
@@ -230,7 +233,7 @@ const (
 	mdlNamespace = "org.iso.18013.5.1"
 )
 
-func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver, *x509.Certificate, *ecdsa.PublicKey) {
+func prepareLicence(t *testing.T, device *ecdsa.PrivateKey) (func(string, any) wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver, *x509.Certificate, *ecdsa.PublicKey) {
 	t.Helper()
 	ca, caKey := verifiertest.ContractCA(t, "issuer root")
 	// Reissue the generic test certificates with the matching country
@@ -249,16 +252,17 @@ func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, 
 	cert = withCountry(cert, ca)
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
-	device, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	check(t, err)
 	now := time.Now().Add(-time.Minute)
-	signed, err := mdoc.Issue(signer, oid4vci.COSEES256, mdoc.Claims{
-		DocType: mdlType, DeviceKey: &device.PublicKey, Signed: now, ValidFrom: now, ValidUntil: now.Add(time.Hour),
-		NameSpaces: map[string]map[string]any{mdlNamespace: {claim: value, "family_name": "Undisclosed"}},
-	}, mdoc.IssueOptions{X5Chain: [][]byte{cert.Raw}})
-	check(t, err)
-	encoded, err := signed.Marshal()
-	check(t, err)
+	issue := func(claim string, value any) wallet.HeldCredential {
+		signed, err := mdoc.Issue(signer, oid4vci.COSEES256, mdoc.Claims{
+			DocType: mdlType, DeviceKey: &device.PublicKey, Signed: now, ValidFrom: now, ValidUntil: now.Add(time.Hour),
+			NameSpaces: map[string]map[string]any{mdlNamespace: {claim: value, "family_name": "Undisclosed"}},
+		}, mdoc.IssueOptions{X5Chain: [][]byte{cert.Raw}})
+		check(t, err)
+		encoded, err := signed.Marshal()
+		check(t, err)
+		return wallet.HeldCredential{Format: mdoc.CredentialFormat, Credential: base64.RawURLEncoding.EncodeToString(encoded), HolderKey: device, MdocDocType: mdlType}
+	}
 	resolver := func(number int64, entries ...x509.RevocationListEntry) verifier.X5ChainIssuerKeyResolver {
 		der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
 			Number: big.NewInt(number), ThisUpdate: now, NextUpdate: now.Add(time.Hour), RevokedCertificateEntries: entries,
@@ -269,7 +273,7 @@ func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, 
 		return verifier.X5ChainIssuerKeyResolver{RootsByDocType: map[string]*x509.CertPool{mdlType: roots},
 			Revocation: certrevocation.CRLs{Lists: func(context.Context) ([]*x509.RevocationList, error) { return []*x509.RevocationList{crl}, nil }}}
 	}
-	return wallet.HeldCredential{Format: mdoc.CredentialFormat, Credential: base64.RawURLEncoding.EncodeToString(encoded), HolderKey: device, MdocDocType: mdlType},
+	return issue,
 		resolver(1), resolver(2, x509.RevocationListEntry{SerialNumber: cert.SerialNumber, RevocationTime: now}), ca, &signer.PublicKey
 }
 
@@ -339,7 +343,10 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	point, err := key.point.ECDH()
 	check(t, err)
 	recipient := &verifier.ResponseEncryptionRecipient{PublicKey: point, KeyID: key.Public().Kid}
-	held, issuer, revoked, root, _ := testLicence(t, claim, value)
+	device, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(t, err)
+	issue, issuer, revoked, root, _ := prepareLicence(t, device)
+	held := issue(claim, value)
 	anchor := sha256.Sum256(root.Raw)
 	verify := verifier.VerifyResponseRequest{Query: query, MdocIssuerKeys: issuer, ResponseEncryptionPublicKey: point}
 	var request wallet.AuthorizationRequest

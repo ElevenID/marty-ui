@@ -6,6 +6,9 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -50,7 +53,7 @@ func provisionPolicyTLS(t *testing.T, admin *api.Client, ca string) map[string]s
 
 // The test controller owns provisioning and a disposable request signer. Flow
 // owns start, query construction, the request bytes and the stored transaction.
-func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool, walletNonce string, adult bool, workload map[string]string) {
+func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool, walletNonce string, adult, suspendPending bool, workload map[string]string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -61,7 +64,9 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	trust := wallet.X5CVerifierRoots{Roots: roots}
-	held, issuer, revoked, root, documentKey := testLicence(t, "age_over_18", adult)
+	device, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(t, err)
+	issue, issuer, revoked, root, documentKey := prepareLicence(t, device)
 	anchor := sha256.Sum256(root.Raw)
 	data, err := json.Marshal(map[string]any{
 		"tenant": org, "dc": dc, "registration": map[string]any{
@@ -69,7 +74,7 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 			"verifier":    jose.JSONWebKey{Key: cert.PublicKey}, "issuer": jose.JSONWebKey{Key: documentKey},
 			"anchor": fmt.Sprintf("%x", anchor), "wallet_nonce": walletNonce,
 			"issuer_ca": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})),
-			"issued":    held.Credential, "workload": workload,
+			"adult":     adult, "suspend_pending": suspendPending, "workload": workload,
 		}})
 	check(t, err)
 	dir := t.TempDir()
@@ -91,8 +96,49 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 		check(t, json.NewEncoder(conn).Encode(value))
 		check(t, conn.Close())
 	}
+	// Bind the issuance proof and the mDL to the same wallet device key.
+	var challenge struct{ Nonce, Aud string }
+	conn := receive(&challenge)
+	if challenge.Aud != "https://issuer.example/org/"+org || challenge.Nonce == "" {
+		t.Fatal("invalid issuance challenge")
+	}
+	public := jose.JSONWebKey{Key: &device.PublicKey}
+	proofOptions := (&jose.SignerOptions{}).WithType("openid4vci-proof+jwt").WithHeader("jwk", public)
+	walletSigner, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: device}, proofOptions)
+	check(t, err)
+	claims, err := json.Marshal(map[string]any{"aud": challenge.Aud, "nonce": challenge.Nonce, "iat": time.Now().Unix()})
+	check(t, err)
+	proof, err := walletSigner.Sign(claims)
+	check(t, err)
+	compactProof, err := proof.CompactSerialize()
+	check(t, err)
+	reply(conn, compactProof)
+
+	var build struct {
+		Holder  jose.JSONWebKey
+		Claims  map[string]any
+		DocType string
+	}
+	conn = receive(&build)
+	holder, ok := build.Holder.Key.(*ecdsa.PublicKey)
+	if !ok || !device.PublicKey.Equal(holder) || build.DocType != mdlType ||
+		len(build.Claims) != 2 || build.Claims["age_over_18"] != adult || build.Claims["family_name"] != "Undisclosed" {
+		t.Fatal("issuance changed the holder, document type or claims")
+	}
+	held := issue("age_over_18", build.Claims["age_over_18"])
+	reply(conn, held.Credential)
+
+	// Only present the credential delivered by the committed issuer response.
+	var delivered struct{ Credential string }
+	conn = receive(&delivered)
+	if delivered.Credential != held.Credential {
+		t.Fatal("issuer response differs from the signed mDL")
+	}
+	held.Credential = delivered.Credential
+	reply(conn, "received")
+
 	var slot string
-	conn := receive(&slot)
+	conn = receive(&slot)
 	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(slot) {
 		t.Fatal("expected a registered instance ID")
 	}
@@ -193,6 +239,11 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 		t.Fatal("unexpected mDL claim selection")
 	}
 	_, compact := presentLicence(t, key, oid4vci.A256GCM, request, held)
+	if suspendPending {
+		reply(conn, compact)
+		check(t, <-done)
+		return
+	}
 	point, err := key.point.ECDH()
 	check(t, err)
 	verify := verifier.VerifyResponseRequest{Query: frozen.Query, ExpectedNonce: frozen.Nonce, MdocIssuerKeys: issuer, ResponseEncryptionPublicKey: point}

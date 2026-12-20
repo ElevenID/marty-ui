@@ -71,13 +71,7 @@ impl CredentialLifecycleEventSink for LocalDelivery {
     async fn emit(&self, _: CredentialLifecycleEvent) {}
 }
 
-async fn seed_issuance(
-    pool: &PgPool,
-    org: uuid::Uuid,
-    template: &str,
-    reference: &str,
-    issued: &str,
-) -> String {
+async fn migrate(pool: &PgPool, org: uuid::Uuid) {
     // Registered exchanges share the disposable database and use distinct records.
     let fresh: bool = sqlx::query_scalar("SELECT to_regnamespace('issuance_service') IS NULL")
         .fetch_one(pool)
@@ -101,24 +95,6 @@ async fn seed_issuance(
     marty_issuance_service::migration::validate(pool)
         .await
         .unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO issuance_service.issued_credentials
-         (id,transaction_id,organization_id,credential_template_id,issuer_did,status,
-          mdoc_status_reference,credential_jwt,credential_hash,status_updated_at,revoked,issued_at)
-         VALUES ($1,$1,$2,$7,$3,'active',$4,$5,$6,NOW(),false,NOW())",
-    )
-    .bind(&id)
-    .bind(org.to_string())
-    .bind(ISSUER)
-    .bind(reference)
-    .bind(issued)
-    .bind(hex::encode(Sha256::digest(issued.as_bytes())))
-    .bind(template)
-    .execute(pool)
-    .await
-    .unwrap();
-    id
 }
 
 impl Remote {
@@ -159,6 +135,10 @@ impl Remote {
         assert_eq!(changed.status, "DEPRECATED");
         assert_eq!(changed.doctype.as_deref(), Some(MDL));
 
+        self.suspend_profile(policy).await;
+    }
+
+    pub(super) async fn suspend_profile(&self, policy: &pp::PresentationPolicy) {
         let profile_id = policy.trust_profile_id.unwrap();
         let mut profile = self
             .profiles
@@ -181,18 +161,36 @@ impl Remote {
         pool: &PgPool,
         policy: &pp::PresentationPolicy,
         fixture: &Registration,
+        socket: &Path,
     ) -> Self {
         let org = policy.organization_id;
         let profile_id = policy.trust_profile_id.unwrap();
-        // The status database is indexed from the issuer's complete original
-        // output before presentation. Never echo a holder-supplied reference.
+        let template_id = &policy.credential_requirements[0].credential_template_id;
+        migrate(pool, org).await;
+        sqlx::query(
+            "INSERT INTO credential_template_service.credential_templates
+             (id, organization_id, name, status, credential_type, vct, doctype, claims,
+              supported_formats, credential_payload_format, issuer_did, issuer_algorithm,
+              trust_profile_id, compliance_profile_id, created_at, updated_at)
+             VALUES ($1,$2,$1,'active',$3,'',$3,$4,jsonb_build_array('MDOC'::text),'MDOC',$5,'ES256',
+                     $6,'10000000-0000-0000-0000-000000000002',NOW(),NOW())",
+        )
+        .bind(template_id)
+        .bind(org.to_string())
+        .bind(MDL)
+        .bind(json!([{"name":CLAIM,"claim_type":"boolean","mdoc_namespace":NAMESPACE,
+            "mdoc_element_identifier":CLAIM}]))
+        .bind(ISSUER)
+        .bind(profile_id.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+        let issued = issuance::issue(pool, org, template_id, fixture, socket).await;
         let reference = marty_mdoc_status_binding::MdocStatusReference::from_issuer_signed_base64(
-            &fixture.issued,
+            &issued.credential,
         )
         .unwrap();
-        let template_id = &policy.credential_requirements[0].credential_template_id;
-        let issued_id =
-            seed_issuance(pool, org, template_id, &reference.to_string(), &fixture.issued).await;
+        let issued_id = issued.id;
         let profiles = Arc::new(tp::PostgresTrustProfileRepository::new(pool.clone()));
         let templates = Arc::new(ct::PostgresCredentialTemplateStore::new(pool.clone()));
         let now = time::OffsetDateTime::now_utc();
@@ -215,24 +213,6 @@ impl Remote {
         }))
         .unwrap();
         assert!(profiles.save_profile(&profile, None).await.unwrap());
-        sqlx::query(
-            "INSERT INTO credential_template_service.credential_templates
-             (id, organization_id, name, status, credential_type, vct, doctype, claims,
-              supported_formats, credential_payload_format, issuer_did, issuer_algorithm,
-              trust_profile_id, compliance_profile_id, created_at, updated_at)
-             VALUES ($1,$2,$1,'active',$3,'',$3,$4,jsonb_build_array('MDOC'::text),'MDOC',$5,'ES256',
-                     $6,'10000000-0000-0000-0000-000000000002',NOW(),NOW())",
-        )
-        .bind(template_id)
-        .bind(org.to_string())
-        .bind(MDL)
-        .bind(json!([{"name":CLAIM,"claim_type":"boolean","mdoc_namespace":NAMESPACE,
-            "mdoc_element_identifier":CLAIM}]))
-        .bind(ISSUER)
-        .bind(profile_id.to_string())
-        .execute(pool)
-        .await
-        .unwrap();
         let status_reads = Arc::new(AtomicUsize::new(0));
         let reads = status_reads.clone();
         let reference = reference.to_string();
@@ -243,6 +223,12 @@ impl Remote {
         );
         let status = CredentialManagementHttpService::new(lifecycle, Some(STATUS_KEY));
         let tenant = org.to_string();
+        let active = status
+            .get_status(&reference, Some(STATUS_KEY), Some(&tenant))
+            .await
+            .unwrap();
+        assert_eq!(active.id, issued_id);
+        assert_eq!(active.status, "active");
         assert!(status
             .get_status(&reference, None, Some(&tenant))
             .await

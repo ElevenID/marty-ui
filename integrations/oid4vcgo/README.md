@@ -138,7 +138,16 @@ only. They exercise the atomic outbox separately from registered starts.
 
 ## Registered organization flows
 
-Six more cases publish and activate a verification definition, register it
+Eight registered exchanges start with pending pre-authorized offers in the
+disposable database. Marty exchanges each code once and issues a proof nonce.
+The wallet signs the proof with its device key. Issuance verifies that proof
+and passes the verified holder key and approved claims to the disposable Go
+document signer. The wallet checks and presents the credential returned after
+commit. A retry returns the same credential and notification ID without
+another signature. Issuer selection, status allocation and external delivery
+remain test adapters. This exercises the service APIs directly.
+
+The cases publish and activate a verification definition, register it
 and start it through Flow. The publisher and operator have separate fixture
 permissions. The tests check tenant scope, role separation, idempotent start
 and a changed rule at start, request retrieval and submission. Gateway
@@ -148,7 +157,11 @@ selects A256GCM and checks the persisted DCQL query, claim selection,
 retention, nonce, client and response key. The disposable request signer
 signs Flow's exact input. The response private key stays in OpenBao.
 
-All six registered cases run Presentation Policy over gRPC.
+Two cases suspend the trust profile after delivery of the signed request.
+Both redirect and DC API must reject the pending submission before evaluation,
+with the original flow intact and no nonce consumption or callback.
+
+The remaining six cases run Presentation Policy evaluation over gRPC.
 The Flow client and Policy server have separate non-exportable Transit
 identities from the existing disposable workload fixture. The test checks
 service authentication, saves the rule in PostgreSQL, and uses Policy's
@@ -157,8 +170,8 @@ receives Flow's original presentation. The Go result
 is an independent comparison and supplies no claims to the service.
 
 Policy reads credential status through the Issuance HTTP router and
-tenant-scoped PostgreSQL repository. The test seeds the issued mDL and
-its derived reference in the migrated schema. Missing management credentials
+tenant-scoped PostgreSQL repository. Issuance derives and stores the
+status reference at commit. Missing management credentials
 and a different tenant must fail. A simulated first outage leaves the flow
 pending. An active retry commits a decision, receipt and exactly one nonce.
 Registered starts have no callback target.
