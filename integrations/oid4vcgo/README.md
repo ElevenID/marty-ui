@@ -82,7 +82,7 @@ also exercises the Marty signing service.
 
 The additional `gateway` job builds the existing Rust Flow acceptance
 target with its locked dependencies. To run it on a development host with
-Docker, first build that target in the Rust workspace and supply the
+Docker and Python 3, first build that target in the Rust workspace and supply the
 absolute path to its test executable here.
 
 ```sh
@@ -96,7 +96,7 @@ bytes Flow received to the Go verifier in a private temporary directory.
 The gateway response never includes the plaintext. There is no direct
 decryption fallback in this verification step.
 
-The test uses synthetic flow records. A pending request with different
+The four baseline cases use synthetic flow records. A pending request with different
 redirect state or a different expected DC API origin must reject the
 wallet response. A cancelled request must stop before the signing call.
 Both cases must preserve the stored flow and leave nonce and callback
@@ -125,10 +125,41 @@ one nonce consumption and one pending callback. The test validates the
 receipt against both the stored result and the callback, then retries the
 submission and compares all three rows. No callback is sent.
 
-This is a test adapter. The policy, trust profile and pending request
-snapshot are fixtures. The exercise skips organization-managed request
-creation, a remote Policy owner, document status lists, delegated use
-and external wallets. A signer CRL covers the certificate only.
+These eight callback cases deliberately use a prepared request, a fixture
+policy and a fixture trust profile. The signer CRL covers the certificate
+only. They exercise the atomic outbox separately from registered starts.
+
+## Registered organization flows
+
+Six more cases publish and activate a verification definition, register it
+and start it through Flow. The publisher and operator have separate fixture
+permissions. The tests check tenant scope, role separation, idempotent start
+and a changed rule at start, request retrieval and submission. Gateway
+delivers Flow's signed request directly to the wallet. Both age outcomes
+run with signed GET, POST with wallet nonce and signed DC API. The wallet
+selects A256GCM and checks the persisted DCQL query, claim selection,
+retention, nonce, client and response key. The disposable request signer
+signs Flow's exact input. The response private key stays in OpenBao.
+
+The four registered redirect cases also run Presentation Policy over gRPC.
+The Flow client and Policy server have separate non-exportable Transit
+identities from the existing disposable workload fixture. The test checks
+service authentication, saves the rule in PostgreSQL, and uses Policy's
+native control plane, certificate policy and mdoc verifier. The verifier
+receives Flow's original presentation and binding context. The Go result
+is an independent comparison and supplies no claims to the service.
+
+Loopback test endpoints serve the issuer CA, template and credential
+record. The status lookup must match the reference derived at issuance.
+An unavailable status service leaves the transaction pending and the nonce
+unused. A retry with active status must persist the corresponding decision,
+receipt and exactly one nonce. Registered starts have no callback target.
+
+The DC API cases still use the Go verification adapter. The native
+redirect transcript needs a response URI. DC API needs its own origin
+binding. Membership, publisher credentials and owner HTTP data remain
+fixtures. The tests exercise neither a production trust registry nor a
+signed external status list, delegated use, delivery or an external wallet.
 No production traffic or key material is used.
 
 ## Compatibility limits

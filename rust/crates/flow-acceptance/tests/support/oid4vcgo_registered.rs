@@ -9,6 +9,10 @@ use marty_flow::{
 };
 use std::sync::atomic::AtomicBool;
 
+pub(super) mod policy {
+    include!("oid4vcgo_policy.rs");
+}
+
 const VERIFIER: &str = "did:web:verifier.example";
 const ISSUER: &str = "did:web:issuer.example";
 const OPERATOR: &str = "pilot-operator";
@@ -21,6 +25,9 @@ pub(super) struct Registration {
     issuer: BTreeMap<String, Value>,
     anchor: String,
     wallet_nonce: String,
+    issuer_ca: String,
+    issued: String,
+    workload: Option<BTreeMap<String, String>>,
 }
 
 struct Catalog {
@@ -32,6 +39,26 @@ struct Catalog {
 }
 
 impl Catalog {
+    fn snapshot(&self, changed: bool) -> pp::PresentationPolicy {
+        let mut policy = self.owner.policy.clone();
+        if changed {
+            policy.credential_requirements[0].requested_claims[0].constraints[0].value =
+                Some(json!(false));
+        }
+        policy
+    }
+
+    async fn change_rule(&self, changed: bool) {
+        if let Some(remote) = &self.owner.remote {
+            remote
+                .store
+                .save_policy(&self.snapshot(changed))
+                .await
+                .unwrap();
+        }
+        self.changed.store(changed, Ordering::SeqCst);
+    }
+
     // The private socket also carries the controller's one-shot provisioning
     // and request-signing exchanges. Neither private key crosses it.
     fn exchange(&self, value: Value) -> String {
@@ -114,12 +141,11 @@ impl CredentialTemplateProvider for Catalog {
 #[async_trait]
 impl PresentationPolicyProvider for Catalog {
     async fn get_policy(&self, id: &str) -> Result<PresentationPolicyReference, FlowProviderError> {
-        let mut policy = self.owner.policy.clone();
-        assert_eq!(id, policy.id.to_string());
-        if self.changed.load(Ordering::SeqCst) {
-            policy.credential_requirements[0].requested_claims[0].constraints[0].value =
-                Some(json!(false));
+        if let Some(remote) = &self.owner.remote {
+            return remote.client.get_policy(id).await;
         }
+        let policy = self.snapshot(self.changed.load(Ordering::SeqCst));
+        assert_eq!(id, policy.id.to_string());
         Ok(PresentationPolicyReference {
             certificate_policy_bindings: vec![serde_json::from_value(self.owner.binding()).unwrap()],
             id: id.into(),
@@ -307,9 +333,9 @@ async fn register(flow: &Router, catalog: &Catalog) -> Value {
     let body = json!({"organization_id":org});
     management(flow, start(), "another-tenant", OPERATOR, &body, 403).await;
     management(flow, start(), org, ADMIN, &body, 403).await;
-    catalog.changed.store(true, Ordering::SeqCst);
+    catalog.change_rule(true).await;
     management(flow, start(), org, OPERATOR, &body, 409).await;
-    catalog.changed.store(false, Ordering::SeqCst);
+    catalog.change_rule(false).await;
     let created = management(flow, start(), org, OPERATOR, &body, 201).await;
     let replay = management(flow, start(), org, OPERATOR, &body, 200).await;
     assert!(created == replay);
@@ -365,12 +391,11 @@ pub(super) async fn run(
         calls: AtomicUsize::new(0),
         opened: Mutex::new(None),
     });
-    let owner = Arc::new(Owner::new(
-        &input,
-        registration.anchor.clone(),
-        observed,
-        work,
-    ));
+    let mut owner = Owner::new(&input, registration.anchor.clone(), observed, work);
+    if !input.dc {
+        owner.remote = Some(policy::Remote::start(pool, &owner.policy, &registration).await);
+    }
+    let owner = Arc::new(owner);
     let request_object = RequestObjectOptions {
         client_id_scheme: Oid4vpClientIdScheme::X509Hash,
         x509_certificate_bundle: Some(registration.certificate.clone()),
@@ -438,10 +463,17 @@ pub(super) async fn run(
         retrieve(&gateway, &path, None, 405).await;
         retrieve(&gateway, &path, Some(""), 400).await;
     }
-    catalog.changed.store(true, Ordering::SeqCst);
+    catalog.change_rule(true).await;
     retrieve(&gateway, &path, nonce, 409).await;
-    catalog.changed.store(false, Ordering::SeqCst);
+    catalog.change_rule(false).await;
     assert!(saved().await.unwrap().unwrap() == before);
+    if let Some(remote) = &owner.remote {
+        remote.retired.store(true, Ordering::SeqCst);
+        let retired = remote.client.get_policy(&owner.policy.id.to_string()).await;
+        assert!(matches!(retired, Err(FlowProviderError::Rejected { .. })));
+        remote.retired.store(false, Ordering::SeqCst);
+        assert!(saved().await.unwrap().unwrap() == before);
+    }
     let jwt = retrieve(&gateway, &path, nonce, 200).await;
     let stored = saved().await.unwrap().unwrap();
     let context = &stored.context;
@@ -474,12 +506,12 @@ pub(super) async fn run(
     input.jwe = catalog.exchange(
         json!({"jwt":jwt,"query":query,"nonce":frozen["nonce"],"client":params["client_id"]}),
     );
-    catalog.changed.store(true, Ordering::SeqCst);
+    catalog.change_rule(true).await;
     let (status, _) = submit(&gateway, &input).await;
     assert_eq!(status, 409, "changed policy at submission");
     assert_eq!(owner.calls.load(Ordering::SeqCst), 0);
     assert!(saved().await.unwrap().unwrap() == stored);
     owner.observed.opened.lock().unwrap().take();
-    catalog.changed.store(false, Ordering::SeqCst);
+    catalog.change_rule(false).await;
     check_decision(&gateway, &input, pool, &owner).await;
 }

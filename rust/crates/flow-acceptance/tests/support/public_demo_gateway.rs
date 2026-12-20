@@ -253,6 +253,7 @@ mod oid4vcgo {
     }
 
     struct Owner {
+        remote: Option<registered::policy::Remote>,
         probe: std::sync::OnceLock<Probe>,
         anchor: String,
         policy: pp::PresentationPolicy,
@@ -280,6 +281,7 @@ mod oid4vcgo {
             policy.freshness = None;
             policy.validate().unwrap();
             Self {
+                remote: None,
                 probe: Default::default(),
                 anchor,
                 policy,
@@ -292,6 +294,9 @@ mod oid4vcgo {
         }
 
         fn binding(&self) -> Value {
+            if let Some(remote) = &self.remote {
+                return remote.binding.clone();
+            }
             let version = hex::encode(Sha256::digest(self.anchor.as_bytes()));
             json!({
                 "organization_id":self.policy.organization_id, "purpose":"CREDENTIAL_ISSUER",
@@ -414,6 +419,23 @@ mod oid4vcgo {
                 });
             };
             *self.disclosed.lock().unwrap() = Some(age);
+            // The Go result is an independent test oracle. Only the Policy
+            // response is returned to Flow on registered redirect runs.
+            if let Some(remote) = &self.remote {
+                let result = remote.client.evaluate(input).await;
+                if attempt == 1 {
+                    assert!(
+                        matches!(result, Err(FlowProviderError::Unavailable { .. })),
+                        "status outage must fail closed"
+                    );
+                } else {
+                    let verified = result
+                        .as_ref()
+                        .expect("native evaluation after status recovery");
+                    assert_eq!(verified.decision, if age { "allow" } else { "deny" });
+                }
+                return result;
+            }
             let facts = json!({
                 "evaluation_time_epoch_seconds":time::OffsetDateTime::now_utc().unix_timestamp(),
                 "presentation_verified":true, "holder_binding_verified":true,
@@ -498,7 +520,17 @@ mod oid4vcgo {
 
         let evaluations = if input.registration.is_some() {
             assert!(before[0]["context"]["callback_url"].is_null());
-            2
+            if let Some(remote) = &owner.remote {
+                assert_eq!(remote.status_reads.load(Ordering::SeqCst), 0);
+                let (status, _) = submit(gateway, input).await;
+                assert_eq!(status, 400);
+                assert_eq!(remote.status_reads.load(Ordering::SeqCst), 1);
+                assert!(owner.disclosed.lock().unwrap().take().is_some());
+                assert!(snapshot().await.unwrap() == before);
+                3
+            } else {
+                2
+            }
         } else {
             // Force a failure at the last write, after nonce insertion and the
             // instance update. Only the fixture-owned outbox row may survive.
@@ -540,6 +572,9 @@ mod oid4vcgo {
             evaluations,
             "HTTP {status}"
         );
+        if let Some(remote) = &owner.remote {
+            assert_eq!(remote.status_reads.load(Ordering::SeqCst), 2);
+        }
         let allowed = owner.disclosed.lock().unwrap().expect("verified age");
         let decision = if allowed { "allow" } else { "deny" };
         assert_eq!(status, if input.dc || allowed { 200 } else { 400 });

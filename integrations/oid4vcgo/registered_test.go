@@ -5,6 +5,7 @@ package pilot
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -28,9 +30,24 @@ import (
 	api "github.com/openbao/openbao/api/v2"
 )
 
+// Use the existing disposable PKI and Transit fixture. Only its provisioning
+// process receives the ephemeral administrator capability on private stdin.
+func provisionPolicyTLS(t *testing.T, admin *api.Client, ca string) map[string]string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "python3", "-I", "-B", "workload.py", admin.Address(), ca)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	cmd.Stdin = strings.NewReader(admin.Token())
+	cmd.Stderr = os.Stderr
+	payload, err := cmd.Output()
+	check(t, err)
+	var files map[string]string
+	check(t, json.Unmarshal(payload, &files))
+	return files
+}
+
 // The test controller owns provisioning and a disposable request signer. Flow
 // owns start, query construction, the request bytes and the stored transaction.
-func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool, walletNonce string, adult bool) {
+func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool, walletNonce string, adult bool, workload map[string]string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -41,12 +58,15 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	trust := wallet.X5CVerifierRoots{Roots: roots}
-	held, issuer, revoked, anchor, documentKey := testLicence(t, "age_over_18", adult)
+	held, issuer, revoked, root, documentKey := testLicence(t, "age_over_18", adult)
+	anchor := sha256.Sum256(root.Raw)
 	data, err := json.Marshal(map[string]any{
 		"tenant": org, "dc": dc, "registration": map[string]any{
 			"certificate": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
 			"verifier":    jose.JSONWebKey{Key: cert.PublicKey}, "issuer": jose.JSONWebKey{Key: documentKey},
 			"anchor": fmt.Sprintf("%x", anchor), "wallet_nonce": walletNonce,
+			"issuer_ca": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})),
+			"issued":    held.Credential, "workload": workload,
 		}})
 	check(t, err)
 	dir := t.TempDir()
@@ -145,7 +165,11 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 	source := *key
 	source.open = func(ctx context.Context, m verifier.EncryptedResponse) ([]byte, error) {
 		reply(conn, compact)
-		return probe.receive(ctx, listener, done, m, 2)
+		attempts := 2
+		if !dc {
+			attempts++ // the status owner is unavailable on the first trusted response
+		}
+		return probe.receive(ctx, listener, done, m, attempts)
 	}
 	_, err = source.Parse(ctx, v, frozen.Query, compact)
 	check(t, err)

@@ -8,6 +8,12 @@ on:
       - openbao/didcomm-authcrypt/**
       - rust/crates/flow-acceptance/tests/support/public_demo_gateway.rs
       - rust/crates/flow-acceptance/tests/support/oid4vcgo_registered.rs
+      - rust/crates/flow-acceptance/tests/support/oid4vcgo_policy.rs
+      - rust/services/flow/src/grpc_providers.rs
+      - rust/services/presentation-policy/src/grpc_service.rs
+      - rust/services/presentation-policy/src/native_kernel.rs
+      - rust/services/presentation-policy/src/verification.rs
+      - scripts/with_disposable_policy_owner_kms.py
       - rust/services/flow/src/registered_verification.rs
       - rust/services/flow/src/defined_verification.rs
       - rust/services/flow/src/http_providers.rs

@@ -12,6 +12,8 @@ autotests = false
 [dev-dependencies]
 time = "=0.3.55"
 marty-service-contracts = { path = "../service-contracts" }
+marty-mdoc-status-binding = { path = "../mdoc-status-binding" }
+marty-service-runtime = { path = "../service-runtime", features = ["workload-identity"] }
 async-trait.workspace = true
 axum.workspace = true
 axum-server.workspace = true

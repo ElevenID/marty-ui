@@ -197,13 +197,17 @@ func TestLiveResponse(t *testing.T) {
 					}
 				}
 				if os.Getenv("MARTY_TEST_GATEWAY") != "" && enc == oid4vci.A256GCM {
+					var workload map[string]string
+					if flow == "redirect" {
+						workload = provisionPolicyTLS(t, admin, ca)
+					}
 					for _, adult := range []bool{true, false} {
 						t.Run(fmt.Sprintf("registered/age_over_18=%t", adult), func(t *testing.T) {
-							registeredExchange(t, admin, ca, flow == "dcapi", "", adult)
+							registeredExchange(t, admin, ca, flow == "dcapi", "", adult, workload)
 						})
 						if flow == "redirect" {
 							t.Run(fmt.Sprintf("registered_post/age_over_18=%t", adult), func(t *testing.T) {
-								registeredExchange(t, admin, ca, false, rand.Text(), adult)
+								registeredExchange(t, admin, ca, false, rand.Text(), adult, workload)
 							})
 						}
 					}
@@ -229,7 +233,7 @@ const (
 	mdlNamespace = "org.iso.18013.5.1"
 )
 
-func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver, [32]byte, *ecdsa.PublicKey) {
+func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver, *x509.Certificate, *ecdsa.PublicKey) {
 	t.Helper()
 	ca, caKey := verifiertest.ContractCA(t, "issuer root")
 	// Reissue the generic test certificates with the matching country
@@ -269,7 +273,7 @@ func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, 
 			Revocation: certrevocation.CRLs{Lists: func(context.Context) ([]*x509.RevocationList, error) { return []*x509.RevocationList{crl}, nil }}}
 	}
 	return wallet.HeldCredential{Format: mdoc.CredentialFormat, Credential: base64.RawURLEncoding.EncodeToString(encoded), HolderKey: device, MdocDocType: mdlType},
-		resolver(1), resolver(2, x509.RevocationListEntry{SerialNumber: cert.SerialNumber, RevocationTime: now}), sha256.Sum256(ca.Raw), &signer.PublicKey
+		resolver(1), resolver(2, x509.RevocationListEntry{SerialNumber: cert.SerialNumber, RevocationTime: now}), ca, &signer.PublicKey
 }
 
 func walletVerifier(t *testing.T, slot string, cert *x509.Certificate, signer *ecdsa.PrivateKey, enc oid4vci.JWEEnc) *verifier.Verifier {
@@ -338,7 +342,8 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	point, err := key.point.ECDH()
 	check(t, err)
 	recipient := &verifier.ResponseEncryptionRecipient{PublicKey: point, KeyID: key.Public().Kid}
-	held, issuer, revoked, anchor, _ := testLicence(t, claim, value)
+	held, issuer, revoked, root, _ := testLicence(t, claim, value)
+	anchor := sha256.Sum256(root.Raw)
 	verify := verifier.VerifyResponseRequest{Query: query, MdocIssuerKeys: issuer, ResponseEncryptionPublicKey: point}
 	var request wallet.AuthorizationRequest
 	state := ""
