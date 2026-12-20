@@ -436,7 +436,9 @@ mod oid4vcgo {
                     let [expected, other] = self.dc_transcripts.get().unwrap();
                     native = input.clone();
                     native.audience.clone_from(&probe.client);
-                    native.context.insert("oid4vp_client_id".into(), json!(probe.client));
+                    native
+                        .context
+                        .insert("oid4vp_client_id".into(), json!(probe.client));
                     let field = "mdoc_session_transcript_b64url";
                     if attempt == 1 {
                         native.context.insert(field.into(), json!(other));
@@ -450,6 +452,9 @@ mod oid4vcgo {
                 } else {
                     input
                 };
+                if attempt == 2 {
+                    remote.check_inactive_status(request).await;
+                }
                 let result = remote.client.evaluate(request).await;
                 if attempt == 1 {
                     match &result {
@@ -596,13 +601,9 @@ mod oid4vcgo {
             assert!(snapshot().await.unwrap() == before);
         }
         let (status, body) = submit(gateway, input).await;
-        assert_eq!(
-            owner.calls.load(Ordering::SeqCst),
-            3,
-            "HTTP {status}"
-        );
+        assert_eq!(owner.calls.load(Ordering::SeqCst), 3, "HTTP {status}");
         if let Some(remote) = &owner.remote {
-            assert_eq!(remote.status_reads.load(Ordering::SeqCst), 2);
+            assert_eq!(remote.status_reads.load(Ordering::SeqCst), 4);
         }
         let allowed = owner.disclosed.lock().unwrap().expect("verified age");
         let decision = if allowed { "allow" } else { "deny" };

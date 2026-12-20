@@ -49,7 +49,11 @@ impl Catalog {
     }
 
     async fn change_rule(&self, changed: bool) {
-        self.owner.remote.as_ref().unwrap().store
+        self.owner
+            .remote
+            .as_ref()
+            .unwrap()
+            .store
             .save_policy(&self.snapshot(changed))
             .await
             .unwrap();
@@ -138,7 +142,13 @@ impl CredentialTemplateProvider for Catalog {
 #[async_trait]
 impl PresentationPolicyProvider for Catalog {
     async fn get_policy(&self, id: &str) -> Result<PresentationPolicyReference, FlowProviderError> {
-        self.owner.remote.as_ref().unwrap().client.get_policy(id).await
+        self.owner
+            .remote
+            .as_ref()
+            .unwrap()
+            .client
+            .get_policy(id)
+            .await
     }
     async fn evaluate(
         &self,

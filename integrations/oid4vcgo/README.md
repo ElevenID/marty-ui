@@ -159,7 +159,9 @@ is an independent comparison and supplies no claims to the service.
 Loopback test endpoints serve the issuer CA, template and credential
 record. The status lookup must match the reference derived at issuance.
 An unavailable status service leaves the transaction pending and the nonce
-unused. A retry with active status must persist the corresponding decision,
+unused. Separate Policy calls with suspended and revoked records must
+each deny without verified claims, even for an adult with a trusted signer.
+A retry with active status must persist the corresponding decision,
 receipt and exactly one nonce. Registered starts have no callback target.
 
 For registered DC API the test controller uses the pinned OID4VCgo

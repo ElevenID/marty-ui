@@ -1,4 +1,4 @@
-// For registered redirect flows only. Run the real Policy owner and its
+// For registered flows only. Run the real Policy owner and its
 // native verifier with test HTTP sources on loopback. No derived claims,
 // issuer trust results or holder authentication flags come from the wallet.
 use super::*;
@@ -20,6 +20,7 @@ pub(in super::super) struct Remote {
     pub(in super::super) binding: Value,
     pub(in super::super) status_reads: Arc<AtomicUsize>,
     pub(super) retired: Arc<AtomicBool>,
+    status: Arc<Mutex<&'static str>>,
     servers: [tokio::task::JoinHandle<()>; 2],
 }
 
@@ -34,6 +35,23 @@ impl Drop for Remote {
 const STATUS_KEY: &str = "disposable-issuance-status-key-00000001";
 
 impl Remote {
+    // Counterfactual Policy calls only. Never submit a revoked record to
+    // Flow and then revive it to allow the same transaction.
+    pub(in super::super) async fn check_inactive_status(
+        &self,
+        request: &PresentationEvaluationRequest,
+    ) {
+        for state in ["suspended", "revoked"] {
+            let before = self.status_reads.load(Ordering::SeqCst);
+            *self.status.lock().unwrap() = state;
+            let denied = self.client.evaluate(request).await.unwrap();
+            assert_eq!(self.status_reads.load(Ordering::SeqCst), before + 1);
+            assert_eq!(denied.decision, "deny", "{state}");
+            assert!(denied.verified_claims.is_empty(), "{state}");
+        }
+        *self.status.lock().unwrap() = "active";
+    }
+
     pub(super) async fn start(
         pool: &PgPool,
         policy: &pp::PresentationPolicy,
@@ -81,10 +99,13 @@ impl Remote {
                 "doctype":MDL,"vct":null,"status":"ACTIVE"
             }))
         });
-        let status = get(
+        let status = Arc::new(Mutex::new("active"));
+        let record = status.clone();
+        let status_route = get(
             move |headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>| {
                 let reference = reference.clone();
                 let reads = reads.clone();
+                let state = *record.lock().unwrap();
                 async move {
                     assert_eq!(headers["x-api-key"], STATUS_KEY);
                     assert_eq!(headers["x-organization-id"], org.to_string());
@@ -95,7 +116,7 @@ impl Remote {
                         return Err(StatusCode::SERVICE_UNAVAILABLE);
                     }
                     Ok(Json(json!({
-                        "id":"test-licence","mdoc_status_reference":reference,"status":"active"
+                        "id":"test-licence","mdoc_status_reference":reference,"status":state
                     })))
                 }
             },
@@ -106,7 +127,7 @@ impl Remote {
         let api = Router::new()
             .route(&format!("/internal/v1/trust-profiles/{profile_id}"), trust)
             .route(&template_path, template)
-            .route("/status/{id}", status);
+            .route("/status/{id}", status_route);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let sources = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
@@ -207,6 +228,7 @@ impl Remote {
             binding,
             retired,
             status_reads,
+            status,
             servers: [server, sources],
         }
     }
