@@ -618,6 +618,10 @@ jobs:
         run: python3 ".github/scripts/private-forks.py" fetch --manifest-path ".github/feature-regression/rust-probe/Cargo.toml" --target host-tuple
       - name: Verify frozen Rust feature-regression probe
         shell: bash
+        env:
+          # The governed sandbox retains its compact one-unit manifest; only
+          # hosted CI trials four units on its existing four-CPU runner.
+          CARGO_PROFILE_DEV_CODEGEN_UNITS: "4"
         run: |
           set -euo pipefail
           manifest=.github/feature-regression/rust-probe/Cargo.toml
@@ -642,6 +646,7 @@ jobs:
           python3 tests/test_feature_regression_rust_probe.py "$first_output"
           target_bytes=$(du -sb "$target" | cut -f1)
           target_budget_bytes=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["package"]["metadata"]["elevenid-feature-regression"]["target-budget-bytes"])' "$manifest")
+          printf 'Feature regression probe target bytes=%s limit=%s\n' "$target_bytes" "$target_budget_bytes"
           test "$target_bytes" -le "$target_budget_bytes"
 
   test-openbao-didcomm-plugin:

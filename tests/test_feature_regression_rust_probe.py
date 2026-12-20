@@ -304,6 +304,13 @@ def test_ci_runs_the_frozen_offline_probe_twice_and_compares_exact_output() -> N
         encoding="utf-8"
     )
     assert "Verify frozen Rust feature-regression probe" in workflow
+    probe_job = workflow.split("  test-rust-feature-probe:\n", 1)[1].split(
+        "\n  test-openbao-didcomm-plugin:", 1
+    )[0]
+    assert 'CARGO_PROFILE_DEV_CODEGEN_UNITS: "4"' in probe_job
+    assert workflow.count("CARGO_PROFILE_DEV_CODEGEN_UNITS:") == 1
+    assert "Feature regression probe target bytes=%s limit=%s" in probe_job
+
     assert 'cargo fetch --locked --manifest-path "$manifest"' in workflow
     assert workflow.count('cargo rustc --frozen --offline --manifest-path "$manifest"') == 1
     assert 'executable="$target/debug/elevenid-feature-regression-probe"' in workflow
