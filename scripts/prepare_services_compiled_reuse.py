@@ -31,6 +31,7 @@ DOCKERFILE = "services/Dockerfile"
 RELEASE_SEED_DOCKERFILE_SHA256 = "sha256:aad58b01ff27f34f4580157f71b821efcb7ec761bf3be4f4a6b5961c83442d43"
 RELEASE_SMOKE_DOCKERFILE_SHA256 = "sha256:91c8257490dde1414519da51866331753361d7b0c9b7c82adf9dc958a3c1a4aa"
 RELEASE_FANOUT_DOCKERFILE_SHA256 = "sha256:e80c4845a87de5eb1a9e828daf3c0fb3d18980b8405adb782ea66b836d3d4714"
+RELEASE_FANOUT_PKI_DOCKERFILE_SHA256 = "sha256:da21d23b3050e414a5de22c3e9a8cf701ee83ca3b005abe0996047d1759d6964"
 DONOR_PIN = "release/services-image-donor.json"
 MIGRATIONS_IMAGE_PATH = "elevenid/marty-ui-oss/migrations"
 MIGRATIONS_DOCKERFILE = "services/Dockerfile.migrations"
@@ -216,6 +217,7 @@ def has_context_mount(dockerfile: str) -> bool:
 def require_same_inputs(root: Path, old: str, new: str, dockerfile: str, path: str = DOCKERFILE) -> None:
     reviewed_seed_context = path == DOCKERFILE and sha256(dockerfile.encode()) in {
         RELEASE_SEED_DOCKERFILE_SHA256, RELEASE_SMOKE_DOCKERFILE_SHA256, RELEASE_FANOUT_DOCKERFILE_SHA256,
+        RELEASE_FANOUT_PKI_DOCKERFILE_SHA256,
     }
     require(not re.search(r"(?mi)^\s*ADD\s", dockerfile)
             and (reviewed_seed_context or not has_context_mount(dockerfile)),

@@ -25,6 +25,16 @@ FROM scratch AS marty-release-compiler-seed
 
 FROM rust-service-cache AS rust-service-dependencies
 
+# Populate only the two reviewed public Git databases without the reader secret.
+# Keep this separately cacheable on the lock and exact helper code.
+COPY scripts/ci/ci_seed_public_pki.py /usr/local/lib/marty-public-pki-seed.py
+COPY scripts/ci/seed-container-public-pki.py /usr/local/bin/seed-container-public-pki.py
+COPY rust/Cargo.lock /tmp/marty-public-pki-Cargo.lock
+RUN if [ "$PRIVATE_FORKS_ENABLED" = true ]; then \
+      python3 -I /usr/local/bin/seed-container-public-pki.py; \
+    fi \
+    && rm /tmp/marty-public-pki-Cargo.lock
+
 COPY --from=rust-service-planner /build/rust/recipe.json recipe.json
 # Excluded vendored path dependencies are not reconstructed by the chef recipe.
 COPY rust/vendor /build/rust/vendor
