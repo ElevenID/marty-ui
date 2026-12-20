@@ -88,7 +88,10 @@ func start(t *testing.T) (*api.Client, func(), string) {
 
 func provision(t *testing.T, admin *api.Client, mount, slot string) (Recipient, *api.Client) {
 	t.Helper()
-	const tenant = "org_a"
+	tenant := "org_a"
+	if mount == verifierMount {
+		tenant = "00000000-0000-4000-8000-000000000001"
+	}
 	keyPath := mount + "keys/" + tenant + "/" + slot
 	key, err := admin.Logical().Write(keyPath, map[string]any{})
 	check(t, err)
@@ -180,7 +183,18 @@ func TestLiveResponse(t *testing.T) {
 					t.Fatal("verifier grant opened an issuer recipient")
 				}
 				// Isolate revocation from outage so one cannot mask the other.
-				parse := signedExchange(t, key, flow == "dcapi", enc, ref, ca, client)
+				parse := signedExchange(t, key, flow == "dcapi", enc, ref, ca, client, nil)
+				if os.Getenv("MARTY_TEST_GATEWAY") != "" {
+					for i, adult := range []bool{true, false} {
+						t.Run(fmt.Sprintf("age_over_18=%t", adult), func(t *testing.T) {
+							freshSlot := fmt.Sprintf("00000000-0000-4000-8000-%06d%06d", len(flow), 10+2*index+i)
+							fresh, scoped := provision(t, admin, verifierMount, freshSlot)
+							bound, err := fresh.ResponseKey(t.Context(), scoped.Logical())
+							check(t, err)
+							signedExchange(t, bound, flow == "dcapi", enc, fresh, ca, scoped, &adult)
+						})
+					}
+				}
 				if flow == "dcapi" {
 					stop()
 					if parse() == nil {
@@ -202,7 +216,7 @@ const (
 	mdlNamespace = "org.iso.18013.5.1"
 )
 
-func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver) {
+func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver, [32]byte) {
 	t.Helper()
 	ca, caKey := verifiertest.ContractCA(t, "issuer root")
 	// Reissue the generic test certificates with the matching country
@@ -242,12 +256,12 @@ func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, 
 			Revocation: certrevocation.CRLs{Lists: func(context.Context) ([]*x509.RevocationList, error) { return []*x509.RevocationList{crl}, nil }}}
 	}
 	return wallet.HeldCredential{Format: mdoc.CredentialFormat, Credential: base64.RawURLEncoding.EncodeToString(encoded), HolderKey: device, MdocDocType: mdlType},
-		resolver(1), resolver(2, x509.RevocationListEntry{SerialNumber: cert.SerialNumber, RevocationTime: now})
+		resolver(1), resolver(2, x509.RevocationListEntry{SerialNumber: cert.SerialNumber, RevocationTime: now}), sha256.Sum256(ca.Raw)
 }
 
 // Exercise the public APIs on both sides. Use only the verified request
 // for wallet presentation, and only frozen verifier state for acceptance.
-func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc, ref Recipient, caFile string, scoped *api.Client) func() error {
+func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc, ref Recipient, caFile string, scoped *api.Client, adult *bool) func() error {
 	t.Helper()
 	ctx := t.Context()
 	ca, caKey := verifiertest.ContractCA(t, "verifier root")
@@ -267,7 +281,10 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	// A large synthetic binary data element exercises compact and
 	// base64 JSON framing separately from the one MiB plaintext budget.
 	claim, value := "given_name", any("Alice")
-	large := dc && enc == oid4vci.A256GCM
+	if adult != nil {
+		claim, value = "age_over_18", *adult
+	}
+	large := adult == nil && dc && enc == oid4vci.A256GCM
 	if large {
 		claim, value = "portrait", make([]byte, 610<<10)
 	}
@@ -276,7 +293,7 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	point, err := key.point.ECDH()
 	check(t, err)
 	recipient := &verifier.ResponseEncryptionRecipient{PublicKey: point, KeyID: key.Public().Kid}
-	held, issuer, revoked := testLicence(t, claim, value)
+	held, issuer, revoked, anchor := testLicence(t, claim, value)
 	verify := verifier.VerifyResponseRequest{Query: query, MdocIssuerKeys: issuer, ResponseEncryptionPublicKey: point}
 	var request wallet.AuthorizationRequest
 	state := ""
@@ -294,6 +311,9 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 		check(t, err)
 	} else {
 		state = rand.Text()
+		if adult != nil {
+			state = ref.Slot
+		}
 		built, err := v.BuildAuthorizationRequest(verifier.BuildAuthorizationRequestRequest{Query: query, State: state, ResponseRecipient: recipient})
 		check(t, err)
 		if built.ResponseDecryptionKey != nil {
@@ -320,7 +340,12 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	}
 	source := *key
 	if executable := os.Getenv("MARTY_TEST_GATEWAY"); executable != "" {
-		source.open = gatewayOpener(t, executable, ref, scoped, caFile, dc)
+		var decision *decisionProbe
+		if adult != nil {
+			decision = &decisionProbe{Nonce: verify.ExpectedNonce, Client: v.ClientID(), Query: query, Anchor: fmt.Sprintf("%x", anchor),
+				key: key, verifier: v, request: verify, revoked: revoked, state: state, expected: *adult}
+		}
+		source.open = gatewayOpener(t, executable, ref, scoped, caFile, dc, decision)
 	}
 	verify.Response, err = source.Parse(ctx, v, query, compact)
 	check(t, err)

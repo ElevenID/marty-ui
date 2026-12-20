@@ -191,8 +191,9 @@ pub async fn wrap(
 
 // The OID4VCgo pilot owns the wallet, issuer and disposable plugin. Reuse the
 // public gateway here so the Go verifier sees the bytes actually opened by
-// Flow's scoped signing provider. Exercise rejection and terminal retries
-// on synthetic rows. No new presentation can produce an allow decision.
+// Flow's scoped signing provider. Fresh cases use a private Unix socket
+// to return an authenticated fact to the native policy evaluator.
+#[cfg(unix)]
 mod oid4vcgo {
     use super::*;
     use axum::{
@@ -200,17 +201,22 @@ mod oid4vcgo {
         http::Request as HttpRequest,
     };
     use marty_flow::{
-        flow_read_router, FlowHttpState, FlowKeyEnvelopeProvider, FlowProviderError,
-        FlowProviderRegistry, HttpSigningProvider, PostgresFlowRepository,
+        flow_read_router, FlowHttpState, FlowHttpVerificationOptions, FlowKeyEnvelopeProvider,
+        FlowProviderError, FlowProviderRegistry, HttpSigningProvider, PostgresFlowRepository,
+        PresentationEvaluationRequest, PresentationEvaluationResult, PresentationPolicyProvider,
+        PresentationPolicyReference,
     };
+    use marty_oid4vp_contract::{digest_query_document, FlowVerificationReceiptV1};
+    use marty_presentation_policy as pp;
     use marty_signing_keys::{
         flow_envelope::OpenBaoEnvelopeProvider,
         http::{router_with_runtime_kms, RuntimeKmsProviders},
     };
     use serde::Deserialize;
     use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
     use sqlx::{postgres::PgConnectOptions, PgPool};
-    use std::{env, fs, path::Path, sync::Mutex};
+    use std::{env, fs, io::Write, path::Path, sync::Mutex};
     use tower::ServiceExt;
 
     const ORIGIN: &str = "https://verifier.example";
@@ -222,6 +228,308 @@ mod oid4vcgo {
         version: String,
         jwe: String,
         dc: bool,
+        probe: Option<Probe>,
+    }
+
+    const MDL: &str = "org.iso.18013.5.1.mDL";
+    const NAMESPACE: &str = "org.iso.18013.5.1";
+    const CLAIM: &str = "age_over_18";
+
+    #[derive(Clone, Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Probe {
+        nonce: String,
+        client: String,
+        query: Value,
+        anchor: String,
+    }
+
+    struct Owner {
+        probe: Probe,
+        policy: pp::PresentationPolicy,
+        observed: Arc<Observe>,
+        socket: std::path::PathBuf,
+        dc: bool,
+        calls: AtomicUsize,
+        disclosed: Mutex<Option<bool>>,
+    }
+
+    impl Owner {
+        fn new(input: &Fixture, probe: Probe, observed: Arc<Observe>, work: &Path) -> Self {
+            let mut policy = super::super::canonical_example::build_policy(
+                &input.tenant,
+                &uuid::Uuid::new_v4().to_string(),
+                CLAIM,
+            );
+            policy.accepted_credential_types = vec![MDL.into()];
+            let requirement = &mut policy.credential_requirements[0];
+            requirement.credential_payload_format = "MDOC".into();
+            requirement.credential_template_id = "pilot-mdl".into();
+            // The verifier checks document validity and the signer CRL. This
+            // fixture has no credential status list or issuance-time policy.
+            requirement.max_age_seconds = None;
+            policy.freshness = None;
+            policy.validate().unwrap();
+            Self {
+                probe,
+                policy,
+                observed,
+                socket: work.join("verify.sock"),
+                dc: input.dc,
+                calls: AtomicUsize::new(0),
+                disclosed: Mutex::new(None),
+            }
+        }
+
+        fn binding(&self) -> Value {
+            let version = hex::encode(Sha256::digest(self.probe.anchor.as_bytes()));
+            json!({
+                "organization_id":self.policy.organization_id, "purpose":"CREDENTIAL_ISSUER",
+                "profile":{"id":self.policy.trust_profile_id, "version":version,
+                    "content_digest":format!("sha256:{version}")},
+                "material_digest":format!("sha256:{}", self.probe.anchor),
+                "policy_digest":format!("sha256:{:x}", Sha256::digest(MDL.as_bytes()))
+            })
+        }
+
+        fn pending(&self, id: &str, context: &mut Value) {
+            let snapshot = &self.probe;
+            let query = &snapshot.query;
+            assert_eq!(query["credentials"][0]["id"], "mdl");
+            assert_eq!(query["credentials"][0]["format"], "mso_mdoc");
+            assert_eq!(query["credentials"][0]["meta"]["doctype_value"], MDL);
+            assert_eq!(
+                query["credentials"][0]["claims"][0]["path"],
+                json!([NAMESPACE, CLAIM])
+            );
+            let uri = format!("{ORIGIN}/v1/flows/instances/{id}/submit");
+            let revision = pp::policy_revision(&self.policy).unwrap();
+            context.as_object_mut().unwrap().extend(
+                json!({
+                    "flow_type":"verification", "nonce":snapshot.nonce,
+                    "_marty_verification_principal_id":"pilot-operator",
+                    "presentation_policy_id":revision.id, "trust_profile_id":self.policy.trust_profile_id,
+                    "oid4vp_verifier_context":true, "oid4vp_client_id":snapshot.client,
+                    "verification_audience":snapshot.client,
+                    "callback_url":format!("https://callbacks.example/flows/{id}"),
+                    "_marty_presentation_request_v1":{
+                        "instance_id":id,"organization_id":self.policy.organization_id,
+                        "nonce":snapshot.nonce,"policy_revision":revision,
+                        "certificate_policy_bindings":[self.binding()],
+                        "presentation_definition":{}, "presentation_definition_digest":digest_query_document(&json!({})).unwrap(),
+                        "dcql_query":query, "dcql_query_digest":digest_query_document(query).unwrap()
+                    },
+                    "mip_messages":{"presentation_request":{"correlation_id":id,"payload":{
+                        "mip_flow_instance_id":id, "response_type":"vp_token",
+                        "response_mode":if self.dc {"dc_api.jwt"} else {"direct_post.jwt"},
+                        "client_id":snapshot.client,"nonce":snapshot.nonce,"dcql_query":query
+                    }}}
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            if !self.dc {
+                context["oid4vp_expected_state"] = json!(id);
+                context["oid4vp_response_uri"] = json!(uri);
+                context["oid4vp_response_encryption_jwk"] =
+                    context["haip_response_encryption_public_jwk"].clone();
+                context["mip_messages"]["presentation_request"]["payload"]["response_uri"] =
+                    json!(uri);
+            }
+        }
+    }
+
+    #[async_trait]
+    impl PresentationPolicyProvider for Owner {
+        async fn get_policy(
+            &self,
+            _: &str,
+        ) -> Result<PresentationPolicyReference, FlowProviderError> {
+            panic!("submission must use the frozen request")
+        }
+
+        async fn evaluate(
+            &self,
+            input: &PresentationEvaluationRequest,
+        ) -> Result<PresentationEvaluationResult, FlowProviderError> {
+            let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
+            assert!(attempt < 2, "terminal replay reached policy");
+            let transport = input.oid4vp_transport.as_ref().unwrap();
+            assert_eq!(input.organization_id, self.policy.organization_id.to_string());
+            assert_eq!(input.principal_id, "pilot-operator");
+            assert_eq!(input.policy_id, self.policy.id.to_string());
+            assert_eq!(
+                input.expected_policy_revision,
+                pp::policy_revision(&self.policy).unwrap()
+            );
+            assert_eq!(input.nonce, self.probe.nonce);
+            assert_eq!(transport.request_nonce, self.probe.nonce);
+            assert_eq!(transport.verifier_client_id, self.probe.client);
+            assert_eq!(transport.query_document, self.probe.query);
+            assert_eq!(
+                json!(transport.certificate_policy_bindings),
+                json!([self.binding()])
+            );
+            assert_eq!(
+                input.context["trust_profile_id"],
+                json!(self.policy.trust_profile_id)
+            );
+            let audience = if self.dc {
+                format!("origin:{ORIGIN}")
+            } else {
+                self.probe.client.clone()
+            };
+            assert_eq!(input.audience, audience);
+            let opened = self.observed.opened.lock().unwrap().take().unwrap();
+            let response: Value = serde_json::from_slice(&opened).unwrap();
+            assert!(response["vp_token"] == json!({"mdl":[input.presentation]}));
+            assert!(transport.vp_token_raw == response["vp_token"].to_string());
+
+            // Only Flow's authenticated plaintext goes to the test verifier.
+            // A failed credential check cannot yield a policy fact.
+            let mut stream = std::os::unix::net::UnixStream::connect(&self.socket).unwrap();
+            stream.write_all(&opened).unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            let age: Option<bool> = serde_json::from_reader(stream).unwrap();
+            let Some(age) = age else {
+                return Err(FlowProviderError::InvalidResponse {
+                    provider: "presentation_policy",
+                    message: "untrusted document signer".into(),
+                });
+            };
+            *self.disclosed.lock().unwrap() = Some(age);
+            let facts = json!({
+                "evaluation_time_epoch_seconds":time::OffsetDateTime::now_utc().unix_timestamp(),
+                "presentation_verified":true, "holder_binding_verified":true,
+                "holder_binding_method":"DEVICE_KEY","proof_profile":"OID4VP_VERIFIABLE_PRESENTATION",
+                "challenge_verified":true,"audience_verified":true,
+                "replay_check_verified":input.context["replay_check_verified"], "presentation_count":1,
+                "credentials":[{
+                    "credential_id":hex::encode(Sha256::digest(input.presentation.as_bytes())),
+                    "credential_template_ids":["pilot-mdl"],"credential_types":[MDL],
+                    "credential_format":"mdoc","issuer_id":format!("sha256:{}",self.probe.anchor),
+                    "signature_verified":true,"trust_profile_verified":true,
+                    "trust_profile_id":self.policy.trust_profile_id,
+                    "claims":{(CLAIM):age,"_mdoc":{"documents":[{
+                        "doc_type":MDL,"namespaces":{(NAMESPACE):{(CLAIM):age}}
+                    }]}},
+                    "compliance_statuses":[],"accreditations":[],"warnings":[]
+                }]
+            });
+            let request = pp::EvaluatePresentationRequest {
+                vp_token: json!(input.presentation),
+                trust_profile_id: self.policy.trust_profile_id.map(|id| id.to_string()),
+                nonce: Some(input.nonce.clone()),
+                audience: Some(input.audience.clone()),
+                context: input.context.clone().into_iter().collect(),
+                oid4vp_transport: input.oid4vp_transport.clone(),
+                trusted_internal_context: true,
+            };
+            let mut result =
+                pp::evaluate_verified_facts_for_policy(facts, &self.policy, &request).unwrap();
+            assert_eq!(
+                result["policy_revision"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("organization_id"),
+                Some(json!(self.policy.organization_id))
+            );
+            result["certificate_policy_bindings"] = json!([self.binding()]);
+            Ok(serde_json::from_value(result).unwrap())
+        }
+    }
+
+    async fn check_decision(
+        gateway: &PublicGateway,
+        input: &Fixture,
+        pool: &PgPool,
+        owner: &Owner,
+    ) {
+        let id = &input.flow;
+        let snapshot = || {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT jsonb_build_array(to_jsonb(i),to_jsonb(n),to_jsonb(c))
+                 FROM flow_service.flow_instances i
+                 LEFT JOIN flow_service.flow_nonce_consumptions n ON n.flow_instance_id=i.id
+                 LEFT JOIN flow_service.flow_callback_outbox c ON c.flow_instance_id=i.id
+                 WHERE i.id=$1",
+            )
+            .bind(id)
+            .fetch_one(pool)
+        };
+        let before = snapshot().await.unwrap();
+        assert_eq!(before[0]["status"], "awaiting_wallet");
+        assert!(before[0]["result"].is_null() && before[1].is_null() && before[2].is_null());
+        let (status, body) = submit(gateway, input).await;
+        assert_eq!(owner.calls.load(Ordering::SeqCst), 1, "HTTP {status}");
+        assert_eq!(status, if input.dc { 200 } else { 400 });
+        if input.dc {
+            assert_eq!(body["decision"], "deny");
+        }
+        assert!(owner.disclosed.lock().unwrap().is_none());
+        assert!(snapshot().await.unwrap() == before);
+
+        let (status, body) = submit(gateway, input).await;
+        assert_eq!(owner.calls.load(Ordering::SeqCst), 2, "HTTP {status}");
+        let allowed = owner.disclosed.lock().unwrap().expect("verified age");
+        let decision = if allowed { "allow" } else { "deny" };
+        assert_eq!(status, if input.dc || allowed { 200 } else { 400 });
+        if input.dc {
+            assert_eq!(body["decision"], decision);
+        } else if allowed {
+            assert_eq!(
+                body["redirect_uri"],
+                format!("{ORIGIN}/v1/flows/instances/{id}")
+            );
+        } else {
+            assert_eq!(body["error"], "invalid_presentation");
+        }
+        let committed = snapshot().await.unwrap();
+        let (row, nonce, event) = (&committed[0], &committed[1], &committed[2]);
+        assert_eq!(row["status"], if allowed { "completed" } else { "failed" });
+        let mut result = row["result"].clone();
+        assert_eq!(result["decision"], decision);
+        assert_eq!(result["credential_results"][0]["signature_valid"], true);
+        assert_eq!(
+            result["credential_results"][0]["authenticated_disclosures"]["documents"][0]["namespaces"],
+            json!({(NAMESPACE):[CLAIM]})
+        );
+        assert_eq!(
+            nonce["nonce_digest"],
+            hex::encode(Sha256::digest(owner.probe.nonce.as_bytes()))
+        );
+        assert_eq!(event["event_id"], id.as_str());
+        assert_eq!(event["organization_id"], input.tenant);
+        assert_eq!(event["status"], "pending");
+        let payload = &event["payload"];
+        assert_eq!(payload["decision"], decision);
+        assert!(payload.get("credential_results").is_none());
+        assert!(!payload.to_string().contains(&input.jwe));
+        if !allowed {
+            assert_eq!(payload["verified_claims"], json!({}));
+        }
+        let receipt = result
+            .as_object_mut()
+            .unwrap()
+            .remove("verification_receipt")
+            .unwrap();
+        assert_eq!(payload["verification_receipt"], receipt);
+        let receipt: FlowVerificationReceiptV1 = serde_json::from_value(receipt).unwrap();
+        receipt.validate_result(&result).unwrap();
+        receipt.validate_callback(payload).unwrap();
+        assert_eq!(nonce["nonce_digest"], receipt.nonce_digest);
+        assert_eq!(receipt.organization_id, input.tenant);
+        let (status, body) = submit(gateway, input).await;
+        if input.dc {
+            assert_eq!(status, 200);
+            assert_eq!(body["decision"], decision);
+        } else {
+            assert_eq!(status, 400);
+            assert_eq!(body["error"], "verification_already_processed");
+        }
+        assert!(snapshot().await.unwrap() == committed);
+        assert_eq!(owner.calls.load(Ordering::SeqCst), 2);
     }
 
     // Observe the first successful response without changing the bytes or
@@ -352,19 +660,30 @@ mod oid4vcgo {
             "oid4vp_profile":"haip", "haip_response_encryption_key_reference":key.key_reference,
             "haip_response_encryption_public_jwk":key.public_jwk, "dc_api_expected_origins":[ORIGIN]
         });
-        // The signed wallet response belongs to a different pending request.
-        // DC API binds the browser origin and redirect binds the returned state.
+        let observed = Arc::new(Observe {
+            provider,
+            calls: AtomicUsize::new(0),
+            opened: Mutex::new(None),
+        });
+        let owner = input
+            .probe
+            .clone()
+            .map(|probe| Arc::new(Owner::new(&input, probe, observed.clone(), work)));
         let mut pending = context.clone();
-        pending["nonce"] = json!("fixture-nonce");
-        if input.dc {
-            pending["dc_api_expected_origins"] = json!(["https://other.example"]);
+        if let Some(owner) = &owner {
+            owner.pending(id, &mut pending);
         } else {
-            pending["oid4vp_expected_state"] = json!(id);
+            pending["nonce"] = json!("fixture-nonce");
+            if input.dc {
+                pending["dc_api_expected_origins"] = json!(["https://other.example"]);
+            } else {
+                pending["oid4vp_expected_state"] = json!(id);
+            }
         }
         sqlx::query(
             "INSERT INTO flow_service.flow_instances
-             (id, flow_definition_id, organization_id, status, context)
-             VALUES ($1, '__verification__', $2, 'awaiting_wallet', $3)",
+             (id, flow_definition_id, organization_id, status, context, expires_at)
+             VALUES ($1, '__verification__', $2, 'awaiting_wallet', $3, now()+interval '5 minutes')",
         )
         .bind(id)
         .bind(org)
@@ -373,11 +692,6 @@ mod oid4vcgo {
         .await
         .unwrap();
 
-        let observed = Arc::new(Observe {
-            provider,
-            calls: AtomicUsize::new(0),
-            opened: Mutex::new(None),
-        });
         let flow = flow_read_router(FlowHttpState {
             issuance_prerequisite_authenticator: None,
             service_authenticator: Some(Arc::new(
@@ -385,14 +699,30 @@ mod oid4vcgo {
             )),
             repository: PostgresFlowRepository::new(pool.clone()),
             providers: Arc::new(FlowProviderRegistry {
+                presentation_policy: owner
+                    .clone()
+                    .map(|owner| owner as Arc<dyn PresentationPolicyProvider>),
                 flow_key_envelope: Some(observed.clone()),
                 ..Default::default()
             }),
             public_base_url: ORIGIN.into(),
-            verification: Default::default(),
+            verification: FlowHttpVerificationOptions {
+                callback_destinations: mmf_push::WebhookDestinationRegistry::parse(&format!(
+                    "{org}|https://callbacks.example/flows/__MARTY_TOKEN__"
+                ))
+                .unwrap(),
+                callback_secret: Some(uuid::Uuid::new_v4().to_string()),
+                ..Default::default()
+            },
             application_approval: Default::default(),
         });
         let gateway = wrap(flow, ORIGIN, None).await;
+        if let Some(owner) = owner {
+            check_decision(&gateway, &input, &pool, &owner).await;
+            server.abort();
+            pool.close().await;
+            return;
+        }
         if input.dc {
             let path = format!("/v1/flows/instances/{id}/submit/dc-api");
             let preflight = HttpRequest::builder()

@@ -1154,7 +1154,7 @@ impl WalletPeer<'_> {
         id.to_owned()
     }
 }
-fn build_policy(org: &str, id: &str, claim: &str) -> pp::PresentationPolicy {
+pub(super) fn build_policy(org: &str, id: &str, claim: &str) -> pp::PresentationPolicy {
     let now = time::OffsetDateTime::now_utc();
     pp::PresentationPolicy {
         id: Uuid::parse_str(id).unwrap(),
