@@ -5,8 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from scripts.kms_core_release import CORE_VERSION
-
 SCRIPT = Path(__file__).parents[1] / "scripts/ci/check_marty_core_kms_boundary.py"
 SPEC = importlib.util.spec_from_file_location("kms_boundary", SCRIPT)
 assert SPEC and SPEC.loader
@@ -19,7 +17,7 @@ def reviewed_graph() -> dict:
         {
             "id": name,
             "name": name,
-            "version": CORE_VERSION,
+            "version": guard.CORE_VERSION,
             "source": guard.CORE_SOURCE,
         }
         for name in sorted(guard.CORE_CRATES)
@@ -60,16 +58,19 @@ def test_reviewed_graph_passes() -> None:
     guard.check(reviewed_graph())
 
 
-def test_standalone_probe_uses_reviewed_core_head(tmp_path: Path) -> None:
+@pytest.mark.parametrize("field", ["version", "revision"])
+def test_standalone_probe_uses_reviewed_core_head(tmp_path: Path, field: str) -> None:
     lock = SCRIPT.parents[2] / ".github/feature-regression/rust-probe/Cargo.lock"
     guard.check_standalone_probe_lock(lock)
     stale = tmp_path / "Cargo.lock"
-    stale.write_text(
-        lock.read_text(encoding="utf-8").replace(
-            guard.CORE_SOURCE, guard.CORE_SOURCE.replace("?rev=", "?rev=stale-"), 1
-        ),
-        encoding="utf-8",
-    )
+    current = lock.read_text(encoding="utf-8")
+    if field == "version":
+        target = f'version = "{guard.CORE_VERSION}"\nsource = "{guard.CORE_SOURCE}"'
+        replacement = target.replace(guard.CORE_VERSION, "0.0.0")
+    else:
+        target = guard.CORE_SOURCE
+        replacement = target.replace("?rev=", "?rev=stale-")
+    stale.write_text(current.replace(target, replacement, 1), encoding="utf-8")
     with pytest.raises(ValueError, match="not pinned to reviewed Core"):
         guard.check_standalone_probe_lock(stale)
 
