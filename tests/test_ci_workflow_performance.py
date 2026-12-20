@@ -5603,12 +5603,16 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
         "tests/test_selfhost_release_preparation.py::test_stable_image_source_labels_use_the_validated_transaction",
         "tests/test_selfhost_release_preparation.py::test_stable_release_builds_and_authenticates_each_image_independently",
         "tests/test_ci_workflow_performance.py::test_ubuntu_compile_keeps_exact_offline_platform_targets",
+        "tests/test_shared_rust_service_image.py::test_public_builder_cooks_dependencies_before_copying_all_source",
     }.issubset(roster)
     selector = next(step for step in changes["steps"] if step.get("id") == "early-policy")
     assert selector["if"] == (
         "github.event_name == 'pull_request' && steps.classify.outputs.release_policy_test_only != 'true'"
     )
     for contract_input in (
+        "services/Dockerfile",
+        "scripts/ci/run-public-rust-build.sh",
+        "tests/test_shared_rust_service_image.py",
         "docker/ui.Dockerfile",
         "scripts/ci/install-release-ui-dependencies.sh",
         "tests/test_common_kubernetes_image_strategy.py",

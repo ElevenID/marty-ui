@@ -106,15 +106,30 @@ def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
         "--mount=type=bind,from=marty-release-compiler-seed,source=/,target=/run/marty-release-seed,ro",
         "--mount=type=tmpfs,target=/run/marty-release-sccache",
     )
+    seeded_stages = {
+        "rust-service-primary-libraries",
+        "rust-service-ci-primary-builder",
+        "rust-service-approval-builder",
+        "rust-service-delegated-use-builder",
+    }
     for mount in seed_mounts:
-        assert stages["rust-service-primary-libraries"].count(mount) == 1
-        assert acceptance_builder.count(mount) == 0
-        assert stages["rust-service-ci-primary-builder"].count(mount) == 1
-        assert dockerfile.count(mount) == 2
+        # Prove exactly one of each reviewed mount per approved stage and
+        # reject any mount in the acceptance or runtime stages.
+        assert {
+            name: body.count(mount) for name, body in stages.items() if mount in body
+        } == dict.fromkeys(seeded_stages, 1)
+        assert dockerfile.count(mount) == len(seeded_stages)
     for role in ("approval", "delegated-use"):
         assert f"FROM rust-service-primary-libraries AS rust-service-{role}-builder" in dockerfile
         role_builder = stages[f"rust-service-{role}-builder"]
         command = role_builder[role_builder.index("RUN "):]
+        # Compare the remaining exact compiler command against the primary
+        # acceptance stage. Only the reviewed pair of local seed mounts and
+        # the independent role argument may differ.
+        mount_lines = {mount + " " + chr(92) for mount in seed_mounts}
+        command = "".join(
+            line for line in command.splitlines(keepends=True) if line.strip() not in mount_lines
+        )
         assert command.replace(f" {role}\n", " primary\n").strip() == acceptance_builder
     assert "RUN " not in builder
     assert set(re.findall(r"/build/rust/target/release/(marty-[a-z-]+)", builder)) == {
