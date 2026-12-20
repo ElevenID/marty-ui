@@ -36,8 +36,10 @@ the remote call and parses the authenticated response against that query.
 It does not verify credentials or consume a transaction.
 
 The test uses OID4VCgo’s direct request builders and wallet APIs for both
-redirect and DC API with A128GCM and A256GCM. The wallet verifies the
-request and presents only the requested mDL field. The DC API A256GCM
+redirect and DC API with A128GCM and A256GCM. The Rust request tests and
+Go wallet share the mdoc entry in the [Flow contract](../../contracts/flow-request-object-behavior.json).
+The wallet checks that it reads both issuer and device ES256 restrictions
+as COSE algorithm -7 before presenting the requested field. The DC API A256GCM
 case uses 610 KiB of synthetic portrait bytes to exercise a compact
 response larger than 1 MiB. The other baseline cases disclose the given
 name. The additional decision cases disclose only `age_over_18`.

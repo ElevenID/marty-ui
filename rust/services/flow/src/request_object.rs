@@ -857,7 +857,7 @@ fn client_metadata(base_url: &str, options: &RequestObjectOptions) -> Value {
             "jwt_vc_json": {"alg_values_supported": ["ES256", "EdDSA"]},
             "jwt_vp": {"alg_values_supported": ["ES256", "EdDSA"]},
             "ldp_vp": {"proof_type_values_supported": ["Ed25519Signature2020"]},
-            "mso_mdoc": {"alg_values_supported": ["ES256"]},
+            "mso_mdoc": {"issuerauth_alg_values": [-7], "deviceauth_alg_values": [-7]},
             "vc+sd-jwt": {
                 "kb-jwt_alg_values": ["ES256", "EdDSA"],
                 "sd-jwt_alg_values": ["ES256", "EdDSA"]

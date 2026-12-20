@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -271,9 +272,15 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	trust := wallet.X5CVerifierRoots{Roots: roots}
 	uri, err := fapi.ParseEndpointURL("https://verifier.example/v1/flows/instances/" + ref.Slot + "/submit")
 	check(t, err)
+	var contract struct {
+		Mdoc map[string]any `json:"mdoc_vp_format"`
+	}
+	raw, err := os.ReadFile("../../contracts/flow-request-object-behavior.json")
+	check(t, err)
+	check(t, json.Unmarshal(raw, &contract))
 	v, err := verifier.New(verifier.Config{
 		MaxRemoteResponseBytes: 2 << 20, Assurance: verifier.AssuranceDevelopment, ClientCertificate: cert, ResponseURI: uri, SigningAlg: oid4vci.ES256,
-		EncValuesSupported: []oid4vci.JWEEnc{enc}, VPFormatsSupported: verifier.MdocFormatSupport(),
+		EncValuesSupported: []oid4vci.JWEEnc{enc}, VPFormatsSupported: map[string]any{mdoc.CredentialFormat: contract.Mdoc},
 	}, verifier.Dependencies{Signer: signer, Random: rand.Reader})
 	check(t, err)
 	meta, err := dcql.NewMdocMeta(dcql.MdocMeta{DoctypeValue: mdlType})
@@ -325,6 +332,10 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	}
 	if request.ResponseEncryptionKey == nil || request.ResponseEncryptionKeyID != recipient.KeyID || !key.point.Equal(request.ResponseEncryptionKey) || request.ResponseEncryptionEnc != string(enc) {
 		t.Fatal("wallet selected a different response key or algorithm")
+	}
+	format := request.VPFormats[mdoc.CredentialFormat]
+	if !slices.Equal(format.IssuerAuthAlgValues, []int64{-7}) || !slices.Equal(format.DeviceAuthAlgValues, []int64{-7}) || !request.VPFormats.Accepts(held) {
+		t.Fatal("wallet did not recognize Flow's ES256 issuer and device requirements")
 	}
 	vp, err := wallet.PresentCredentials(ctx, wallet.PresentationRequest{Query: request.Query, Credentials: []wallet.HeldCredential{held},
 		Nonce: request.Nonce, Audience: request.ClientID, Origin: request.Origin, ResponseURI: request.ResponseURI, ResponseEncryptionKey: request.ResponseEncryptionKey})
