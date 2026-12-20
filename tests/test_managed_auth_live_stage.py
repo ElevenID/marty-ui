@@ -70,7 +70,7 @@ def test_consumption_persists_live_evidence_once_under_controller_lease(root_tri
     monkeypatch.setattr(stage, "verify_permit", lambda **_: proof)
     monkeypatch.setattr(stage, "verify_request", lambda *_: reviewed)
     monkeypatch.setattr(stage, "private_bytes", lambda *_: b"reviewed")
-    evidence = {key: "4" * 64 for key in stage.VM_EVIDENCE_FIELDS}
+    evidence = {key: str(number) * 64 for number, key in enumerate(sorted(stage.VM_EVIDENCE_FIELDS), 4)}
 
     def observed(lease, request):
         assert lease.parent is not None and lease.registry == registry

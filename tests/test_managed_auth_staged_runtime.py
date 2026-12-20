@@ -138,7 +138,7 @@ def stage_claim():
         "phase": "staged",
         "runtime": "rootless",
         "guest_id": str(uuid.uuid4()),
-        "disk_id": "pinned-disk",
+        "disk_id": "4" * 64,
         "engine_id": ENGINE,
         "installation_id": str(uuid.uuid4()),
         "nonce": "f" * 64,
@@ -147,6 +147,48 @@ def stage_claim():
     }
     evidence = {**checked, "observed_private_staging": staged_files, "observed_staged_runtime": runtime}
     return checked, evidence, context
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Linux stage permit verifier")
+def test_request_and_verifier_agree_on_canonical_stage_identities(stage_claim):
+    from verify_managed_auth_stage_permit import verify_request
+
+    _, evidence, context = stage_claim
+    request = collector.stage_request(evidence, context)
+    raw = collector.canonical(request)
+    assert verify_request(raw, hashlib.sha256(raw).hexdigest()) == request
+
+
+@pytest.fixture(params=[
+    ("guest_id", "guest-one"),
+    ("guest_id", "145b75f2-49b8-166d-be95-43316d19ea51"),
+    ("disk_id", "pinned-disk"),
+    ("disk_id", "A" * 64),
+    ("disk_id", None),
+])
+def invalid_stage_context(stage_claim, request):
+    _, _, context = stage_claim
+    field, value = request.param
+    return {**context, field: value}
+
+
+def test_stage_request_refuses_noncanonical_identities(stage_claim, invalid_stage_context):
+    _, evidence, _ = stage_claim
+    with pytest.raises(ValueError, match="canonical UUIDv4"):
+        collector.stage_request(evidence, invalid_stage_context)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Linux stage permit verifier")
+def test_stage_verifier_refuses_noncanonical_identities(stage_claim, invalid_stage_context):
+    from verify_managed_auth_stage_permit import verify_request
+
+    _, evidence, context = stage_claim
+    request = collector.stage_request(evidence, context)
+    request["context"] = invalid_stage_context
+    request["context_sha256"] = hashlib.sha256(collector.canonical(invalid_stage_context)).hexdigest()
+    raw = collector.canonical(request)
+    with pytest.raises(ValueError, match="canonical UUIDv4"):
+        verify_request(raw, hashlib.sha256(raw).hexdigest())
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Linux private output custody")

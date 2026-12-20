@@ -310,8 +310,8 @@ def main():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        kms.probe(args.keycloak_image, args.openbao_image, Path("unused-bundled-provider"),
-                  require_browser=True, qualify_ready=lab.attach, qualification_theme=theme)
+        kms.probe(args.keycloak_image, args.openbao_image,
+                  qualify_ready=lab.attach, qualification_theme=theme)
     finally:
         server.shutdown()
         server.server_close()

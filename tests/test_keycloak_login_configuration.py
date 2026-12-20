@@ -29,8 +29,8 @@ PASSKEY_POLICY = {
 }
 
 
-def passkey_readbacks():
-    return [json.dumps({"systemInfo": {"version": "26.8.0"}}),
+def passkey_readbacks(version="26.8.3"):
+    return [json.dumps({"systemInfo": {"version": version}}),
             '{"webAuthnPolicyPasswordlessRpId":""}',
             *[json.dumps({"webAuthnPolicyPasswordless" + key: value})
               for key, value in PASSKEY_POLICY.items()],
@@ -139,9 +139,10 @@ def test_fresh_imports_and_helm_include_provider_owned_authentication_time():
         ROOT / "deploy/helm/marty/files/keycloak/setup-keycloak.sh").read_bytes()
 
 
-def test_passkeys_enable_only_after_policy_and_optional_enrollment_are_verified(tmp_path):
+@pytest.mark.parametrize("version", ["26.8.0", "26.8.3"])
+def test_passkeys_enable_only_after_policy_and_optional_enrollment_are_verified(tmp_path, version):
     result, calls = run_setup(
-        tmp_path, "configure_passkey_login", readbacks=passkey_readbacks(),
+        tmp_path, "configure_passkey_login", readbacks=passkey_readbacks(version),
         KEYCLOAK_PASSKEYS_ENABLED="true", KEYCLOAK_PASSKEY_RP_ID="login.example.test",
     )
     assert result.returncode == 0, result.stderr
@@ -218,7 +219,7 @@ def test_passkey_rp_change_is_refused_before_mutation(tmp_path):
     assert all(call['args'][0] == 'get' for call in calls)
 
 
-@pytest.mark.parametrize("version", ["25.0.0", "26.8.1", "26.9.0"])
+@pytest.mark.parametrize("version", ["25.0.0", "26.8.1", "26.8.2", "26.8.4", "26.9.0"])
 def test_unqualified_keycloak_version_cannot_silently_ignore_passkey_fields(tmp_path, version):
     result, calls = run_setup(tmp_path, "configure_passkey_login",
                               readback=json.dumps({"systemInfo": {"version": version}}),

@@ -357,7 +357,14 @@ impl HttpCredentialBuilder {
             algorithm: request.issuer.algorithm.clone(),
             issuer_public_jwk: issuer_public_jwk_json(request)?,
             credential_type: request.credential_type.clone(),
-            namespace: mdoc_namespace(&request.credential_type)?.to_owned(),
+            namespace: marty_oid4vci::discovery::mdoc_namespace(&request.credential_type)
+                .ok_or_else(|| {
+                    signing_error(format!(
+                        "Unsupported mdoc credential namespace for {}",
+                        request.credential_type
+                    ))
+                })?
+                .to_owned(),
             claims,
             expiration_seconds: Some(request.validity_seconds),
             credential_id: Some(request.credential_id.clone()),
@@ -1128,20 +1135,6 @@ fn validate_status(status: &Value) -> Result<(), CredentialIssuanceError> {
         Ok(())
     } else {
         Err(signing_error("credentialStatus must be an object or list"))
-    }
-}
-
-fn mdoc_namespace(credential_type: &str) -> Result<&'static str, CredentialIssuanceError> {
-    if credential_type.starts_with("com.icao.dtc") {
-        Ok("com.icao.dtc")
-    } else if credential_type == "org.iso.18013.5.1.mDL"
-        || credential_type.starts_with("org.iso.18013.5.1.")
-    {
-        Ok("org.iso.18013.5.1")
-    } else {
-        Err(signing_error(format!(
-            "Unsupported mdoc credential namespace for {credential_type}"
-        )))
     }
 }
 

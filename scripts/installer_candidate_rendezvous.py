@@ -130,6 +130,11 @@ class Client:
         data = None if body is None else release.encode(body)
         return json_bytes(self._read("https://api.github.com" + path, method=method, body=data))
 
+    def retire_draft(self, release_id):
+        positive_id(release_id)
+        raw = self._read(f"https://api.github.com{self.write_repo()}/releases/{release_id}", method="DELETE")
+        release.require(raw == b"", "draft release retirement response differs")
+
     def download(self, asset_id, size):
         positive_id(asset_id)
         release.require(type(size) is int and 0 < size <= MAX_BYTES, "invalid receipt size")

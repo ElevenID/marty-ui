@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import inspect
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ from installer_candidate_vm_seed import prepare
 import installer_release as release
 from check_managed_auth_staged_runtime import locked_images
 from probe_auth_vm_registry_handoff import image_identity, package_inputs, transfer_registry, transfer_sample
+from probe_hosted_managed_auth_supabase import fixture as supabase_fixture, guest_observe as supabase_observe
 
 
 RELEASE = "https://cloud-images.ubuntu.com/releases/resolute/release-20261212"
@@ -134,7 +136,50 @@ def cloud_init_diagnostic(registry: Path, seed: dict) -> str | None:
     return value.get("status")
 
 
-def run(prepared_work: Path | None = None) -> dict:
+def verify_supabase_route(root: Path, registry: Path, runtime: Path, seed: dict, restored: dict) -> dict:
+    control = Path(seed["control_dir"])
+    key, known_hosts = control / "controller_ed25519", control / "known_hosts"
+    ssh = Path("/usr/bin/ssh")
+    executable(ssh)
+    options = ssh_options(key, known_hosts, seed["ssh_port"]) + ["-o", "HostKeyAlgorithms=ssh-ed25519"]
+    vm_id = seed["vm_id"]
+
+    def pins() -> None:
+        release.require(release.digest(_bytes(key, 8192)) == seed["controller_private_sha256"]
+                        and release.digest(_bytes(known_hosts, 4096)) == seed["known_hosts_sha256"],
+                        "Guest SSH identity changed while observing the Supabase issuer")
+
+    with supabase_fixture(root, vm_id) as (contract, provider):
+        # Send the public trust root and scoped publishable key over the pinned SSH channel.
+        code = inspect.getsource(supabase_observe) + "\nimport json, sys\nguest_observe(json.load(sys.stdin))"
+        request = "exec env -i HOME=/home/installer PATH=/usr/bin:/bin /usr/bin/python3 -I -B -c " + shlex.quote(code)
+        with ControllerLease(registry) as lease:
+            before = observe(registry, runtime, vm_id=vm_id, process_check_id=str(uuid.uuid4()), lease=lease)
+            pins()
+            result = subprocess.run([str(ssh), *options, "-T", "installer@127.0.0.1", request],
+                                    input=json.dumps(contract).encode(), capture_output=True, timeout=75,
+                                    env={"HOME": "/", "PATH": "/usr/bin:/bin", "LANG": "C"})
+            pins()
+            after = observe(registry, runtime, vm_id=vm_id, process_check_id=str(uuid.uuid4()), lease=lease)
+        release.require(all(before[field] == after[field] for field in (
+            "process_pid", "process_start_ticks", "disk_device", "disk_inode", "record_sha256",
+        )), "Owned VM changed while observing the Supabase issuer")
+        release.require(result.returncode == 0, "Owned guest could not verify the disposable Supabase HTTPS issuer")
+        route = json.loads(result.stdout)
+        release.require(route["issuer"] == contract["issuer"]
+                        and route["ca_sha256"] == release.digest(contract["ca"].encode())
+                        and route["missing_ca_refused"] is True and route["publishable_key_required"] is True,
+                        "Disposable guest provider trust observation differs")
+    return {
+        "schema": "elevenid.managed-auth-hosted-supabase-route/v1", "vm_id": vm_id,
+        "rootless_engine_id": restored["engine"]["engine_id"],
+        "observed_images": {ref: image["id"] for ref, image in restored["images"].items()},
+        "provider": provider, "guest_route": route, "signed_bootstrap_qualified": False,
+        "installed_journey_qualified": False,
+    }
+
+
+def run(prepared_work: Path | None = None, supabase_evidence: Path | None = None) -> dict:
     root = Path(tempfile.mkdtemp(prefix="managed-auth-hosted-vm-", dir="/var/tmp"))
     root.chmod(0o711)
     source, registry, overlays, runtime = (root / part for part in ("source", "control", "overlays", "runtime"))
@@ -145,6 +190,7 @@ def run(prepared_work: Path | None = None) -> dict:
     vm_id = str(identifier)
     account = "mvq_" + base64.b32encode(identifier.bytes).decode("ascii").rstrip("=").lower()
     account_created = False
+    supabase = None
     try:
         free_space(root)
         source_image(source)
@@ -215,7 +261,10 @@ def run(prepared_work: Path | None = None) -> dict:
             host = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "--config", str(config)]
             expected = {ref: image_identity(host, ref) for ref in sorted(references)}
             result = transfer_registry(root, data, registry, runtime, seed, readiness,
-                                       expected=expected, source=source_sha)
+                                       expected=expected, source=source_sha, keep_images=supabase_evidence is not None)
+            if supabase_evidence is not None:
+                supabase = verify_supabase_route(root, registry, runtime, seed, result)
+                supabase.update(source_sha=source_sha, run_id=int(run_id), image_lock_sha256=lock["sha256"])
             runtime_observation = {**result["engine"],
                                    "platform": "linux/amd64", "image_lock_sha256": lock["sha256"],
                                    "images": {ref: item["id"] for ref, item in result["images"].items()}}
@@ -231,12 +280,19 @@ def run(prepared_work: Path | None = None) -> dict:
             subprocess.run(["/usr/sbin/userdel", account], check=True, timeout=20)
         shutil.rmtree(root)
     evidence["qemu_process_and_scratch_retired"] = True
+    if supabase is not None:
+        supabase["qemu_process_and_scratch_retired"] = True
+        with supabase_evidence.open("x", encoding="utf-8") as output:
+            json.dump(supabase, output, sort_keys=True)
+            output.write("\n")
+            os.fchmod(output.fileno(), 0o644)  # The completed public observation is read by the runner uploader.
     return evidence
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepared-work", type=Path)
+    parser.add_argument("--supabase-evidence", type=Path)
     options = parser.parse_args()
     env = os.environ
     release.require(os.geteuid() == 0 and env.get("GITHUB_ACTIONS") == "true"
@@ -255,7 +311,13 @@ def main() -> None:
                         and options.prepared_work.is_absolute()
                         and options.prepared_work.resolve(strict=True) == options.prepared_work,
                         "Full guest staging requires the exact protected Auth preview")
-    print(json.dumps(run(options.prepared_work), sort_keys=True))
+    if options.supabase_evidence is not None:
+        release.require(options.prepared_work is not None
+                        and options.supabase_evidence == options.prepared_work / "auth-preview-supabase-route.json"
+                        and not options.supabase_evidence.exists()
+                        and not options.supabase_evidence.is_symlink(),
+                        "Disposable Supabase evidence must use the exact fresh preview path")
+    print(json.dumps(run(options.prepared_work, options.supabase_evidence), sort_keys=True))
 
 
 if __name__ == "__main__":

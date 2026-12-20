@@ -24,6 +24,11 @@ on:
         required: false
         default: false
         type: boolean
+      observe_supabase_route:
+        description: Verify disposable Supabase HTTPS and gateway behavior from the exact rootless guest
+        required: false
+        default: false
+        type: boolean
       retain_rootless_images:
         description: Seal the observed rootless image archive for the approved qualification receiver
         required: false
@@ -53,6 +58,7 @@ jobs:
       AUTH_PREVIEW_SHA: ${{ inputs.source_sha }}
       AUTH_PREVIEW_PR: ${{ inputs.pull_request }}
       AUTH_PREVIEW_STAGE_ROOTLESS: ${{ inputs.stage_rootless_images }}
+      AUTH_PREVIEW_SUPABASE_ROUTE: ${{ inputs.observe_supabase_route }}
       PLATFORM_PACKAGER_SOURCE: f402f74aeaf4ab4e4563e054aa232591c64bd00a
     steps:
       - name: Bind the reviewed draft source
@@ -68,6 +74,9 @@ jobs:
             [[ "$APPROVED_IMAGE_RECIPIENT_SHA256" =~ ^[a-f0-9]{64}$ ]]
           else
             test -z "$APPROVED_IMAGE_RECIPIENT_SHA256"
+          fi
+          if [[ "$AUTH_PREVIEW_SUPABASE_ROUTE" == true ]]; then
+            [[ "$AUTH_PREVIEW_STAGE_ROOTLESS" == true && "$AUTH_PREVIEW_PR" == 2253 ]]
           fi
           [[ "$AUTH_PREVIEW_PR" =~ ^[1-9][0-9]*$ && "$AUTH_PREVIEW_SHA" =~ ^[a-f0-9]{40}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/pulls/$AUTH_PREVIEW_PR" |
@@ -284,8 +293,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils cloud-init gpgv
           sudo apt-get install -y -qq --reinstall ubuntu-keyring
+          supabase=()
+          if [[ "$AUTH_PREVIEW_SUPABASE_ROUTE" == true ]]; then
+            supabase=(--supabase-evidence "$work/auth-preview-supabase-route.json")
+          fi
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF,GITHUB_REF_PROTECTED,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,AUTH_PREVIEW_PR,AUTH_PREVIEW_SHA \
-            /usr/bin/python3 -B "$protected/ci/probe_hosted_managed_auth_guest.py" --prepared-work "$work" \
+            /usr/bin/python3 -B "$protected/ci/probe_hosted_managed_auth_guest.py" --prepared-work "$work" "${supabase[@]}" \
             | tee "$work/auth-preview-rootless-images.json" >/dev/null
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         if: inputs.stage_rootless_images
@@ -300,7 +313,18 @@ jobs:
             ${{ runner.temp }}/auth-preview/prepared/prepared-selfhost-images.json
           if-no-files-found: error
           retention-days: 2
-      - name: Seal the exact observed registry archive
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        if: inputs.observe_supabase_route
+        with:
+          subject-path: ${{ runner.temp }}/auth-preview/auth-preview-supabase-route.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.observe_supabase_route
+        with:
+          name: auth-preview-supabase-route-${{ github.run_id }}
+          path: ${{ runner.temp }}/auth-preview/auth-preview-supabase-route.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Seal the exact observed registry archive and prepared package
         if: inputs.retain_rootless_images
         env:
           APPROVED_IMAGE_RECIPIENT_SHA256: ${{ inputs.image_recipient_sha256 }}
@@ -325,6 +349,20 @@ jobs:
           path: |
             ${{ runner.temp }}/auth-preview/encrypted-registry-transfer/auth-preview-registry-transfer.json
             ${{ runner.temp }}/auth-preview/encrypted-registry-transfer/auth-preview-registry.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        if: inputs.retain_rootless_images
+        with:
+          subject-path: ${{ runner.temp }}/auth-preview/encrypted-prepared-transfer/auth-preview-prepared-transfer.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.retain_rootless_images
+        with:
+          name: auth-preview-encrypted-prepared-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/auth-preview/encrypted-prepared-transfer/auth-preview-prepared-transfer.json
+            ${{ runner.temp }}/auth-preview/encrypted-prepared-transfer/auth-preview-prepared.cms
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
