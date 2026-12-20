@@ -196,6 +196,18 @@ func TestLiveResponse(t *testing.T) {
 						})
 					}
 				}
+				if os.Getenv("MARTY_TEST_GATEWAY") != "" && enc == oid4vci.A256GCM {
+					for _, adult := range []bool{true, false} {
+						t.Run(fmt.Sprintf("registered/age_over_18=%t", adult), func(t *testing.T) {
+							registeredExchange(t, admin, ca, flow == "dcapi", "", adult)
+						})
+						if flow == "redirect" {
+							t.Run(fmt.Sprintf("registered_post/age_over_18=%t", adult), func(t *testing.T) {
+								registeredExchange(t, admin, ca, false, rand.Text(), adult)
+							})
+						}
+					}
+				}
 				if flow == "dcapi" {
 					stop()
 					if parse() == nil {
@@ -217,7 +229,7 @@ const (
 	mdlNamespace = "org.iso.18013.5.1"
 )
 
-func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver, [32]byte) {
+func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver, [32]byte, *ecdsa.PublicKey) {
 	t.Helper()
 	ca, caKey := verifiertest.ContractCA(t, "issuer root")
 	// Reissue the generic test certificates with the matching country
@@ -257,20 +269,12 @@ func testLicence(t *testing.T, claim string, value any) (wallet.HeldCredential, 
 			Revocation: certrevocation.CRLs{Lists: func(context.Context) ([]*x509.RevocationList, error) { return []*x509.RevocationList{crl}, nil }}}
 	}
 	return wallet.HeldCredential{Format: mdoc.CredentialFormat, Credential: base64.RawURLEncoding.EncodeToString(encoded), HolderKey: device, MdocDocType: mdlType},
-		resolver(1), resolver(2, x509.RevocationListEntry{SerialNumber: cert.SerialNumber, RevocationTime: now}), sha256.Sum256(ca.Raw)
+		resolver(1), resolver(2, x509.RevocationListEntry{SerialNumber: cert.SerialNumber, RevocationTime: now}), sha256.Sum256(ca.Raw), &signer.PublicKey
 }
 
-// Exercise the public APIs on both sides. Use only the verified request
-// for wallet presentation, and only frozen verifier state for acceptance.
-func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc, ref Recipient, caFile string, scoped *api.Client, adult *bool) func() error {
+func walletVerifier(t *testing.T, slot string, cert *x509.Certificate, signer *ecdsa.PrivateKey, enc oid4vci.JWEEnc) *verifier.Verifier {
 	t.Helper()
-	ctx := t.Context()
-	ca, caKey := verifiertest.ContractCA(t, "verifier root")
-	cert, signer := verifiertest.ContractLeaf(t, "verifier.example", ca, caKey)
-	roots := x509.NewCertPool()
-	roots.AddCert(ca)
-	trust := wallet.X5CVerifierRoots{Roots: roots}
-	uri, err := fapi.ParseEndpointURL("https://verifier.example/v1/flows/instances/" + ref.Slot + "/submit")
+	uri, err := fapi.ParseEndpointURL("https://verifier.example/v1/flows/instances/" + slot + "/submit")
 	check(t, err)
 	var contract struct {
 		Mdoc map[string]any `json:"mdoc_vp_format"`
@@ -283,6 +287,40 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 		EncValuesSupported: []oid4vci.JWEEnc{enc}, VPFormatsSupported: map[string]any{mdoc.CredentialFormat: contract.Mdoc},
 	}, verifier.Dependencies{Signer: signer, Random: rand.Reader})
 	check(t, err)
+	return v
+}
+
+func presentLicence(t *testing.T, key *ResponseKey, enc oid4vci.JWEEnc, request wallet.AuthorizationRequest, held wallet.HeldCredential) (wallet.BuildDirectPostResponseParams, string) {
+	t.Helper()
+	ctx := t.Context()
+	if request.ResponseEncryptionKey == nil || request.ResponseEncryptionKeyID != key.Public().Kid || !key.point.Equal(request.ResponseEncryptionKey) || request.ResponseEncryptionEnc != string(enc) {
+		t.Fatal("wallet selected a different response key or algorithm")
+	}
+	format := request.VPFormats[mdoc.CredentialFormat]
+	if !slices.Equal(format.IssuerAuthAlgValues, []int64{-7}) || !slices.Equal(format.DeviceAuthAlgValues, []int64{-7}) || !request.VPFormats.Accepts(held) {
+		t.Fatal("wallet did not recognize Flow's ES256 issuer and device requirements")
+	}
+	vp, err := wallet.PresentCredentials(ctx, wallet.PresentationRequest{Query: request.Query, Credentials: []wallet.HeldCredential{held},
+		Nonce: request.Nonce, Audience: request.ClientID, Origin: request.Origin, ResponseURI: request.ResponseURI, ResponseEncryptionKey: request.ResponseEncryptionKey})
+	check(t, err)
+	response := wallet.BuildDirectPostResponseParams{VPToken: vp, State: request.State,
+		EncryptionKey: request.ResponseEncryptionKey, EncryptionKeyID: request.ResponseEncryptionKeyID, EncryptionEnc: request.ResponseEncryptionEnc}
+	compact, err := wallet.BuildDirectPostResponse(response)
+	check(t, err)
+	return response, compact
+}
+
+// Exercise the public APIs on both sides. Use only the verified request
+// for wallet presentation, and only frozen verifier state for acceptance.
+func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc, ref Recipient, caFile string, scoped *api.Client, adult *bool) func() error {
+	t.Helper()
+	ctx := t.Context()
+	ca, caKey := verifiertest.ContractCA(t, "verifier root")
+	cert, signer := verifiertest.ContractLeaf(t, "verifier.example", ca, caKey)
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	trust := wallet.X5CVerifierRoots{Roots: roots}
+	v := walletVerifier(t, ref.Slot, cert, signer, enc)
 	meta, err := dcql.NewMdocMeta(dcql.MdocMeta{DoctypeValue: mdlType})
 	check(t, err)
 	// A large synthetic binary data element exercises compact and
@@ -300,7 +338,7 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	point, err := key.point.ECDH()
 	check(t, err)
 	recipient := &verifier.ResponseEncryptionRecipient{PublicKey: point, KeyID: key.Public().Kid}
-	held, issuer, revoked, anchor := testLicence(t, claim, value)
+	held, issuer, revoked, anchor, _ := testLicence(t, claim, value)
 	verify := verifier.VerifyResponseRequest{Query: query, MdocIssuerKeys: issuer, ResponseEncryptionPublicKey: point}
 	var request wallet.AuthorizationRequest
 	state := ""
@@ -330,20 +368,7 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 		request, err = wallet.ParseAuthorizationRequestContext(ctx, wallet.ParseAuthorizationRequestParams{RequestObject: built.RequestObject, ClientID: v.ClientID(), VerifierTrust: trust})
 		check(t, err)
 	}
-	if request.ResponseEncryptionKey == nil || request.ResponseEncryptionKeyID != recipient.KeyID || !key.point.Equal(request.ResponseEncryptionKey) || request.ResponseEncryptionEnc != string(enc) {
-		t.Fatal("wallet selected a different response key or algorithm")
-	}
-	format := request.VPFormats[mdoc.CredentialFormat]
-	if !slices.Equal(format.IssuerAuthAlgValues, []int64{-7}) || !slices.Equal(format.DeviceAuthAlgValues, []int64{-7}) || !request.VPFormats.Accepts(held) {
-		t.Fatal("wallet did not recognize Flow's ES256 issuer and device requirements")
-	}
-	vp, err := wallet.PresentCredentials(ctx, wallet.PresentationRequest{Query: request.Query, Credentials: []wallet.HeldCredential{held},
-		Nonce: request.Nonce, Audience: request.ClientID, Origin: request.Origin, ResponseURI: request.ResponseURI, ResponseEncryptionKey: request.ResponseEncryptionKey})
-	check(t, err)
-	response := wallet.BuildDirectPostResponseParams{VPToken: vp, State: request.State,
-		EncryptionKey: request.ResponseEncryptionKey, EncryptionKeyID: request.ResponseEncryptionKeyID, EncryptionEnc: request.ResponseEncryptionEnc}
-	compact, err := wallet.BuildDirectPostResponse(response)
-	check(t, err)
+	response, compact := presentLicence(t, key, enc, request, held)
 	// This pilot advertises an immutable key ID. An absent or different
 	// ID must stop at the verifier, before a gateway or plugin call.
 	if !large {

@@ -1,0 +1,485 @@
+// One disposable organization. The real Flow router creates, activates,
+// registers and starts a definition. Providers describe the fixture identities.
+use super::*;
+use marty_flow::{
+    CredentialTemplateProvider, CredentialTemplateReference, FlowReference, FlowReferenceKind,
+    FlowReferenceProvider, HaipRemoteKey, Oid4vpClientIdScheme, RequestObjectOptions,
+    SigningIdentity, SigningIdentityProvider, SigningRequest, SigningResult,
+    VerificationStartOptions,
+};
+use std::sync::atomic::AtomicBool;
+
+const VERIFIER: &str = "did:web:verifier.example";
+const ISSUER: &str = "did:web:issuer.example";
+const OPERATOR: &str = "pilot-operator";
+const ADMIN: &str = "pilot-publisher";
+
+#[derive(Clone, Deserialize)]
+pub(super) struct Registration {
+    certificate: String,
+    verifier: BTreeMap<String, Value>,
+    issuer: BTreeMap<String, Value>,
+    anchor: String,
+    wallet_nonce: String,
+}
+
+struct Catalog {
+    org: String,
+    registration: Registration,
+    owner: Arc<Owner>,
+    changed: AtomicBool,
+    instance: std::sync::OnceLock<String>,
+}
+
+impl Catalog {
+    // The private socket also carries the controller's one-shot provisioning
+    // and request-signing exchanges. Neither private key crosses it.
+    fn exchange(&self, value: Value) -> String {
+        let mut stream = std::os::unix::net::UnixStream::connect(&self.owner.socket).unwrap();
+        serde_json::to_writer(&mut stream, &value).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        serde_json::from_reader(stream).unwrap()
+    }
+}
+
+#[async_trait]
+impl mmf_security::TenantMembershipProvider for Catalog {
+    async fn membership(
+        &self,
+        principal_id: &str,
+        tenant_id: &str,
+    ) -> Result<Option<mmf_security::TenantMembership>, SecurityError> {
+        let permissions = match principal_id {
+            ADMIN => vec!["flow-definition:create", "flow-definition:activate"],
+            OPERATOR => vec!["flow-instance:start"],
+            _ => return Ok(None),
+        };
+        Ok(
+            (tenant_id == self.org).then(|| mmf_security::TenantMembership {
+                principal_id: principal_id.into(),
+                tenant_id: tenant_id.into(),
+                status: "active".into(),
+                role_names: ["member".into()].into(),
+                permissions: permissions.into_iter().map(String::from).collect(),
+                is_owner: false,
+            }),
+        )
+    }
+}
+
+#[async_trait]
+impl FlowReferenceProvider for Catalog {
+    async fn resolve(
+        &self,
+        kind: FlowReferenceKind,
+        id: &str,
+        principal: &str,
+        org: &str,
+    ) -> Result<FlowReference, FlowProviderError> {
+        assert_eq!(kind, FlowReferenceKind::TrustProfile);
+        assert_eq!(id, self.owner.policy.trust_profile_id.unwrap().to_string());
+        assert!(matches!(principal, ADMIN | OPERATOR));
+        assert_eq!(org, self.org);
+        Ok(FlowReference {
+            kind,
+            id: id.into(),
+            organization_id: Some(org.into()),
+            status: "active".into(),
+            system_owned: false,
+        })
+    }
+}
+
+#[async_trait]
+impl CredentialTemplateProvider for Catalog {
+    async fn get_template(
+        &self,
+        id: &str,
+    ) -> Result<CredentialTemplateReference, FlowProviderError> {
+        assert_eq!(id, "pilot-mdl");
+        Ok(serde_json::from_value(json!({
+            "id":id,"organization_id":self.org,"status":"ACTIVE","credential_type":MDL,
+            "doctype":MDL,"supported_formats":["mso_mdoc"],"credential_format":"MDOC",
+            "issuer_did":ISSUER,"issuer_algorithm":"ES256",
+            "claims":[{"name":CLAIM,"mdoc_namespace":NAMESPACE,"mdoc_element_identifier":CLAIM}]
+        }))
+        .unwrap())
+    }
+    async fn wallet_formats(&self, org: &str) -> Result<Vec<String>, FlowProviderError> {
+        assert_eq!(org, self.org);
+        Ok(vec!["mso_mdoc".into()])
+    }
+}
+
+#[async_trait]
+impl PresentationPolicyProvider for Catalog {
+    async fn get_policy(&self, id: &str) -> Result<PresentationPolicyReference, FlowProviderError> {
+        let mut policy = self.owner.policy.clone();
+        assert_eq!(id, policy.id.to_string());
+        if self.changed.load(Ordering::SeqCst) {
+            policy.credential_requirements[0].requested_claims[0].constraints[0].value =
+                Some(json!(false));
+        }
+        Ok(PresentationPolicyReference {
+            certificate_policy_bindings: vec![serde_json::from_value(self.owner.binding()).unwrap()],
+            id: id.into(),
+            organization_id: self.org.clone(),
+            status: "ACTIVE".into(),
+            policy_revision: pp::policy_revision(&policy).unwrap(),
+            holder_binding_required: policy.holder_binding.required,
+            prerequisite_evidence_profile: None,
+            credential_authority: None,
+            credential_requirements: serde_json::from_value(json!(policy.credential_requirements))
+                .unwrap(),
+        })
+    }
+    async fn evaluate(
+        &self,
+        input: &PresentationEvaluationRequest,
+    ) -> Result<PresentationEvaluationResult, FlowProviderError> {
+        assert!(!self.changed.load(Ordering::SeqCst));
+        self.owner.evaluate(input).await
+    }
+}
+
+#[async_trait]
+impl SigningIdentityProvider for Catalog {
+    async fn resolve(
+        &self,
+        org: &str,
+        did: &str,
+        purpose: &str,
+        format: &str,
+        alg: Option<&str>,
+    ) -> Result<SigningIdentity, FlowProviderError> {
+        assert_eq!(org, self.org);
+        assert_eq!(alg, Some("ES256"));
+        let public = match (did, purpose, format) {
+            (VERIFIER, "oid4vp_request_signing", "oauth-authz-req+jwt") => {
+                &self.registration.verifier
+            }
+            (ISSUER, "mdoc_dsc", "mso_mdoc") => &self.registration.issuer,
+            _ => panic!("unconfigured fixture identity"),
+        };
+        Ok(SigningIdentity {
+            organization_id: org.into(),
+            issuer_did: did.into(),
+            verification_method_id: format!("{did}#test"),
+            signing_key_reference: purpose.into(),
+            public_jwk: public.clone(),
+            key_purpose: purpose.into(),
+            credential_format: format.into(),
+            algorithm: "ES256".into(),
+        })
+    }
+    async fn sign(&self, request: &SigningRequest) -> Result<SigningResult, FlowProviderError> {
+        assert_eq!(&request.operation_id, self.instance.get().unwrap());
+        assert_eq!(request.organization_id, self.org);
+        assert_eq!(request.issuer_did, VERIFIER);
+        assert_eq!(request.key_purpose, "oid4vp_request_signing");
+        assert_eq!(request.signing_key_reference, request.key_purpose);
+        assert_eq!(request.algorithm, "ES256");
+        assert_eq!(request.credential_format, "oauth-authz-req+jwt");
+        Ok(SigningResult {
+            issuer_did: request.issuer_did.clone(),
+            verification_method_id: request.verification_method_id.clone(),
+            algorithm: request.algorithm.clone(),
+            signature_raw_b64url: self.exchange(json!(request.payload_b64url)),
+        })
+    }
+}
+
+#[async_trait]
+impl FlowKeyEnvelopeProvider for Catalog {
+    async fn create_haip_key(
+        &self,
+        org: &str,
+        flow: &str,
+    ) -> Result<HaipRemoteKey, FlowProviderError> {
+        assert_eq!(org, self.org);
+        assert_eq!(flow, self.instance.get().unwrap());
+        let version = self.exchange(json!(flow));
+        self.owner
+            .observed
+            .provider
+            .resolve_haip_key(org, flow, &version)
+            .await
+    }
+    async fn decrypt_haip_response(
+        &self,
+        org: &str,
+        flow: &str,
+        version: &str,
+        jwe: &str,
+    ) -> Result<Vec<u8>, FlowProviderError> {
+        assert_eq!(org, self.org);
+        assert_eq!(flow, self.instance.get().unwrap());
+        self.owner
+            .observed
+            .decrypt_haip_response(org, flow, version, jwe)
+            .await
+    }
+}
+
+async fn management(
+    flow: &Router,
+    req: axum::http::request::Builder,
+    org: &str,
+    user: &str,
+    body: &Value,
+    status: u16,
+) -> Value {
+    let response = flow
+        .clone()
+        .oneshot(
+            req.header("x-service-token", WORKLOAD)
+                .header("x-user-id", user)
+                .header("x-organization-id", org)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status().as_u16(),
+        status,
+        "management operation for {user}"
+    );
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    }
+}
+
+async fn register(flow: &Router, catalog: &Catalog) -> Value {
+    let org = &catalog.org;
+    let policy = &catalog.owner.policy;
+    let definition = management(
+        flow,
+        HttpRequest::post("/v1/flows/definitions"),
+        org,
+        ADMIN,
+        &json!({
+            "organization_id":org,"name":"Pilot age verification","flow_type":"oid4vp_presentation",
+            "presentation_policy_id":policy.id,"trust_profile_id":policy.trust_profile_id
+        }),
+        200,
+    )
+    .await;
+    let id = definition["id"].as_str().unwrap();
+    let active = management(
+        flow,
+        HttpRequest::post(format!("/v1/flows/definitions/{id}/activate")),
+        org,
+        ADMIN,
+        &Value::Null,
+        200,
+    )
+    .await;
+    let path = format!("/v1/flows/verification-registrations/{id}");
+    let post = !catalog.registration.wallet_nonce.is_empty();
+    let registration = json!({"organization_id":org,"definition_id":id,"definition_version":active["version"],
+        "issuer_did":VERIFIER,"protocol":if post {"haip_signed_post"}else{"haip_signed_get"},"expiry_minutes":5});
+    management(
+        flow,
+        HttpRequest::put(path.as_str()),
+        org,
+        OPERATOR,
+        &registration,
+        403,
+    )
+    .await;
+    management(
+        flow,
+        HttpRequest::put(path.as_str()),
+        org,
+        ADMIN,
+        &registration,
+        201,
+    )
+    .await;
+    let key = uuid::Uuid::new_v4().to_string();
+    let start =
+        || HttpRequest::post(format!("{path}/start")).header("idempotency-key", key.as_str());
+    let body = json!({"organization_id":org});
+    management(flow, start(), "another-tenant", OPERATOR, &body, 403).await;
+    management(flow, start(), org, ADMIN, &body, 403).await;
+    catalog.changed.store(true, Ordering::SeqCst);
+    management(flow, start(), org, OPERATOR, &body, 409).await;
+    catalog.changed.store(false, Ordering::SeqCst);
+    let created = management(flow, start(), org, OPERATOR, &body, 201).await;
+    let replay = management(flow, start(), org, OPERATOR, &body, 200).await;
+    assert!(created == replay);
+    assert_eq!(created["flow_definition_id"], id);
+    assert_eq!(created["presentation_policy_id"], json!(policy.id));
+    created
+}
+
+async fn retrieve(
+    gateway: &PublicGateway,
+    path: &str,
+    nonce: Option<&str>,
+    expected: u16,
+) -> String {
+    let request = if let Some(nonce) = nonce {
+        HttpRequest::post(path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!("wallet_nonce={nonce}")))
+    } else {
+        HttpRequest::get(path).body(Body::empty())
+    };
+    let response = gateway
+        .router
+        .clone()
+        .oneshot(request.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), expected, "wallet retrieval");
+    String::from_utf8(
+        to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap()
+}
+
+pub(super) async fn run(
+    mut input: Fixture,
+    pool: &PgPool,
+    provider: HttpSigningProvider,
+    work: &Path,
+) {
+    sqlx::raw_sql(include_str!(
+        "../../../../services/flow/migrations/0009_registered_verification.sql"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+    let registration = input.registration.clone().unwrap();
+    let observed = Arc::new(Observe {
+        provider,
+        calls: AtomicUsize::new(0),
+        opened: Mutex::new(None),
+    });
+    let owner = Arc::new(Owner::new(
+        &input,
+        registration.anchor.clone(),
+        observed,
+        work,
+    ));
+    let request_object = RequestObjectOptions {
+        client_id_scheme: Oid4vpClientIdScheme::X509Hash,
+        x509_certificate_bundle: Some(registration.certificate.clone()),
+        expected_origins: vec![ORIGIN.into()],
+        ..Default::default()
+    };
+    let catalog = Arc::new(Catalog {
+        org: input.tenant.clone(),
+        registration,
+        owner: owner.clone(),
+        changed: AtomicBool::new(false),
+        instance: Default::default(),
+    });
+    let repository = PostgresFlowRepository::new(pool.clone());
+    let flow = flow_read_router(FlowHttpState {
+        service_authenticator: Some(Arc::new(
+            mmf_security::ServiceTokenAuthenticator::new(Some(WORKLOAD.into()), true).unwrap(),
+        )),
+        issuance_prerequisite_authenticator: None,
+        repository: repository.clone(),
+        public_base_url: ORIGIN.into(),
+        providers: Arc::new(FlowProviderRegistry {
+            tenant_membership: Some(catalog.clone()),
+            presentation_policy: Some(catalog.clone()),
+            credential_template: Some(catalog.clone()),
+            reference_catalog: Some(catalog.clone()),
+            signing_identity: Some(catalog.clone()),
+            flow_key_envelope: Some(catalog.clone()),
+            ..Default::default()
+        }),
+        verification: FlowHttpVerificationOptions {
+            verification_start: VerificationStartOptions {
+                haip_enabled: true,
+                request_object: request_object.clone(),
+                ..Default::default()
+            },
+            request_object,
+            allow_http_loopback: false,
+            ..Default::default()
+        },
+        application_approval: Default::default(),
+    });
+    let start = register(&flow, &catalog).await;
+    input.flow = start["instance_id"].as_str().unwrap().to_owned();
+    catalog.instance.set(input.flow.clone()).unwrap();
+    let launch = url::Url::parse(start["request_uri"].as_str().unwrap()).unwrap();
+    let params: BTreeMap<_, _> = launch.query_pairs().into_owned().collect();
+    let path = format!("/v1/flows/instances/{}/request", input.flow);
+    assert_eq!(params["request_uri"], format!("{ORIGIN}{path}"));
+    let post = !catalog.registration.wallet_nonce.is_empty();
+    assert_eq!(
+        params.get("request_uri_method").map(String::as_str),
+        post.then_some("post")
+    );
+    let path = if input.dc {
+        format!("{path}?transport=dc_api")
+    } else {
+        path
+    };
+    let gateway = wrap(flow, ORIGIN, None).await;
+    let saved = || repository.instance(&input.flow);
+    let before = saved().await.unwrap().unwrap();
+    let nonce = post.then_some(catalog.registration.wallet_nonce.as_str());
+    if post {
+        retrieve(&gateway, &path, None, 405).await;
+        retrieve(&gateway, &path, Some(""), 400).await;
+    }
+    catalog.changed.store(true, Ordering::SeqCst);
+    retrieve(&gateway, &path, nonce, 409).await;
+    catalog.changed.store(false, Ordering::SeqCst);
+    assert!(saved().await.unwrap().unwrap() == before);
+    let jwt = retrieve(&gateway, &path, nonce, 200).await;
+    let stored = saved().await.unwrap().unwrap();
+    let context = &stored.context;
+    let frozen = &context["_marty_presentation_request_v1"];
+    assert!(frozen == &before.context["_marty_presentation_request_v1"]);
+    assert!(frozen["nonce"] == start["nonce"]);
+    assert_eq!(context["oid4vp_client_id"], params["client_id"]);
+    assert!(context["haip_response_encryption_key_reference"].is_string());
+    assert!(context["haip_response_encryption_public_jwk"]
+        .get("d")
+        .is_none());
+    let query = &frozen["dcql_query"];
+    assert_eq!(
+        query["credentials"][0]["id"],
+        json!(owner.policy.credential_requirements[0].id)
+    );
+    assert_eq!(
+        query["credentials"][0]["claims"][0]["path"],
+        json!([NAMESPACE, CLAIM])
+    );
+    assert!(owner
+        .probe
+        .set(Probe {
+            nonce: stored.context["nonce"].as_str().unwrap().to_owned(),
+            client: params["client_id"].clone(),
+            query: query.clone(),
+            anchor: owner.anchor.clone()
+        })
+        .is_ok());
+    input.jwe = catalog.exchange(
+        json!({"jwt":jwt,"query":query,"nonce":frozen["nonce"],"client":params["client_id"]}),
+    );
+    catalog.changed.store(true, Ordering::SeqCst);
+    let (status, _) = submit(&gateway, &input).await;
+    assert_eq!(status, 409, "changed policy at submission");
+    assert_eq!(owner.calls.load(Ordering::SeqCst), 0);
+    assert!(saved().await.unwrap().unwrap() == stored);
+    owner.observed.opened.lock().unwrap().take();
+    catalog.changed.store(false, Ordering::SeqCst);
+    check_decision(&gateway, &input, pool, &owner).await;
+}

@@ -219,14 +219,22 @@ mod oid4vcgo {
     use std::{env, fs, io::Write, path::Path, sync::Mutex};
     use tower::ServiceExt;
 
+    mod registered {
+        include!("oid4vcgo_registered.rs");
+    }
+
     const ORIGIN: &str = "https://verifier.example";
 
     #[derive(Deserialize)]
     struct Fixture {
         tenant: String,
+        #[serde(default)]
         flow: String,
+        #[serde(default)]
         version: String,
+        #[serde(default)]
         jwe: String,
+        registration: Option<registered::Registration>,
         dc: bool,
         probe: Option<Probe>,
     }
@@ -245,7 +253,8 @@ mod oid4vcgo {
     }
 
     struct Owner {
-        probe: Probe,
+        probe: std::sync::OnceLock<Probe>,
+        anchor: String,
         policy: pp::PresentationPolicy,
         observed: Arc<Observe>,
         socket: std::path::PathBuf,
@@ -255,7 +264,7 @@ mod oid4vcgo {
     }
 
     impl Owner {
-        fn new(input: &Fixture, probe: Probe, observed: Arc<Observe>, work: &Path) -> Self {
+        fn new(input: &Fixture, anchor: String, observed: Arc<Observe>, work: &Path) -> Self {
             let mut policy = super::super::canonical_example::build_policy(
                 &input.tenant,
                 &uuid::Uuid::new_v4().to_string(),
@@ -271,7 +280,8 @@ mod oid4vcgo {
             policy.freshness = None;
             policy.validate().unwrap();
             Self {
-                probe,
+                probe: Default::default(),
+                anchor,
                 policy,
                 observed,
                 socket: work.join("verify.sock"),
@@ -282,18 +292,18 @@ mod oid4vcgo {
         }
 
         fn binding(&self) -> Value {
-            let version = hex::encode(Sha256::digest(self.probe.anchor.as_bytes()));
+            let version = hex::encode(Sha256::digest(self.anchor.as_bytes()));
             json!({
                 "organization_id":self.policy.organization_id, "purpose":"CREDENTIAL_ISSUER",
                 "profile":{"id":self.policy.trust_profile_id, "version":version,
                     "content_digest":format!("sha256:{version}")},
-                "material_digest":format!("sha256:{}", self.probe.anchor),
+                "material_digest":format!("sha256:{}", self.anchor),
                 "policy_digest":format!("sha256:{:x}", Sha256::digest(MDL.as_bytes()))
             })
         }
 
         fn pending(&self, id: &str, context: &mut Value) {
-            let snapshot = &self.probe;
+            let snapshot = self.probe.get().unwrap();
             let query = &snapshot.query;
             assert_eq!(query["credentials"][0]["id"], "mdl");
             assert_eq!(query["credentials"][0]["format"], "mso_mdoc");
@@ -366,10 +376,11 @@ mod oid4vcgo {
                 input.expected_policy_revision,
                 pp::policy_revision(&self.policy).unwrap()
             );
-            assert_eq!(input.nonce, self.probe.nonce);
-            assert_eq!(transport.request_nonce, self.probe.nonce);
-            assert_eq!(transport.verifier_client_id, self.probe.client);
-            assert_eq!(transport.query_document, self.probe.query);
+            let probe = self.probe.get().unwrap();
+            assert_eq!(input.nonce, probe.nonce);
+            assert_eq!(transport.request_nonce, probe.nonce);
+            assert_eq!(transport.verifier_client_id, probe.client);
+            assert_eq!(transport.query_document, probe.query);
             assert_eq!(
                 json!(transport.certificate_policy_bindings),
                 json!([self.binding()])
@@ -381,12 +392,13 @@ mod oid4vcgo {
             let audience = if self.dc {
                 format!("origin:{ORIGIN}")
             } else {
-                self.probe.client.clone()
+                probe.client.clone()
             };
             assert_eq!(input.audience, audience);
             let opened = self.observed.opened.lock().unwrap().take().unwrap();
             let response: Value = serde_json::from_slice(&opened).unwrap();
-            assert!(response["vp_token"] == json!({"mdl":[input.presentation]}));
+            let query_id = probe.query["credentials"][0]["id"].as_str().unwrap();
+            assert!(response["vp_token"] == json!({(query_id):[input.presentation]}));
             assert!(transport.vp_token_raw == response["vp_token"].to_string());
 
             // Only Flow's authenticated plaintext goes to the test verifier.
@@ -411,7 +423,7 @@ mod oid4vcgo {
                 "credentials":[{
                     "credential_id":hex::encode(Sha256::digest(input.presentation.as_bytes())),
                     "credential_template_ids":["pilot-mdl"],"credential_types":[MDL],
-                    "credential_format":"mdoc","issuer_id":format!("sha256:{}",self.probe.anchor),
+                    "credential_format":"mdoc","issuer_id":format!("sha256:{}",self.anchor),
                     "signature_verified":true,"trust_profile_verified":true,
                     "trust_profile_id":self.policy.trust_profile_id,
                     "claims":{(CLAIM):age,"_mdoc":{"documents":[{
@@ -484,29 +496,33 @@ mod oid4vcgo {
         assert!(owner.disclosed.lock().unwrap().is_none());
         assert!(snapshot().await.unwrap() == before);
 
-        // Force a failure at the last write, after nonce insertion and the
-        // instance update. Only the fixture-owned outbox row may survive.
-        let sentinel = uuid::Uuid::new_v4().to_string();
-        sqlx::query(
-            "INSERT INTO flow_service.flow_callback_outbox
+        let evaluations = if input.registration.is_some() {
+            assert!(before[0]["context"]["callback_url"].is_null());
+            2
+        } else {
+            // Force a failure at the last write, after nonce insertion and the
+            // instance update. Only the fixture-owned outbox row may survive.
+            let sentinel = uuid::Uuid::new_v4().to_string();
+            sqlx::query(
+                "INSERT INTO flow_service.flow_callback_outbox
              (event_id,flow_instance_id,organization_id,destination_url,audience,
               event_type,payload,next_attempt_at,created_at,expires_at)
              VALUES ($1,$2,$3,'https://callbacks.example/test','fixture',
                      'fixture','{}',now(),now(),now()+interval '5 minutes')",
-        )
-        .bind(&sentinel)
-        .bind(id)
-        .bind(&input.tenant)
-        .execute(pool)
-        .await
-        .unwrap();
-        let occupied = snapshot().await.unwrap();
-        let (status, _) = submit(gateway, input).await;
-        assert_eq!(status, 503);
-        assert_eq!(owner.calls.load(Ordering::SeqCst), 2);
-        assert!(owner.disclosed.lock().unwrap().take().is_some());
-        assert!(snapshot().await.unwrap() == occupied);
-        sqlx::query(
+            )
+            .bind(&sentinel)
+            .bind(id)
+            .bind(&input.tenant)
+            .execute(pool)
+            .await
+            .unwrap();
+            let occupied = snapshot().await.unwrap();
+            let (status, _) = submit(gateway, input).await;
+            assert_eq!(status, 503);
+            assert_eq!(owner.calls.load(Ordering::SeqCst), 2);
+            assert!(owner.disclosed.lock().unwrap().take().is_some());
+            assert!(snapshot().await.unwrap() == occupied);
+            sqlx::query(
             "DELETE FROM flow_service.flow_callback_outbox WHERE event_id=$1 AND flow_instance_id=$2",
         )
         .bind(&sentinel)
@@ -514,10 +530,16 @@ mod oid4vcgo {
         .execute(pool)
         .await
         .unwrap();
-        assert!(snapshot().await.unwrap() == before);
+            assert!(snapshot().await.unwrap() == before);
 
+            3
+        };
         let (status, body) = submit(gateway, input).await;
-        assert_eq!(owner.calls.load(Ordering::SeqCst), 3, "HTTP {status}");
+        assert_eq!(
+            owner.calls.load(Ordering::SeqCst),
+            evaluations,
+            "HTTP {status}"
+        );
         let allowed = owner.disclosed.lock().unwrap().expect("verified age");
         let decision = if allowed { "allow" } else { "deny" };
         assert_eq!(status, if input.dc || allowed { 200 } else { 400 });
@@ -544,31 +566,41 @@ mod oid4vcgo {
         );
         assert_eq!(
             nonce["nonce_digest"],
-            hex::encode(Sha256::digest(owner.probe.nonce.as_bytes()))
+            hex::encode(Sha256::digest(owner.probe.get().unwrap().nonce.as_bytes()))
         );
-        assert_eq!(event["event_id"], id.as_str());
-        assert_eq!(event["organization_id"], input.tenant);
-        assert_eq!(event["status"], "pending");
-        let payload = &event["payload"];
-        assert_eq!(payload["decision"], decision);
-        assert!(payload.get("credential_results").is_none());
-        assert!(!payload.to_string().contains(&input.jwe));
-        if allowed {
-            assert_eq!(payload["verified_claims"], json!({(CLAIM):true}));
-        } else {
-            assert_eq!(payload["verified_claims"], json!({}));
-        }
         let receipt = result
             .as_object_mut()
             .unwrap()
             .remove("verification_receipt")
             .unwrap();
-        assert_eq!(payload["verification_receipt"], receipt);
         let receipt: FlowVerificationReceiptV1 = serde_json::from_value(receipt).unwrap();
         receipt.validate_result(&result).unwrap();
-        receipt.validate_callback(payload).unwrap();
         assert_eq!(nonce["nonce_digest"], receipt.nonce_digest);
         assert_eq!(receipt.organization_id, input.tenant);
+        if input.registration.is_some() {
+            assert!(event.is_null());
+            assert!(row["current_step_id"].is_null());
+            assert_eq!(row["step_history"].as_array().unwrap().len(), 4);
+            assert_eq!(
+                row["step_history"][3]["status"],
+                if allowed { "completed" } else { "failed" }
+            );
+        } else {
+            assert_eq!(event["event_id"], id.as_str());
+            assert_eq!(event["organization_id"], input.tenant);
+            assert_eq!(event["status"], "pending");
+            let payload = &event["payload"];
+            assert_eq!(payload["decision"], decision);
+            assert!(payload.get("credential_results").is_none());
+            assert!(!payload.to_string().contains(&input.jwe));
+            if allowed {
+                assert_eq!(payload["verified_claims"], json!({(CLAIM):true}));
+            } else {
+                assert_eq!(payload["verified_claims"], json!({}));
+            }
+            assert_eq!(payload["verification_receipt"], json!(receipt));
+            receipt.validate_callback(payload).unwrap();
+        }
         let (status, body) = submit(gateway, input).await;
         if input.dc {
             assert_eq!(status, 200);
@@ -578,7 +610,7 @@ mod oid4vcgo {
             assert_eq!(body["error"], "verification_already_processed");
         }
         assert!(snapshot().await.unwrap() == committed);
-        assert_eq!(owner.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(owner.calls.load(Ordering::SeqCst), evaluations);
     }
 
     // Observe the first successful response without changing the bytes or
@@ -685,6 +717,25 @@ mod oid4vcgo {
             HttpSigningProvider::new(&url, credential, super::super::ISSUER_SIGN).unwrap()
         };
         let provider = client(&api_key);
+        let options: PgConnectOptions = env::var("HAIP_FLOW_POSTGRES_TEST_URL")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(options.get_host(), "127.0.0.1");
+        assert_eq!(options.get_database(), Some("marty_haip_http_test"));
+        let pool = PgPool::connect_with(options).await.unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../../../services/flow/migrations/0001_flow_schema.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        if input.registration.is_some() {
+            registered::run(input, &pool, provider, work).await;
+            server.abort();
+            pool.close().await;
+            return;
+        }
         let (org, id, version) = (&input.tenant, &input.flow, &input.version);
         let key = provider.resolve_haip_key(org, id, version).await.unwrap();
         assert!(client("incorrect-test-internal-credential")
@@ -700,19 +751,6 @@ mod oid4vcgo {
             .await
             .is_err());
 
-        let options: PgConnectOptions = env::var("HAIP_FLOW_POSTGRES_TEST_URL")
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert_eq!(options.get_host(), "127.0.0.1");
-        assert_eq!(options.get_database(), Some("marty_haip_http_test"));
-        let pool = PgPool::connect_with(options).await.unwrap();
-        sqlx::raw_sql(include_str!(
-            "../../../../services/flow/migrations/0001_flow_schema.sql"
-        ))
-        .execute(&pool)
-        .await
-        .unwrap();
         let context = json!({
             "oid4vp_profile":"haip", "haip_response_encryption_key_reference":key.key_reference,
             "haip_response_encryption_public_jwk":key.public_jwk, "dc_api_expected_origins":[ORIGIN]
@@ -722,10 +760,16 @@ mod oid4vcgo {
             calls: AtomicUsize::new(0),
             opened: Mutex::new(None),
         });
-        let owner = input
-            .probe
-            .clone()
-            .map(|probe| Arc::new(Owner::new(&input, probe, observed.clone(), work)));
+        let owner = input.probe.clone().map(|probe| {
+            let owner = Arc::new(Owner::new(
+                &input,
+                probe.anchor.clone(),
+                observed.clone(),
+                work,
+            ));
+            assert!(owner.probe.set(probe).is_ok());
+            owner
+        });
         let mut pending = context.clone();
         if let Some(owner) = &owner {
             owner.pending(id, &mut pending);
