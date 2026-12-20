@@ -1409,6 +1409,8 @@ def test_release_qualifies_exact_keycloak_kms_image_before_promotion() -> None:
     proof = next(step["run"] for step in gate["steps"]
                  if step.get("name") == "Verify and exercise exact Keycloak and OpenBao image digests")
     assert 'gh attestation verify "oci://$image"' in proof
+    assert 'bash scripts/check_keycloak_fork_image.sh "$keycloak"' in proof
+    assert "keycloak_fork_revision:$fork_revision" in proof
     assert 'MARTY_PASSKEY_PACKAGED_IMAGE="$keycloak"' in proof
     assert 'MARTY_PASSKEY_PACKAGED_OPENBAO_IMAGE="$openbao"' in proof
     assert "google-chrome --version" in proof
@@ -1437,6 +1439,7 @@ def test_release_qualifies_exact_keycloak_kms_image_before_promotion() -> None:
     [
         (None, None),
         ("keycloak", "source_sha"),
+        ("keycloak", "keycloak_fork_revision"),
         ("keycloak", "keycloak_image"),
         ("keycloak", "openbao_image"),
         ("didcomm", "source_sha"),
@@ -1462,8 +1465,14 @@ def test_release_rejects_product_reports_from_other_sources_or_images(
     }
     keycloak = "{uri}@{digest}".format(**images["keycloak"])
     openbao = "{uri}@{digest}".format(**images["openbao_didcomm"])
+    for relative in ("scripts/check_keycloak_fork_image.sh", "keycloak/openbao-provider/Dockerfile"):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+    pin = subprocess.check_output([bash, str(ROOT / "scripts/check_keycloak_fork_image.sh"), "--pin"], text=True).strip()
     reports = {
-        "keycloak": {"source_sha": source, "keycloak_image": keycloak, "openbao_image": openbao},
+        "keycloak": {"source_sha": source, "keycloak_image": keycloak, "openbao_image": openbao,
+                     "keycloak_fork_revision": pin},
         "didcomm": {"source_sha": source, "image": openbao},
     }
     if report is not None:

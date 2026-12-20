@@ -1,4 +1,5 @@
 # syntax=docker/dockerfile:1.7
+ARG KEYCLOAK_FORK_REVISION=3a4d4b72ac719eb4f5526f1373422dfb854b6965
 FROM quay.io/keycloak/keycloak@sha256:27b3230fbabb8c9ff3c66c864cf09dcd8a41aca82e5100679d109ef0eeb05741 AS upstream
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
@@ -13,12 +14,14 @@ ENV JAVA_HOME=/opt/java/openjdk
 ENV PATH="$JAVA_HOME/bin:/opt/maven/bin:$PATH"
 # Build the two changed Keycloak modules from the exact downstream source commit.
 # All other runtime artifacts remain from the matching, digest-pinned upstream image.
+ARG KEYCLOAK_FORK_REVISION
 WORKDIR /keycloak-src
 COPY keycloak/openbao-provider/central-mirror.xml /work/central-mirror.xml
-RUN git init -q \
-    && git fetch --depth=1 https://github.com/ElevenID/keycloak.git 3a4d4b72ac719eb4f5526f1373422dfb854b6965 \
+RUN printf '%s\n' "$KEYCLOAK_FORK_REVISION" | grep -Eq '^[0-9a-f]{40}$' \
+    && git init -q \
+    && git fetch --depth=1 https://github.com/ElevenID/keycloak.git "$KEYCLOAK_FORK_REVISION" \
     && git checkout --detach FETCH_HEAD \
-    && test "$(git rev-parse HEAD)" = "3a4d4b72ac719eb4f5526f1373422dfb854b6965"
+    && test "$(git rev-parse HEAD)" = "$KEYCLOAK_FORK_REVISION"
 RUN ./mvnw --settings /work/central-mirror.xml --batch-mode --strict-checksums --no-transfer-progress \
     -pl services -am -DskipTests -DskipTestsuite -DskipAdapters -DskipDocs install \
     && mkdir -p /out \
@@ -31,6 +34,9 @@ COPY keycloak/openbao-provider/src ./src
 RUN mvn --settings central-mirror.xml --batch-mode --strict-checksums --no-transfer-progress -q -DskipTests package
 
 FROM upstream
+ARG KEYCLOAK_FORK_REVISION
+LABEL io.elevenid.keycloak.fork.repository="https://github.com/ElevenID/keycloak" \
+      io.elevenid.keycloak.fork.revision="$KEYCLOAK_FORK_REVISION"
 ENV KC_SPI_INTERNAL_TOKEN_ENCRYPTION__PROVIDER=openbao
 # The configurator reads a scoped operator password file before contacting
 # Keycloak. Qualify its bounded, no-follow GNU utility contract in the exact
