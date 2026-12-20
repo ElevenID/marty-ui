@@ -6,8 +6,8 @@ creation and rotation; file-backed OpenBao storage is rejected. The host
 application receives public references or completed cryptographic results,
 never private key material.
 
-The Keycloak direct-JWE API is staged for a pinned Keycloak 26.8.0 source
-change. Mount the plugin at `didcomm` and use these paths:
+The Keycloak direct-JWE API is consumed by the pinned Keycloak fork
+through the internal-token-encryption SPI in the 26.8.3 candidate. Mount the plugin at `didcomm` and use these paths:
 
 | Operation | Path | Request | Response |
 | --- | --- | --- | --- |
@@ -31,9 +31,8 @@ versioned encode/decode paths. Key creation and rotation require separate
 privileges. The disposable live probe verifies this policy split.
 
 The API and local OpenBao proof do **not** make Keycloak KMS-only yet.
-Keycloak 26.8.0's `RestartLoginCookie` and CIBA request-ID paths call a
-direct JWE helper that requires encoded local keys. A pinned source-built
-Keycloak change must call these remote endpoints, preserve login/session,
-CIBA, rotation and outage behavior, and pass the PostgreSQL custody gate
-before the extension can be shipped for OIDC. An exact-image installed
+Stock Keycloak's `RestartLoginCookie` and CIBA request-ID paths require
+local key material. The pinned fork delegates those paths to this API;
+its exact image must preserve login/session, CIBA, rotation and outage
+behavior and pass the PostgreSQL custody gate before shipment. An exact-image installed
 proof and real provider acceptance remain separate release gates.

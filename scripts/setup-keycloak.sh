@@ -774,8 +774,8 @@ configure_passkey_login() {
     server_info=$("$KCADM" get serverinfo 2>/dev/null) || return 1
     server_info=$(printf '%s' "$server_info" | tr -d '\n\r\t ')
     current=$(printf '%s' "$server_info" | sed -n 's/.*"systemInfo":{[^}]*"version":"\([^"]*\)".*/\1/p')
-    if [ "$current" != "26.8.0" ]; then
-        log_error "Managed passkey login requires qualified Keycloak 26.8.0"
+    if [ "$current" != "26.8.0" ] && [ "$current" != "26.8.3" ]; then
+        log_error "Managed passkey login requires qualified Keycloak 26.8.0 or 26.8.3"
         return 1
     fi
     if [ "$enabled" = true ]; then
