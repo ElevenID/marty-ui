@@ -9,6 +9,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = {
+    "oid4vcgo-interop.yml": {"gateway"},
     "codeql-rust.yml": {"analyze-rust"},
     "ci.yml": {"test-rust-feature-probe", "test-openbao-didcomm-plugin", "test-rust-services", "test-native-operator", "rust-lint-policy", "test-rust-service-images", "test-release-contracts", "rust-supply-chain"},
     "cd.yml": {"build-services", "build-migrations", "build-official-validator", "verifier-differential", "build-operator-catalog", "test-operator-catalog"},

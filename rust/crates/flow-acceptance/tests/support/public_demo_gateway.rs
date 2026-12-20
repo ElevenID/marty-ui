@@ -188,3 +188,227 @@ pub async fn wrap(
         public_server,
     }
 }
+
+// The OID4VCgo pilot owns the wallet, issuer and disposable plugin. Reuse the
+// public gateway here so the Go verifier sees the bytes actually opened by
+// Flow's scoped signing provider. Only synthetic, already-finalized rows are
+// exercised. This is not an authorization decision for a new presentation.
+mod oid4vcgo {
+    use super::*;
+    use axum::{
+        body::{to_bytes, Body},
+        http::Request as HttpRequest,
+    };
+    use marty_flow::{
+        flow_read_router, FlowHttpState, FlowKeyEnvelopeProvider, FlowProviderError,
+        FlowProviderRegistry, HttpSigningProvider, PostgresFlowRepository,
+    };
+    use marty_signing_keys::{
+        flow_envelope::OpenBaoEnvelopeProvider,
+        http::{router_with_runtime_kms, RuntimeKmsProviders},
+    };
+    use serde::Deserialize;
+    use serde_json::{json, Value};
+    use sqlx::{postgres::PgConnectOptions, PgPool};
+    use std::{env, fs, path::Path, sync::Mutex};
+    use tower::ServiceExt;
+
+    const ORIGIN: &str = "https://verifier.example";
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        tenant: String,
+        flow: String,
+        version: String,
+        jwe: String,
+        dc: bool,
+    }
+
+    // Observe the first successful response without changing the bytes or
+    // supplying a fallback. Failure must propagate through the normal routes.
+    struct Observe {
+        provider: HttpSigningProvider,
+        opened: Mutex<Option<Vec<u8>>>,
+    }
+
+    #[async_trait]
+    impl FlowKeyEnvelopeProvider for Observe {
+        async fn decrypt_haip_response(
+            &self,
+            tenant: &str,
+            flow: &str,
+            version: &str,
+            jwe: &str,
+        ) -> Result<Vec<u8>, FlowProviderError> {
+            let bytes = self
+                .provider
+                .decrypt_haip_response(tenant, flow, version, jwe)
+                .await?;
+            self.opened
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| bytes.clone());
+            Ok(bytes)
+        }
+    }
+
+    async fn submit(gateway: &PublicGateway, input: &Fixture) -> (u16, Value) {
+        let route = format!("/v1/flows/instances/{}/submit", input.flow);
+        let request = if input.dc {
+            HttpRequest::post(format!("{route}/dc-api"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"protocol":"openid4vp-v1-signed","origin":ORIGIN,
+                    "data":{"response":input.jwe}})
+                    .to_string(),
+                ))
+        } else {
+            HttpRequest::post(route)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!("response={}", input.jwe)))
+        }
+        .unwrap();
+        let response = gateway.router.clone().oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let body = to_bytes(response.into_body(), 16384).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&body).expect("gateway response must be JSON"),
+        )
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the OID4VCgo pilot's disposable PostgreSQL and OpenBao"]
+    async fn signed_response() {
+        let input: Fixture = serde_json::from_reader(std::io::stdin().lock()).unwrap();
+        let address = env::var("BAO_ADDR").unwrap();
+        assert!(address.starts_with("https://127.0.0.1:"));
+        let work = env::var("MARTY_TEST_WORK").unwrap();
+        let work = Path::new(&work);
+        let kms = OpenBaoEnvelopeProvider::new(address, "unused-transit-credential")
+            .unwrap()
+            .with_haip_token_file(work.join("grant"))
+            .unwrap();
+        let api_key = uuid::Uuid::new_v4().to_string();
+        let signing = router_with_runtime_kms(
+            api_key.clone(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            RuntimeKmsProviders {
+                flow_envelopes: Some(kms),
+                integration_secret_envelopes: None,
+            },
+            None,
+            None,
+            Default::default(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/internal/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, signing).await.unwrap() });
+        let client = |credential: &str| {
+            HttpSigningProvider::new(&url, credential, super::super::ISSUER_SIGN).unwrap()
+        };
+        let provider = client(&api_key);
+        let (org, id, version) = (&input.tenant, &input.flow, &input.version);
+        let key = provider.resolve_haip_key(org, id, version).await.unwrap();
+        assert!(client("wrong-key")
+            .resolve_haip_key(org, id, version)
+            .await
+            .is_err());
+        assert!(provider
+            .decrypt_haip_response("other_org", id, version, &input.jwe)
+            .await
+            .is_err());
+        assert!(provider
+            .decrypt_haip_response(org, "other_flow", version, &input.jwe)
+            .await
+            .is_err());
+
+        let options: PgConnectOptions = env::var("HAIP_FLOW_POSTGRES_TEST_URL")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(options.get_host(), "127.0.0.1");
+        assert_eq!(options.get_database(), Some("marty_haip_http_test"));
+        let pool = PgPool::connect_with(options).await.unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../../../services/flow/migrations/0001_flow_schema.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO flow_service.flow_instances
+             (id, flow_definition_id, organization_id, status, context, result, completed_at, created_at, updated_at)
+             VALUES ($1, '__verification__', $2, 'completed', $3, $4, now(), now(), now())")
+            .bind(id).bind(org).bind(json!({
+                "oid4vp_profile":"haip", "haip_response_encryption_key_reference":key.key_reference,
+                "haip_response_encryption_public_jwk":key.public_jwk, "dc_api_expected_origins":[ORIGIN]
+            })).bind(json!({"submission_digest":"0".repeat(64)})).execute(&pool).await.unwrap();
+
+        let observed = Arc::new(Observe {
+            provider,
+            opened: Mutex::new(None),
+        });
+        let flow = flow_read_router(FlowHttpState {
+            issuance_prerequisite_authenticator: None,
+            service_authenticator: Some(Arc::new(
+                mmf_security::ServiceTokenAuthenticator::new(Some(WORKLOAD.into()), true).unwrap(),
+            )),
+            repository: PostgresFlowRepository::new(pool.clone()),
+            providers: Arc::new(FlowProviderRegistry {
+                flow_key_envelope: Some(observed.clone()),
+                ..Default::default()
+            }),
+            public_base_url: ORIGIN.into(),
+            verification: Default::default(),
+            application_approval: Default::default(),
+        });
+        let gateway = wrap(flow, ORIGIN, None).await;
+        let (status, body) = submit(&gateway, &input).await;
+        assert_eq!(status, 409, "conflicting replay");
+        assert_eq!(body["error"], "verification_replay_conflict");
+        let bytes = observed
+            .opened
+            .lock()
+            .unwrap()
+            .take()
+            .expect("Flow did not open the response");
+        let response: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(response["vp_token"].is_object());
+        let digest = mmf_push::payload_digest(&json!({
+            "vp_token":response["vp_token"].to_string(), "presentation_submission":null,
+            "state":if input.dc {Value::Null} else {response["state"].clone()}
+        }))
+        .unwrap();
+        sqlx::query("UPDATE flow_service.flow_instances SET result=$2 WHERE id=$1")
+            .bind(id)
+            .bind(
+                json!({"submission_digest":digest,"evaluation_result":"passed","decision":"allow"}),
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, body) = submit(&gateway, &input).await;
+        if input.dc {
+            assert_eq!(status, 200);
+            assert_eq!(body["status"], "COMPLETED");
+            assert_eq!(body["instance_id"], input.flow);
+        } else {
+            assert_eq!(status, 400);
+            assert_eq!(body["error"], "verification_already_processed");
+        }
+        assert_eq!(gateway.observed.load(Ordering::SeqCst), 2);
+        assert!(observed.opened.lock().unwrap().as_deref() == Some(bytes.as_slice()));
+        server.abort();
+        pool.close().await;
+        fs::write(work.join("response"), bytes).unwrap();
+    }
+}

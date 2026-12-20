@@ -4527,6 +4527,7 @@ dependencies = [
  "marty-signing-keys",
  "marty-verification",
  "mmf-platform",
+ "mmf-push",
  "mmf-security",
  "percent-encoding",
  "prost",

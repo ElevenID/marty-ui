@@ -36,6 +36,7 @@ marty-signing-grant = { path = "../signing-grant" }
 marty-signing-keys = { path = "../../services/signing-keys" }
 marty-verification = { workspace = true, features = ["csca"] }
 mmf-platform.workspace = true
+mmf-push.workspace = true
 mmf-security.workspace = true
 percent-encoding.workspace = true
 prost.workspace = true

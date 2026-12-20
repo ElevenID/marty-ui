@@ -33,7 +33,7 @@ import (
 	api "github.com/openbao/openbao/api/v2"
 )
 
-func start(t *testing.T) (*api.Client, func()) {
+func start(t *testing.T) (*api.Client, func(), string) {
 	t.Helper()
 	dir := t.TempDir()
 	exe, err := os.Executable()
@@ -78,11 +78,11 @@ func start(t *testing.T) (*api.Client, func()) {
 			check(t, err)
 			check(t, admin.Sys().Mount("oid4vci", &api.MountInput{Type: "marty"}))
 			check(t, admin.Sys().Mount("didcomm", &api.MountInput{Type: "marty"}))
-			return admin, stop
+			return admin, stop, ca
 		}
 	}
 	t.Fatal("disposable OpenBao failed to become ready")
-	return nil, nil
+	return nil, nil, ""
 }
 
 func provision(t *testing.T, admin *api.Client, mount, slot string) (Recipient, *api.Client) {
@@ -107,7 +107,7 @@ path "` + mount + "decrypt/" + tenant + "/" + slot + "/" + version + `" { capabi
 }
 
 func TestLiveRecipient(t *testing.T) {
-	admin, stop := start(t)
+	admin, stop, _ := start(t)
 	ref, client := provision(t, admin, issuerMount, "first")
 	cfg, err := ref.Encryption(t.Context(), client.Logical())
 	check(t, err)
@@ -170,7 +170,7 @@ func TestLiveResponse(t *testing.T) {
 		for _, enc := range []oid4vci.JWEEnc{oid4vci.A128GCM, oid4vci.A256GCM} {
 			slot := flow + "_" + strings.ToLower(string(enc))
 			t.Run(slot, func(t *testing.T) {
-				admin, stop := start(t)
+				admin, stop, ca := start(t)
 				ref, client := provision(t, admin, verifierMount, slot)
 				key, err := ref.ResponseKey(t.Context(), client.Logical())
 				check(t, err)
@@ -178,7 +178,7 @@ func TestLiveResponse(t *testing.T) {
 					t.Fatal("verifier grant opened an issuer recipient")
 				}
 				// Isolate revocation from outage so one cannot mask the other.
-				parse := signedExchange(t, key, flow == "dcapi", enc)
+				parse := signedExchange(t, key, flow == "dcapi", enc, ref, ca, client)
 				if flow == "dcapi" {
 					stop()
 					if parse() == nil {
@@ -245,7 +245,7 @@ func testLicence(t *testing.T) (wallet.HeldCredential, verifier.X5ChainIssuerKey
 
 // Exercise the public APIs on both sides. Use only the verified request
 // for wallet presentation, and only frozen verifier state for acceptance.
-func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc) func() error {
+func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc, ref Recipient, caFile string, scoped *api.Client) func() error {
 	t.Helper()
 	ctx := t.Context()
 	ca, caKey := verifiertest.ContractCA(t, "verifier root")
@@ -253,7 +253,7 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc)
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	trust := wallet.X5CVerifierRoots{Roots: roots}
-	uri, err := fapi.ParseEndpointURL("https://verifier.example/response")
+	uri, err := fapi.ParseEndpointURL("https://verifier.example/v1/flows/instances/" + ref.Slot + "/submit")
 	check(t, err)
 	v, err := verifier.New(verifier.Config{
 		Assurance: verifier.AssuranceDevelopment, ClientCertificate: cert, ResponseURI: uri, SigningAlg: oid4vci.ES256,
@@ -303,7 +303,14 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc)
 	compact, err := wallet.BuildDirectPostResponse(wallet.BuildDirectPostResponseParams{VPToken: vp, State: request.State,
 		EncryptionKey: request.ResponseEncryptionKey, EncryptionKeyID: request.ResponseEncryptionKeyID, EncryptionEnc: request.ResponseEncryptionEnc})
 	check(t, err)
-	verify.Response, err = key.Parse(ctx, v, query, compact)
+	// In the gateway lane only the response opened through Flow is eligible
+	// for credential verification. Negative plugin checks below still use
+	// their own scoped client so they cannot fail on fixture setup.
+	source := *key
+	if executable := os.Getenv("MARTY_TEST_GATEWAY"); executable != "" {
+		source.open = gatewayOpener(t, executable, ref, scoped, caFile, dc)
+	}
+	verify.Response, err = source.Parse(ctx, v, query, compact)
 	check(t, err)
 	other := query
 	other.Credentials = slices.Clone(query.Credentials)
