@@ -319,7 +319,7 @@ mod oid4vcgo {
         let provider = client(&api_key);
         let (org, id, version) = (&input.tenant, &input.flow, &input.version);
         let key = provider.resolve_haip_key(org, id, version).await.unwrap();
-        assert!(client("wrong-key")
+        assert!(client("incorrect-test-internal-credential")
             .resolve_haip_key(org, id, version)
             .await
             .is_err());

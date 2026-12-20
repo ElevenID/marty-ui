@@ -71,3 +71,27 @@ Remove the replacement once these APIs ship upstream.
 This pilot calls the plugin directly. Production still needs the Marty
 signing service, tenant and policy checks, and atomic transaction
 consumption. The test neither authorizes issuance nor changes live routes.
+
+## Gateway replay acceptance
+
+The additional `gateway` job builds the existing Rust Flow acceptance
+target with its locked dependencies. To run it on a development host with
+Docker, first build that target in the Rust workspace and supply the
+absolute path to its test executable here.
+
+```sh
+bash live.sh "$ACCEPTANCE_EXECUTABLE"
+```
+
+The harness starts a private PostgreSQL container and a disposable TLS
+OpenBao server. Each response goes through the real gateway router, Flow,
+the HTTP signing client and the signing service. A test observer returns the
+bytes Flow received to the Go verifier in a private temporary directory.
+The gateway response never includes the plaintext. There is no direct
+decryption fallback in this verification step.
+
+The database contains synthetic completed flows. A conflicting submission
+must return 409. A matching retry must preserve the existing response for
+its transport (already processed on redirect, completed on DC API).
+This test covers replay handling and the custody path. It does not establish
+a new authorization decision or exercise production traffic.
