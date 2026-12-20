@@ -36,6 +36,7 @@ marty-credential-template = { path = "../../services/credential-template" }
 marty-oid4vci = { workspace = true, features = ["issuer", "jwt_vc_json", "mso_mdoc", "sd_jwt"] }
 marty-presentation-policy = { path = "../../services/presentation-policy" }
 marty-release-evidence = { path = "../release-evidence" }
+marty-revocation-profile = { path = "../../services/revocation-profile" }
 marty-signing-grant = { path = "../signing-grant" }
 marty-signing-keys = { path = "../../services/signing-keys" }
 marty-trust-profile = { path = "../../services/trust-profile" }

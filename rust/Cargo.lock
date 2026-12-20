@@ -4526,6 +4526,7 @@ dependencies = [
  "marty-organization",
  "marty-presentation-policy",
  "marty-release-evidence",
+ "marty-revocation-profile",
  "marty-service-contracts",
  "marty-service-runtime",
  "marty-signing-grant",

@@ -17,6 +17,7 @@ on:
       - rust/services/trust-profile/src/postgres.rs
       - rust/services/trust-profile/migrations/**
       - rust/crates/flow-acceptance/tests/support/oid4vcgo_issuance.rs
+      - rust/services/revocation-profile/src/**
       - rust/services/signing-keys/src/compat.rs
       - rust/services/signing-keys/src/profiles.rs
       - rust/services/signing-keys/src/registry.rs

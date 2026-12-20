@@ -8,17 +8,19 @@ use marty_flow::{
     FlowGrpcChannelFactories, FlowWorkloadChannelFactory, GrpcPresentationPolicyProvider,
 };
 use marty_issuance_service::{
+    credential_lifecycle::PostgresCredentialLifecycle,
     credential_management::{
-        CredentialLifecycleAction, CredentialLifecycleEvent, CredentialLifecycleEventSink,
-        CredentialManagementPortError, CredentialManagementService, CredentialStatusPublisher,
+        CredentialLifecycleAction, CredentialManagementRepository, CredentialManagementService,
         ManagedCredential,
     },
+    credential_management_events::{CredentialLifecycleEventBus, CredentialLifecycleEventFilter},
     credential_management_http::CredentialManagementHttpService,
     credential_management_postgres::PostgresCredentialManagementRepository,
     http::router_with_credential_management,
     transport::TransportPolicy,
     IssuanceRuntime, IssuanceServiceConfig,
 };
+use marty_revocation_profile::{self as rp, DEFAULT_REVOCATION_PROFILE_ID as PROFILE};
 use marty_oid4vci::discovery::StaticDiscoveryDocuments;
 use marty_service_runtime::{RemoteTlsIdentityFiles, TlsIdentityNames, WorkloadTlsFiles};
 use marty_trust_profile::{self as tp, TrustProfileRepository};
@@ -36,8 +38,9 @@ pub(in super::super) struct Remote {
     control: Arc<pp::NativePresentationControlPlane>,
     status: CredentialManagementHttpService,
     issued_id: String,
+    publication: Publication,
     pub(in super::super) active: std::sync::OnceLock<PresentationEvaluationRequest>,
-    servers: [tokio::task::JoinHandle<()>; 2],
+    servers: [tokio::task::JoinHandle<()>; 3],
 }
 
 impl Drop for Remote {
@@ -50,25 +53,64 @@ impl Drop for Remote {
 
 const STATUS_KEY: &str = "disposable-issuance-status-key-00000001";
 
-// Publication and event delivery stay local. Issuance owns the database
-// transitions, audit events, management authorization and status response.
-struct LocalDelivery;
+// Exercise the authenticated status writer and public JSON reader on a
+// separate listener. Policy still checks the issuer-bound mDL reference.
+struct Publication {
+    owner: rp::RevocationProfileService,
+    base: String,
+    events: Arc<CredentialLifecycleEventBus>,
+    row: ManagedCredential,
+}
 
-#[async_trait]
-impl CredentialStatusPublisher for LocalDelivery {
-    async fn publish(
-        &self,
-        _: &ManagedCredential,
-        _: CredentialLifecycleAction,
-        _: Option<&str>,
-    ) -> Result<(), CredentialManagementPortError> {
-        Ok(())
+impl Publication {
+    async fn check(&self, expected: u8) {
+        let org = &self.row.organization_id;
+        assert_eq!(self.row.revocation_profile_id.as_deref(), Some(PROFILE));
+        let [entry] = self.row.status_list_entries.as_slice() else {
+            panic!("expected one reserved mDL status entry")
+        };
+        assert_eq!(entry["status_list_id"], PROFILE);
+        assert_eq!(entry["type"], "TokenStatusListEntry");
+        let index = usize::try_from(entry["index"].as_u64().unwrap()).unwrap();
+        let record = self.owner.status_list(PROFILE, org, rp::StatusListFormat::TokenStatusList)
+            .await.unwrap();
+        assert_eq!(record.get(index).unwrap(), expected);
+        let path = format!("/v1/organizations/{org}/revocation-profiles/{PROFILE}/status-lists/token-status-list/revocation");
+        let canonical = format!("{PUBLIC}{path}");
+        assert_eq!(entry["status_list_uri"], canonical);
+        let response = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none()).build().unwrap()
+            .get(format!("{}{path}", self.base)).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["sub"], canonical);
+        assert_eq!(body["status_list"], json!(record.token_claim().unwrap()));
     }
 }
 
-#[async_trait]
-impl CredentialLifecycleEventSink for LocalDelivery {
-    async fn emit(&self, _: CredentialLifecycleEvent) {}
+const PUBLIC: &str = "https://status.example";
+
+async fn start_publication(pool: &PgPool, org: &str) -> (
+    rp::RevocationProfileService, String, tokio::task::JoinHandle<()>,
+) {
+    rp::migrate_and_seed(pool, org, PUBLIC).await.unwrap();
+    let owner = rp::RevocationProfileService::new(
+        Arc::new(rp::PgProfileRepository::from_pool(pool.clone())),
+        Arc::new(rp::RedisStatusRepository::connect(&env::var("HAIP_PROFILE_REDIS_URL").unwrap())
+            .await.unwrap()),
+        PUBLIC,
+    ).unwrap();
+    let profile = owner.get(PROFILE).await.unwrap();
+    assert_eq!(profile.organization_id, org);
+    assert_eq!(profile.status, rp::RevocationProfileStatus::Active);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    // Only internal service-token routes and the public list are used.
+    let auth = rp::OrganizationAuthorization::connect_lazy(base.clone(), None).unwrap();
+    let app = rp::RevocationProfileHttp::new(owner.clone(), Arc::new(auth))
+        .with_internal_service_token(Some(WORKLOAD.into())).unwrap().router();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (owner, base, server)
 }
 
 async fn migrate(pool: &PgPool, org: uuid::Uuid) {
@@ -101,6 +143,10 @@ impl Remote {
     // Re-evaluate after the committed Flow decision. Never restore a revoked row.
     pub(super) async fn check_inactive_status(&self) {
         let request = self.active.get().unwrap();
+        let row = &self.publication.row;
+        let mut events = self.publication.events.subscribe(CredentialLifecycleEventFilter::new(
+            Some(&row.organization_id), Some(&row.credential_template_id), Vec::new(),
+        ));
         for action in [
             CredentialLifecycleAction::Suspend,
             CredentialLifecycleAction::Revoke,
@@ -117,6 +163,12 @@ impl Remote {
                 .await
                 .unwrap();
             assert_eq!(state.status, action.target_status().as_str());
+            let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+            assert_eq!(event.event_type, action.event_type());
+            assert_eq!(event.status, state.status);
+            assert_eq!(event.credential_id, row.id);
+            assert_eq!(event.transaction_id, row.transaction_id);
+            self.publication.check(if matches!(action, CredentialLifecycleAction::Suspend) { 2 } else { 1 }).await;
             let before = self.status_reads.load(Ordering::SeqCst);
             let denied = self.client.evaluate(request).await.unwrap();
             assert_eq!(self.status_reads.load(Ordering::SeqCst), before + 1);
@@ -186,7 +238,11 @@ impl Remote {
         .execute(pool)
         .await
         .unwrap();
-        let issued = issuance::issue(pool, org, template_id, fixture, socket, document).await;
+        let (revocation, base, publisher) = start_publication(pool, &org.to_string()).await;
+        let delivery = Arc::new(PostgresCredentialLifecycle::new(
+            pool.clone(), base.parse().unwrap(), Some(WORKLOAD), Duration::from_secs(5),
+        ).unwrap());
+        let issued = issuance::issue(pool, org, template_id, fixture, socket, document, delivery.clone()).await;
         let reference = marty_mdoc_status_binding::MdocStatusReference::from_issuer_signed_base64(
             &issued.credential,
         )
@@ -217,10 +273,14 @@ impl Remote {
         let status_reads = Arc::new(AtomicUsize::new(0));
         let reads = status_reads.clone();
         let reference = reference.to_string();
+        let repository = Arc::new(PostgresCredentialManagementRepository::new(pool.clone()));
+        let publication = Publication {
+            owner: revocation, base, events: Arc::new(CredentialLifecycleEventBus::default()),
+            row: repository.get(&issued_id).await.unwrap().unwrap(),
+        };
+        publication.check(0).await;
         let lifecycle = CredentialManagementService::new(
-            Arc::new(PostgresCredentialManagementRepository::new(pool.clone())),
-            Arc::new(LocalDelivery),
-            Arc::new(LocalDelivery),
+            repository, Arc::new(delivery.status_publisher()), publication.events.clone(),
         );
         let status = CredentialManagementHttpService::new(lifecycle, Some(STATUS_KEY));
         let tenant = org.to_string();
@@ -423,7 +483,8 @@ impl Remote {
             status,
             issued_id,
             active: Default::default(),
-            servers: [server, sources],
+            publication,
+            servers: [server, sources, publisher],
         }
     }
 }

@@ -4,11 +4,11 @@ use super::*;
 use marty_issuance_service::{
     client_auth::RegisteredClientAuthenticator,
     credential::{
-        AllocatedCredentialStatus, BuiltCredential, CredentialBuildRequest, CredentialBuilder,
+        BuiltCredential, CredentialBuildRequest, CredentialBuilder,
         CredentialIssuanceError, CredentialIssuanceService,
         CredentialLifecycle, CredentialPorts, CredentialRepository, CredentialTransaction,
         CredentialTransactionStatus, ExistingCredential,
-        IssuedCredential, IssuerContext, IssuerContextResolver, UuidNotificationIdGenerator,
+        IssuerContext, IssuerContextResolver, UuidNotificationIdGenerator,
     },
     credential_issuer::NativeCredentialProofVerifier,
     credential_postgres::PostgresCredentialRepository,
@@ -38,8 +38,9 @@ use marty_issuance_service::{
 
 const BASE: &str = "https://issuer.example";
 
-// Only the fixture tenant and its active mDL template are in scope. There
-// is no external revocation profile or DIDComm delivery in this exchange.
+use marty_revocation_profile::DEFAULT_REVOCATION_PROFILE_ID as PROFILE;
+
+// Only the fixture tenant and its active mDL template are in scope.
 struct CatalogFixture {
     org: String,
     pool: PgPool,
@@ -74,6 +75,7 @@ impl InitiationTemplateResolver for CatalogFixture {
             credential_payload_format,
             issuer_did: Some(issuer_did),
             issuer_algorithm: Some(issuer_algorithm),
+            revocation_profile_id: Some(PROFILE.into()),
             validity_days: 1,
             ..Default::default()
         })
@@ -84,7 +86,7 @@ impl InitiationTemplateResolver for CatalogFixture {
 impl InitiationRevocationProfileValidator for CatalogFixture {
     async fn validate_active(&self, org: &str, profile: Option<&str>) -> Result<(), InitiationDependencyError> {
         assert_eq!(org, self.org);
-        assert!(profile.is_none());
+        assert_eq!(profile, Some(PROFILE));
         Ok(())
     }
 }
@@ -164,42 +166,6 @@ impl CredentialBuilder for Signer {
     }
 }
 
-// The disposable mDL uses the issuer's status reference. It has no external
-// signed status list, application delivery or renewal.
-#[async_trait]
-impl CredentialLifecycle for Signer {
-    async fn ensure_ready(
-        &self,
-        transaction: &CredentialTransaction,
-        _: &IssuerContext,
-    ) -> Result<(), CredentialIssuanceError> {
-        assert!(transaction.application_id.is_none());
-        Ok(())
-    }
-
-    async fn allocate_status(
-        &self,
-        transaction: &CredentialTransaction,
-        _: &str,
-        _: &str,
-    ) -> Result<AllocatedCredentialStatus, CredentialIssuanceError> {
-        assert!(transaction.revocation_profile_id.is_none());
-        Ok(AllocatedCredentialStatus {
-            revocation_profile_id: None,
-            entries: vec![],
-        })
-    }
-
-    async fn after_issued(
-        &self,
-        _: &CredentialTransaction,
-        _: &IssuedCredential,
-        _: &str,
-    ) -> Result<(), CredentialIssuanceError> {
-        Ok(())
-    }
-}
-
 pub(super) async fn issue(
     pool: &PgPool,
     org: uuid::Uuid,
@@ -207,6 +173,7 @@ pub(super) async fn issue(
     fixture: &Registration,
     socket: &Path,
     grant: Arc<ManagedGrant>,
+    lifecycle: Arc<dyn CredentialLifecycle>,
 ) -> ExistingCredential {
     let key = uuid::Uuid::new_v4().simple().to_string();
     let tokens = Arc::new(PostgresTokenExchangeRepository::new(pool.clone(), &key));
@@ -272,7 +239,7 @@ pub(super) async fn issue(
             proof_verifier: Arc::new(NativeCredentialProofVerifier),
             issuer_resolver: signer.clone(),
             builder: signer.clone(),
-            lifecycle: signer.clone(),
+            lifecycle,
             notification_ids: Arc::new(UuidNotificationIdGenerator),
         },
         BASE,

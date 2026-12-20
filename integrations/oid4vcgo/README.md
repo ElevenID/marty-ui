@@ -178,8 +178,8 @@ The wallet signs the proof with its device key. Issuance verifies that proof
 and passes the verified holder key and approved claims to the Go document builder
 backed by Transit. The wallet checks and presents the credential returned after
 commit. A retry returns the same credential and notification ID without
-another signature. Tenant and template lookup, document
-assembly, status allocation and external delivery use test adapters.
+another signature. Tenant and template lookup and document assembly use
+test adapters. Issuance reserves a status index over authenticated HTTP.
 
 The cases publish and activate a verification definition, register it
 and start it through Flow. The publisher and operator have separate fixture
@@ -212,8 +212,14 @@ Registered starts have no callback target.
 
 After completion Issuance suspends and then revokes the same row. Policy
 must deny the original presentation after each transition without verified
-claims or changes to the committed flow. The test replaces external status
-publication and event delivery with local sinks.
+claims or changes to the committed flow. The Revocation Profile service uses
+PostgreSQL for reservations and Redis for token status lists. The test
+checks the allocated index and public HTTP JSON against the stored list
+at issuance (0), suspension (2) and revocation (1). It also checks each
+transition on the Issuance event bus for the same tenant, template,
+credential and transaction. The mDL still uses the issuer-bound status
+reference. Signed third-party status lists and external event consumers
+remain outside this test.
 
 For registered DC API the test controller uses the pinned OID4VCgo
 handover builder with the frozen nonce, expected origin and published
