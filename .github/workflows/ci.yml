@@ -609,6 +609,11 @@ jobs:
         with:
           toolchain: 1.95.0
           components: clippy
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock .github/feature-regression/rust-probe/Cargo.lock
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -713,6 +718,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -1017,6 +1027,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -2680,6 +2695,11 @@ jobs:
           toolchain: 1.95.0
       # Catalog-backed Compose checks invoke Cargo on the runner, independently
       # of later image builds. Fetch sources here without giving tests a token.
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       - name: Fetch locked private fork dependencies for Compose catalog checks
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         timeout-minutes: 5
