@@ -778,11 +778,14 @@ async fn tenant_issuer_metadata(
     let tenant = state
         .tenant
         .ok_or(TenantDiscoveryError::RepositoryUnavailable)?;
-    tenant
+    let metadata = tenant
         .metadata_with_profiles(&organization_id, variant)
-        .await
-        .map(Json)
-        .map_err(Into::into)
+        .await?;
+    #[cfg(feature = "oid4vcgo-shadow")]
+    if variant == IssuerVariant::Default {
+        marty_service_runtime::oid4vcgo_shadow::issuer_metadata(&metadata);
+    }
+    Ok(Json(metadata))
 }
 
 async fn credential_offer(

@@ -1,0 +1,91 @@
+name: OID4VCgo observer
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - integrations/oid4vcgo-shadow/**
+      - contracts/issuance-static-discovery.json
+      - contracts/issuance-tenant-discovery.json
+      - rust/services/issuance/tests/http_behavior.rs
+      - rust/services/flow/tests/verification_start_behavior.rs
+      - rust/crates/service-runtime/src/oid4vcgo_shadow.rs
+      - rust/services/flow/src/verification_request.rs
+      - rust/services/issuance/src/http.rs
+      - .github/workflows/oid4vcgo-shadow.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  observer:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+      - name: Check released parsers and the one-way Rust pipe
+        working-directory: integrations/oid4vcgo-shadow
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go mod download
+          bash check.sh
+
+  services:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Authorize private fork access
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        run: python3 ".github/scripts/private-forks.py" check
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Build the observer beside the integration test executables
+        working-directory: integrations/oid4vcgo-shadow
+        run: go build -mod=readonly -o "$GITHUB_WORKSPACE/rust/target/debug/deps/marty-oid4vcgo-shadow" .
+      - name: Fetch locked private fork dependencies
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
+      - name: Exercise Flow and Issuance with the observer enabled
+        working-directory: rust
+        env:
+          CARGO_NET_OFFLINE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+          MARTY_OID4VCGO_SHADOW: '1'
+        run: |
+          cargo test --locked -p marty-flow -p marty-issuance-service \
+            --features marty-flow/oid4vcgo-shadow,marty-issuance-service/oid4vcgo-shadow \
+            --test verification_http_behavior --test verification_request_behavior \
+            --test verification_start_behavior --test verification_submission_behavior --test http_behavior

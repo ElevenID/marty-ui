@@ -175,6 +175,12 @@ pub async fn prepare_verification_request(
     .await?;
     let mut built = built;
     crate::record_defined_verification_progress(&mut built.instance, false, now)?;
+    #[cfg(feature = "oid4vcgo-shadow")]
+    if options.compatibility == RequestObjectCompatibility::Standard {
+        if let Some(artifacts) = artifacts.as_ref() {
+            marty_service_runtime::oid4vcgo_shadow::dcql_query(&artifacts.dcql_query);
+        }
+    }
     Ok(PreparedVerificationRequest::Ready(built))
 }
 
