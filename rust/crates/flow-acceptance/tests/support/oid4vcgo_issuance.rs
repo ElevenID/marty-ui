@@ -257,15 +257,10 @@ pub(super) async fn issue(
     assert!(!recovered.created);
     assert_eq!(created.transaction.id, recovered.transaction.id);
     assert!(created.transaction.pre_authorized_code == recovered.transaction.pre_authorized_code);
-    // Re-read the canonical profile even for an offer already reserved.
-    let pending = &recovered.transaction;
-    let id = pending.issuer_profile_id.as_deref().unwrap();
+    let profile_id = recovered.transaction.issuer_profile_id.clone().unwrap();
     let mut revoked = signer.grant.profile.clone();
     revoked["status"] = json!("revoked");
-    signer.grant.store.put(&pending.organization_id, id, revoked).await.unwrap();
-    assert!(signer.resolve(pending, "mso_mdoc", false).await.is_err());
-    assert!(!signer.built.load(Ordering::SeqCst));
-    signer.grant.store.put(&pending.organization_id, id, signer.grant.profile.clone()).await.unwrap();
+    signer.grant.store.put(&org.to_string(), &profile_id, revoked).await.unwrap();
     let projected = InitiationOfferProjector::new(BASE, catalog).unwrap()
         .project(recovered, &request).await.unwrap();
     let transaction = projected.id;
@@ -277,7 +272,7 @@ pub(super) async fn issue(
             proof_verifier: Arc::new(NativeCredentialProofVerifier),
             issuer_resolver: signer.clone(),
             builder: signer.clone(),
-            lifecycle: signer,
+            lifecycle: signer.clone(),
             notification_ids: Arc::new(UuidNotificationIdGenerator),
         },
         BASE,
@@ -305,7 +300,15 @@ pub(super) async fn issue(
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let offer = json!({"port":port,"uri":projected.credential_offer_uri});
     let path = socket.to_owned();
-    let nonce = tokio::task::spawn_blocking(move || exchange(&path, offer)).await.unwrap();
+    let result = tokio::task::spawn_blocking(move || exchange(&path, offer)).await.unwrap();
+    assert_eq!(result, "blocked");
+    assert!(!signer.built.load(Ordering::SeqCst));
+    let pending = repository.transaction_by_id(&transaction).await.unwrap().unwrap();
+    assert_eq!(pending.status, CredentialTransactionStatus::Authorized);
+    assert!(repository.credential_by_transaction(&transaction).await.unwrap().is_none());
+    signer.grant.store.put(&org.to_string(), &profile_id, signer.grant.profile.clone()).await.unwrap();
+    let path = socket.to_owned();
+    let nonce = tokio::task::spawn_blocking(move || exchange(&path, json!("retry"))).await.unwrap();
     server.abort();
     assert!(!nonces.consume_proof_nonce(&nonce).await.unwrap());
     let row = repository.transaction_by_id(&transaction).await.unwrap().unwrap();

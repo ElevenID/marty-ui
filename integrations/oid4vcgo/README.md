@@ -51,7 +51,7 @@ The response private key stays in the OpenBao plugin.
 ## Signing keys
 
 The controller provisions two non-exportable P-256 Transit keys on the
-disposable server. It binds version 1 of each public key to a test certificate
+disposable server. It binds each approved public key to a test certificate
 and gives each signer update access only to its own path.
 
 | Purpose | Transit signing path |
@@ -69,8 +69,12 @@ The controller seeds two organization-managed profiles. Signing Keys resolves
 the active profile and checks the key purpose, tenant, format and service.
 A read-only client checks the selected Transit version and public JWK against
 the test certificate before the controller uses its separate signing grant.
-Revoking the issuer profile blocks resolution on a pending offer. The fixture
-restores the profile for redemption. Provisioning and token delivery stay local.
+Revoking the issuer profile after reservation makes the credential route
+return HTTP 503. The transaction stays authorized with no credential or
+signing call. Restoring the profile lets the wallet retry the same proof.
+In the first registered case per transport, both keys rotate while the
+offer is pending. That case retains version 1. Subsequent cases use version 2.
+The controller still provisions the keys, grants and profiles for these tests.
 
 ## Reproduce
 
@@ -174,7 +178,7 @@ The wallet signs the proof with its device key. Issuance verifies that proof
 and passes the verified holder key and approved claims to the Go document builder
 backed by Transit. The wallet checks and presents the credential returned after
 commit. A retry returns the same credential and notification ID without
-another signature. Tenant and template lookup, issuer selection, document
+another signature. Tenant and template lookup, document
 assembly, status allocation and external delivery use test adapters.
 
 The cases publish and activate a verification definition, register it

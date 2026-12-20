@@ -184,7 +184,28 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 	})
 	check(t, err)
 	redeem := func() *http.Request { return post("credential", "application/json", string(credentialBody), token.Access) }
-	// Issuance calls the disposable document signer during the first POST.
+	// The profile was revoked after reservation. Restore it only after
+	// proving that the wallet cannot redeem the pending offer.
+	var blocked struct{ Detail string }
+	resp, err = client.Do(redeem())
+	read(resp, err, http.StatusServiceUnavailable, &blocked)
+	if blocked.Detail != "inactive signing grant" {
+		t.Fatal("expected issuer profile denial")
+	}
+	if suspendPending {
+		for _, name := range []string{documentRef, requestRef} {
+			_, err := admin.Logical().Write("transit/keys/"+name+"/rotate", map[string]any{})
+			check(t, err)
+		}
+	}
+	reply(control, "blocked")
+	var retry string
+	control = receive(&retry)
+	defer control.Close()
+	if retry != "retry" {
+		t.Fatal("expected profile restoration")
+	}
+	// Retry the exact proof and nonce. Issuance now calls the signer.
 	first := redeem()
 	finished := make(chan struct{})
 	var firstResponse *http.Response
@@ -206,7 +227,7 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 	}
 	conn := receive(&build)
 	holder, ok := build.Holder.Key.(*ecdsa.PublicKey)
-	if build.Ref != documentRef || build.Version != "1" || !ok || !device.PublicKey.Equal(holder) || build.DocType != mdlType ||
+	if build.Ref != documentRef || build.Version != signers.version || !ok || !device.PublicKey.Equal(holder) || build.DocType != mdlType ||
 		len(build.Claims) != 2 || build.Claims["age_over_18"] != adult || build.Claims["family_name"] != "Undisclosed" {
 		t.Fatal("issuance changed the holder, document type or claims")
 	}
@@ -256,7 +277,7 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 	// header or return a signed replacement request to the wallet.
 	var input struct{ Ref, Version, Payload string }
 	conn = receive(&input)
-	if input.Ref != requestRef || input.Version != "1" {
+	if input.Ref != requestRef || input.Version != signers.version {
 		t.Fatal("unexpected verifier grant")
 	}
 	encoded, err := base64.RawURLEncoding.DecodeString(input.Payload)

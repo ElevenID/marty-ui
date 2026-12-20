@@ -51,6 +51,7 @@ use marty_signing_keys::{
 const MANAGED: &str = "managed-openbao-transit";
 
 struct ManagedGrant {
+    version: String,
     store: ProfileStore,
     service: Arc<SigningCompatibilityService>,
     profile: Value,
@@ -67,6 +68,10 @@ impl ManagedGrant {
         reference: &str,
         public: &BTreeMap<String, Value>,
     ) -> Arc<Self> {
+        let metadata = kms::managed_openbao_metadata_existing(
+            &env::var("BAO_ADDR").unwrap(), reference,
+        ).await.unwrap();
+        let version = metadata["selected_version"].as_str().unwrap().to_string();
         let id = format!("pilot-{purpose}");
         let profile = normalize_profile(org, NormalizeProfileRequest {
             profile_id: Some(id.clone()),
@@ -76,12 +81,12 @@ impl ManagedGrant {
                 "issuer_did":did, "key_purpose":purpose, "algorithm":"ES256",
                 "issuer_mode":"org_managed","status":"active",
                 "signing_service_id":MANAGED,"signing_key_reference":reference,
-                "verification_method_id":format!("{did}#{reference}"),
+                "verification_method_id":format!("{did}#{reference}-v{version}"),
                 "credential_format":if purpose == "mdoc_dsc" { "MDOC" } else { "VC_JWT" },
             }),
         }).unwrap();
         store.put(org, &id, profile.clone()).await.unwrap();
-        Arc::new(Self { store: store.clone(), service, profile, public: public.clone() })
+        Arc::new(Self { version, store: store.clone(), service, profile, public: public.clone() })
     }
 
     async fn resolve(&self, org: &str, did: &str, purpose: &str, format: &str)
@@ -103,11 +108,14 @@ impl ManagedGrant {
             return Err(denied());
         }
         let reference = context["signing_key_reference"].as_str().ok_or_else(denied)?;
-        let metadata = kms::managed_openbao_metadata_existing(
-            &env::var("BAO_ADDR").unwrap(), reference,
-        ).await.map_err(|_| denied())?;
+        // A rotation cannot silently move an already approved operation to
+        // the latest key. Read and compare the original version again.
+        let mut service_config = context["service"].clone();
+        service_config["key_version"] = json!(self.version);
+        let metadata = kms::read_managed_openbao(kms::ProviderRequest { service_config })
+            .await.map_err(|_| denied())?;
         let public = &metadata["public_jwk"];
-        if metadata["status"] != "active" || metadata["selected_version"] != "1"
+        if metadata["status"] != "active" || metadata["selected_version"] != self.version
             || public["kid"] != reference
             || !["kty", "crv", "x", "y"].iter().all(|&name| {
                 public[name].is_string() && self.public.get(name) == Some(&public[name])
