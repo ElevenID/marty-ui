@@ -197,10 +197,7 @@ func TestLiveResponse(t *testing.T) {
 					}
 				}
 				if os.Getenv("MARTY_TEST_GATEWAY") != "" && enc == oid4vci.A256GCM {
-					var workload map[string]string
-					if flow == "redirect" {
-						workload = provisionPolicyTLS(t, admin, ca)
-					}
+					workload := provisionPolicyTLS(t, admin, ca)
 					for _, adult := range []bool{true, false} {
 						t.Run(fmt.Sprintf("registered/age_over_18=%t", adult), func(t *testing.T) {
 							registeredExchange(t, admin, ca, flow == "dcapi", "", adult, workload)

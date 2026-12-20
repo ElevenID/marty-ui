@@ -148,12 +148,12 @@ selects A256GCM and checks the persisted DCQL query, claim selection,
 retention, nonce, client and response key. The disposable request signer
 signs Flow's exact input. The response private key stays in OpenBao.
 
-The four registered redirect cases also run Presentation Policy over gRPC.
+All six registered cases run Presentation Policy over gRPC.
 The Flow client and Policy server have separate non-exportable Transit
 identities from the existing disposable workload fixture. The test checks
 service authentication, saves the rule in PostgreSQL, and uses Policy's
 native control plane, certificate policy and mdoc verifier. The verifier
-receives Flow's original presentation and binding context. The Go result
+receives Flow's original presentation. The Go result
 is an independent comparison and supplies no claims to the service.
 
 Loopback test endpoints serve the issuer CA, template and credential
@@ -162,9 +162,15 @@ An unavailable status service leaves the transaction pending and the nonce
 unused. A retry with active status must persist the corresponding decision,
 receipt and exactly one nonce. Registered starts have no callback target.
 
-The DC API cases still use the Go verification adapter. The native
-redirect transcript needs a response URI. DC API needs its own origin
-binding. Membership, publisher credentials and owner HTTP data remain
+For registered DC API the test controller uses the pinned OID4VCgo
+handover builder with the frozen nonce, expected origin and published
+response key before presenting the request to the wallet. The test adapter
+checks Flow's origin audience and signed client independently, then supplies
+the signed client as Policy's audience and the origin-bound transcript for
+device authentication. Changing only the origin must deny without claims
+or a status lookup. Production Flow still needs this DC API binding.
+
+Membership, publisher credentials and owner HTTP data remain
 fixtures. The tests exercise neither a production trust registry nor a
 signed external status list, delegated use or an external wallet.
 No production traffic or key material is used.

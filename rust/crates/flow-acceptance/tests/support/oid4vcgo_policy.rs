@@ -136,7 +136,7 @@ impl Remote {
         let store = Arc::new(pp::PostgresPolicyStore::new(pool.clone()));
         store.save_policy(policy).await.unwrap();
         let app = Arc::new(pp::PolicyApplication::new(store.clone(), control));
-        let values = fixture.workload.as_ref().unwrap();
+        let values = &fixture.workload;
         let tls = |prefix: &str| WorkloadTlsFiles {
             ca_certificate: std::path::PathBuf::from(&values["MARTY_TEST_POLICY_WORKLOAD_CA_CERT"]),
             identity: RemoteTlsIdentityFiles::from_values(

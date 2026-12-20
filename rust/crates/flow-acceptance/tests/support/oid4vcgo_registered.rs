@@ -27,7 +27,7 @@ pub(super) struct Registration {
     wallet_nonce: String,
     issuer_ca: String,
     issued: String,
-    workload: Option<BTreeMap<String, String>>,
+    workload: BTreeMap<String, String>,
 }
 
 struct Catalog {
@@ -49,13 +49,10 @@ impl Catalog {
     }
 
     async fn change_rule(&self, changed: bool) {
-        if let Some(remote) = &self.owner.remote {
-            remote
-                .store
-                .save_policy(&self.snapshot(changed))
-                .await
-                .unwrap();
-        }
+        self.owner.remote.as_ref().unwrap().store
+            .save_policy(&self.snapshot(changed))
+            .await
+            .unwrap();
         self.changed.store(changed, Ordering::SeqCst);
     }
 
@@ -141,23 +138,7 @@ impl CredentialTemplateProvider for Catalog {
 #[async_trait]
 impl PresentationPolicyProvider for Catalog {
     async fn get_policy(&self, id: &str) -> Result<PresentationPolicyReference, FlowProviderError> {
-        if let Some(remote) = &self.owner.remote {
-            return remote.client.get_policy(id).await;
-        }
-        let policy = self.snapshot(self.changed.load(Ordering::SeqCst));
-        assert_eq!(id, policy.id.to_string());
-        Ok(PresentationPolicyReference {
-            certificate_policy_bindings: vec![serde_json::from_value(self.owner.binding()).unwrap()],
-            id: id.into(),
-            organization_id: self.org.clone(),
-            status: "ACTIVE".into(),
-            policy_revision: pp::policy_revision(&policy).unwrap(),
-            holder_binding_required: policy.holder_binding.required,
-            prerequisite_evidence_profile: None,
-            credential_authority: None,
-            credential_requirements: serde_json::from_value(json!(policy.credential_requirements))
-                .unwrap(),
-        })
+        self.owner.remote.as_ref().unwrap().client.get_policy(id).await
     }
     async fn evaluate(
         &self,
@@ -392,9 +373,7 @@ pub(super) async fn run(
         opened: Mutex::new(None),
     });
     let mut owner = Owner::new(&input, registration.anchor.clone(), observed, work);
-    if !input.dc {
-        owner.remote = Some(policy::Remote::start(pool, &owner.policy, &registration).await);
-    }
+    owner.remote = Some(policy::Remote::start(pool, &owner.policy, &registration).await);
     let owner = Arc::new(owner);
     let request_object = RequestObjectOptions {
         client_id_scheme: Oid4vpClientIdScheme::X509Hash,
@@ -467,13 +446,12 @@ pub(super) async fn run(
     retrieve(&gateway, &path, nonce, 409).await;
     catalog.change_rule(false).await;
     assert!(saved().await.unwrap().unwrap() == before);
-    if let Some(remote) = &owner.remote {
-        remote.retired.store(true, Ordering::SeqCst);
-        let retired = remote.client.get_policy(&owner.policy.id.to_string()).await;
-        assert!(matches!(retired, Err(FlowProviderError::Rejected { .. })));
-        remote.retired.store(false, Ordering::SeqCst);
-        assert!(saved().await.unwrap().unwrap() == before);
-    }
+    let remote = owner.remote.as_ref().unwrap();
+    remote.retired.store(true, Ordering::SeqCst);
+    let retired = remote.client.get_policy(&owner.policy.id.to_string()).await;
+    assert!(matches!(retired, Err(FlowProviderError::Rejected { .. })));
+    remote.retired.store(false, Ordering::SeqCst);
+    assert!(saved().await.unwrap().unwrap() == before);
     let jwt = retrieve(&gateway, &path, nonce, 200).await;
     let stored = saved().await.unwrap().unwrap();
     let context = &stored.context;
@@ -503,6 +481,15 @@ pub(super) async fn run(
             anchor: owner.anchor.clone()
         })
         .is_ok());
+    if input.dc {
+        let pair = catalog.exchange(json!({
+            "origin": ORIGIN, "nonce": frozen["nonce"],
+            "key": context["haip_response_encryption_public_jwk"]
+        }));
+        let transcripts: [String; 2] = serde_json::from_str(&pair).unwrap();
+        assert_ne!(transcripts[0], transcripts[1]);
+        owner.dc_transcripts.set(transcripts).unwrap();
+    }
     input.jwe = catalog.exchange(
         json!({"jwt":jwt,"query":query,"nonce":frozen["nonce"],"client":params["client_id"]}),
     );

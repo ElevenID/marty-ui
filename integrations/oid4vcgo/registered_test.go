@@ -5,6 +5,7 @@ package pilot
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -21,9 +22,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
 	jose "github.com/go-jose/go-jose/v4"
 	oid4vci "github.com/idfoundry/oid4vcgo"
 	"github.com/idfoundry/oid4vcgo/dcql"
+	"github.com/idfoundry/oid4vcgo/oid4vpmdoc"
 	"github.com/idfoundry/oid4vcgo/verifier"
 	"github.com/idfoundry/oid4vcgo/verifier/verifiertest"
 	"github.com/idfoundry/oid4vcgo/wallet"
@@ -125,6 +128,42 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 	}
 	reply(conn, signature)
 
+	// Construct the verifier handovers before the wallet sees the request.
+	// Only the origin differs in the negative control.
+	if dc {
+		var binding struct {
+			Nonce  string
+			Origin string
+			Key    jose.JSONWebKey
+		}
+		conn = receive(&binding)
+		thumb, err := binding.Key.Thumbprint(crypto.SHA256)
+		check(t, err)
+		published := jose.JSONWebKey{Key: key.point}
+		want, err := published.Thumbprint(crypto.SHA256)
+		check(t, err)
+		if !binding.Key.IsPublic() || !bytes.Equal(thumb, want) || binding.Origin != origin {
+			t.Fatal("unexpected DC API verifier binding")
+		}
+		transcript := func(site string) string {
+			raw, err := oid4vpmdoc.BuildDCAPISessionTranscriptBytes(oid4vpmdoc.DCAPIHandoverParams{
+				Origin: site, Nonce: binding.Nonce, ResponseEncryptionJWKThumbprint: thumb,
+			})
+			check(t, err)
+			// Policy expects SessionTranscript, not the outer SessionTranscriptBytes.
+			var tag cbor.Tag
+			check(t, cbor.Unmarshal(raw, &tag))
+			inner, ok := tag.Content.([]byte)
+			if tag.Number != 24 || !ok || len(inner) == 0 {
+				t.Fatal("invalid CBOR handover envelope")
+			}
+			return base64.RawURLEncoding.EncodeToString(inner)
+		}
+		pair, err := json.Marshal([]string{transcript(origin), transcript("https://other.example")})
+		check(t, err)
+		reply(conn, string(pair))
+	}
+
 	var frozen struct {
 		JWT, Nonce, Client string
 		Query              dcql.Query
@@ -165,11 +204,8 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 	source := *key
 	source.open = func(ctx context.Context, m verifier.EncryptedResponse) ([]byte, error) {
 		reply(conn, compact)
-		attempts := 2
-		if !dc {
-			attempts++ // the status owner is unavailable on the first trusted response
-		}
-		return probe.receive(ctx, listener, done, m, attempts)
+		// Revoked signer, unavailable status owner, then active status.
+		return probe.receive(ctx, listener, done, m, 3)
 	}
 	_, err = source.Parse(ctx, v, frozen.Query, compact)
 	check(t, err)

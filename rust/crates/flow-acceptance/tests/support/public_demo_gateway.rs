@@ -258,6 +258,7 @@ mod oid4vcgo {
     struct Owner {
         remote: Option<registered::policy::Remote>,
         probe: std::sync::OnceLock<Probe>,
+        dc_transcripts: std::sync::OnceLock<[String; 2]>,
         anchor: String,
         policy: pp::PresentationPolicy,
         observed: Arc<Observe>,
@@ -286,6 +287,7 @@ mod oid4vcgo {
             Self {
                 remote: None,
                 probe: Default::default(),
+                dc_transcripts: Default::default(),
                 anchor,
                 policy,
                 observed,
@@ -423,9 +425,32 @@ mod oid4vcgo {
             };
             *self.disclosed.lock().unwrap() = Some(age);
             // The Go result is an independent test oracle. Only the Policy
-            // response is returned to Flow on registered redirect runs.
+            // response is returned to Flow on registered runs.
             if let Some(remote) = &self.remote {
-                let result = remote.client.evaluate(input).await;
+                let mut native;
+                let request = if self.dc {
+                    // Test-only mapping for the single mDL query. Flow's origin
+                    // audience was checked above. Policy requires the signed
+                    // client as audience and verifies the origin via DeviceAuth.
+                    assert_eq!(probe.query["credentials"][0]["format"], "mso_mdoc");
+                    let [expected, other] = self.dc_transcripts.get().unwrap();
+                    native = input.clone();
+                    native.audience.clone_from(&probe.client);
+                    native.context.insert("oid4vp_client_id".into(), json!(probe.client));
+                    let field = "mdoc_session_transcript_b64url";
+                    if attempt == 1 {
+                        native.context.insert(field.into(), json!(other));
+                        let denied = remote.client.evaluate(&native).await.unwrap();
+                        assert_eq!(denied.decision, "deny");
+                        assert!(denied.verified_claims.is_empty());
+                        assert_eq!(remote.status_reads.load(Ordering::SeqCst), 0);
+                    }
+                    native.context.insert(field.into(), json!(expected));
+                    &native
+                } else {
+                    input
+                };
+                let result = remote.client.evaluate(request).await;
                 if attempt == 1 {
                     match &result {
                         Err(FlowProviderError::Unavailable { .. }) => {}
@@ -525,19 +550,18 @@ mod oid4vcgo {
         assert!(owner.disclosed.lock().unwrap().is_none());
         assert!(snapshot().await.unwrap() == before);
 
-        let evaluations = if input.registration.is_some() {
+        if input.registration.is_some() {
             assert!(before[0]["context"]["callback_url"].is_null());
-            if let Some(remote) = &owner.remote {
-                assert_eq!(remote.status_reads.load(Ordering::SeqCst), 0);
-                let (status, _) = submit(gateway, input).await;
-                assert_eq!(status, 400);
-                assert_eq!(remote.status_reads.load(Ordering::SeqCst), 1);
-                assert!(owner.disclosed.lock().unwrap().take().is_some());
-                assert!(snapshot().await.unwrap() == before);
-                3
-            } else {
-                2
+            let remote = owner.remote.as_ref().unwrap();
+            assert_eq!(remote.status_reads.load(Ordering::SeqCst), 0);
+            let (status, body) = submit(gateway, input).await;
+            assert_eq!(status, if input.dc { 200 } else { 400 });
+            if input.dc {
+                assert_eq!(body["decision"], "deny");
             }
+            assert_eq!(remote.status_reads.load(Ordering::SeqCst), 1);
+            assert!(owner.disclosed.lock().unwrap().take().is_some());
+            assert!(snapshot().await.unwrap() == before);
         } else {
             // Force a failure at the last write, after nonce insertion and the
             // instance update. Only the fixture-owned outbox row may survive.
@@ -570,13 +594,11 @@ mod oid4vcgo {
         .await
         .unwrap();
             assert!(snapshot().await.unwrap() == before);
-
-            3
-        };
+        }
         let (status, body) = submit(gateway, input).await;
         assert_eq!(
             owner.calls.load(Ordering::SeqCst),
-            evaluations,
+            3,
             "HTTP {status}"
         );
         if let Some(remote) = &owner.remote {
@@ -652,7 +674,7 @@ mod oid4vcgo {
             assert_eq!(body["error"], "verification_already_processed");
         }
         assert!(snapshot().await.unwrap() == committed);
-        assert_eq!(owner.calls.load(Ordering::SeqCst), evaluations);
+        assert_eq!(owner.calls.load(Ordering::SeqCst), 3);
     }
 
     // Observe the first successful response without changing the bytes or

@@ -3,6 +3,7 @@ module github.com/ElevenID/marty-ui/integrations/oid4vcgo
 go 1.26.11
 
 require (
+	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/idfoundry/fapigo v0.90.0
 	github.com/idfoundry/oid4vcgo v0.0.0
@@ -11,7 +12,6 @@ require (
 
 require (
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
-	github.com/fxamacker/cbor/v2 v2.10.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/hashicorp/errwrap v1.1.0 // indirect
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
