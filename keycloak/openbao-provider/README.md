@@ -18,7 +18,11 @@ The Dockerfile fetches the immutable remote-only commit
 `3a4d4b72ac719eb4f5526f1373422dfb854b6965` and compiles its complete
 `keycloak-services` and `keycloak-server-spi-private` modules. It compiles
 the external provider against those same locally installed Maven artifacts.
-No copied upstream Java classes or JAR-entry mutation remain.
+No copied upstream Java classes or JAR-entry mutation remain. The image records
+its fork repository and revision as OCI configuration labels. Both PR and
+signed release qualification reject an image whose labels differ from the
+Dockerfile pin; the release evidence also records the verified fork revision.
+This complements (not replaces) the signed artifact and runtime custody checks.
 
 The downstream-only fork disables the built-in key factory and local
 internal encryption registrations. Only the external provider factories are
@@ -61,7 +65,7 @@ exports only public certificates and cleans its disposable containers.
 It checks the admin-visible factory inventory and proves synthetic private
 material is rejected on component creation and absent after an update.
 
-The browser-mode proof also enables a disposable CIBA client and a local
+The proof also enables a disposable CIBA client and a local
 authentication-device acknowledgment endpoint. It checks that the returned
 `auth_req_id` is a compact JWE using the separate `11id` CIBA remote key,
 polling decrypts it to `authorization_pending`, the device callback approves

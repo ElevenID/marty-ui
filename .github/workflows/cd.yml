@@ -1864,6 +1864,8 @@ jobs:
               --source-ref refs/heads/main --deny-self-hosted-runners
             docker pull "$image"
           done
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          fork_revision="$(bash scripts/check_keycloak_fork_image.sh "$keycloak")"
           python3 -m pip install --disable-pip-version-check \
             cryptography==44.0.3 pytest==8.3.5 playwright==1.56.0
           google-chrome --version
@@ -1885,9 +1887,10 @@ jobs:
               raise SystemExit("Exact packaged Keycloak qualification did not pass")
           PY
           jq -n --arg keycloak "$keycloak" --arg openbao "$openbao" \
-            --arg source "$SOURCE_SHA" \
+            --arg source "$SOURCE_SHA" --arg fork_revision "$fork_revision" \
             '{schema:"marty.stack-keycloak-kms-qualification/v1",
               keycloak_image:$keycloak,openbao_image:$openbao,source_sha:$source,
+              keycloak_fork_revision:$fork_revision,
               browser_pkce:"passed",ciba:"passed",rotation:"passed",
               kms_loss:"denied",private_key_database:"absent"}' > keycloak-kms.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -1941,12 +1944,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          fork_revision="$(bash scripts/check_keycloak_fork_image.sh --pin)"
           jq -e \
+            --arg fork_revision "$fork_revision" \
             --slurpfile keycloak gates/keycloak/keycloak-kms.json \
             --slurpfile didcomm gates/didcomm/didcomm-plugin.json '
               def image($role): .images[$role] | .uri + "@" + .digest;
               ($keycloak | length) == 1 and ($didcomm | length) == 1
               and $keycloak[0].source_sha == .source_sha
+              and $keycloak[0].keycloak_fork_revision == $fork_revision
               and $didcomm[0].source_sha == .source_sha
               and $keycloak[0].keycloak_image == image("keycloak")
               and $keycloak[0].openbao_image == image("openbao_didcomm")
