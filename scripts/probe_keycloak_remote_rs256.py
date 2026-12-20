@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import (HTTPCookieProcessor, HTTPRedirectHandler, Request,
                             build_opener, urlopen)
 
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 
@@ -636,6 +636,58 @@ def probe(keycloak_image: str, openbao_image: str, *,
                 raise RuntimeError("OpenBao HTTPS did not become healthy")
 
             bao("secrets", "enable", "transit")
+            # First RSA-OAEP-256 compatibility milestone: use native Transit
+            # to unwrap an externally encrypted per-message CEK. This separate
+            # disposable identity/token is never mounted in Keycloak.
+            oaep_name = f"{prefix}-master-oaep256-proof"
+            other_oaep_name = f"{prefix}-11id-oaep256-proof"
+            for name in (oaep_name, other_oaep_name):
+                bao("write", f"transit/keys/{name}", "type=rsa-2048",
+                    "exportable=false")
+            oaep_policy = (
+                f'path "transit/keys/{oaep_name}" {{ capabilities = ["read"] }}\n'
+                f'path "transit/decrypt/{oaep_name}" {{ capabilities = ["update"] }}\n'
+            )
+            bao("policy", "write", "keycloak-oaep256-probe", "-", input_text=oaep_policy)
+            oaep_token = bao("token", "create", "-policy=keycloak-oaep256-probe",
+                             "-ttl=1h", "-field=token").strip()
+            oaep_metadata = bao_api(f"transit/keys/{oaep_name}", token=oaep_token)["data"]
+            if (oaep_metadata.get("type") != "rsa-2048"
+                    or oaep_metadata.get("exportable") is not False
+                    or oaep_metadata.get("latest_version") != 1):
+                raise RuntimeError("RSA-OAEP-256 proof identity is not non-exportable v1 RSA")
+            oaep_public = serialization.load_pem_public_key(
+                oaep_metadata["keys"]["1"]["public_key"].encode("ascii"))
+            if not isinstance(oaep_public, rsa.RSAPublicKey):
+                raise RuntimeError("RSA-OAEP-256 proof identity has no RSA public key")
+
+            def oaep_ciphertext(algorithm, version: int = 1) -> str:
+                wrapped = oaep_public.encrypt(
+                    oaep_cek, padding.OAEP(mgf=padding.MGF1(algorithm=algorithm),
+                                           algorithm=algorithm, label=None))
+                return f"vault:v{version}:" + base64.b64encode(wrapped).decode("ascii")
+
+            oaep_cek = secrets.token_bytes(32)
+            ciphertext = oaep_ciphertext(hashes.SHA256())
+            unwrapped = bao_api(f"transit/decrypt/{oaep_name}",
+                                {"ciphertext": ciphertext}, token=oaep_token)["data"]
+            if base64.b64decode(unwrapped["plaintext"], validate=True) != oaep_cek:
+                raise RuntimeError("OpenBao RSA-OAEP-256 external unwrap mismatch")
+            for path, candidate, expected_code in (
+                (f"transit/decrypt/{oaep_name}", oaep_ciphertext(hashes.SHA1()), 400),
+                (f"transit/decrypt/{oaep_name}", oaep_ciphertext(hashes.SHA256(), 2), 400),
+                (f"transit/decrypt/{other_oaep_name}", ciphertext, 403),
+            ):
+                try:
+                    bao_api(path, {"ciphertext": candidate}, token=oaep_token)
+                except HTTPError as error:
+                    if error.code != expected_code:
+                        raise RuntimeError("Unexpected RSA-OAEP-256 denial status") from error
+                else:
+                    raise RuntimeError("OpenBao accepted an incompatible or unauthorized unwrap")
+            bao_api("auth/token/revoke-self", {}, token=oaep_token)
+            del oaep_cek, unwrapped, oaep_token
+            print("Native Transit RSA-OAEP-256 interoperability and isolation passed")
             ciba_version = ""
             cookie_versions = {}
             digest = run("docker", "exec", bao_name, "sha256sum",

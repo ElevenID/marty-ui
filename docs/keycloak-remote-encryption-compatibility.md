@@ -49,9 +49,11 @@ with SHA-256 for encryption/decryption; [RFC 7518 section 4.3](https://www.rfc-e
 distinguishes RSA-OAEP from RSA-OAEP-256. Do not reinterpret one JOSE algorithm
 as another, or use the legacy RSA1_5 variant as fallback.
 
-1. Verify the exact installed OpenBao release with a disposable, externally
-   produced RSA-OAEP-256 ciphertext and its version-qualified Transit decrypt
-   operation. No exportable key, no private key in Keycloak.
+1. The existing disposable probe now exercises an externally produced
+   RSA-OAEP-256 ciphertext against native Transit with a separate non-exportable
+   identity and scoped token (never mounted in Keycloak). It checks exact
+   version decryption, denial of SHA-1 OAEP, unknown versions and cross-realm
+   access. Live qualification of the exact image is pending.
 2. Reuse Keycloak's JWE parsing, authenticated content decryption and existing
    CEK extension point; add the smallest backend-neutral operation required
    for incoming realm-owned key unwrapping. Keep stock behavior unchanged in
