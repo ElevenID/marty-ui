@@ -101,6 +101,7 @@ impl InitiationDidcommDelivery for CatalogFixture {
 }
 
 struct Signer {
+    tenant: String,
     profile: String,
     built: AtomicBool,
     socket: std::path::PathBuf,
@@ -115,6 +116,7 @@ impl IssuerContextResolver for Signer {
         format: &str,
         _: bool,
     ) -> Result<IssuerContext, CredentialIssuanceError> {
+        assert_eq!(transaction.organization_id, self.tenant);
         assert_eq!(format, "mso_mdoc");
         assert_eq!(transaction.issuer_did.as_deref(), Some(ISSUER));
         if let Some(profile) = &transaction.issuer_profile_id {
@@ -140,6 +142,8 @@ impl CredentialBuilder for Signer {
         input: &CredentialBuildRequest,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
         assert!(!self.built.swap(true, Ordering::SeqCst), "duplicate signing attempt");
+        assert_eq!(input.organization_id, self.tenant);
+        assert_eq!(input.issuer.issuer_profile_id, self.profile);
         assert_eq!(input.credential_type, MDL);
         assert_eq!(input.remote_credential_format, "mso_mdoc");
         assert_eq!(input.issuer.public_jwk.as_ref(), Some(&self.key));
@@ -209,6 +213,7 @@ pub(super) async fn issue(
     let nonces = Arc::new(PostgresProofNonceRepository::new(pool.clone()));
     let repository = Arc::new(PostgresCredentialRepository::new(pool.clone(), &key));
     let signer = Arc::new(Signer {
+        tenant: org.to_string(),
         profile: uuid::Uuid::new_v4().to_string(),
         built: AtomicBool::new(false),
         socket: socket.into(),

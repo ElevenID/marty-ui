@@ -74,10 +74,10 @@ jobs:
           echo "07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4  $work/bao.tgz" | sha256sum -c -
           tar -C "$work" -xzf "$work/bao.tgz" bao
           go mod download
-          go mod download github.com/idfoundry/oid4vcgo
-          grep -F "github.com/ElevenID/OID4VCgo " go.sum
           go mod verify
           go test -mod=readonly github.com/idfoundry/oid4vcgo/openbao
+          go test -mod=readonly -race -c -o "$work/transit" github.com/idfoundry/oid4vcgo/openbao/testdata
+          env -i PATH="$work:$PATH" HOME="$work" "$work/transit" -test.v -test.timeout=90s
           go vet -mod=readonly -tags=openbao_live ./...
           PATH="$work:$PATH" bash live.sh
 
@@ -137,7 +137,6 @@ jobs:
           echo "07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4  $work/bao.tgz" | sha256sum -c -
           tar -C "$work" -xzf "$work/bao.tgz" bao
           go mod download
-          go mod download github.com/idfoundry/oid4vcgo
           go mod verify
           go vet -mod=readonly -tags=openbao_live ./...
           PATH="$work:$PATH" bash live.sh "$executable"

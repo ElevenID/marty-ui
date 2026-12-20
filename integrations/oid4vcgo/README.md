@@ -2,8 +2,7 @@
 
 This pilot uses the existing Marty OpenBao extension on separate
 `oid4vci` and `didcomm` mounts. The tests provision both on a disposable
-server. Production grants, Transit and plugin code stay
-unchanged.
+server. Production grants, Transit and plugin code stay unchanged.
 
 Only trusted provisioning supplies the organization, slot and immutable
 version. The plugin uses its existing opaque `oid4vp-haip-` key ID prefix.
@@ -46,8 +45,27 @@ name. The additional decision cases disclose only `age_over_18`.
 The verifier checks state, issuer trust, revocation, device binding,
 nonce and disclosure. Negative cases cover an unrequested credential,
 wrong nonce, revoked document signer, unexpected DC API origin, retired
-access and service outage. Only test issuer, device and request signing
-keys are local. The response private key stays in OpenBao.
+access and service outage. The test CA and wallet device keys stay local.
+The response private key stays in the OpenBao plugin.
+
+## Signing keys
+
+The controller provisions two non-exportable P-256 Transit keys on the
+disposable server. It binds version 1 of each public key to a test certificate
+and gives each signer update access only to its own path.
+
+| Purpose | Transit signing path |
+| --- | --- |
+| mDL issuer | `pilot-signing/sign/{tenant}-mdl` |
+| Verifier request | `pilot-signing/sign/{tenant}-request` |
+
+OID4VCgo accepts the fork's `openbao.NewES256Signer` directly as a
+`crypto.Signer`. For registered requests Go JOSE wraps that signer and
+the controller checks the signed input against Flow's original bytes.
+The fork's separate Transit tests exercise FAPIgo's `NewKeyManagerFromSigners`
+and record sealing. Marty still owns the pre-authorized token and flow state.
+These fixtures exercise key custody. They do not select signing grants
+through Marty's production issuer profiles.
 
 ## Reproduce
 
@@ -66,8 +84,10 @@ server on loopback. The plugin process requires local Unix sockets.
 The test uses synthetic requests and separate scoped policies.
 Latency numbers describe this loopback test only.
 
-The isolated module pins an [integration commit](https://github.com/ElevenID/OID4VCgo/commit/39a8a9823854e6b764935528db2613a2dca8d03b)
-combining fork PRs [#3](https://github.com/ElevenID/OID4VCgo/pull/3),
+The isolated module pins an [integration commit](https://github.com/ElevenID/OID4VCgo/commit/d911c53174dfcd343e9d08e462d81cfd7ba5ad03)
+combining fork PRs [#1](https://github.com/ElevenID/OID4VCgo/pull/1),
+[#2](https://github.com/ElevenID/OID4VCgo/pull/2),
+[#3](https://github.com/ElevenID/OID4VCgo/pull/3),
 [#4](https://github.com/ElevenID/OID4VCgo/pull/4),
 [#6](https://github.com/ElevenID/OID4VCgo/pull/6),
 [#7](https://github.com/ElevenID/OID4VCgo/pull/7),
@@ -146,11 +166,11 @@ The Go wallet calls Marty's token, nonce and credential
 HTTP handlers on loopback. It checks the single-use grant, no-store nonce
 response and agreement between both deliveries and the committed row.
 The wallet signs the proof with its device key. Issuance verifies that proof
-and passes the verified holder key and approved claims to the disposable Go
-document signer. The wallet checks and presents the credential returned after
+and passes the verified holder key and approved claims to the Go document builder
+backed by Transit. The wallet checks and presents the credential returned after
 commit. A retry returns the same credential and notification ID without
 another signature. Tenant and template lookup, issuer selection, document
-signing, status allocation and external delivery use test adapters.
+assembly, status allocation and external delivery use test adapters.
 
 The cases publish and activate a verification definition, register it
 and start it through Flow. The publisher and operator have separate fixture
@@ -159,7 +179,7 @@ and a changed rule at start, request retrieval and submission. Gateway
 delivers Flow's signed request directly to the wallet. Both age outcomes
 run with signed GET, POST with wallet nonce and signed DC API. The wallet
 selects A256GCM and checks the persisted DCQL query, claim selection,
-retention, nonce, client and response key. The disposable request signer
+retention, nonce, client and response key. The Transit request signer
 signs Flow's exact input. The response private key stays in OpenBao.
 
 Two cases suspend the trust profile after delivery of the signed request.

@@ -302,8 +302,22 @@ func TestLiveResponse(t *testing.T) {
 						}
 					}
 				}
+				// Retiring the document grant must leave the request grant intact.
+				digest := sha256.Sum256([]byte("pilot signing availability"))
+				sign := func(s crypto.Signer) error {
+					_, err := s.Sign(rand.Reader, digest[:], crypto.SHA256)
+					return err
+				}
+				check(t, admin.Sys().PutPolicy(pilotTenant+"-mdl", `path "pilot-signing/*" { capabilities=["deny"] }`))
+				if sign(signers.document) == nil {
+					t.Fatal("retired document grant still signed")
+				}
+				check(t, sign(signers.request))
 				if flow == "dcapi" {
 					stop()
+					if sign(signers.request) == nil {
+						t.Fatal("request signed during Transit outage")
+					}
 					if parse() == nil {
 						t.Fatal("response accepted during outage")
 					}
