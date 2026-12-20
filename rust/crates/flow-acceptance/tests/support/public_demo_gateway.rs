@@ -219,6 +219,9 @@ mod oid4vcgo {
     use std::{env, fs, io::Write, path::Path, sync::Mutex};
     use tower::ServiceExt;
 
+    mod callback {
+        include!("oid4vcgo_callback.rs");
+    }
     mod registered {
         include!("oid4vcgo_registered.rs");
     }
@@ -307,7 +310,7 @@ mod oid4vcgo {
             })
         }
 
-        fn pending(&self, id: &str, context: &mut Value) {
+        fn pending(&self, id: &str, context: &mut Value, destination: &str) {
             let snapshot = self.probe.get().unwrap();
             let query = &snapshot.query;
             assert_eq!(query["credentials"][0]["id"], "mdl");
@@ -326,7 +329,7 @@ mod oid4vcgo {
                     "presentation_policy_id":revision.id, "trust_profile_id":self.policy.trust_profile_id,
                     "oid4vp_verifier_context":true, "oid4vp_client_id":snapshot.client,
                     "verification_audience":snapshot.client,
-                    "callback_url":format!("https://callbacks.example/flows/{id}"),
+                    "callback_url":destination,
                     "_marty_presentation_request_v1":{
                         "instance_id":id,"organization_id":self.policy.organization_id,
                         "nonce":snapshot.nonce,"policy_revision":revision,
@@ -424,10 +427,14 @@ mod oid4vcgo {
             if let Some(remote) = &self.remote {
                 let result = remote.client.evaluate(input).await;
                 if attempt == 1 {
-                    assert!(
-                        matches!(result, Err(FlowProviderError::Unavailable { .. })),
-                        "status outage must fail closed"
-                    );
+                    match &result {
+                        Err(FlowProviderError::Unavailable { .. }) => {}
+                        Err(error) => panic!("expected status outage, got {error}"),
+                        Ok(evaluation) => panic!(
+                            "expected status outage, got {} with codes {:?}",
+                            evaluation.decision, evaluation.error_codes
+                        ),
+                    }
                 } else {
                     let verified = result
                         .as_ref()
@@ -712,7 +719,8 @@ mod oid4vcgo {
         )
     }
 
-    #[tokio::test]
+    // MMF's remote rustls signer needs block_in_place during the handshake.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "requires the OID4VCgo pilot's disposable PostgreSQL and OpenBao"]
     async fn signed_response() {
         let input: Fixture = serde_json::from_reader(std::io::stdin().lock()).unwrap();
@@ -806,8 +814,20 @@ mod oid4vcgo {
             owner
         });
         let mut pending = context.clone();
-        if let Some(owner) = &owner {
-            owner.pending(id, &mut pending);
+        let mut verification = FlowHttpVerificationOptions::default();
+        let callback = if let Some(owner) = &owner {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let destination = format!("http://{}/flows/{id}", listener.local_addr().unwrap());
+            verification.callback_destinations =
+                mmf_push::WebhookDestinationRegistry::parse(&format!("{org}|{destination}"))
+                    .unwrap();
+            assert!(verification
+                .callback_destinations
+                .require("other-tenant", &destination)
+                .is_err());
+            verification.callback_secret = Some(uuid::Uuid::new_v4().to_string());
+            owner.pending(id, &mut pending, &destination);
+            Some(listener)
         } else {
             pending["nonce"] = json!("fixture-nonce");
             if input.dc {
@@ -815,7 +835,8 @@ mod oid4vcgo {
             } else {
                 pending["oid4vp_expected_state"] = json!(id);
             }
-        }
+            None
+        };
         sqlx::query(
             "INSERT INTO flow_service.flow_instances
              (id, flow_definition_id, organization_id, status, context, expires_at)
@@ -842,19 +863,13 @@ mod oid4vcgo {
                 ..Default::default()
             }),
             public_base_url: ORIGIN.into(),
-            verification: FlowHttpVerificationOptions {
-                callback_destinations: mmf_push::WebhookDestinationRegistry::parse(&format!(
-                    "{org}|https://callbacks.example/flows/__MARTY_TOKEN__"
-                ))
-                .unwrap(),
-                callback_secret: Some(uuid::Uuid::new_v4().to_string()),
-                ..Default::default()
-            },
+            verification: verification.clone(),
             application_approval: Default::default(),
         });
         let gateway = wrap(flow, ORIGIN, None).await;
         if let Some(owner) = owner {
             check_decision(&gateway, &input, &pool, &owner).await;
+            callback::deliver(&pool, callback.unwrap(), &verification, id).await;
             server.abort();
             pool.close().await;
             return;

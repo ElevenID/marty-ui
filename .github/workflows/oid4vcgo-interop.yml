@@ -14,6 +14,9 @@ on:
       - rust/services/presentation-policy/src/native_kernel.rs
       - rust/services/presentation-policy/src/verification.rs
       - scripts/with_disposable_policy_owner_kms.py
+      - rust/crates/flow-acceptance/tests/support/oid4vcgo_callback.rs
+      - rust/services/flow/src/callback_delivery.rs
+      - rust/services/auth/src/credential_state.rs
       - rust/services/flow/src/registered_verification.rs
       - rust/services/flow/src/defined_verification.rs
       - rust/services/flow/src/http_providers.rs

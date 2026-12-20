@@ -4513,6 +4513,7 @@ dependencies = [
  "hmac 0.12.1",
  "http-body-util",
  "hyper",
+ "marty-auth",
  "marty-credential-template",
  "marty-didcomm",
  "marty-flow",

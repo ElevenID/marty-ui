@@ -26,6 +26,7 @@ hmac.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 marty-didcomm = { workspace = true, features = ["did_web"] }
+marty-auth = { path = "../../services/auth" }
 marty-flow = { path = "../../services/flow" }
 marty-gateway = { path = "../../services/gateway" }
 marty-issuance-service = { path = "../../services/issuance" }

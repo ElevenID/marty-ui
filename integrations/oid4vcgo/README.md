@@ -123,7 +123,14 @@ then occupies the callback slot. The valid submission must return HTTP
 slot is clear, the repository must commit an allow or deny decision,
 one nonce consumption and one pending callback. The test validates the
 receipt against both the stored result and the callback, then retries the
-submission and compares all three rows. No callback is sent.
+submission and compares all three rows.
+
+Only then does Flow dispatch the saved event to an organization-registered
+loopback listener. Auth's callback verifier checks the signed headers,
+timestamp, decision digest and receipt on each attempt. The receiver
+returns HTTP 503 once and accepts the retry. The delivered row must clear
+the destination and payload, and a third poll must find no work. This
+does not start an Auth login or contact an external destination.
 
 These eight callback cases deliberately use a prepared request, a fixture
 policy and a fixture trust profile. The signer CRL covers the certificate
@@ -159,7 +166,7 @@ The DC API cases still use the Go verification adapter. The native
 redirect transcript needs a response URI. DC API needs its own origin
 binding. Membership, publisher credentials and owner HTTP data remain
 fixtures. The tests exercise neither a production trust registry nor a
-signed external status list, delegated use, delivery or an external wallet.
+signed external status list, delegated use or an external wallet.
 No production traffic or key material is used.
 
 ## Compatibility limits
