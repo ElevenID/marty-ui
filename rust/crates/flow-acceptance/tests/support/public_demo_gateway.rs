@@ -256,6 +256,7 @@ mod oid4vcgo {
         let route = format!("/v1/flows/instances/{}/submit", input.flow);
         let request = if input.dc {
             HttpRequest::post(format!("{route}/dc-api"))
+                .header("origin", ORIGIN)
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({"protocol":"openid4vp-v1-signed","origin":ORIGIN,
@@ -372,6 +373,54 @@ mod oid4vcgo {
             application_approval: Default::default(),
         });
         let gateway = wrap(flow, ORIGIN, None).await;
+        if input.dc {
+            let path = format!("/v1/flows/instances/{id}/submit/dc-api");
+            let preflight = HttpRequest::builder()
+                .method("OPTIONS")
+                .uri(&path)
+                .header("origin", ORIGIN)
+                .header("access-control-request-method", "POST")
+                .header("access-control-request-headers", "content-type")
+                .body(Body::empty())
+                .unwrap();
+            let reply = gateway.router.clone().oneshot(preflight).await.unwrap();
+            assert!(reply.status().is_success());
+            assert_eq!(reply.headers()["access-control-allow-methods"], "POST");
+            assert_eq!(
+                reply.headers()["access-control-allow-headers"],
+                "Content-Type"
+            );
+            for origin in [None, Some("https://other.example")] {
+                let mut request = HttpRequest::post(&path);
+                if let Some(value) = origin {
+                    request = request.header("origin", value);
+                }
+                let reply = gateway
+                    .router
+                    .clone()
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(reply.status(), 403);
+            }
+            assert_eq!(gateway.observed.load(Ordering::SeqCst), 0);
+            let mismatch = HttpRequest::post(&path)
+                .header("origin", ORIGIN)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"origin":"https://other.example","data":{"response":input.jwe}})
+                        .to_string(),
+                ))
+                .unwrap();
+            let reply = gateway.router.clone().oneshot(mismatch).await.unwrap();
+            assert_eq!(reply.status(), 400);
+            let body = to_bytes(reply.into_body(), 16384).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["error"],
+                "dc_api_origin_mismatch"
+            );
+            assert!(observed.opened.lock().unwrap().is_none());
+        }
         let (status, body) = submit(&gateway, &input).await;
         assert_eq!(status, 409, "conflicting replay");
         assert_eq!(body["error"], "verification_replay_conflict");
@@ -405,7 +454,10 @@ mod oid4vcgo {
             assert_eq!(status, 400);
             assert_eq!(body["error"], "verification_already_processed");
         }
-        assert_eq!(gateway.observed.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            gateway.observed.load(Ordering::SeqCst),
+            if input.dc { 3 } else { 2 }
+        );
         assert!(observed.opened.lock().unwrap().as_deref() == Some(bytes.as_slice()));
         server.abort();
         pool.close().await;

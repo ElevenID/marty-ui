@@ -95,3 +95,11 @@ must return 409. A matching retry must preserve the existing response for
 its transport (already processed on redirect, completed on DC API).
 This test covers replay handling and the custody path. It does not establish
 a new authorization decision or exercise production traffic.
+
+The draft registers the existing Flow browser submission as a POST-only
+Gateway route for a UUID instance. It requires a single configured Origin,
+uses explicit preflight headers and keeps identity headers out of the
+upstream request. Flow rejects conflicting browser and payload origins
+before opening the response. The 2 MiB HTTP body ceiling is independent
+of the OID4VCgo 1 MiB compact-response ceiling. The 4 KiB limit for visitor
+session controls stays unchanged.

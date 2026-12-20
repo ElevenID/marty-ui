@@ -648,6 +648,26 @@ async fn submit_dc_api(
             "Unsupported Digital Credentials protocol",
         ));
     }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let origin = origin.to_str().map_err(|_| {
+            FlowHttpError::new(
+                StatusCode::BAD_REQUEST,
+                "dc_api_origin_mismatch",
+                "Invalid browser origin",
+            )
+        })?;
+        if request
+            .origin
+            .as_deref()
+            .is_some_and(|claimed| claimed != origin)
+        {
+            return Err(FlowHttpError::new(
+                StatusCode::BAD_REQUEST,
+                "dc_api_origin_mismatch",
+                "Submitted origin differs from the browser origin",
+            ));
+        }
+    }
     let mut instance = required_instance(&state, &instance_id).await?;
     crate::public_verification_session::require_wallet_session(&instance)?;
     // Origin observations below belong to the replacement record, not to the

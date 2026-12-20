@@ -6,6 +6,7 @@ on:
       - integrations/oid4vcgo/**
       - openbao/didcomm-authcrypt/**
       - rust/crates/flow-acceptance/tests/support/public_demo_gateway.rs
+      - rust/services/gateway/src/public_verification.rs
       - .github/workflows/oid4vcgo-interop.yml
 
 permissions:
