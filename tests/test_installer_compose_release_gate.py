@@ -96,7 +96,10 @@ def test_pr_gate_reuses_prefetched_dependencies_without_a_source_credential():
     boundary = names.index("Test the opt-in unsigned installer development boundary")
     gate = names.index("Require real Compose installer model compatibility")
     restore = names.index("Restore the attested public seed for protected installer tests")
-    assert authorize < fetch < compile_ < restore < boundary
+    assert authorize < fetch < restore < compile_ < boundary
+    assert steps[compile_]["shell"] == "bash"
+    assert "unset RUSTC_WRAPPER" in steps[compile_]["run"]
+    assert "RUSTFLAGS=" not in steps[compile_]["run"]
     step = steps[restore]
     assert step["id"] == "restore-installer-public-seed"
     assert "github.event_name == 'merge_group'" in step["if"]
