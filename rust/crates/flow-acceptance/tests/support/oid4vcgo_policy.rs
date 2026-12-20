@@ -162,6 +162,7 @@ impl Remote {
         policy: &pp::PresentationPolicy,
         fixture: &Registration,
         socket: &Path,
+        document: Arc<ManagedGrant>,
     ) -> Self {
         let org = policy.organization_id;
         let profile_id = policy.trust_profile_id.unwrap();
@@ -185,7 +186,7 @@ impl Remote {
         .execute(pool)
         .await
         .unwrap();
-        let issued = issuance::issue(pool, org, template_id, fixture, socket).await;
+        let issued = issuance::issue(pool, org, template_id, fixture, socket, document).await;
         let reference = marty_mdoc_status_binding::MdocStatusReference::from_issuer_signed_base64(
             &issued.credential,
         )

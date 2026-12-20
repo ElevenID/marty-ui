@@ -69,6 +69,7 @@ func registeredExchange(t *testing.T, signers pilotSigners, admin *api.Client, c
 		"tenant": org, "dc": dc, "registration": map[string]any{
 			"certificate": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
 			"verifier":    jose.JSONWebKey{Key: cert.PublicKey}, "issuer": jose.JSONWebKey{Key: documentKey},
+			"document_ref": documentRef, "request_ref": requestRef,
 			"anchor": fmt.Sprintf("%x", anchor), "wallet_nonce": walletNonce,
 			"issuer_ca": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})),
 			"adult":     adult, "suspend_pending": suspendPending, "workload": workload,
@@ -78,6 +79,13 @@ func registeredExchange(t *testing.T, signers pilotSigners, admin *api.Client, c
 	grant := filepath.Join(dir, "grant")
 	check(t, os.WriteFile(grant, nil, 0600))
 	cmd := flowCommand(ctx, os.Getenv("MARTY_TEST_GATEWAY"), dir, admin.Address(), caFile, data)
+	// The Signing Keys resolver can inspect only these public records. It
+	// receives neither of the controller's signing grants.
+	metadata := scopedClient(t, admin, "pilot-metadata", `path "transit/keys/`+documentRef+`" { capabilities=["read"] }
+path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
+	tokenFile := filepath.Join(dir, "metadata")
+	check(t, os.WriteFile(tokenFile, []byte(metadata.Token()), 0600))
+	cmd.Env = append(cmd.Env, "BAO_TOKEN_FILE="+tokenFile, "HAIP_PROFILE_REDIS_URL="+os.Getenv("HAIP_PROFILE_REDIS_URL"))
 	listener, done, err := startFlow(cmd, dir)
 	check(t, err)
 	defer listener.Close()
@@ -193,10 +201,12 @@ func registeredExchange(t *testing.T, signers pilotSigners, admin *api.Client, c
 		Holder  jose.JSONWebKey
 		Claims  map[string]any
 		DocType string
+		Ref     string
+		Version string
 	}
 	conn := receive(&build)
 	holder, ok := build.Holder.Key.(*ecdsa.PublicKey)
-	if !ok || !device.PublicKey.Equal(holder) || build.DocType != mdlType ||
+	if build.Ref != documentRef || build.Version != "1" || !ok || !device.PublicKey.Equal(holder) || build.DocType != mdlType ||
 		len(build.Claims) != 2 || build.Claims["age_over_18"] != adult || build.Claims["family_name"] != "Undisclosed" {
 		t.Fatal("issuance changed the holder, document type or claims")
 	}
@@ -244,9 +254,12 @@ func registeredExchange(t *testing.T, signers pilotSigners, admin *api.Client, c
 
 	// Sign exactly the input Flow supplied. Never accept a different protected
 	// header or return a signed replacement request to the wallet.
-	var input string
+	var input struct{ Ref, Version, Payload string }
 	conn = receive(&input)
-	encoded, err := base64.RawURLEncoding.DecodeString(input)
+	if input.Ref != requestRef || input.Version != "1" {
+		t.Fatal("unexpected verifier grant")
+	}
+	encoded, err := base64.RawURLEncoding.DecodeString(input.Payload)
 	check(t, err)
 	_, payload, ok := strings.Cut(string(encoded), ".")
 	if !ok {

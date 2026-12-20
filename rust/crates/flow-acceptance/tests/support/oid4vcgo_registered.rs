@@ -26,6 +26,8 @@ const ADMIN: &str = "pilot-publisher";
 #[derive(Clone, Deserialize)]
 pub(super) struct Registration {
     certificate: String,
+    document_ref: String,
+    request_ref: String,
     verifier: BTreeMap<String, Value>,
     issuer: BTreeMap<String, Value>,
     anchor: String,
@@ -36,7 +38,107 @@ pub(super) struct Registration {
     workload: BTreeMap<String, String>,
 }
 
+// The disposable controller supplies only the expected public bindings.
+// Signing Keys owns active profile selection, tenant scope and key metadata.
+use marty_signing_keys::{
+    compat::{IssuerContextRequest, SigningCompatibilityService},
+    documents::DocumentStore,
+    kms,
+    profiles::{normalize_profile, NormalizeProfileRequest, ProfileStore},
+    registry::RegistryStore,
+};
+
+const MANAGED: &str = "managed-openbao-transit";
+
+struct ManagedGrant {
+    store: ProfileStore,
+    service: Arc<SigningCompatibilityService>,
+    profile: Value,
+    public: BTreeMap<String, Value>,
+}
+
+impl ManagedGrant {
+    async fn provision(
+        store: &ProfileStore,
+        service: Arc<SigningCompatibilityService>,
+        org: &str,
+        did: &str,
+        purpose: &str,
+        reference: &str,
+        public: &BTreeMap<String, Value>,
+    ) -> Arc<Self> {
+        let id = format!("pilot-{purpose}");
+        let profile = normalize_profile(org, NormalizeProfileRequest {
+            profile_id: Some(id.clone()),
+            existing: None,
+            now: None,
+            body: json!({
+                "issuer_did":did, "key_purpose":purpose, "algorithm":"ES256",
+                "issuer_mode":"org_managed","status":"active",
+                "signing_service_id":MANAGED,"signing_key_reference":reference,
+                "verification_method_id":format!("{did}#{reference}"),
+                "credential_format":if purpose == "mdoc_dsc" { "MDOC" } else { "VC_JWT" },
+            }),
+        }).unwrap();
+        store.put(org, &id, profile.clone()).await.unwrap();
+        Arc::new(Self { store: store.clone(), service, profile, public: public.clone() })
+    }
+
+    async fn resolve(&self, org: &str, did: &str, purpose: &str, format: &str)
+        -> Result<Value, FlowProviderError>
+    {
+        let denied = || FlowProviderError::Rejected {
+            provider: "signing-keys",
+            message: "inactive or changed signing profile".into(),
+        };
+        let mut context = self.service.issuer_context(&IssuerContextRequest {
+            organization_id: org.into(),
+            issuer_did: Some(did.into()),
+            issuer_mode: "org_managed".into(),
+            credential_format: Some(format.into()),
+            key_purpose: Some(purpose.into()),
+            algorithm: Some("ES256".into()),
+        }).await.map_err(|_| denied())?;
+        if context["issuer_profile"] != self.profile || context["signing_service_id"] != MANAGED {
+            return Err(denied());
+        }
+        let reference = context["signing_key_reference"].as_str().ok_or_else(denied)?;
+        let metadata = kms::managed_openbao_metadata_existing(
+            &env::var("BAO_ADDR").unwrap(), reference,
+        ).await.map_err(|_| denied())?;
+        let public = &metadata["public_jwk"];
+        if metadata["status"] != "active" || metadata["selected_version"] != "1"
+            || public["kid"] != reference
+            || !["kty", "crv", "x", "y"].iter().all(|&name| {
+                public[name].is_string() && self.public.get(name) == Some(&public[name])
+            })
+        {
+            return Err(denied());
+        }
+        context["key_version"] = metadata["selected_version"].clone();
+        Ok(context)
+    }
+}
+
+async fn signing_profiles(org: &str, fixture: &Registration) -> (Arc<ManagedGrant>, Arc<ManagedGrant>) {
+    let registry = RegistryStore::connect(&env::var("HAIP_PROFILE_REDIS_URL").unwrap())
+        .await.unwrap().with_managed_openbao(Some(env::var("BAO_ADDR").unwrap()));
+    let store = ProfileStore::from_connection(registry.connection());
+    let documents = DocumentStore::from_connection(registry.connection());
+    let service = Arc::new(SigningCompatibilityService::new(registry, documents, store.clone(), None));
+    let issuer = ManagedGrant::provision(&store, service.clone(), org, ISSUER, "mdoc_dsc",
+        &fixture.document_ref, &fixture.issuer).await;
+    let verifier = ManagedGrant::provision(&store, service, org, VERIFIER, "oid4vp_request_signing",
+        &fixture.request_ref, &fixture.verifier).await;
+    let foreign = uuid::Uuid::new_v4().to_string();
+    assert!(issuer.resolve(&foreign, ISSUER, "mdoc_dsc", "mso_mdoc").await.is_err());
+    assert!(issuer.resolve(org, VERIFIER, "oid4vp_request_signing", "oauth-authz-req+jwt").await.is_err());
+    (issuer, verifier)
+}
+
 struct Catalog {
+    document: Arc<ManagedGrant>,
+    request: Arc<ManagedGrant>,
     org: String,
     registration: Registration,
     owner: Arc<Owner>,
@@ -196,19 +298,14 @@ impl SigningIdentityProvider for Catalog {
     ) -> Result<SigningIdentity, FlowProviderError> {
         assert_eq!(org, self.org);
         assert_eq!(alg, Some("ES256"));
-        let public = match (did, purpose, format) {
-            (VERIFIER, "oid4vp_request_signing", "oauth-authz-req+jwt") => {
-                &self.registration.verifier
-            }
-            (ISSUER, "mdoc_dsc", "mso_mdoc") => &self.registration.issuer,
-            _ => panic!("unconfigured fixture identity"),
-        };
+        let grant = if did == VERIFIER { &self.request } else { &self.document };
+        let context = grant.resolve(org, did, purpose, format).await?;
         Ok(SigningIdentity {
             organization_id: org.into(),
             issuer_did: did.into(),
-            verification_method_id: format!("{did}#test"),
-            signing_key_reference: purpose.into(),
-            public_jwk: public.clone(),
+            verification_method_id: context["verification_method_id"].as_str().unwrap().into(),
+            signing_key_reference: context["signing_key_reference"].as_str().unwrap().into(),
+            public_jwk: grant.public.clone(),
             key_purpose: purpose.into(),
             credential_format: format.into(),
             algorithm: "ES256".into(),
@@ -219,14 +316,20 @@ impl SigningIdentityProvider for Catalog {
         assert_eq!(request.organization_id, self.org);
         assert_eq!(request.issuer_did, VERIFIER);
         assert_eq!(request.key_purpose, "oid4vp_request_signing");
-        assert_eq!(request.signing_key_reference, request.key_purpose);
+        let context = self.request.resolve(&self.org, VERIFIER, &request.key_purpose,
+            &request.credential_format).await?;
+        assert_eq!(context["signing_key_reference"], request.signing_key_reference);
+        assert_eq!(context["verification_method_id"], request.verification_method_id);
         assert_eq!(request.algorithm, "ES256");
         assert_eq!(request.credential_format, "oauth-authz-req+jwt");
         Ok(SigningResult {
             issuer_did: request.issuer_did.clone(),
             verification_method_id: request.verification_method_id.clone(),
             algorithm: request.algorithm.clone(),
-            signature_raw_b64url: self.exchange(json!(request.payload_b64url)),
+            signature_raw_b64url: self.exchange(json!({
+                "ref":context["signing_key_reference"],"version":context["key_version"],
+                "payload":request.payload_b64url
+            })),
         })
     }
 }
@@ -408,8 +511,9 @@ pub(super) async fn run(
         opened: Mutex::new(None),
     });
     let mut owner = Owner::new(&input, registration.anchor.clone(), observed, work);
+    let (document, request) = signing_profiles(&input.tenant, &registration).await;
     owner.remote =
-        Some(policy::Remote::start(pool, &owner.policy, &registration, &owner.socket).await);
+        Some(policy::Remote::start(pool, &owner.policy, &registration, &owner.socket, document.clone()).await);
     let owner = Arc::new(owner);
     let request_object = RequestObjectOptions {
         client_id_scheme: Oid4vpClientIdScheme::X509Hash,
@@ -418,6 +522,8 @@ pub(super) async fn run(
         ..Default::default()
     };
     let catalog = Arc::new(Catalog {
+        document,
+        request,
         org: input.tenant.clone(),
         registration,
         owner: owner.clone(),

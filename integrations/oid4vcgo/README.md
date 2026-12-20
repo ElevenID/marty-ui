@@ -56,16 +56,21 @@ and gives each signer update access only to its own path.
 
 | Purpose | Transit signing path |
 | --- | --- |
-| mDL issuer | `pilot-signing/sign/{tenant}-mdl` |
-| Verifier request | `pilot-signing/sign/{tenant}-request` |
+| mDL issuer | `transit/sign/cred-dsc-{tenant UUIDv5}-pilot` |
+| Verifier request | `transit/sign/oid4vp-verifier-{tenant UUIDv5}-pilot` |
 
 OID4VCgo accepts the fork's `openbao.NewES256Signer` directly as a
 `crypto.Signer`. For registered requests Go JOSE wraps that signer and
 the controller checks the signed input against Flow's original bytes.
 The fork's separate Transit tests exercise FAPIgo's `NewKeyManagerFromSigners`
 and record sealing. Marty still owns the pre-authorized token and flow state.
-These fixtures exercise key custody. They do not select signing grants
-through Marty's production issuer profiles.
+Registered exchanges use the Signing Keys profile store in disposable Redis.
+The controller seeds two organization-managed profiles. Signing Keys resolves
+the active profile and checks the key purpose, tenant, format and service.
+A read-only client checks the selected Transit version and public JWK against
+the test certificate before the controller uses its separate signing grant.
+Revoking the issuer profile blocks resolution on a pending offer. The fixture
+restores the profile for redemption. Provisioning and token delivery stay local.
 
 ## Reproduce
 

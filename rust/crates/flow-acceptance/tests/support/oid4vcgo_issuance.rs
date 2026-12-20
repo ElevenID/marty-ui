@@ -101,11 +101,9 @@ impl InitiationDidcommDelivery for CatalogFixture {
 }
 
 struct Signer {
-    tenant: String,
-    profile: String,
+    grant: Arc<ManagedGrant>,
     built: AtomicBool,
     socket: std::path::PathBuf,
-    key: Value,
 }
 
 #[async_trait]
@@ -116,21 +114,25 @@ impl IssuerContextResolver for Signer {
         format: &str,
         _: bool,
     ) -> Result<IssuerContext, CredentialIssuanceError> {
-        assert_eq!(transaction.organization_id, self.tenant);
-        assert_eq!(format, "mso_mdoc");
-        assert_eq!(transaction.issuer_did.as_deref(), Some(ISSUER));
-        if let Some(profile) = &transaction.issuer_profile_id {
-            assert_eq!(profile, &self.profile);
+        let unavailable = || CredentialIssuanceError::IssuerUnavailable("inactive signing grant".into());
+        let did = transaction.issuer_did.as_deref().ok_or_else(unavailable)?;
+        let context = self.grant.resolve(&transaction.organization_id, did, "mdoc_dsc", format)
+            .await.map_err(|_| unavailable())?;
+        let profile = context["issuer_profile_id"].as_str().ok_or_else(unavailable)?;
+        if transaction.issuer_profile_id.as_deref().is_some_and(|id| id != profile)
+            || transaction.issuer_algorithm.as_deref() != Some("ES256")
+        {
+            return Err(unavailable());
         }
         Ok(IssuerContext {
-            issuer_profile_id: self.profile.clone(),
+            issuer_profile_id: profile.into(),
             issuer_did: ISSUER.into(),
-            signing_service_id: "disposable-mdl".into(),
+            signing_service_id: MANAGED.into(),
             algorithm: "ES256".into(),
-            verification_method_id: None,
-            public_jwk: Some(self.key.clone()),
+            verification_method_id: Some(context["verification_method_id"].as_str().unwrap().into()),
+            public_jwk: Some(json!(self.grant.public)),
             certificate_chain: vec![],
-            raw_context: json!({}),
+            raw_context: context,
         })
     }
 }
@@ -142,14 +144,18 @@ impl CredentialBuilder for Signer {
         input: &CredentialBuildRequest,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
         assert!(!self.built.swap(true, Ordering::SeqCst), "duplicate signing attempt");
-        assert_eq!(input.organization_id, self.tenant);
-        assert_eq!(input.issuer.issuer_profile_id, self.profile);
+        let context = self.grant.resolve(&input.organization_id, &input.issuer.issuer_did,
+            "mdoc_dsc", &input.remote_credential_format).await
+            .map_err(|_| CredentialIssuanceError::IssuerUnavailable("profile changed".into()))?;
+        assert_eq!(context["issuer_profile_id"], input.issuer.issuer_profile_id);
+        assert_eq!(context["signing_key_reference"].as_str(), input.issuer.signing_key_reference());
         assert_eq!(input.credential_type, MDL);
         assert_eq!(input.remote_credential_format, "mso_mdoc");
-        assert_eq!(input.issuer.public_jwk.as_ref(), Some(&self.key));
+        assert_eq!(input.issuer.public_jwk.as_ref(), Some(&json!(self.grant.public)));
         let credential = exchange(
             &self.socket,
-            json!({"holder":input.holder_jwk,"claims":input.claims,"doctype":input.credential_type}),
+            json!({"ref":context["signing_key_reference"],"version":context["key_version"],
+                "holder":input.holder_jwk,"claims":input.claims,"doctype":input.credential_type}),
         );
         Ok(BuiltCredential {
             credential_id: input.credential_id.clone(),
@@ -200,6 +206,7 @@ pub(super) async fn issue(
     template: &str,
     fixture: &Registration,
     socket: &Path,
+    grant: Arc<ManagedGrant>,
 ) -> ExistingCredential {
     let key = uuid::Uuid::new_v4().simple().to_string();
     let tokens = Arc::new(PostgresTokenExchangeRepository::new(pool.clone(), &key));
@@ -213,11 +220,9 @@ pub(super) async fn issue(
     let nonces = Arc::new(PostgresProofNonceRepository::new(pool.clone()));
     let repository = Arc::new(PostgresCredentialRepository::new(pool.clone(), &key));
     let signer = Arc::new(Signer {
-        tenant: org.to_string(),
-        profile: uuid::Uuid::new_v4().to_string(),
+        grant,
         built: AtomicBool::new(false),
         socket: socket.into(),
-        key: json!(fixture.issuer),
     });
     let config = IssuanceServiceConfig::from_values(std::iter::empty::<(String, String)>()).unwrap();
     let catalog = Arc::new(CatalogFixture { org: org.to_string(), pool: pool.clone() });
@@ -252,6 +257,15 @@ pub(super) async fn issue(
     assert!(!recovered.created);
     assert_eq!(created.transaction.id, recovered.transaction.id);
     assert!(created.transaction.pre_authorized_code == recovered.transaction.pre_authorized_code);
+    // Re-read the canonical profile even for an offer already reserved.
+    let pending = &recovered.transaction;
+    let id = pending.issuer_profile_id.as_deref().unwrap();
+    let mut revoked = signer.grant.profile.clone();
+    revoked["status"] = json!("revoked");
+    signer.grant.store.put(&pending.organization_id, id, revoked).await.unwrap();
+    assert!(signer.resolve(pending, "mso_mdoc", false).await.is_err());
+    assert!(!signer.built.load(Ordering::SeqCst));
+    signer.grant.store.put(&pending.organization_id, id, signer.grant.profile.clone()).await.unwrap();
     let projected = InitiationOfferProjector::new(BASE, catalog).unwrap()
         .project(recovered, &request).await.unwrap();
     let transaction = projected.id;

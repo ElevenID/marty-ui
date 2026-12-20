@@ -14,7 +14,7 @@ def main():
         raise ValueError("expected disposable loopback OpenBao")
     root = Path(ca).parent
     bao = Bao(address, Path(ca), sys.stdin.read())
-    owner = owner_environment(bao, root, address)
+    owner = owner_environment(bao, root, address, reuse_transit=True)
     # Output only public parameters and paths to the two scoped grants.
     json.dump(policy_workload_environment(bao, root, address, owner), sys.stdout)
 

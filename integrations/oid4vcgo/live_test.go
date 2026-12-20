@@ -178,7 +178,13 @@ func TestLiveRecipient(t *testing.T) {
 	rejected(t, t.Context(), rotated, fresh)
 }
 
-const pilotTenant = "00000000-0000-4000-8000-000000000001"
+const (
+	pilotTenant = "00000000-0000-4000-8000-000000000001"
+	// Marty validates the purpose prefix and UUIDv5 tenant namespace.
+	tenantNamespace = "c0496365873c56a7a1fdcd5cd6ba6464"
+	documentRef     = "cred-dsc-" + tenantNamespace + "-pilot"
+	requestRef      = "oid4vp-verifier-" + tenantNamespace + "-pilot"
+)
 
 type pilotSigners struct {
 	document, request crypto.Signer
@@ -188,11 +194,10 @@ type pilotSigners struct {
 // client for one tenant and purpose and the trusted public key for version 1.
 func provisionSigners(t *testing.T, admin *api.Client) pilotSigners {
 	t.Helper()
-	const mount = "pilot-signing"
+	const mount = "transit"
 	check(t, admin.Sys().Mount(mount, &api.MountInput{Type: "transit"}))
-	newSigner := func(purpose string) crypto.Signer {
+	newSigner := func(name string) crypto.Signer {
 		t.Helper()
-		name := pilotTenant + "-" + purpose
 		path := mount + "/keys/" + name
 		_, err := admin.Logical().Write(path, map[string]any{"type": "ecdsa-p256"})
 		check(t, err)
@@ -222,7 +227,7 @@ func provisionSigners(t *testing.T, admin *api.Client) pilotSigners {
 		check(t, err)
 		return signer
 	}
-	keys := pilotSigners{document: newSigner("mdl"), request: newSigner("request")}
+	keys := pilotSigners{document: newSigner(documentRef), request: newSigner(requestRef)}
 	if keys.document.Public().(*ecdsa.PublicKey).Equal(keys.request.Public()) {
 		t.Fatal("issuer and verifier must have separate signing keys")
 	}
@@ -308,7 +313,7 @@ func TestLiveResponse(t *testing.T) {
 					_, err := s.Sign(rand.Reader, digest[:], crypto.SHA256)
 					return err
 				}
-				check(t, admin.Sys().PutPolicy(pilotTenant+"-mdl", `path "pilot-signing/*" { capabilities=["deny"] }`))
+				check(t, admin.Sys().PutPolicy(documentRef, `path "transit/*" { capabilities=["deny"] }`))
 				if sign(signers.document) == nil {
 					t.Fatal("retired document grant still signed")
 				}
