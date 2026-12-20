@@ -276,6 +276,9 @@ mod oid4vcgo {
                 CLAIM,
             );
             policy.accepted_credential_types = vec![MDL.into()];
+            if input.registration.is_some() {
+                policy.trust_profile_id = Some(uuid::Uuid::new_v4());
+            }
             let requirement = &mut policy.credential_requirements[0];
             requirement.credential_payload_format = "MDOC".into();
             requirement.credential_template_id = if input.registration.is_some() {

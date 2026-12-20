@@ -219,8 +219,9 @@ impl Remote {
             "INSERT INTO credential_template_service.credential_templates
              (id, organization_id, name, status, credential_type, vct, doctype, claims,
               supported_formats, credential_payload_format, issuer_did, issuer_algorithm,
-              trust_profile_id, created_at, updated_at)
-             VALUES ($1,$2,$1,'active',$3,'',$3,$4,jsonb_build_array('MDOC'::text),'MDOC',$5,'ES256',$6,NOW(),NOW())",
+              trust_profile_id, compliance_profile_id, created_at, updated_at)
+             VALUES ($1,$2,$1,'active',$3,'',$3,$4,jsonb_build_array('MDOC'::text),'MDOC',$5,'ES256',
+                     $6,'10000000-0000-0000-0000-000000000002',NOW(),NOW())",
         )
         .bind(template_id)
         .bind(org.to_string())
