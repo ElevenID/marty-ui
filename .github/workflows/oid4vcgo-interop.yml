@@ -10,6 +10,12 @@ on:
       - rust/crates/flow-acceptance/tests/support/oid4vcgo_registered.rs
       - rust/crates/flow-acceptance/tests/support/oid4vcgo_policy.rs
       - rust/services/flow/src/grpc_providers.rs
+      - rust/services/credential-template/src/http_service.rs
+      - rust/services/credential-template/src/postgres.rs
+      - rust/services/credential-template/migrations/**
+      - rust/services/trust-profile/src/http_service.rs
+      - rust/services/trust-profile/src/postgres.rs
+      - rust/services/trust-profile/migrations/**
       - rust/services/issuance/src/credential_management*.rs
       - rust/services/issuance/src/http.rs
       - rust/services/issuance/migrations/**

@@ -178,8 +178,12 @@ The harness compares the transcript with Go byte for byte and passes
 Flow's unchanged request to Policy. Changing only the origin must deny
 without claims or a status lookup.
 
-Membership, publisher credentials, trust profiles and template data remain
-fixtures. The tests exercise neither a production trust registry nor a
+Trust Profile and Credential Template serve their internal HTTP routes
+from migrated PostgreSQL stores. Flow's catalog adapter reads those same
+records. The checks reject a foreign organization, observe template
+deprecation and reject a suspended profile after completion. The test
+seeds the records and uses fixtures for membership, publisher credentials
+and wallet format discovery. The tests exercise neither a production trust registry nor a
 signed external status list, delegated use or an external wallet.
 No production traffic or key material is used.
 

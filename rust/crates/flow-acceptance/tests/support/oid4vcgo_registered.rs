@@ -7,6 +7,7 @@ use marty_flow::{
     SigningIdentity, SigningIdentityProvider, SigningRequest, SigningResult,
     VerificationStartOptions,
 };
+use marty_trust_profile::TrustProfileRepository;
 use std::sync::atomic::AtomicBool;
 
 pub(super) mod policy {
@@ -108,11 +109,19 @@ impl FlowReferenceProvider for Catalog {
         assert_eq!(id, self.owner.policy.trust_profile_id.unwrap().to_string());
         assert!(matches!(principal, ADMIN | OPERATOR));
         assert_eq!(org, self.org);
+        let remote = self.owner.remote.as_ref().unwrap();
+        let profile = remote
+            .profiles
+            .profile_by_id(id.parse().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(profile.organization_id, org);
         Ok(FlowReference {
             kind,
             id: id.into(),
             organization_id: Some(org.into()),
-            status: "active".into(),
+            status: json!(profile.status).as_str().unwrap().into(),
             system_owned: false,
         })
     }
@@ -124,12 +133,20 @@ impl CredentialTemplateProvider for Catalog {
         &self,
         id: &str,
     ) -> Result<CredentialTemplateReference, FlowProviderError> {
-        assert_eq!(id, "pilot-mdl");
+        let remote = self.owner.remote.as_ref().unwrap();
+        let template = remote.templates.template_by_id(id).await.unwrap().unwrap();
+        assert_eq!(template.organization_id, self.org);
+        assert_eq!(template.claims.len(), 1);
+        let claim = &template.claims[0];
         Ok(serde_json::from_value(json!({
-            "id":id,"organization_id":self.org,"status":"ACTIVE","credential_type":MDL,
-            "doctype":MDL,"supported_formats":["mso_mdoc"],"credential_format":"MDOC",
-            "issuer_did":ISSUER,"issuer_algorithm":"ES256",
-            "claims":[{"name":CLAIM,"mdoc_namespace":NAMESPACE,"mdoc_element_identifier":CLAIM}]
+            "id":template.id,"organization_id":template.organization_id,
+            "status":template.status.as_str().to_ascii_uppercase(),
+            "credential_type":template.credential_type,"doctype":template.doctype,
+            "supported_formats":template.supported_formats,
+            "credential_format":template.credential_payload_format,
+            "issuer_did":template.issuer_did,"issuer_algorithm":template.issuer_algorithm,
+            "claims":[{"name":claim.name,"mdoc_namespace":claim.mdoc_namespace,
+                "mdoc_element_identifier":claim.mdoc_element_identifier}]
         }))
         .unwrap())
     }
@@ -457,11 +474,6 @@ pub(super) async fn run(
     catalog.change_rule(false).await;
     assert!(saved().await.unwrap().unwrap() == before);
     let remote = owner.remote.as_ref().unwrap();
-    remote.retired.store(true, Ordering::SeqCst);
-    let retired = remote.client.get_policy(&owner.policy.id.to_string()).await;
-    assert!(matches!(retired, Err(FlowProviderError::Rejected { .. })));
-    remote.retired.store(false, Ordering::SeqCst);
-    assert!(saved().await.unwrap().unwrap() == before);
     let jwt = retrieve(&gateway, &path, nonce, 200).await;
     let stored = saved().await.unwrap().unwrap();
     let context = &stored.context;
@@ -513,5 +525,6 @@ pub(super) async fn run(
     check_decision(&gateway, &input, pool, &owner).await;
     let committed = saved().await.unwrap().unwrap();
     remote.check_inactive_status().await;
+    remote.check_catalog_changes(&owner.policy).await;
     assert!(saved().await.unwrap().unwrap() == committed);
 }

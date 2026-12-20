@@ -278,7 +278,11 @@ mod oid4vcgo {
             policy.accepted_credential_types = vec![MDL.into()];
             let requirement = &mut policy.credential_requirements[0];
             requirement.credential_payload_format = "MDOC".into();
-            requirement.credential_template_id = "pilot-mdl".into();
+            requirement.credential_template_id = if input.registration.is_some() {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                "pilot-mdl".into()
+            };
             // The verifier checks document validity and the signer CRL. This
             // fixture has no credential status list or issuance-time policy.
             requirement.max_age_seconds = None;

@@ -2,11 +2,8 @@
 // native verifier with test HTTP sources on loopback. No derived claims,
 // issuer trust results or holder authentication flags come from the wallet.
 use super::*;
-use axum::{
-    http::{HeaderMap, StatusCode},
-    routing::get,
-    Json,
-};
+use axum::http::StatusCode;
+use marty_credential_template as ct;
 use marty_flow::{
     FlowGrpcChannelFactories, FlowWorkloadChannelFactory, GrpcPresentationPolicyProvider,
 };
@@ -24,6 +21,8 @@ use marty_issuance_service::{
 };
 use marty_oid4vci::discovery::StaticDiscoveryDocuments;
 use marty_service_runtime::{RemoteTlsIdentityFiles, TlsIdentityNames, WorkloadTlsFiles};
+use marty_trust_profile::{self as tp, TrustProfileRepository};
+use pp::PresentationTrustResolver;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
@@ -32,7 +31,9 @@ pub(in super::super) struct Remote {
     pub(super) store: Arc<pp::PostgresPolicyStore>,
     pub(in super::super) binding: Value,
     pub(in super::super) status_reads: Arc<AtomicUsize>,
-    pub(super) retired: Arc<AtomicBool>,
+    pub(super) profiles: Arc<tp::PostgresTrustProfileRepository>,
+    pub(super) templates: Arc<ct::PostgresCredentialTemplateStore>,
+    control: Arc<pp::NativePresentationControlPlane>,
     status: CredentialManagementHttpService,
     issued_id: String,
     pub(in super::super) active: std::sync::OnceLock<PresentationEvaluationRequest>,
@@ -70,20 +71,29 @@ impl CredentialLifecycleEventSink for LocalDelivery {
     async fn emit(&self, _: CredentialLifecycleEvent) {}
 }
 
-async fn seed_issuance(pool: &PgPool, org: uuid::Uuid, reference: &str, issued: &str) -> String {
+async fn seed_issuance(
+    pool: &PgPool,
+    org: uuid::Uuid,
+    template: &str,
+    reference: &str,
+    issued: &str,
+) -> String {
     // Registered exchanges share the disposable database and use distinct records.
     let fresh: bool = sqlx::query_scalar("SELECT to_regnamespace('issuance_service') IS NULL")
         .fetch_one(pool)
         .await
         .unwrap();
     if fresh {
-        for migration in [
-            include_str!("../../../../services/organization/migrations/0001_organization_schema.sql"),
-            include_str!("../../../../services/credential-template/migrations/0001_credential_template_schema.sql"),
-            include_str!("../../../../services/credential-template/migrations/0002_legacy_data_reconciliation.sql"),
-        ] {
-            sqlx::raw_sql(migration).execute(pool).await.unwrap();
-        }
+        sqlx::raw_sql(include_str!(
+            "../../../../services/organization/migrations/0001_organization_schema.sql"
+        ))
+        .execute(pool)
+        .await
+        .unwrap();
+        ct::migration::migrate_credential_template_schema(pool)
+            .await
+            .unwrap();
+        tp::run_migrations(pool).await.unwrap();
         marty_issuance_service::migration::migrate_owned_schema(pool, org)
             .await
             .unwrap();
@@ -96,7 +106,7 @@ async fn seed_issuance(pool: &PgPool, org: uuid::Uuid, reference: &str, issued: 
         "INSERT INTO issuance_service.issued_credentials
          (id,transaction_id,organization_id,credential_template_id,issuer_did,status,
           mdoc_status_reference,credential_jwt,credential_hash,status_updated_at,revoked,issued_at)
-         VALUES ($1,$1,$2,'pilot-mdl',$3,'active',$4,$5,$6,NOW(),false,NOW())",
+         VALUES ($1,$1,$2,$7,$3,'active',$4,$5,$6,NOW(),false,NOW())",
     )
     .bind(&id)
     .bind(org.to_string())
@@ -104,6 +114,7 @@ async fn seed_issuance(pool: &PgPool, org: uuid::Uuid, reference: &str, issued: 
     .bind(reference)
     .bind(issued)
     .bind(hex::encode(Sha256::digest(issued.as_bytes())))
+    .bind(template)
     .execute(pool)
     .await
     .unwrap();
@@ -138,6 +149,34 @@ impl Remote {
         }
     }
 
+    pub(super) async fn check_catalog_changes(&self, policy: &pp::PresentationPolicy) {
+        let id = &policy.credential_requirements[0].credential_template_id;
+        let org = policy.organization_id;
+        let mut template = self.templates.template_by_id(id).await.unwrap().unwrap();
+        template.deprecate(time::OffsetDateTime::now_utc());
+        self.templates.save_template(&template).await.unwrap();
+        let changed = self.control.load_credential_template(id, org).await.unwrap();
+        assert_eq!(changed.status, "DEPRECATED");
+        assert_eq!(changed.doctype.as_deref(), Some(MDL));
+
+        let profile_id = policy.trust_profile_id.unwrap();
+        let mut profile = self
+            .profiles
+            .profile_by_id(profile_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let previous = profile.updated_at;
+        profile.suspend(time::OffsetDateTime::now_utc());
+        assert!(self
+            .profiles
+            .save_profile(&profile, Some(previous))
+            .await
+            .unwrap());
+        let retired = self.client.get_policy(&policy.id.to_string()).await;
+        assert!(matches!(retired, Err(FlowProviderError::Rejected { .. })));
+    }
+
     pub(super) async fn start(
         pool: &PgPool,
         policy: &pp::PresentationPolicy,
@@ -151,41 +190,51 @@ impl Remote {
             &fixture.issued,
         )
         .unwrap();
-        let profile = json!({
-            "id":profile_id,"organization_id":org,"status":"ACTIVE",
-            "trust_purposes":["CREDENTIAL_ISSUER"], "supported_formats":["MDOC"],
-            "allowed_issuers":[reference.issuer_id()],
-            "trust_sources":[{"source_type":"ROOT_CA","enabled":true,"certificate_pem":fixture.issuer_ca}],
-            "allowed_algorithms":["ES256"],"min_key_size_rsa":2048,"min_key_size_ec":256,
-            "require_key_usage":true,"max_chain_depth":5,"allow_self_signed":true,
+        let template_id = &policy.credential_requirements[0].credential_template_id;
+        let issued_id =
+            seed_issuance(pool, org, template_id, &reference.to_string(), &fixture.issued).await;
+        let profiles = Arc::new(tp::PostgresTrustProfileRepository::new(pool.clone()));
+        let templates = Arc::new(ct::PostgresCredentialTemplateStore::new(pool.clone()));
+        let now = time::OffsetDateTime::now_utc();
+        let profile: tp::TrustProfile = serde_json::from_value(json!({
+            "id":profile_id,"organization_id":org,"name":format!("Pilot {profile_id}"),
+            "status":"active","profile_type":"CUSTOM","compliance_status":"COMPLIANT",
+            "trust_purposes":["CREDENTIAL_ISSUER"],"supported_formats":["MDOC"],
+            "allowed_issuers":[reference.issuer_id()],"auto_generated":false,
+            "system_issuer_overrides":{},"compatible_compliance_codes":[],
+            "trust_sources":[{"id":uuid::Uuid::new_v4(),"name":"Pilot CA","source_type":"ROOT_CA",
+                "enabled":true,"certificate_pem":fixture.issuer_ca,"pinned_certificates":[],
+                "refresh_interval_hours":24,"registry_sequence":0,"registry_entries":{}}],
+            "validation_rules":{"allowed_algorithms":["ES256"],"allow_self_signed":true},
             "certificate_policy":{"trust_anchor_validity":"SUPPLIED_ONLY","trust_anchor_constraints":"SUPPLIED_ONLY","direct_pin_self_signature":"NOT_REQUIRED"},
-            "time_policy":{"max_clock_skew_seconds":0,"credential_freshness_hours":null,"require_not_before":true,"require_expiration":true},
-            "revocation_policy":{"check_mode":"HARD_FAIL","check_crl":false,"check_ocsp":false,"check_status_list":true,"cache_duration_hours":1,"offline_grace_period_hours":0},
-            "revocation_services":{"enabled_methods":["STATUS_LIST"]}
-        });
-        let retired = Arc::new(AtomicBool::new(false));
-        let inactive = retired.clone();
+            "time_policy":{"clock_skew_seconds":0},
+            "revocation_policy":{"check_mode":"HARD_FAIL","check_crl":false,"check_ocsp":false,
+                "check_status_list":true,"offline_grace_period_hours":0},
+            "created_at":marty_service_contracts::utc_timestamp::format(now).unwrap(),
+            "updated_at":marty_service_contracts::utc_timestamp::format(now).unwrap()
+        }))
+        .unwrap();
+        assert!(profiles.save_profile(&profile, None).await.unwrap());
+        sqlx::query(
+            "INSERT INTO credential_template_service.credential_templates
+             (id, organization_id, name, status, credential_type, vct, doctype, claims,
+              supported_formats, credential_payload_format, issuer_did, issuer_algorithm,
+              trust_profile_id, created_at, updated_at)
+             VALUES ($1,$2,$1,'active',$3,'',$3,$4,jsonb_build_array('MDOC'::text),'MDOC',$5,'ES256',$6,NOW(),NOW())",
+        )
+        .bind(template_id)
+        .bind(org.to_string())
+        .bind(MDL)
+        .bind(json!([{"name":CLAIM,"claim_type":"boolean","mdoc_namespace":NAMESPACE,
+            "mdoc_element_identifier":CLAIM}]))
+        .bind(ISSUER)
+        .bind(profile_id.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
         let status_reads = Arc::new(AtomicUsize::new(0));
         let reads = status_reads.clone();
         let reference = reference.to_string();
-        let trust = get(move |headers: HeaderMap| {
-            let mut document = profile.clone();
-            if inactive.load(Ordering::SeqCst) {
-                document["status"] = json!("INACTIVE");
-            }
-            async move {
-                assert_eq!(headers["x-service-token"], WORKLOAD);
-                Json(document)
-            }
-        });
-        let template = get(move |headers: HeaderMap| async move {
-            assert_eq!(headers["x-service-token"], WORKLOAD);
-            Json(json!({
-                "id":"pilot-mdl","organization_id":org,"credential_type":MDL,
-                "doctype":MDL,"vct":null,"status":"ACTIVE"
-            }))
-        });
-        let issued_id = seed_issuance(pool, org, &reference, &fixture.issued).await;
         let lifecycle = CredentialManagementService::new(
             Arc::new(PostgresCredentialManagementRepository::new(pool.clone())),
             Arc::new(LocalDelivery),
@@ -222,30 +271,82 @@ impl Remote {
                 }
             },
         ));
-        let template_path = format!(
-            "/internal/v1/organizations/{org}/credential-templates/pilot-mdl/verification-type"
-        );
-        let api = Router::new()
-            .route(&format!("/internal/v1/trust-profiles/{profile_id}"), trust)
-            .route(&template_path, template)
-            .nest("/owner", issuance);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let sources = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
         let timeout = Duration::from_secs(5);
+        let token = Some(WORKLOAD);
+        let auth = Arc::new(
+            mmf_security::ServiceTokenAuthenticator::new(Some(WORKLOAD.into()), true).unwrap(),
+        );
+        let trust = tp::trust_profile_router(tp::TrustProfileHttpState {
+            flow_owner: None,
+            application: Arc::new(tp::TrustProfileApplication::new(
+                profiles.clone(),
+                Arc::new(
+                    tp::NativeTrustProfileControlPlane::connect_lazy(&base, token, timeout).unwrap(),
+                ),
+            )),
+            repository: profiles.clone(),
+            service_authenticator: auth.clone(),
+            internal_api_key: None,
+            registry_synchronizer: Arc::new(
+                tp::NativeTrustRegistrySynchronizer::new(profiles.clone(), timeout, [], None)
+                    .unwrap(),
+            ),
+        });
+        let dependencies = Arc::new(
+            ct::control_plane::NativeCredentialTemplateControlPlane::connect_lazy(
+                &base, &base, token, base.clone(), None, base.clone(), timeout,
+            )
+            .unwrap(),
+        );
+        let template = ct::http_service::credential_template_router(
+            ct::http_service::CredentialTemplateHttpState {
+                application: Arc::new(ct::application::CredentialTemplateApplication::new(
+                    templates.clone(),
+                    dependencies.clone(),
+                )),
+                registry_application: Arc::new(
+                    ct::registry_application::CredentialTemplateRegistryApplication::new(
+                        templates.clone(),
+                        templates.clone(),
+                        dependencies,
+                    ),
+                ),
+                service_authenticator: auth,
+                environment: ct::RuntimeEnvironment::Test,
+            },
+        );
+        let api = Router::new()
+            .nest("/trust", trust)
+            .nest("/templates", template)
+            .nest("/owner", issuance);
+        let sources = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
         let control = Arc::new(
             pp::NativePresentationControlPlane::connect_lazy(
                 &base,
-                &base,
+                &format!("{base}/trust"),
                 &format!("{base}/owner/v1/issuance/credentials/{{credential_id}}/status"),
                 Some(WORKLOAD),
                 Some(STATUS_KEY),
                 timeout,
             )
             .unwrap()
-            .with_verification_sources(&base, &base)
+            .with_verification_sources(&format!("{base}/templates"), &base)
             .unwrap(),
         );
+        let current = control
+            .load_credential_template(template_id, org)
+            .await
+            .unwrap();
+        assert_eq!(current.status, "ACTIVE");
+        assert_eq!(current.doctype.as_deref(), Some(MDL));
+        let foreign = uuid::Uuid::new_v4();
+        assert!(control.load_profile(profile_id, foreign).await.is_err());
+        assert!(control
+            .load_credential_template(template_id, foreign)
+            .await
+            .is_err());
         let verifier = Arc::new(
             pp::VerifiedFactsOrchestrator::new(
                 Arc::new(pp::RustCredentialKernel),
@@ -257,7 +358,7 @@ impl Remote {
         pp::migrate_presentation_policy_schema(pool).await.unwrap();
         let store = Arc::new(pp::PostgresPolicyStore::new(pool.clone()));
         store.save_policy(policy).await.unwrap();
-        let app = Arc::new(pp::PolicyApplication::new(store.clone(), control));
+        let app = Arc::new(pp::PolicyApplication::new(store.clone(), control.clone()));
         let values = &fixture.workload;
         let tls = |prefix: &str| WorkloadTlsFiles {
             ca_certificate: std::path::PathBuf::from(&values["MARTY_TEST_POLICY_WORKLOAD_CA_CERT"]),
@@ -327,7 +428,9 @@ impl Remote {
             client,
             store,
             binding,
-            retired,
+            profiles,
+            templates,
+            control,
             status_reads,
             status,
             issued_id,

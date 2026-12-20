@@ -38,6 +38,7 @@ marty-presentation-policy = { path = "../../services/presentation-policy" }
 marty-release-evidence = { path = "../release-evidence" }
 marty-signing-grant = { path = "../signing-grant" }
 marty-signing-keys = { path = "../../services/signing-keys" }
+marty-trust-profile = { path = "../../services/trust-profile" }
 marty-verification = { workspace = true, features = ["csca"] }
 mmf-platform.workspace = true
 mmf-push.workspace = true

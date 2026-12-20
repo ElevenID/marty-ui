@@ -4530,6 +4530,7 @@ dependencies = [
  "marty-service-runtime",
  "marty-signing-grant",
  "marty-signing-keys",
+ "marty-trust-profile",
  "marty-verification",
  "mmf-platform",
  "mmf-push",
