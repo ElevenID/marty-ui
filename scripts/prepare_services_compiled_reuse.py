@@ -31,6 +31,7 @@ DOCKERFILE = "services/Dockerfile"
 RELEASE_SEED_DOCKERFILE_SHA256 = "sha256:aad58b01ff27f34f4580157f71b821efcb7ec761bf3be4f4a6b5961c83442d43"
 RELEASE_SMOKE_DOCKERFILE_SHA256 = "sha256:91c8257490dde1414519da51866331753361d7b0c9b7c82adf9dc958a3c1a4aa"
 RELEASE_FANOUT_DOCKERFILE_SHA256 = "sha256:e80c4845a87de5eb1a9e828daf3c0fb3d18980b8405adb782ea66b836d3d4714"
+RELEASE_FANOUT_SEEDED_DOCKERFILE_SHA256 = "sha256:62b824fb1fac3033357b04891ce34f7cf52fb01b0d96d6957e4431d5d1c3259d"
 DONOR_PIN = "release/services-image-donor.json"
 MIGRATIONS_IMAGE_PATH = "elevenid/marty-ui-oss/migrations"
 MIGRATIONS_DOCKERFILE = "services/Dockerfile.migrations"
@@ -216,6 +217,7 @@ def has_context_mount(dockerfile: str) -> bool:
 def require_same_inputs(root: Path, old: str, new: str, dockerfile: str, path: str = DOCKERFILE) -> None:
     reviewed_seed_context = path == DOCKERFILE and sha256(dockerfile.encode()) in {
         RELEASE_SEED_DOCKERFILE_SHA256, RELEASE_SMOKE_DOCKERFILE_SHA256, RELEASE_FANOUT_DOCKERFILE_SHA256,
+        RELEASE_FANOUT_SEEDED_DOCKERFILE_SHA256,
     }
     require(not re.search(r"(?mi)^\s*ADD\s", dockerfile)
             and (reviewed_seed_context or not has_context_mount(dockerfile)),
@@ -497,7 +499,8 @@ def require_ci_donor_pin(reviewed: bytes, proposed: bytes, version: str) -> None
     }, reason)
 
 
-def require_first_party_pr(root: Path, source: str, pin: str, version: str) -> None:
+def first_party_pr_merge_identity(root: Path, source: str) -> tuple[str, str, list[str]]:
+    """Read the trusted event identities and actual checked-out merge parents."""
     payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     pull = payload["pull_request"]
     base, head = pull["base"], pull["head"]
@@ -517,11 +520,16 @@ def require_first_party_pr(root: Path, source: str, pin: str, version: str) -> N
     header = command(root, "git", "cat-file", "-p", source).split(b"\n\n", 1)[0]
     parents = [line.removeprefix(b"parent ").decode()
                for line in header.splitlines() if line.startswith(b"parent ")]
-    require(parents == [base["sha"], head["sha"]],
+    return base["sha"], head["sha"], parents
+
+
+def require_first_party_pr(root: Path, source: str, pin: str, version: str) -> None:
+    base, head, parents = first_party_pr_merge_identity(root, source)
+    require(parents == [base, head],
             "signed CI donor source has unexpected PR merge parents")
     command(root, "git", "-c", f"core.hooksPath={os.devnull}", "fetch",
-            "--no-tags", "--depth=1", "origin", base["sha"])
-    require_ci_donor_pin(git_at(root, base["sha"], pin), git_at(root, source, pin), version)
+            "--no-tags", "--depth=1", "origin", base)
+    require_ci_donor_pin(git_at(root, base, pin), git_at(root, source, pin), version)
 
 
 def main() -> None:
