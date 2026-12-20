@@ -5,8 +5,9 @@ use marty_issuance_service::{
     client_auth::RegisteredClientAuthenticator,
     credential::{
         AllocatedCredentialStatus, BuiltCredential, CredentialBuildRequest, CredentialBuilder,
-        CredentialIssuanceDisposition, CredentialIssuanceError, CredentialIssuanceService,
-        CredentialLifecycle, CredentialPorts, CredentialRequest, CredentialTransaction,
+        CredentialIssuanceError, CredentialIssuanceService,
+        CredentialLifecycle, CredentialPorts, CredentialRepository, CredentialTransaction,
+        CredentialTransactionStatus, ExistingCredential,
         IssuedCredential, IssuerContext, IssuerContextResolver, UuidNotificationIdGenerator,
     },
     credential_issuer::NativeCredentialProofVerifier,
@@ -14,9 +15,11 @@ use marty_issuance_service::{
     dpop::MartyDpopProofVerifier,
     ephemeral_postgres::PostgresProofNonceRepository,
     proof_nonce::{ProofNonceRepository, ProofNonceService, SecureProofNonceGenerator},
-    token_exchange::{
-        MartyTokenGenerator, TokenExchangeRequest, TokenExchangeService, PRE_AUTHORIZED_GRANT,
-    },
+    http::{router_with_credential_issuance, router_with_proof_nonce_and_rate_limit, router_with_token_exchange},
+    token_exchange::{MartyTokenGenerator, TokenExchangeService},
+    token_rate_limit::TokenRateLimiter,
+    transport::TransportPolicy,
+    IssuanceRuntime, IssuanceServiceConfig,
     token_postgres::PostgresTokenExchangeRepository,
 };
 
@@ -112,7 +115,7 @@ pub(super) async fn issue(
     template: &str,
     fixture: &Registration,
     socket: &Path,
-) -> IssuedCredential {
+) -> ExistingCredential {
     let transaction = uuid::Uuid::new_v4().to_string();
     let code = uuid::Uuid::new_v4().to_string();
     sqlx::query(
@@ -144,28 +147,15 @@ pub(super) async fn issue(
         Arc::new(MartyTokenGenerator),
         BASE,
     );
-    let grant = TokenExchangeRequest {
-        grant_type: PRE_AUTHORIZED_GRANT.into(),
-        pre_authorized_code: Some(code),
-        ..Default::default()
-    };
-    let endpoint = format!("{BASE}/token");
-    let token = exchange_service.exchange(&grant, None, &endpoint).await.unwrap();
-    assert!(exchange_service.exchange(&grant, None, &endpoint).await.is_err());
     let nonces = Arc::new(PostgresProofNonceRepository::new(pool.clone()));
-    let nonce = ProofNonceService::new(nonces.clone(), Arc::new(SecureProofNonceGenerator))
-        .issue()
-        .await
-        .unwrap()
-        .c_nonce;
-    let proof = exchange(socket, json!({"nonce":nonce,"aud":format!("{BASE}/org/{org}")}));
+    let repository = Arc::new(PostgresCredentialRepository::new(pool.clone(), &key));
     let signer = Arc::new(Signer {
         socket: socket.into(),
         key: json!(fixture.issuer),
     });
     let service = CredentialIssuanceService::new(
         CredentialPorts {
-            repository: Arc::new(PostgresCredentialRepository::new(pool.clone(), &key)),
+            repository: repository.clone(),
             nonce_repository: nonces.clone(),
             dpop_verifier: Arc::new(MartyDpopProofVerifier),
             proof_verifier: Arc::new(NativeCredentialProofVerifier),
@@ -176,26 +166,39 @@ pub(super) async fn issue(
         },
         BASE,
     );
-    let request: CredentialRequest = serde_json::from_value(json!({
-        "proofs":{"jwt":[proof]},"credential_configuration_id":format!("{MDL}#mdoc")
-    }))
-    .unwrap();
-    let auth = format!("Bearer {}", token.access_token);
-    let endpoint = format!("{BASE}/credential");
-    let redeem = || service.issue_with_outcome(&request, Some(&auth), None, &endpoint);
-    let result = redeem().await.unwrap();
-    assert_eq!(result.disposition, CredentialIssuanceDisposition::Committed);
-    let issued = result.issued_credential.unwrap();
-    assert_eq!(issued.transaction_id, transaction);
-    assert_eq!(issued.organization_id, org.to_string());
-    assert_eq!(issued.credential_template_id, template);
+    // Mount only the three production wallet handlers on the disposable listener.
+    let config = IssuanceServiceConfig::from_values(std::iter::empty::<(String, String)>()).unwrap();
+    let runtime = IssuanceRuntime::new(&config).unwrap();
+    let discovery = || marty_oid4vci::discovery::StaticDiscoveryDocuments::new(
+        BASE, &config.issuer_display_name,
+    );
+    let transport = || TransportPolicy::new(config.cors_allowed_origins.clone());
+    let token = router_with_token_exchange(runtime.state(), discovery(), transport(), exchange_service);
+    let nonce = router_with_proof_nonce_and_rate_limit(
+        runtime.state(), discovery(), transport(),
+        ProofNonceService::new(nonces.clone(), Arc::new(SecureProofNonceGenerator)),
+        TokenRateLimiter::legacy_defaults(),
+    );
+    let credential = router_with_credential_issuance(runtime.state(), discovery(), transport(), service);
+    use axum::routing::post_service;
+    let app = axum::Router::new()
+        .route("/v1/issuance/token", post_service(token))
+        .route("/v1/issuance/nonce", post_service(nonce))
+        .route("/v1/issuance/credential", post_service(credential));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let offer = json!({"port":port,"code":code,"aud":format!("{BASE}/org/{org}")});
+    let path = socket.to_owned();
+    let nonce = tokio::task::spawn_blocking(move || exchange(&path, offer)).await.unwrap();
+    server.abort();
     assert!(!nonces.consume_proof_nonce(&nonce).await.unwrap());
-    let replay = redeem().await.unwrap();
-    assert_eq!(replay.disposition, CredentialIssuanceDisposition::Replay);
-    assert!(replay.issued_credential.is_none());
-    assert!(replay.response.credentials == result.response.credentials);
-    assert!(result.response.credentials[0]["credential"] == issued.credential);
-    assert_eq!(replay.response.notification_id, result.response.notification_id);
-    assert_eq!(exchange(socket, result.response.credentials[0].clone()), "received");
+    let row = repository.transaction_by_id(&transaction).await.unwrap().unwrap();
+    assert_eq!(row.status, CredentialTransactionStatus::Issued);
+    assert_eq!(row.organization_id, org.to_string());
+    assert_eq!(row.credential_template_id, template);
+    let issued = repository.credential_by_transaction(&transaction).await.unwrap().unwrap();
+    let committed = json!({"credential":issued.credential,"notification_id":issued.notification_id});
+    assert_eq!(exchange(socket, committed), "received");
     issued
 }

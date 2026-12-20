@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,29 +99,100 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 		check(t, conn.Close())
 	}
 	// Bind the issuance proof and the mDL to the same wallet device key.
-	var challenge struct{ Nonce, Aud string }
-	conn := receive(&challenge)
-	if challenge.Aud != "https://issuer.example/org/"+org || challenge.Nonce == "" {
-		t.Fatal("invalid issuance challenge")
+	var offer struct {
+		Port      uint16
+		Code, Aud string
+	}
+	control := receive(&offer)
+	defer control.Close()
+	if offer.Aud != "https://issuer.example/org/"+org || offer.Port == 0 || offer.Code == "" {
+		t.Fatal("invalid issuance offer")
+	}
+	client := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	post := func(path, contentType, body, bearer string) *http.Request {
+		endpoint := fmt.Sprintf("http://127.0.0.1:%d/v1/issuance/%s", offer.Port, path)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body))
+		check(t, err)
+		req.Header.Set("Content-Type", contentType)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		return req
+	}
+	read := func(resp *http.Response, err error, status int, out any) {
+		t.Helper()
+		check(t, err)
+		defer resp.Body.Close()
+		if resp.StatusCode != status {
+			t.Fatalf("%s returned %d, expected %d", resp.Request.URL.Path, resp.StatusCode, status)
+		}
+		check(t, json.NewDecoder(io.LimitReader(resp.Body, 128<<10)).Decode(out))
+	}
+	form := url.Values{
+		"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
+		"pre-authorized_code": {offer.Code},
+	}.Encode()
+	tokenRequest := func() *http.Request { return post("token", "application/x-www-form-urlencoded", form, "") }
+	var token struct {
+		Access string `json:"access_token"`
+		Type   string `json:"token_type"`
+	}
+	resp, err := client.Do(tokenRequest())
+	read(resp, err, http.StatusOK, &token)
+	var reused struct{ Error string }
+	resp, err = client.Do(tokenRequest())
+	read(resp, err, http.StatusBadRequest, &reused)
+	if token.Access == "" || !strings.EqualFold(token.Type, "Bearer") || reused.Error != "invalid_grant" {
+		t.Fatal("expected a single-use grant and bearer token")
+	}
+	var challenge struct {
+		Nonce string `json:"c_nonce"`
+	}
+	resp, err = client.Do(post("nonce", "application/json", "", ""))
+	read(resp, err, http.StatusOK, &challenge)
+	if challenge.Nonce == "" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatal("expected a non-cacheable proof nonce")
 	}
 	public := jose.JSONWebKey{Key: &device.PublicKey}
 	proofOptions := (&jose.SignerOptions{}).WithType("openid4vci-proof+jwt").WithHeader("jwk", public)
 	walletSigner, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: device}, proofOptions)
 	check(t, err)
-	claims, err := json.Marshal(map[string]any{"aud": challenge.Aud, "nonce": challenge.Nonce, "iat": time.Now().Unix()})
+	claims, err := json.Marshal(map[string]any{"aud": offer.Aud, "nonce": challenge.Nonce, "iat": time.Now().Unix()})
 	check(t, err)
 	proof, err := walletSigner.Sign(claims)
 	check(t, err)
 	compactProof, err := proof.CompactSerialize()
 	check(t, err)
-	reply(conn, compactProof)
+	credentialBody, err := json.Marshal(map[string]any{
+		"proofs":                      map[string][]string{"jwt": {compactProof}},
+		"credential_configuration_id": mdlType + "#mdoc",
+	})
+	check(t, err)
+	redeem := func() *http.Request { return post("credential", "application/json", string(credentialBody), token.Access) }
+	// Issuance calls the disposable document signer during the first POST.
+	first := redeem()
+	finished := make(chan struct{})
+	var firstResponse *http.Response
+	var firstErr error
+	go func() {
+		firstResponse, firstErr = client.Do(first)
+		close(finished)
+		if firstErr != nil || firstResponse.StatusCode != http.StatusOK {
+			_ = listener.SetDeadline(time.Now())
+		}
+	}()
 
 	var build struct {
 		Holder  jose.JSONWebKey
 		Claims  map[string]any
 		DocType string
 	}
-	conn = receive(&build)
+	conn := receive(&build)
 	holder, ok := build.Holder.Key.(*ecdsa.PublicKey)
 	if !ok || !device.PublicKey.Equal(holder) || build.DocType != mdlType ||
 		len(build.Claims) != 2 || build.Claims["age_over_18"] != adult || build.Claims["family_name"] != "Undisclosed" {
@@ -129,12 +202,30 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 	reply(conn, held.Credential)
 
 	// Only present the credential delivered by the committed issuer response.
-	var delivered struct{ Credential string }
-	conn = receive(&delivered)
-	if delivered.Credential != held.Credential {
-		t.Fatal("issuer response differs from the signed mDL")
+	<-finished
+	type delivery struct {
+		Credentials  []struct{ Credential string }
+		Notification string `json:"notification_id"`
 	}
-	held.Credential = delivered.Credential
+	var delivered, replay delivery
+	read(firstResponse, firstErr, http.StatusOK, &delivered)
+	resp, err = client.Do(redeem())
+	read(resp, err, http.StatusOK, &replay)
+	if len(delivered.Credentials) != 1 || len(replay.Credentials) != 1 ||
+		delivered.Credentials[0].Credential != held.Credential || replay.Credentials[0] != delivered.Credentials[0] ||
+		delivered.Notification == "" || delivered.Notification != replay.Notification {
+		t.Fatal("issuer delivery or retry differs from the signed mDL")
+	}
+	held.Credential = delivered.Credentials[0].Credential
+	reply(control, challenge.Nonce)
+	var committed struct {
+		Credential   string
+		Notification string `json:"notification_id"`
+	}
+	conn = receive(&committed)
+	if committed.Credential != held.Credential || committed.Notification != delivered.Notification {
+		t.Fatal("wallet delivery differs from the committed credential")
+	}
 	reply(conn, "received")
 
 	var slot string

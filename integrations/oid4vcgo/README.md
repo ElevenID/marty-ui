@@ -139,13 +139,15 @@ only. They exercise the atomic outbox separately from registered starts.
 ## Registered organization flows
 
 Eight registered exchanges start with pending pre-authorized offers in the
-disposable database. Marty exchanges each code once and issues a proof nonce.
+disposable database. The Go wallet calls Marty's token, nonce and credential
+HTTP handlers on loopback. It checks the single-use grant, no-store nonce
+response and agreement between both deliveries and the committed row.
 The wallet signs the proof with its device key. Issuance verifies that proof
 and passes the verified holder key and approved claims to the disposable Go
 document signer. The wallet checks and presents the credential returned after
 commit. A retry returns the same credential and notification ID without
 another signature. Issuer selection, status allocation and external delivery
-remain test adapters. This exercises the service APIs directly.
+remain test adapters.
 
 The cases publish and activate a verification definition, register it
 and start it through Flow. The publisher and operator have separate fixture
