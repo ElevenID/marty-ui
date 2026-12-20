@@ -5612,7 +5612,6 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
     for contract_input in (
         "services/Dockerfile",
         "scripts/ci/run-public-rust-build.sh",
-        "tests/test_shared_rust_service_image.py",
         "docker/ui.Dockerfile",
         "scripts/ci/install-release-ui-dependencies.sh",
         "tests/test_common_kubernetes_image_strategy.py",
@@ -5628,3 +5627,6 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
         "tests/test_selfhost_release_preparation.py",
     ):
         assert f"|{contract_input}|" in selector["run"]
+    # The test file itself remains release-owned; recipe/wrapper edits select
+    # the early node, while a test-only PR uses the mandatory release fallback.
+    assert "|tests/test_shared_rust_service_image.py|" not in selector["run"]
