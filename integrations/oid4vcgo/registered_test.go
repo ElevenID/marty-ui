@@ -99,14 +99,21 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 		check(t, conn.Close())
 	}
 	// Bind the issuance proof and the mDL to the same wallet device key.
-	var offer struct {
-		Port      uint16
-		Code, Aud string
+	var invitation struct {
+		Port uint16
+		URI  string
 	}
-	control := receive(&offer)
+	control := receive(&invitation)
 	defer control.Close()
-	if offer.Aud != "https://issuer.example/org/"+org || offer.Port == 0 || offer.Code == "" {
-		t.Fatal("invalid issuance offer")
+	if invitation.Port == 0 || !strings.HasPrefix(invitation.URI, "openid-credential-offer://?credential_offer=") {
+		t.Fatal("expected an inline issuance offer")
+	}
+	offer, err := new(wallet.Wallet).ResolveCredentialOffer(ctx, invitation.URI)
+	check(t, err)
+	if offer.CredentialIssuer != "https://issuer.example/org/"+org ||
+		len(offer.CredentialConfigurationIDs) != 1 || offer.CredentialConfigurationIDs[0] != mdlType+"#mdoc" ||
+		offer.Grants == nil || offer.Grants.PreAuthorizedCode == nil || offer.Grants.AuthorizationCode != nil {
+		t.Fatal("unexpected issuer, configuration or grant")
 	}
 	client := &http.Client{
 		Transport: &http.Transport{DisableKeepAlives: true},
@@ -115,7 +122,7 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 		},
 	}
 	post := func(path, contentType, body, bearer string) *http.Request {
-		endpoint := fmt.Sprintf("http://127.0.0.1:%d/v1/issuance/%s", offer.Port, path)
+		endpoint := fmt.Sprintf("http://127.0.0.1:%d/v1/issuance/%s", invitation.Port, path)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body))
 		check(t, err)
 		req.Header.Set("Content-Type", contentType)
@@ -135,7 +142,7 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 	}
 	form := url.Values{
 		"grant_type":          {"urn:ietf:params:oauth:grant-type:pre-authorized_code"},
-		"pre-authorized_code": {offer.Code},
+		"pre-authorized_code": {offer.Grants.PreAuthorizedCode.PreAuthorizedCode},
 	}.Encode()
 	tokenRequest := func() *http.Request { return post("token", "application/x-www-form-urlencoded", form, "") }
 	var token struct {
@@ -162,7 +169,7 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 	proofOptions := (&jose.SignerOptions{}).WithType("openid4vci-proof+jwt").WithHeader("jwk", public)
 	walletSigner, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: device}, proofOptions)
 	check(t, err)
-	claims, err := json.Marshal(map[string]any{"aud": offer.Aud, "nonce": challenge.Nonce, "iat": time.Now().Unix()})
+	claims, err := json.Marshal(map[string]any{"aud": offer.CredentialIssuer, "nonce": challenge.Nonce, "iat": time.Now().Unix()})
 	check(t, err)
 	proof, err := walletSigner.Sign(claims)
 	check(t, err)
@@ -170,7 +177,7 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 	check(t, err)
 	credentialBody, err := json.Marshal(map[string]any{
 		"proofs":                      map[string][]string{"jwt": {compactProof}},
-		"credential_configuration_id": mdlType + "#mdoc",
+		"credential_configuration_id": offer.CredentialConfigurationIDs[0],
 	})
 	check(t, err)
 	redeem := func() *http.Request { return post("credential", "application/json", string(credentialBody), token.Access) }

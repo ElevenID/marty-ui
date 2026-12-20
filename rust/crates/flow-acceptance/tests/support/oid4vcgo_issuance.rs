@@ -1,4 +1,4 @@
-// The test starts at a pending offer. Only the disposable signer is in Go.
+// Issuance creates the offer. The Go wallet consumes its inline URI.
 // The token, nonce, proof verification and credential commit belong to Issuance.
 use super::*;
 use marty_issuance_service::{
@@ -14,6 +14,19 @@ use marty_issuance_service::{
     credential_postgres::PostgresCredentialRepository,
     dpop::MartyDpopProofVerifier,
     ephemeral_postgres::PostgresProofNonceRepository,
+    initiation::{
+        InitiationDependencyError, InitiationOrganizationValidator, InitiationPorts,
+        InitiationRequest, InitiationRevocationProfileValidator, InitiationService,
+        InitiationTemplate, InitiationTemplateResolver, OrganizationValidation,
+        SecureInitiationSeedGenerator, SystemInitiationClock,
+    },
+    initiation_dependencies::{
+        HttpInitiationRelatedResourceValidator, PostgresInitiationApplicationClaimsResolver,
+    },
+    initiation_response::{
+        InitiationDidcommDelivery, InitiationDidcommDeliveryError,
+        InitiationDidcommDeliveryReceipt, InitiationOfferProjector,
+    },
     proof_nonce::{ProofNonceRepository, ProofNonceService, SecureProofNonceGenerator},
     http::{router_with_credential_issuance, router_with_proof_nonce_and_rate_limit, router_with_token_exchange},
     token_exchange::{MartyTokenGenerator, TokenExchangeService},
@@ -25,7 +38,71 @@ use marty_issuance_service::{
 
 const BASE: &str = "https://issuer.example";
 
+// Only the fixture tenant and its active mDL template are in scope. There
+// is no external revocation profile or DIDComm delivery in this exchange.
+struct CatalogFixture {
+    org: String,
+    pool: PgPool,
+}
+
+#[async_trait]
+impl InitiationOrganizationValidator for CatalogFixture {
+    async fn validate(&self, org: &str) -> OrganizationValidation {
+        assert_eq!(org, self.org);
+        OrganizationValidation::Found
+    }
+}
+
+#[async_trait]
+impl InitiationTemplateResolver for CatalogFixture {
+    async fn resolve(&self, id: &str) -> Result<InitiationTemplate, InitiationDependencyError> {
+        let (credential_type, credential_payload_format, issuer_did, issuer_algorithm) =
+            sqlx::query_as::<_, (String, String, String, String)>(
+                "SELECT credential_type, credential_payload_format, issuer_did, issuer_algorithm
+                 FROM credential_template_service.credential_templates
+                 WHERE id=$1 AND organization_id=$2 AND status='active'",
+            )
+            .bind(id)
+            .bind(&self.org)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        assert_eq!(credential_type, MDL);
+        assert_eq!(credential_payload_format, "MDOC");
+        Ok(InitiationTemplate {
+            credential_type,
+            credential_payload_format,
+            issuer_did: Some(issuer_did),
+            issuer_algorithm: Some(issuer_algorithm),
+            validity_days: 1,
+            ..Default::default()
+        })
+    }
+}
+
+#[async_trait]
+impl InitiationRevocationProfileValidator for CatalogFixture {
+    async fn validate_active(&self, org: &str, profile: Option<&str>) -> Result<(), InitiationDependencyError> {
+        assert_eq!(org, self.org);
+        assert!(profile.is_none());
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl InitiationDidcommDelivery for CatalogFixture {
+    async fn deliver(
+        &self,
+        _: &CredentialTransaction,
+        _: &str,
+    ) -> Result<InitiationDidcommDeliveryReceipt, InitiationDidcommDeliveryError> {
+        unreachable!("inline pre-authorized offer")
+    }
+}
+
 struct Signer {
+    profile: String,
+    built: AtomicBool,
     socket: std::path::PathBuf,
     key: Value,
 }
@@ -40,8 +117,11 @@ impl IssuerContextResolver for Signer {
     ) -> Result<IssuerContext, CredentialIssuanceError> {
         assert_eq!(format, "mso_mdoc");
         assert_eq!(transaction.issuer_did.as_deref(), Some(ISSUER));
+        if let Some(profile) = &transaction.issuer_profile_id {
+            assert_eq!(profile, &self.profile);
+        }
         Ok(IssuerContext {
-            issuer_profile_id: transaction.issuer_profile_id.clone().unwrap(),
+            issuer_profile_id: self.profile.clone(),
             issuer_did: ISSUER.into(),
             signing_service_id: "disposable-mdl".into(),
             algorithm: "ES256".into(),
@@ -59,6 +139,7 @@ impl CredentialBuilder for Signer {
         &self,
         input: &CredentialBuildRequest,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
+        assert!(!self.built.swap(true, Ordering::SeqCst), "duplicate signing attempt");
         assert_eq!(input.credential_type, MDL);
         assert_eq!(input.remote_credential_format, "mso_mdoc");
         assert_eq!(input.issuer.public_jwk.as_ref(), Some(&self.key));
@@ -116,33 +197,11 @@ pub(super) async fn issue(
     fixture: &Registration,
     socket: &Path,
 ) -> ExistingCredential {
-    let transaction = uuid::Uuid::new_v4().to_string();
-    let code = uuid::Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO issuance_service.issuance_transactions
-         (id, organization_id, credential_template_id, status, pre_auth_code, claims,
-          credential_type, credential_payload_format, issuer_did_override, issuer_algorithm,
-          signing_service_id, issuer_profile_id, created_at, expires_at, validity_days)
-         SELECT $1, organization_id, id, 'pending', $2, $3, credential_type,
-                credential_payload_format, issuer_did, issuer_algorithm, 'disposable-mdl',
-                $4, NOW(), NOW()+interval '5 minutes', 1
-         FROM credential_template_service.credential_templates
-         WHERE id=$5 AND organization_id=$6 AND status='active'",
-    )
-    .bind(&transaction)
-    .bind(&code)
-    .bind(json!({(CLAIM):fixture.adult,"family_name":"Undisclosed"}))
-    .bind(uuid::Uuid::new_v4().to_string())
-    .bind(template)
-    .bind(org.to_string())
-    .execute(pool)
-    .await
-    .unwrap();
     let key = uuid::Uuid::new_v4().simple().to_string();
     let tokens = Arc::new(PostgresTokenExchangeRepository::new(pool.clone(), &key));
     let exchange_service = TokenExchangeService::new(
         tokens.clone(),
-        Arc::new(RegisteredClientAuthenticator::new(tokens)),
+        Arc::new(RegisteredClientAuthenticator::new(tokens.clone())),
         Arc::new(MartyDpopProofVerifier),
         Arc::new(MartyTokenGenerator),
         BASE,
@@ -150,9 +209,47 @@ pub(super) async fn issue(
     let nonces = Arc::new(PostgresProofNonceRepository::new(pool.clone()));
     let repository = Arc::new(PostgresCredentialRepository::new(pool.clone(), &key));
     let signer = Arc::new(Signer {
+        profile: uuid::Uuid::new_v4().to_string(),
+        built: AtomicBool::new(false),
         socket: socket.into(),
         key: json!(fixture.issuer),
     });
+    let config = IssuanceServiceConfig::from_values(std::iter::empty::<(String, String)>()).unwrap();
+    let catalog = Arc::new(CatalogFixture { org: org.to_string(), pool: pool.clone() });
+    let initiation = InitiationService::new(
+        InitiationPorts {
+            repository: repository.clone(),
+            organizations: catalog.clone(),
+            clients: tokens,
+            templates: catalog.clone(),
+            revocation_profiles: catalog.clone(),
+            applications: Arc::new(PostgresInitiationApplicationClaimsResolver::new(pool.clone())),
+            related_resources: Arc::new(HttpInitiationRelatedResourceValidator::new(
+                config.vcdm_related_resource_urls.clone(),
+                config.vcdm_related_resource_max_bytes,
+                config.vcdm_related_resource_timeout,
+            ).unwrap()),
+            issuer_resolver: signer.clone(),
+            seeds: Arc::new(SecureInitiationSeedGenerator),
+            clock: Arc::new(SystemInitiationClock),
+        },
+        BASE,
+    ).unwrap();
+    let request: InitiationRequest = serde_json::from_value(json!({
+        "organization_id":org,"credential_template_id":template,"issuer_did":ISSUER,
+        "claims":{(CLAIM):fixture.adult,"family_name":"Undisclosed"}
+    })).unwrap();
+    let idempotency = uuid::Uuid::new_v4().to_string();
+    let reserve = || initiation.initiate(&request, Some(&idempotency));
+    let created = reserve().await.unwrap();
+    assert!(created.created);
+    let recovered = reserve().await.unwrap();
+    assert!(!recovered.created);
+    assert_eq!(created.transaction.id, recovered.transaction.id);
+    assert!(created.transaction.pre_authorized_code == recovered.transaction.pre_authorized_code);
+    let projected = InitiationOfferProjector::new(BASE, catalog).unwrap()
+        .project(recovered, &request).await.unwrap();
+    let transaction = projected.id;
     let service = CredentialIssuanceService::new(
         CredentialPorts {
             repository: repository.clone(),
@@ -167,7 +264,6 @@ pub(super) async fn issue(
         BASE,
     );
     // Mount only the three production wallet handlers on the disposable listener.
-    let config = IssuanceServiceConfig::from_values(std::iter::empty::<(String, String)>()).unwrap();
     let runtime = IssuanceRuntime::new(&config).unwrap();
     let discovery = || marty_oid4vci::discovery::StaticDiscoveryDocuments::new(
         BASE, &config.issuer_display_name,
@@ -188,7 +284,7 @@ pub(super) async fn issue(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let offer = json!({"port":port,"code":code,"aud":format!("{BASE}/org/{org}")});
+    let offer = json!({"port":port,"uri":projected.credential_offer_uri});
     let path = socket.to_owned();
     let nonce = tokio::task::spawn_blocking(move || exchange(&path, offer)).await.unwrap();
     server.abort();

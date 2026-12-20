@@ -138,16 +138,19 @@ only. They exercise the atomic outbox separately from registered starts.
 
 ## Registered organization flows
 
-Eight registered exchanges start with pending pre-authorized offers in the
-disposable database. The Go wallet calls Marty's token, nonce and credential
+Eight registered exchanges start with Marty's InitiationService and an active
+fixture template. A second initiation with the same key recovers the same
+PostgreSQL transaction and grant. OID4VCgo resolves the projected inline offer,
+checks the issuer and mDL configuration, then uses the advertised grant.
+The Go wallet calls Marty's token, nonce and credential
 HTTP handlers on loopback. It checks the single-use grant, no-store nonce
 response and agreement between both deliveries and the committed row.
 The wallet signs the proof with its device key. Issuance verifies that proof
 and passes the verified holder key and approved claims to the disposable Go
 document signer. The wallet checks and presents the credential returned after
 commit. A retry returns the same credential and notification ID without
-another signature. Issuer selection, status allocation and external delivery
-remain test adapters.
+another signature. Tenant and template lookup, issuer selection, document
+signing, status allocation and external delivery use test adapters.
 
 The cases publish and activate a verification definition, register it
 and start it through Flow. The publisher and operator have separate fixture

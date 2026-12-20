@@ -18,6 +18,7 @@ on:
       - rust/services/trust-profile/migrations/**
       - rust/crates/flow-acceptance/tests/support/oid4vcgo_issuance.rs
       - rust/services/issuance/src/credential*.rs
+      - rust/services/issuance/src/initiation*.rs
       - rust/services/issuance/src/token*.rs
       - rust/services/issuance/src/proof_nonce.rs
       - rust/services/issuance/src/ephemeral_postgres.rs
