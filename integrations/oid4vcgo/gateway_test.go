@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/idfoundry/oid4vcgo/certrevocation"
 	"github.com/idfoundry/oid4vcgo/dcql"
 	"github.com/idfoundry/oid4vcgo/verifier"
 	api "github.com/openbao/openbao/api/v2"
@@ -93,7 +95,7 @@ func (p *decisionProbe) verify(ctx context.Context, m verifier.EncryptedResponse
 		req.MdocIssuerKeys = p.revoked
 	}
 	result, err := p.verifier.VerifyResponse(ctx, req)
-	if reject && err != nil {
+	if reject && errors.Is(err, certrevocation.ErrRevoked) {
 		return nil, nil
 	}
 	if err != nil || reject || len(result.Credentials) != 1 || len(result.Discarded) != 0 {
@@ -124,7 +126,8 @@ func (p *decisionProbe) run(ctx context.Context, cmd *exec.Cmd, dir string, m ve
 		listener.Close()
 	}()
 	var plain []byte
-	for _, reject := range []bool{true, false} {
+	// Revoked signer, valid signer with an occupied outbox, then a clean retry.
+	for _, reject := range []bool{true, false, false} {
 		conn, err := listener.AcceptUnix()
 		if err != nil {
 			return nil, err

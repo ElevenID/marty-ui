@@ -329,9 +329,27 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	vp, err := wallet.PresentCredentials(ctx, wallet.PresentationRequest{Query: request.Query, Credentials: []wallet.HeldCredential{held},
 		Nonce: request.Nonce, Audience: request.ClientID, Origin: request.Origin, ResponseURI: request.ResponseURI, ResponseEncryptionKey: request.ResponseEncryptionKey})
 	check(t, err)
-	compact, err := wallet.BuildDirectPostResponse(wallet.BuildDirectPostResponseParams{VPToken: vp, State: request.State,
-		EncryptionKey: request.ResponseEncryptionKey, EncryptionKeyID: request.ResponseEncryptionKeyID, EncryptionEnc: request.ResponseEncryptionEnc})
+	response := wallet.BuildDirectPostResponseParams{VPToken: vp, State: request.State,
+		EncryptionKey: request.ResponseEncryptionKey, EncryptionKeyID: request.ResponseEncryptionKeyID, EncryptionEnc: request.ResponseEncryptionEnc}
+	compact, err := wallet.BuildDirectPostResponse(response)
 	check(t, err)
+	// This pilot advertises an immutable key ID. An absent or different
+	// ID must stop at the verifier, before a gateway or plugin call.
+	if !large {
+		strict := *key
+		strict.open = func(context.Context, verifier.EncryptedResponse) ([]byte, error) {
+			t.Fatal("unbound response reached the opener")
+			return nil, errRecipient
+		}
+		for _, kid := range []string{"", "other-version"} {
+			response.EncryptionKeyID = kid
+			unbound, err := wallet.BuildDirectPostResponse(response)
+			check(t, err)
+			if _, err := strict.Parse(ctx, v, query, unbound); err == nil {
+				t.Fatal("accepted a missing or mismatched key ID")
+			}
+		}
+	}
 	// In the gateway lane only the response opened through Flow is eligible
 	// for credential verification. Negative plugin checks below still use
 	// their own scoped client so they cannot fail on fixture setup.

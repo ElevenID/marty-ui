@@ -39,7 +39,8 @@ The test uses OID4VCgo’s direct request builders and wallet APIs for both
 redirect and DC API with A128GCM and A256GCM. The wallet verifies the
 request and presents only the requested mDL field. The DC API A256GCM
 case uses 610 KiB of synthetic portrait bytes to exercise a compact
-response larger than 1 MiB. Other cases disclose the given name.
+response larger than 1 MiB. The other baseline cases disclose the given
+name. The additional decision cases disclose only `age_over_18`.
 The verifier checks state, issuer trust, revocation, device binding,
 nonce and disclosure. Negative cases cover an unrequested credential,
 wrong nonce, revoked document signer, unexpected DC API origin, retired
@@ -73,10 +74,9 @@ combining fork PRs [#3](https://github.com/ElevenID/OID4VCgo/pull/3),
 Remove the replacement once these APIs ship upstream.
 
 By default the pilot calls the plugin directly. The gateway job below
-also exercises the Marty signing service. Production adoption still needs
-fresh transaction, tenant and policy checks and atomic consumption.
+also exercises the Marty signing service.
 
-## Gateway rejection and replay acceptance
+## Gateway and storage checks
 
 The additional `gateway` job builds the existing Rust Flow acceptance
 target with its locked dependencies. To run it on a development host with
@@ -100,8 +100,43 @@ wallet response. A cancelled request must stop before the signing call.
 Both cases must preserve the stored flow and leave nonce and callback
 tables empty for that transaction. For a completed flow, a conflicting
 submission returns 409. A matching retry preserves the existing outcome
-(already processed on redirect, completed on DC API). The test makes
-no new authorization decision and uses no production traffic.
+(already processed on redirect, completed on DC API). These four baseline
+cases use prepared terminal records only for replay.
+
+## Fresh age decisions
+
+Each transport and encryption size gets two additional signed documents
+with opposite age claims. Each starts with a separate key, scope, nonce
+and pending PostgreSQL row with no result. A private Unix socket inside
+the test directory connects the Flow policy adapter to the Go verifier.
+Go checks the original signed request parameters, response key, state,
+document trust anchor, device proof and exact disclosure. It returns one
+authenticated boolean. The native Marty policy requires that value to be true.
+
+The first verification uses a CRL listing the signer as revoked. It must
+leave the row unchanged with no nonce or callback. Redirect also tests a
+conflict between the outer form and the encrypted state. A fixture row
+then occupies the callback slot. The valid submission must return HTTP
+503 and roll back both the nonce consumption and flow update. Once the
+slot is clear, the repository must commit an allow or deny decision,
+one nonce consumption and one pending callback. The test validates the
+receipt against both the stored result and the callback, then retries the
+submission and compares all three rows. No callback is sent.
+
+This is a test adapter. The policy, trust profile and pending request
+snapshot are fixtures. The exercise skips organization-managed request
+creation, a remote Policy owner, document status lists, delegated use
+and external wallets. A signer CRL covers the certificate only.
+No production traffic or key material is used.
+
+## Compatibility limits
+
+The pilot requires the exact published key ID before opening a response.
+It checks absent and different IDs with independently encrypted wallet
+messages. Keep wallets that omit the ID on the existing implementation
+until independently qualified. Never retry an unsuccessful Go parse
+through another verifier. Redirect accepts outer-only state and requires
+equal values when both layers provide state.
 
 The draft registers the existing Flow browser submission as a POST-only
 Gateway route for a UUID instance. It requires a single configured Origin,

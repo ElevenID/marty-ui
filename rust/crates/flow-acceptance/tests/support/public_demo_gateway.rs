@@ -354,9 +354,12 @@ mod oid4vcgo {
             input: &PresentationEvaluationRequest,
         ) -> Result<PresentationEvaluationResult, FlowProviderError> {
             let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
-            assert!(attempt < 2, "terminal replay reached policy");
+            assert!(attempt < 3, "terminal replay reached policy");
             let transport = input.oid4vp_transport.as_ref().unwrap();
-            assert_eq!(input.organization_id, self.policy.organization_id.to_string());
+            assert_eq!(
+                input.organization_id,
+                self.policy.organization_id.to_string()
+            );
             assert_eq!(input.principal_id, "pilot-operator");
             assert_eq!(input.policy_id, self.policy.id.to_string());
             assert_eq!(
@@ -461,6 +464,17 @@ mod oid4vcgo {
         let before = snapshot().await.unwrap();
         assert_eq!(before[0]["status"], "awaiting_wallet");
         assert!(before[0]["result"].is_null() && before[1].is_null() && before[2].is_null());
+        if !input.dc {
+            let (status, body) = submit_with_state(gateway, input, "&state=other").await;
+            assert_eq!(status, 400);
+            assert_eq!(
+                body["error_description"],
+                "FLOW.VERIFICATION_SUBMISSION_STATE_MISMATCH"
+            );
+            assert_eq!(owner.calls.load(Ordering::SeqCst), 0);
+            assert!(owner.observed.opened.lock().unwrap().take().is_some());
+            assert!(snapshot().await.unwrap() == before);
+        }
         let (status, body) = submit(gateway, input).await;
         assert_eq!(owner.calls.load(Ordering::SeqCst), 1, "HTTP {status}");
         assert_eq!(status, if input.dc { 200 } else { 400 });
@@ -470,8 +484,40 @@ mod oid4vcgo {
         assert!(owner.disclosed.lock().unwrap().is_none());
         assert!(snapshot().await.unwrap() == before);
 
+        // Force a failure at the last write, after nonce insertion and the
+        // instance update. Only the fixture-owned outbox row may survive.
+        let sentinel = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO flow_service.flow_callback_outbox
+             (event_id,flow_instance_id,organization_id,destination_url,audience,
+              event_type,payload,next_attempt_at,created_at,expires_at)
+             VALUES ($1,$2,$3,'https://callbacks.example/test','fixture',
+                     'fixture','{}',now(),now(),now()+interval '5 minutes')",
+        )
+        .bind(&sentinel)
+        .bind(id)
+        .bind(&input.tenant)
+        .execute(pool)
+        .await
+        .unwrap();
+        let occupied = snapshot().await.unwrap();
+        let (status, _) = submit(gateway, input).await;
+        assert_eq!(status, 503);
+        assert_eq!(owner.calls.load(Ordering::SeqCst), 2);
+        assert!(owner.disclosed.lock().unwrap().take().is_some());
+        assert!(snapshot().await.unwrap() == occupied);
+        sqlx::query(
+            "DELETE FROM flow_service.flow_callback_outbox WHERE event_id=$1 AND flow_instance_id=$2",
+        )
+        .bind(&sentinel)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert!(snapshot().await.unwrap() == before);
+
         let (status, body) = submit(gateway, input).await;
-        assert_eq!(owner.calls.load(Ordering::SeqCst), 2, "HTTP {status}");
+        assert_eq!(owner.calls.load(Ordering::SeqCst), 3, "HTTP {status}");
         let allowed = owner.disclosed.lock().unwrap().expect("verified age");
         let decision = if allowed { "allow" } else { "deny" };
         assert_eq!(status, if input.dc || allowed { 200 } else { 400 });
@@ -492,7 +538,8 @@ mod oid4vcgo {
         assert_eq!(result["decision"], decision);
         assert_eq!(result["credential_results"][0]["signature_valid"], true);
         assert_eq!(
-            result["credential_results"][0]["authenticated_disclosures"]["documents"][0]["namespaces"],
+            result["credential_results"][0]["authenticated_disclosures"]["documents"][0]
+                ["namespaces"],
             json!({(NAMESPACE):[CLAIM]})
         );
         assert_eq!(
@@ -506,7 +553,9 @@ mod oid4vcgo {
         assert_eq!(payload["decision"], decision);
         assert!(payload.get("credential_results").is_none());
         assert!(!payload.to_string().contains(&input.jwe));
-        if !allowed {
+        if allowed {
+            assert_eq!(payload["verified_claims"], json!({(CLAIM):true}));
+        } else {
             assert_eq!(payload["verified_claims"], json!({}));
         }
         let receipt = result
@@ -529,7 +578,7 @@ mod oid4vcgo {
             assert_eq!(body["error"], "verification_already_processed");
         }
         assert!(snapshot().await.unwrap() == committed);
-        assert_eq!(owner.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(owner.calls.load(Ordering::SeqCst), 3);
     }
 
     // Observe the first successful response without changing the bytes or
@@ -563,6 +612,14 @@ mod oid4vcgo {
     }
 
     async fn submit(gateway: &PublicGateway, input: &Fixture) -> (u16, Value) {
+        submit_with_state(gateway, input, "").await
+    }
+
+    async fn submit_with_state(
+        gateway: &PublicGateway,
+        input: &Fixture,
+        suffix: &str,
+    ) -> (u16, Value) {
         let route = format!("/v1/flows/instances/{}/submit", input.flow);
         let request = if input.dc {
             HttpRequest::post(format!("{route}/dc-api"))
@@ -576,7 +633,7 @@ mod oid4vcgo {
         } else {
             HttpRequest::post(route)
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from(format!("response={}", input.jwe)))
+                .body(Body::from(format!("response={}{suffix}", input.jwe)))
         }
         .unwrap();
         let response = gateway.router.clone().oneshot(request).await.unwrap();
