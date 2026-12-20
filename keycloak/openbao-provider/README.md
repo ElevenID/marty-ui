@@ -1,4 +1,4 @@
-﻿# Keycloak 26.8.0 remote KMS integration
+﻿# Keycloak 26.8.3 remote KMS integration
 
 This pinned, unshipped Keycloak build removes generated realm private-key and
 secret custody. Four higher-order `keys` factories keep Keycloak's built-in
@@ -6,16 +6,19 @@ provider IDs without creating local material. RS256 and HS512 use
 non-exportable OpenBao Transit keys. The RSA-OAEP and generic AES providers
 still fail closed; their dependent features remain to be qualified.
 
-The Keycloak fork is based on the 26.8.0 release. Its backend-neutral
+The Keycloak fork is based on the 26.8.3 release (upstream commit
+`877a59c2b810b774b743818e805d132983803b0c`). It retains the upstream
+CIBA changes and the 26.8.0 fork remains available for historical qualification.
+Its backend-neutral
 `InternalTokenEncryptionProvider` SPI delegates restart-cookie and CIBA
 request-ID encryption without requiring a Java `SecretKey`. The OpenBao adapter
 implements that SPI and maps the two purposes to the existing remote transport.
 
 Source: [ElevenID/keycloak](https://github.com/ElevenID/keycloak) —
-[generic SPI branch](https://github.com/ElevenID/keycloak/tree/elevenid/26.8.0-internal-token-encryption)
-and [remote-only branch](https://github.com/ElevenID/keycloak/tree/elevenid/26.8.0-openbao).
+[generic SPI branch](https://github.com/ElevenID/keycloak/tree/elevenid/26.8.3-internal-token-encryption)
+and [remote-only branch](https://github.com/ElevenID/keycloak/tree/elevenid/26.8.3-openbao).
 The Dockerfile fetches the immutable remote-only commit
-`3a4d4b72ac719eb4f5526f1373422dfb854b6965` and compiles its complete
+`fd591d28facfb542ec808e858e1b9d71c24c5317` and compiles its complete
 `keycloak-services` and `keycloak-server-spi-private` modules. It compiles
 the external provider against those same locally installed Maven artifacts.
 No copied upstream Java classes or JAR-entry mutation remain. The image records

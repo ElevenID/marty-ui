@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
-ARG KEYCLOAK_FORK_REVISION=3a4d4b72ac719eb4f5526f1373422dfb854b6965
-FROM quay.io/keycloak/keycloak@sha256:27b3230fbabb8c9ff3c66c864cf09dcd8a41aca82e5100679d109ef0eeb05741 AS upstream
+ARG KEYCLOAK_FORK_REVISION=fd591d28facfb542ec808e858e1b9d71c24c5317
+FROM quay.io/keycloak/keycloak@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222 AS upstream
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git curl unzip && rm -rf /var/lib/apt/lists/*
@@ -25,8 +25,8 @@ RUN printf '%s\n' "$KEYCLOAK_FORK_REVISION" | grep -Eq '^[0-9a-f]{40}$' \
 RUN ./mvnw --settings /work/central-mirror.xml --batch-mode --strict-checksums --no-transfer-progress \
     -pl services -am -DskipTests -DskipTestsuite -DskipAdapters -DskipDocs install \
     && mkdir -p /out \
-    && cp services/target/keycloak-services-26.8.0.jar /out/keycloak-services.jar \
-    && cp server-spi-private/target/keycloak-server-spi-private-26.8.0.jar /out/keycloak-server-spi-private.jar
+    && cp services/target/keycloak-services-26.8.3.jar /out/keycloak-services.jar \
+    && cp server-spi-private/target/keycloak-server-spi-private-26.8.3.jar /out/keycloak-server-spi-private.jar
 WORKDIR /work
 COPY keycloak/openbao-provider/pom.xml ./
 COPY keycloak/openbao-provider/src ./src
@@ -53,6 +53,6 @@ RUN set -eu; \
     LC_ALL=C tr -d '\12\40-\176' < "$probe_dir/snapshot" > "$probe_dir/invalid"; \
     test "$(wc -c < "$probe_dir/invalid")" -eq 0; \
     test "$(cat "$probe_dir/snapshot")" = 'Aa1!credential-reader-check'
-COPY --from=build /out/keycloak-server-spi-private.jar /opt/keycloak/lib/lib/main/org.keycloak.keycloak-server-spi-private-26.8.0.jar
-COPY --from=build /out/keycloak-services.jar /opt/keycloak/lib/lib/main/org.keycloak.keycloak-services-26.8.0.jar
+COPY --from=build /out/keycloak-server-spi-private.jar /opt/keycloak/lib/lib/main/org.keycloak.keycloak-server-spi-private-26.8.3.jar
+COPY --from=build /out/keycloak-services.jar /opt/keycloak/lib/lib/main/org.keycloak.keycloak-services-26.8.3.jar
 COPY --from=build /work/target/keycloak-openbao-provider-0.0.0-probe.jar /opt/keycloak/providers/marty-openbao-provider.jar
