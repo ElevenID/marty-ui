@@ -4,13 +4,17 @@ package pilot
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
@@ -29,6 +33,7 @@ import (
 	"github.com/idfoundry/oid4vcgo/certrevocation"
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
 	"github.com/idfoundry/oid4vcgo/dcql"
+	"github.com/idfoundry/oid4vcgo/openbao"
 	"github.com/idfoundry/oid4vcgo/verifier"
 	"github.com/idfoundry/oid4vcgo/verifier/verifiertest"
 	"github.com/idfoundry/oid4vcgo/wallet"
@@ -91,7 +96,7 @@ func provision(t *testing.T, admin *api.Client, mount, slot string) (Recipient, 
 	t.Helper()
 	tenant := "org_a"
 	if mount == verifierMount {
-		tenant = "00000000-0000-4000-8000-000000000001"
+		tenant = pilotTenant
 	}
 	keyPath := mount + "keys/" + tenant + "/" + slot
 	key, err := admin.Logical().Write(keyPath, map[string]any{})
@@ -102,13 +107,18 @@ func provision(t *testing.T, admin *api.Client, mount, slot string) (Recipient, 
 	}
 	acl := `path "` + keyPath + "/versions/" + version + `" { capabilities=["read"] }
 path "` + mount + "decrypt/" + tenant + "/" + slot + "/" + version + `" { capabilities=["update"] }`
+	return Recipient{Tenant: tenant, Slot: slot, Version: version}, scopedClient(t, admin, slot, acl)
+}
+
+func scopedClient(t *testing.T, admin *api.Client, slot, acl string) *api.Client {
+	t.Helper()
 	check(t, admin.Sys().PutPolicy(slot, acl))
 	auth, err := admin.Auth().Token().Create(&api.TokenCreateRequest{Policies: []string{slot}, NoDefaultPolicy: true, TTL: "2m"})
 	check(t, err)
 	client, err := admin.Clone()
 	check(t, err)
 	client.SetToken(auth.Auth.ClientToken)
-	return Recipient{Tenant: tenant, Slot: slot, Version: version}, client
+	return client
 }
 
 func TestLiveRecipient(t *testing.T) {
@@ -168,6 +178,85 @@ func TestLiveRecipient(t *testing.T) {
 	rejected(t, t.Context(), rotated, fresh)
 }
 
+const pilotTenant = "00000000-0000-4000-8000-000000000001"
+
+type pilotSigners struct {
+	document, request crypto.Signer
+}
+
+// Provision only on the disposable server. Each adapter receives a sign-only
+// client for one tenant and purpose and the trusted public key for version 1.
+func provisionSigners(t *testing.T, admin *api.Client) pilotSigners {
+	t.Helper()
+	const mount = "pilot-signing"
+	check(t, admin.Sys().Mount(mount, &api.MountInput{Type: "transit"}))
+	newSigner := func(purpose string) crypto.Signer {
+		t.Helper()
+		name := pilotTenant + "-" + purpose
+		path := mount + "/keys/" + name
+		_, err := admin.Logical().Write(path, map[string]any{"type": "ecdsa-p256"})
+		check(t, err)
+		metadata, err := admin.Logical().Read(path)
+		check(t, err)
+		if metadata.Data["exportable"] != false || metadata.Data["allow_plaintext_backup"] != false {
+			t.Fatal("expected a non-exportable Transit key")
+		}
+		key := metadata.Data["keys"].(map[string]any)["1"].(map[string]any)
+		block, _ := pem.Decode([]byte(key["public_key"].(string)))
+		if block == nil {
+			t.Fatal("missing Transit public key")
+		}
+		acl := `path "` + mount + "/sign/" + name + `" { capabilities=["update"] }`
+		client := scopedClient(t, admin, name, acl)
+		write := func(ctx context.Context, path string, data map[string]any) (map[string]any, error) {
+			result, err := client.Logical().WriteWithContext(ctx, path, data)
+			if err != nil {
+				return nil, err
+			}
+			if result == nil {
+				return nil, errors.New("missing Transit response")
+			}
+			return result.Data, nil
+		}
+		signer, err := openbao.NewES256Signer(write, mount, name, 1, block.Bytes)
+		check(t, err)
+		return signer
+	}
+	keys := pilotSigners{document: newSigner("mdl"), request: newSigner("request")}
+	if keys.document.Public().(*ecdsa.PublicKey).Equal(keys.request.Public()) {
+		t.Fatal("issuer and verifier must have separate signing keys")
+	}
+	return keys
+}
+
+// The test CA certifies the Transit public key. Only the CA and wallet
+// device retain local private keys.
+func leaf(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, name string, signer crypto.Signer) *x509.Certificate {
+	t.Helper()
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: name, Country: ca.Subject.Country},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature,
+	}
+	if name == "issuer" {
+		// ISO 18013-5 Annex B document signer.
+		cert.UnknownExtKeyUsage = []asn1.ObjectIdentifier{{1, 0, 18013, 5, 1, 2}}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, ca, signer.Public(), caKey)
+	check(t, err)
+	issued, err := x509.ParseCertificate(der)
+	check(t, err)
+	return issued
+}
+
+func verifierIdentity(t *testing.T, signer crypto.Signer) (*x509.Certificate, wallet.X5CVerifierRoots) {
+	t.Helper()
+	ca, caKey := verifiertest.ContractCA(t, "verifier root")
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	return leaf(t, ca, caKey, "verifier.example", signer), wallet.X5CVerifierRoots{Roots: roots}
+}
+
 // Test credentials and request signers use disposable certificates. The
 // response private key is generated and used only by the OpenBao plugin.
 func TestLiveResponse(t *testing.T) {
@@ -177,6 +266,7 @@ func TestLiveResponse(t *testing.T) {
 				// Match the UUID route generated by Flow for a wallet transaction.
 				slot := fmt.Sprintf("00000000-0000-4000-8000-%06d%06d", len(flow), index)
 				admin, stop, ca := start(t)
+				signers := provisionSigners(t, admin)
 				ref, client := provision(t, admin, verifierMount, slot)
 				key, err := ref.ResponseKey(t.Context(), client.Logical())
 				check(t, err)
@@ -184,7 +274,7 @@ func TestLiveResponse(t *testing.T) {
 					t.Fatal("verifier grant opened an issuer recipient")
 				}
 				// Isolate revocation from outage so one cannot mask the other.
-				parse := signedExchange(t, key, flow == "dcapi", enc, ref, ca, client, nil)
+				parse := signedExchange(t, signers, key, flow == "dcapi", enc, ref, ca, client, nil)
 				if os.Getenv("MARTY_TEST_GATEWAY") != "" {
 					for i, adult := range []bool{true, false} {
 						t.Run(fmt.Sprintf("age_over_18=%t", adult), func(t *testing.T) {
@@ -192,22 +282,22 @@ func TestLiveResponse(t *testing.T) {
 							fresh, scoped := provision(t, admin, verifierMount, freshSlot)
 							bound, err := fresh.ResponseKey(t.Context(), scoped.Logical())
 							check(t, err)
-							signedExchange(t, bound, flow == "dcapi", enc, fresh, ca, scoped, &adult)
+							signedExchange(t, signers, bound, flow == "dcapi", enc, fresh, ca, scoped, &adult)
 						})
 					}
 				}
 				if os.Getenv("MARTY_TEST_GATEWAY") != "" && enc == oid4vci.A256GCM {
 					workload := provisionPolicyTLS(t, admin, ca)
 					t.Run("registered/suspended_pending", func(t *testing.T) {
-						registeredExchange(t, admin, ca, flow == "dcapi", "", true, true, workload)
+						registeredExchange(t, signers, admin, ca, flow == "dcapi", "", true, true, workload)
 					})
 					for _, adult := range []bool{true, false} {
 						t.Run(fmt.Sprintf("registered/age_over_18=%t", adult), func(t *testing.T) {
-							registeredExchange(t, admin, ca, flow == "dcapi", "", adult, false, workload)
+							registeredExchange(t, signers, admin, ca, flow == "dcapi", "", adult, false, workload)
 						})
 						if flow == "redirect" {
 							t.Run(fmt.Sprintf("registered_post/age_over_18=%t", adult), func(t *testing.T) {
-								registeredExchange(t, admin, ca, false, rand.Text(), adult, false, workload)
+								registeredExchange(t, signers, admin, ca, false, rand.Text(), adult, false, workload)
 							})
 						}
 					}
@@ -233,23 +323,16 @@ const (
 	mdlNamespace = "org.iso.18013.5.1"
 )
 
-func prepareLicence(t *testing.T, device *ecdsa.PrivateKey) (func(string, any) wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver, *x509.Certificate, *ecdsa.PublicKey) {
+func prepareLicence(t *testing.T, signer crypto.Signer, device *ecdsa.PrivateKey) (func(string, any) wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver, *x509.Certificate, *ecdsa.PublicKey) {
 	t.Helper()
 	ca, caKey := verifiertest.ContractCA(t, "issuer root")
-	// Reissue the generic test certificates with the matching country
-	// required by ISO 18013-5 Annex B. Preserve the document signer EKU.
-	withCountry := func(template, parent *x509.Certificate) *x509.Certificate {
-		template.RawSubject = nil
-		template.Subject.Country = []string{"US"}
-		der, err := x509.CreateCertificate(rand.Reader, template, parent, template.PublicKey, caKey)
-		check(t, err)
-		cert, err := x509.ParseCertificate(der)
-		check(t, err)
-		return cert
-	}
-	ca = withCountry(ca, ca)
-	cert, signer := verifiertest.ContractDocumentSignerLeaf(t, "issuer", ca, caKey)
-	cert = withCountry(cert, ca)
+	ca.RawSubject = nil
+	ca.Subject.Country = []string{"US"}
+	der, err := x509.CreateCertificate(rand.Reader, ca, ca, ca.PublicKey, caKey)
+	check(t, err)
+	ca, err = x509.ParseCertificate(der)
+	check(t, err)
+	cert := leaf(t, ca, caKey, "issuer", signer)
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	now := time.Now().Add(-time.Minute)
@@ -274,10 +357,10 @@ func prepareLicence(t *testing.T, device *ecdsa.PrivateKey) (func(string, any) w
 			Revocation: certrevocation.CRLs{Lists: func(context.Context) ([]*x509.RevocationList, error) { return []*x509.RevocationList{crl}, nil }}}
 	}
 	return issue,
-		resolver(1), resolver(2, x509.RevocationListEntry{SerialNumber: cert.SerialNumber, RevocationTime: now}), ca, &signer.PublicKey
+		resolver(1), resolver(2, x509.RevocationListEntry{SerialNumber: cert.SerialNumber, RevocationTime: now}), ca, cert.PublicKey.(*ecdsa.PublicKey)
 }
 
-func walletVerifier(t *testing.T, slot string, cert *x509.Certificate, signer *ecdsa.PrivateKey, enc oid4vci.JWEEnc) *verifier.Verifier {
+func walletVerifier(t *testing.T, slot string, cert *x509.Certificate, signer crypto.Signer, enc oid4vci.JWEEnc) *verifier.Verifier {
 	t.Helper()
 	uri, err := fapi.ParseEndpointURL("https://verifier.example/v1/flows/instances/" + slot + "/submit")
 	check(t, err)
@@ -317,15 +400,11 @@ func presentLicence(t *testing.T, key *ResponseKey, enc oid4vci.JWEEnc, request 
 
 // Exercise the public APIs on both sides. Use only the verified request
 // for wallet presentation, and only frozen verifier state for acceptance.
-func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc, ref Recipient, caFile string, scoped *api.Client, adult *bool) func() error {
+func signedExchange(t *testing.T, signers pilotSigners, key *ResponseKey, dc bool, enc oid4vci.JWEEnc, ref Recipient, caFile string, scoped *api.Client, adult *bool) func() error {
 	t.Helper()
 	ctx := t.Context()
-	ca, caKey := verifiertest.ContractCA(t, "verifier root")
-	cert, signer := verifiertest.ContractLeaf(t, "verifier.example", ca, caKey)
-	roots := x509.NewCertPool()
-	roots.AddCert(ca)
-	trust := wallet.X5CVerifierRoots{Roots: roots}
-	v := walletVerifier(t, ref.Slot, cert, signer, enc)
+	cert, trust := verifierIdentity(t, signers.request)
+	v := walletVerifier(t, ref.Slot, cert, signers.request, enc)
 	meta, err := dcql.NewMdocMeta(dcql.MdocMeta{DoctypeValue: mdlType})
 	check(t, err)
 	// A large synthetic binary data element exercises compact and
@@ -345,7 +424,7 @@ func signedExchange(t *testing.T, key *ResponseKey, dc bool, enc oid4vci.JWEEnc,
 	recipient := &verifier.ResponseEncryptionRecipient{PublicKey: point, KeyID: key.Public().Kid}
 	device, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	check(t, err)
-	issue, issuer, revoked, root, _ := prepareLicence(t, device)
+	issue, issuer, revoked, root, _ := prepareLicence(t, signers.document, device)
 	held := issue(claim, value)
 	anchor := sha256.Sum256(root.Raw)
 	verify := verifier.VerifyResponseRequest{Query: query, MdocIssuerKeys: issuer, ResponseEncryptionPublicKey: point}

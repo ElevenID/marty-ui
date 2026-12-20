@@ -74,6 +74,7 @@ jobs:
           echo "07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4  $work/bao.tgz" | sha256sum -c -
           tar -C "$work" -xzf "$work/bao.tgz" bao
           go mod download
+          go mod download github.com/idfoundry/oid4vcgo
           grep -F "github.com/ElevenID/OID4VCgo " go.sum
           go mod verify
           go test -mod=readonly github.com/idfoundry/oid4vcgo/openbao
@@ -136,6 +137,7 @@ jobs:
           echo "07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4  $work/bao.tgz" | sha256sum -c -
           tar -C "$work" -xzf "$work/bao.tgz" bao
           go mod download
+          go mod download github.com/idfoundry/oid4vcgo
           go mod verify
           go vet -mod=readonly -tags=openbao_live ./...
           PATH="$work:$PATH" bash live.sh "$executable"

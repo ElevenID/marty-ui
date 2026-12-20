@@ -10,7 +10,6 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -29,11 +28,11 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	jose "github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/cryptosigner"
 	oid4vci "github.com/idfoundry/oid4vcgo"
 	"github.com/idfoundry/oid4vcgo/dcql"
 	"github.com/idfoundry/oid4vcgo/oid4vpmdoc"
 	"github.com/idfoundry/oid4vcgo/verifier"
-	"github.com/idfoundry/oid4vcgo/verifier/verifiertest"
 	"github.com/idfoundry/oid4vcgo/wallet"
 	api "github.com/openbao/openbao/api/v2"
 )
@@ -55,20 +54,16 @@ func provisionPolicyTLS(t *testing.T, admin *api.Client, ca string) map[string]s
 
 // The test controller owns provisioning and a disposable request signer. Flow
 // owns start, query construction, the request bytes and the stored transaction.
-func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool, walletNonce string, adult, suspendPending bool, workload map[string]string) {
+func registeredExchange(t *testing.T, signers pilotSigners, admin *api.Client, caFile string, dc bool, walletNonce string, adult, suspendPending bool, workload map[string]string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	const org = "00000000-0000-4000-8000-000000000001"
+	const org = pilotTenant
 	const origin = "https://verifier.example"
-	ca, caKey := verifiertest.ContractCA(t, "verifier root")
-	cert, signer := verifiertest.ContractLeaf(t, "verifier.example", ca, caKey)
-	roots := x509.NewCertPool()
-	roots.AddCert(ca)
-	trust := wallet.X5CVerifierRoots{Roots: roots}
+	cert, trust := verifierIdentity(t, signers.request)
 	device, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	check(t, err)
-	issue, issuer, revoked, root, documentKey := prepareLicence(t, device)
+	issue, issuer, revoked, root, documentKey := prepareLicence(t, signers.document, device)
 	anchor := sha256.Sum256(root.Raw)
 	data, err := json.Marshal(map[string]any{
 		"tenant": org, "dc": dc, "registration": map[string]any{
@@ -245,7 +240,7 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 	key, err := ref.ResponseKey(ctx, scoped.Logical())
 	check(t, err)
 	reply(conn, ref.Version)
-	v := walletVerifier(t, slot, cert, signer, oid4vci.A256GCM)
+	v := walletVerifier(t, slot, cert, signers.request, oid4vci.A256GCM)
 
 	// Sign exactly the input Flow supplied. Never accept a different protected
 	// header or return a signed replacement request to the wallet.
@@ -260,7 +255,7 @@ func registeredExchange(t *testing.T, admin *api.Client, caFile string, dc bool,
 	body, err := base64.RawURLEncoding.DecodeString(payload)
 	check(t, err)
 	opts := (&jose.SignerOptions{}).WithType("oauth-authz-req+jwt").WithHeader("x5c", []string{base64.StdEncoding.EncodeToString(cert.Raw)})
-	signing, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: signer}, opts)
+	signing, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: cryptosigner.Opaque(signers.request)}, opts)
 	check(t, err)
 	signed, err := signing.Sign(body)
 	check(t, err)
