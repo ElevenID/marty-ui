@@ -2,9 +2,11 @@
 
 import base64
 from copy import deepcopy
+import io
 import json
 from pathlib import Path
 import sys
+import zipfile
 
 import pytest
 import yaml
@@ -15,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "ci"))
 import build_managed_auth_qualification_approval as signer
 import installer_managed_auth_authorize as ordinary
+import verify_completed_auth_preview as preview
 from managed_auth_stage_consumption import SCHEMA
 from managed_auth_stage_request import CONTEXT_SCHEMA, REQUEST_SCHEMA, SCOPE
 from verify_managed_auth_stage_permit import PERMIT_SCHEMA
@@ -54,6 +57,54 @@ def qualification(request_document):
     value["stage"] = stage
     boundary["inventory_sha256"] = signer.digest(inputs)
     return value, request, inputs, permit, receipt
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="private Linux signing output")
+def test_protected_stage_reads_bound_permit_and_receipt_archives(qualification, monkeypatch):
+    value, _, _, permit, receipt = qualification
+    stage = value["stage"]
+    run, producer = stage["signer_run_id"], stage["signer_source_sha"]
+    repository = {"id": 1140864197, "full_name": signer.release.REPOSITORY}
+    run_metadata = {"id": run, "head_sha": producer, "head_branch": "main", "event": "workflow_dispatch",
+                    "path": signer.WORKFLOW, "status": "completed", "conclusion": "success", "run_attempt": 1,
+                    "repository": repository, "head_repository": repository}
+    subjects = {
+        signer.PERMIT: (permit, f"managed-auth-stage-permit-{run}-1", {}),
+        signer.RECEIPT: (receipt, f"managed-auth-stage-receipt-{run}-1",
+                        {"managed-auth-stage-consumption.transport.json": b"transport"}),
+    }
+    listing = []
+    archives = {}
+    for artifact_id, (subject, (record, name, extras)) in enumerate(subjects.items(), start=1):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr(subject, record)
+            archive.writestr(subject + signer.PROOFS[0], b"proof" * 21_000)
+            archive.writestr(subject + signer.PROOFS[1], b"provenance")
+            for filename, data in extras.items():
+                archive.writestr(filename, data)
+        data = buffer.getvalue()
+        listing.append({"id": artifact_id, "name": name, "expired": False, "size_in_bytes": len(data),
+                        "digest": "sha256:" + signer.digest(data)})
+        archives[f"repos/{signer.release.REPOSITORY}/actions/artifacts/{artifact_id}/zip"] = data
+
+    responses = {f"actions/runs/{run}": run_metadata,
+                 f"actions/runs/{run}/artifacts?per_page=100": {"total_count": len(listing), "artifacts": listing}}
+    monkeypatch.setattr(signer, "api", responses.__getitem__)
+    monkeypatch.setattr(signer, "verify_producer_ancestor", lambda *_: None)
+    monkeypatch.setattr(preview, "github", lambda _, route: archives[route])
+    verified = []
+
+    def verify_subject(subject, _provenance, **invocation):
+        assert invocation["workflow"] == signer.WORKFLOW
+        assert (invocation["source_sha"], invocation["run_id"], invocation["run_attempt"]) == (producer, run, 1)
+        verified.append(subject.name)
+
+    monkeypatch.setattr(signer.provenance, "verify_subject", verify_subject)
+    with pytest.raises(ValueError, match="oversized"):
+        preview.verified_artifact({"artifacts": listing}, listing[0]["name"])
+    assert signer.protected_stage(stage, Path("/fixture/gh"), Path("/fixture/cosign"), "c" * 40) == (permit, receipt)
+    assert verified == list(subjects)
 
 
 def test_expired_stage_may_prove_previous_consumption_but_never_new_authority(qualification, invocation):
