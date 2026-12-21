@@ -52,6 +52,7 @@ jobs:
       early_workflow_contracts: ${{ steps.early-contracts.outputs.passed || 'false' }}
       all: ${{ steps.classify.outputs.all }}
       ui: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.ui || 'false' }}
+      development_ui: ${{ steps.classify.outputs.ui }}
       website: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.website || 'false' }}
       website_only: ${{ steps.classify.outputs.website_only }}
       entrypoint_docs_only: ${{ steps.classify.outputs.entrypoint_docs_only }}
@@ -367,9 +368,10 @@ jobs:
 
   fast-feedback:
     name: Fast Feedback
-    # Report UI failures while release preflight runs independently.
+    # Drafts get the same secretless source feedback; full qualification
+    # remains deferred until ready for review.
     needs: [changes]
-    if: needs.changes.outputs.ui == 'true'
+    if: needs.changes.outputs.development_ui == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -436,7 +438,7 @@ jobs:
             node ./node_modules/vitest/vitest.mjs run --bail=1 "${changed_tests[@]}" &
             tests_pid=$!
           else
-            echo "No changed or adjacent UI test files; the complete timing-balanced suite is still running."
+            echo "No changed or adjacent UI test files; the complete suite runs during normal qualification."
           fi
 
           status=0

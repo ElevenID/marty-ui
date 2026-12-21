@@ -1844,10 +1844,15 @@ mod tests {
         assert!(
             require_generation_image(&installation, &evidence, &id, engine, &image, false).is_err()
         );
-        assert!(
-            require_generation_image(&installation, &evidence, &id, "other-engine", &image, true)
-                .is_err()
-        );
+        assert!(require_generation_image(
+            &installation,
+            &evidence,
+            &id,
+            "other-engine",
+            &image,
+            true
+        )
+        .is_err());
     }
 
     fn fixture() -> (GenerationBinding, serde_json::Value) {

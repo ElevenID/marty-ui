@@ -175,6 +175,13 @@ FLOW_SUPPORT_OWNERS = {
     "public_demo_canonical.rs": "public_demo_signing_live_kms.rs",
     "public_demo_gateway.rs": "public_demo_signing_live_kms.rs",
 }
+OID4VCGO_FIXTURE_ROOT = "integrations/oid4vcgo/fixtures/"
+OID4VCGO_FIXTURE_OWNERS = {
+    "oid4vcgo_callback.rs": "rust/crates/flow-acceptance/tests/support/public_demo_gateway.rs",
+    "oid4vcgo_issuance.rs": "integrations/oid4vcgo/fixtures/oid4vcgo_registered.rs",
+    "oid4vcgo_policy.rs": "integrations/oid4vcgo/fixtures/oid4vcgo_registered.rs",
+    "oid4vcgo_registered.rs": "rust/crates/flow-acceptance/tests/support/public_demo_gateway.rs",
+}
 SELFHOST_TEST_ROOT = "rust/crates/selfhost-acceptance/tests/"
 SELFHOST_TEST_FILES = (
     "selfhost_public_image_contract.rs",
@@ -588,10 +595,30 @@ def test_flow_acceptance_test_tree_stays_out_of_all_release_rust_contexts() -> N
         assert references == sorted(expected_references), (
             f"Flow support gained another Rust consumer: {name}: {references}"
         )
+    # The live OID4VCgo-only fixtures are outside the Rust release tree.
+    # Like the Flow support files, each has exactly one checkout-test owner.
+    fixtures = [OID4VCGO_FIXTURE_ROOT + name for name in OID4VCGO_FIXTURE_OWNERS]
+    assert _tracked_paths(ROOT, OID4VCGO_FIXTURE_ROOT) == sorted(fixtures)
+    for name, owner in OID4VCGO_FIXTURE_OWNERS.items():
+        leaf = OID4VCGO_FIXTURE_ROOT + name
+        assert _tracked_regular_mode(ROOT, leaf)
+        assert (ROOT / leaf).is_file() and not (ROOT / leaf).is_symlink()
+        references = subprocess.run(
+            ["git", "grep", "-l", "-F", name, "--", "*.rs"],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        assert references == [owner], (
+            f"OID4VCgo fixture gained another Rust consumer: {name}: {references}"
+        )
+        source = (ROOT / owner).read_text(encoding="utf-8")
+        include = name if owner.startswith(OID4VCGO_FIXTURE_ROOT) else "../../../../../" + leaf
+        assert source.count(f'include!("{include}");') == 1
     assert _copying_rust_contexts(ROOT) == set(DOCKER_CONTEXTS)
     for ignore_path in set(DOCKER_CONTEXTS.values()):
         lines = (ROOT / ignore_path).read_text(encoding="utf-8").splitlines()
         _assert_flow_dockerignore(ignored_file=ignore_path, lines=lines)
+        for leaf in fixtures:
+            assert _is_ignored(leaf, lines), f"Docker COPY includes {ignore_path}: {leaf}"
 
 
 def _assert_flow_dockerignore(ignored_file: str, lines: list[str]) -> None:
@@ -1330,8 +1357,10 @@ def test_new_copying_dockerfile_requires_context_review(tmp_path: Path) -> None:
 
 
 def test_remote_demo_sources_cannot_select_the_published_flow_shortcut() -> None:
-    for name in FLOW_DEMO_TEST_FILES:
-        changed = (FLOW_TEST_ROOT + name).encode("utf-8") + b"\0"
+    paths = [FLOW_TEST_ROOT + name for name in FLOW_DEMO_TEST_FILES]
+    paths.extend(OID4VCGO_FIXTURE_ROOT + name for name in OID4VCGO_FIXTURE_OWNERS)
+    for path in paths:
+        changed = path.encode("utf-8") + b"\0"
         assert _select_acceptance_test_lane(changed) is None
         published = (FLOW_TEST_ROOT + FLOW_PUBLISHED_TEST_FILES[0]).encode("utf-8")
         assert _select_acceptance_test_lane(published + b"\0" + changed) is None

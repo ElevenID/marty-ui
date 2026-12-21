@@ -29,6 +29,7 @@ struct Contract {
     signing_input: String,
     oid4vp_response_mode: String,
     oid4vp_query: String,
+    mdoc_vp_format: Value,
     siop_response_type: String,
     siop_scope: String,
     request_content_type: String,
@@ -136,6 +137,33 @@ async fn reissuing_haip_request_requires_the_stored_remote_key_version() {
             haip_remote_fixture::VERSION.into()
         )]
     );
+
+    // Reuse the same fixture to reject legacy and incomplete stored bindings
+    // without resolving or provisioning a replacement key.
+    for (field, value) in [
+        (
+            "haip_response_encryption_key_envelope",
+            json!("vault:old-key"),
+        ),
+        ("haip_response_encryption_key_reference", Value::Null),
+        ("haip_response_encryption_public_jwk", Value::Null),
+    ] {
+        let mut invalid = flow.clone();
+        invalid.context[field] = value;
+        assert!(build_standard_request_object(
+            &providers,
+            invalid,
+            Some(&artifacts),
+            "https://verifier.example",
+            None,
+            None,
+            now(),
+        )
+        .await
+        .is_err());
+    }
+    assert!(envelopes.requests.lock().unwrap().is_empty());
+    assert_eq!(envelopes.resolutions.lock().unwrap().len(), 1);
 
     let missing = FlowProviderRegistry {
         signing_identity: Some(Arc::new(Signing::default())),
@@ -310,12 +338,23 @@ async fn explicit_jwt_vc_signed_and_unsigned_builders_refuse_every_unsupported_s
     }
 }
 
-#[tokio::test]
-async fn language_neutral_contract_builds_oid4vp_and_siop_request_objects() {
-    let contract: Contract = serde_json::from_str(include_str!(
+fn request_contract() -> Contract {
+    serde_json::from_str(include_str!(
         "../../../../contracts/flow-request-object-behavior.json"
     ))
-    .unwrap();
+    .unwrap()
+}
+
+fn assert_mdoc_format(metadata: &Value) {
+    assert_eq!(
+        metadata["vp_formats_supported"]["mso_mdoc"],
+        request_contract().mdoc_vp_format
+    );
+}
+
+#[tokio::test]
+async fn language_neutral_contract_builds_oid4vp_and_siop_request_objects() {
+    let contract = request_contract();
     assert_eq!(contract.schema_version, 1);
     assert_eq!(contract.identity_binding.len(), 5);
     assert_eq!(contract.private_key_access, "signing_provider_only");
@@ -387,6 +426,7 @@ async fn language_neutral_contract_builds_oid4vp_and_siop_request_objects() {
     assert_eq!(oid4vp_payload["response_mode"], "direct_post");
     assert_eq!(oid4vp_payload["dcql_query"], artifacts.dcql_query);
     assert_eq!(oid4vp_payload["wallet_nonce"], "wallet-nonce");
+    assert_mdoc_format(&oid4vp_payload["client_metadata"]);
     assert_eq!(
         oid4vp.instance.context["mip_messages"]["presentation_request"]["message_type"],
         contract.mip_message_type
@@ -494,6 +534,7 @@ fn unsigned_url_query_uses_configured_client_metadata() {
             .collect::<BTreeMap<_, _>>();
         let metadata: Value = serde_json::from_str(&parameters["client_metadata"]).unwrap();
         assert!(metadata["vp_formats_supported"]["dc+sd-jwt"].is_object());
+        assert_mdoc_format(&metadata);
         if strict {
             assert!(metadata.get("client_name").is_none());
             assert!(metadata.get("logo_uri").is_none());
@@ -532,6 +573,7 @@ async fn haip_keys_are_remote_and_only_the_reference_is_persisted() {
     .unwrap();
     let request = payload(&result.compact_jwt);
     assert_eq!(request["response_mode"], "direct_post.jwt");
+    assert_mdoc_format(&request["client_metadata"]);
     assert_eq!(
         request["client_metadata"]["encrypted_response_enc_values_supported"],
         json!(["A128GCM", "A256GCM"])
@@ -554,49 +596,6 @@ async fn haip_keys_are_remote_and_only_the_reference_is_persisted() {
         .context
         .get("haip_response_encryption_key_envelope")
         .is_none());
-}
-
-#[tokio::test]
-async fn old_haip_envelope_cannot_be_reissued_or_combined_with_remote_reference() {
-    let envelopes = Envelopes::default();
-    let providers = FlowProviderRegistry {
-        signing_identity: Some(Arc::new(Signing::default())),
-        flow_key_envelope: Some(Arc::new(envelopes.clone())),
-        ..Default::default()
-    };
-    let artifacts = PresentationRequestArtifacts {
-        presentation_definition: json!({"id": "pd-1"}),
-        dcql_query: json!({"credentials": [{"id": "member", "format": "dc+sd-jwt"}]}),
-    };
-    let mut flow = instance("verification");
-    flow.context["oid4vp_profile"] = json!("haip");
-    flow.context["haip_response_encryption_key_envelope"] = json!("vault:old-key");
-    assert!(build_standard_request_object(
-        &providers,
-        flow.clone(),
-        Some(&artifacts),
-        "https://verifier.example",
-        None,
-        None,
-        now(),
-    )
-    .await
-    .is_err());
-    let remote = haip_remote_fixture::key(&flow.organization_id, &flow.id);
-    flow.context["haip_response_encryption_key_reference"] = json!(remote.key_reference);
-    flow.context["haip_response_encryption_public_jwk"] = remote.public_jwk;
-    assert!(build_standard_request_object(
-        &providers,
-        flow,
-        Some(&artifacts),
-        "https://verifier.example",
-        None,
-        None,
-        now(),
-    )
-    .await
-    .is_err());
-    assert!(envelopes.requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -814,6 +813,7 @@ async fn digital_credentials_api_request_is_origin_bound_and_encrypted() {
     .unwrap();
     let claims = payload(&built.compact_jwt);
     assert_eq!(claims["response_mode"], "dc_api.jwt");
+    assert_mdoc_format(&claims["client_metadata"]);
     assert_eq!(
         claims["expected_origins"],
         json!(["https://verifier.example"])

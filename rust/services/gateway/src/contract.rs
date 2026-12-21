@@ -1528,13 +1528,19 @@ mod tests {
         let table = GatewayContract::load().unwrap().route_table().unwrap();
         let id = "54cfd66e-b7ed-8926-9f8b-18e63fa83797";
         for &(method, template) in crate::public_verification::ROUTES {
-            let path = template.replace("{session_id}", id);
+            let path = template
+                .replace("{session_id}", id)
+                .replace("{instance_id}", id);
             let selected = route_for(&table, method, &path).unwrap();
             assert_eq!(selected.route.upstream_service, "flows");
             assert!(!selected.route.auth_required);
             assert_eq!(selected.route.retries, 0);
             assert!(!route_ownership(&path).requires_authentication);
             assert!(crate::authorization::skips_tenant_authorization(&path));
+        }
+        let submit = crate::public_verification::DC_API_SUBMIT.replace("{instance_id}", id);
+        for method in [HttpMethod::Get, HttpMethod::Delete, HttpMethod::Put] {
+            assert!(route_for(&table, method, &submit).is_err());
         }
         for path in [
             "/v1/flows/definitions",

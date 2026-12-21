@@ -1,0 +1,153 @@
+name: OID4VCgo interoperability
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - integrations/oid4vcgo/**
+      - contracts/flow-request-object-behavior.json
+      - openbao/didcomm-authcrypt/**
+      - rust/crates/flow-acceptance/tests/support/public_demo_gateway.rs
+      - rust/services/flow/src/grpc_providers.rs
+      - rust/services/credential-template/src/http_service.rs
+      - rust/services/credential-template/src/postgres.rs
+      - rust/services/credential-template/migrations/**
+      - rust/services/trust-profile/src/http_service.rs
+      - rust/services/trust-profile/src/postgres.rs
+      - rust/services/trust-profile/migrations/**
+      - rust/services/revocation-profile/src/**
+      - rust/services/signing-keys/src/compat.rs
+      - rust/services/signing-keys/src/profiles.rs
+      - rust/services/signing-keys/src/registry.rs
+      - rust/services/signing-keys/src/kms.rs
+      - rust/services/issuance/src/credential*.rs
+      - rust/services/issuance/src/initiation*.rs
+      - rust/services/issuance/src/token*.rs
+      - rust/services/issuance/src/proof_nonce.rs
+      - rust/services/issuance/src/ephemeral_postgres.rs
+      - rust/services/issuance/src/http.rs
+      - rust/services/issuance/migrations/**
+      - rust/services/presentation-policy/src/control_plane.rs
+      - rust/services/presentation-policy/src/grpc_service.rs
+      - rust/services/presentation-policy/src/native_kernel.rs
+      - rust/services/presentation-policy/src/verification.rs
+      - scripts/with_disposable_policy_owner_kms.py
+      - rust/services/flow/src/callback_delivery.rs
+      - rust/services/auth/src/credential_state.rs
+      - rust/services/flow/src/registered_verification.rs
+      - rust/services/flow/src/defined_verification.rs
+      - rust/services/flow/src/http_providers.rs
+      - rust/services/flow/src/http_verification.rs
+      - rust/services/flow/src/verification_submission.rs
+      - rust/services/flow/src/request_object.rs
+      - rust/services/flow/tests/request_object_behavior.rs
+      - rust/services/gateway/src/public_verification.rs
+      - .github/workflows/oid4vcgo-interop.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  openbao:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Test issuer and verifier parsing with a disposable TLS OpenBao
+        working-directory: integrations/oid4vcgo
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://github.com/openbao/openbao/releases/download/v2.7.4/openbao_2.7.4_linux_amd64.tar.gz -o "$work/bao.tgz"
+          echo "07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4  $work/bao.tgz" | sha256sum -c -
+          tar -C "$work" -xzf "$work/bao.tgz" bao
+          go mod download
+          go mod verify
+          go test -mod=readonly github.com/idfoundry/oid4vcgo/openbao
+          go test -mod=readonly -race -c -o "$work/transit" github.com/idfoundry/oid4vcgo/openbao/testdata
+          env -i PATH="$work:$PATH" HOME="$work" "$work/transit" -test.v -test.timeout=90s
+          go vet -mod=readonly -tags=openbao_live ./...
+          PATH="$work:$PATH" bash live.sh
+
+  gateway:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Authorize private fork access
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        run: python3 ".github/scripts/private-forks.py" check
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Fetch locked private fork dependencies
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
+      - name: Compile the Flow and signing service acceptance harness
+        working-directory: rust
+        env:
+          CARGO_NET_OFFLINE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          cargo test --locked --no-run -p marty-flow-acceptance --test public_demo_signing_live_kms --message-format=json-render-diagnostics |
+            jq -r 'select(.target.name == "public_demo_signing_live_kms" and .executable != null) | .executable' > "$RUNNER_TEMP/acceptance-path"
+      - name: Verify wallet responses through Gateway, Flow and Signing Keys
+        working-directory: integrations/oid4vcgo
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          executable=$(cat "$RUNNER_TEMP/acceptance-path")
+          test -x "$executable"
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://github.com/openbao/openbao/releases/download/v2.7.4/openbao_2.7.4_linux_amd64.tar.gz -o "$work/bao.tgz"
+          echo "07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4  $work/bao.tgz" | sha256sum -c -
+          tar -C "$work" -xzf "$work/bao.tgz" bao
+          go mod download
+          go mod verify
+          go vet -mod=readonly -tags=openbao_live ./...
+          PATH="$work:$PATH" bash live.sh "$executable"
+      - name: Check request metadata, state, wallet errors, size limits and routing
+        working-directory: rust
+        env:
+          CARGO_NET_OFFLINE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          cargo test --locked -p marty-flow --lib -- \
+            dc_api_mdl_requires_bound_origin_mode_and_key haip_adapter_sends_exact_scope_and_accepts_only_bound_public_response http_verification::
+          cargo test --locked -p marty-flow --test request_object_behavior
+          cargo test --locked -p marty-gateway --lib public_verification

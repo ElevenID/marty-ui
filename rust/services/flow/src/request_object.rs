@@ -553,6 +553,26 @@ async fn build_profiled_request_object_inner(
     })
 }
 
+/// Read a persisted remote recipient. Both request retrieval and response
+/// submission must reject legacy envelopes, incomplete bindings and drifted keys.
+pub(crate) fn stored_haip_key(instance: &FlowInstanceRecord) -> Option<(&str, &str, &Value)> {
+    let context = instance.context.as_object()?;
+    if context.contains_key("haip_response_encryption_key_envelope") {
+        return None;
+    }
+    let reference = context
+        .get("haip_response_encryption_key_reference")?
+        .as_str()?;
+    let version = marty_oid4vp_contract::haip_key::version_for(
+        reference,
+        &instance.organization_id,
+        &instance.id,
+    )?;
+    let public = context.get("haip_response_encryption_public_jwk")?;
+    marty_oid4vp_contract::haip_key::matches_public_jwk(public, version)
+        .then_some((reference, version, public))
+}
+
 async fn response_encryption_key(
     providers: &FlowProviderRegistry,
     instance: &FlowInstanceRecord,
@@ -563,31 +583,22 @@ async fn response_encryption_key(
         .ok_or(FlowRequestObjectError::InvalidInstance(
             "context must be an object",
         ))?;
-    let public = context.get("haip_response_encryption_public_jwk");
-    if context.contains_key("haip_response_encryption_key_envelope") {
-        return Err(FlowRequestObjectError::Serialization);
-    }
-    if let Some(reference) = context
-        .get("haip_response_encryption_key_reference")
-        .and_then(Value::as_str)
+    let provider = providers
+        .flow_key_envelope
+        .as_ref()
+        .ok_or(FlowProviderError::Unavailable {
+            provider: "flow_key_envelope",
+        })?;
+    if [
+        "haip_response_encryption_key_reference",
+        "haip_response_encryption_public_jwk",
+        "haip_response_encryption_key_envelope",
+    ]
+    .iter()
+    .any(|key| context.contains_key(*key))
     {
-        let version = marty_oid4vp_contract::haip_key::version_for(
-            reference,
-            &instance.organization_id,
-            &instance.id,
-        )
-        .ok_or(FlowRequestObjectError::Serialization)?;
-        let public = public.ok_or(FlowRequestObjectError::Serialization)?;
-        if !marty_oid4vp_contract::haip_key::matches_public_jwk(public, version) {
-            return Err(FlowRequestObjectError::Serialization);
-        }
-        let provider =
-            providers
-                .flow_key_envelope
-                .as_ref()
-                .ok_or(FlowProviderError::Unavailable {
-                    provider: "flow_key_envelope",
-                })?;
+        let (reference, version, public) =
+            stored_haip_key(instance).ok_or(FlowRequestObjectError::Serialization)?;
         let remote = provider
             .resolve_haip_key(&instance.organization_id, &instance.id, version)
             .await?;
@@ -604,15 +615,6 @@ async fn response_encryption_key(
         }
         return Ok((public.clone(), reference.into()));
     }
-    if public.is_some() {
-        return Err(FlowRequestObjectError::Serialization);
-    }
-    let provider = providers
-        .flow_key_envelope
-        .as_ref()
-        .ok_or(FlowProviderError::Unavailable {
-            provider: "flow_key_envelope",
-        })?;
     let remote = provider
         .create_haip_key(&instance.organization_id, &instance.id)
         .await?;
@@ -857,7 +859,7 @@ fn client_metadata(base_url: &str, options: &RequestObjectOptions) -> Value {
             "jwt_vc_json": {"alg_values_supported": ["ES256", "EdDSA"]},
             "jwt_vp": {"alg_values_supported": ["ES256", "EdDSA"]},
             "ldp_vp": {"proof_type_values_supported": ["Ed25519Signature2020"]},
-            "mso_mdoc": {"alg_values_supported": ["ES256"]},
+            "mso_mdoc": {"issuerauth_alg_values": [-7], "deviceauth_alg_values": [-7]},
             "vc+sd-jwt": {
                 "kb-jwt_alg_values": ["ES256", "EdDSA"],
                 "sd-jwt_alg_values": ["ES256", "EdDSA"]

@@ -534,10 +534,11 @@ async fn direct_post_input(
         reject_unactionable_encrypted_submission(state, &instance).await?;
         let decrypted =
             decrypt_verification_response(&state.providers, &instance, &response).await?;
+        let wallet_state = encrypted_response_state(&decrypted, &form)?;
         if decrypted.get("error").is_some() {
             return Ok((
                 DirectPostInput::Decline {
-                    state: encrypted_decline_state(&decrypted, &form)?,
+                    state: wallet_state,
                     encrypted: true,
                 },
                 instance,
@@ -557,11 +558,7 @@ async fn direct_post_input(
                     .get("presentation_submission")
                     .cloned()
                     .or_else(|| form.presentation_submission.map(Value::String)),
-                state: decrypted
-                    .get("state")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .or(form.state),
+                state: wallet_state,
                 audience_override: None,
             }),
             instance,
@@ -593,41 +590,37 @@ fn direct_post_decline(form: &DirectPostForm) -> Result<bool, FlowHttpError> {
     Ok(true)
 }
 
-fn encrypted_decline_state(
+fn encrypted_response_state(
     decrypted: &Value,
     form: &DirectPostForm,
 ) -> Result<Option<String>, FlowHttpError> {
-    let error = decrypted
-        .get("error")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    validate_decline_shape(
-        error,
-        decrypted.get("vp_token").is_some()
-            || decrypted.get("presentation_submission").is_some()
-            || decrypted.get("id_token").is_some()
-            || decrypted.get("code").is_some()
-            || decrypted.get("response").is_some()
-            || form.vp_token.is_some()
-            || form.presentation_submission.is_some()
-            || form.id_token.is_some()
-            || form.code.is_some(),
-    )?;
-    if decrypted
-        .get("state")
-        .is_some_and(|value| !value.is_string())
+    if let Some(error) = decrypted.get("error") {
+        validate_decline_shape(
+            error.as_str().unwrap_or_default(),
+            decrypted.get("vp_token").is_some()
+                || decrypted.get("presentation_submission").is_some()
+                || decrypted.get("id_token").is_some()
+                || decrypted.get("code").is_some()
+                || decrypted.get("response").is_some()
+                || form.vp_token.is_some()
+                || form.presentation_submission.is_some()
+                || form.id_token.is_some()
+                || form.code.is_some(),
+        )?;
+    }
+    let inner = match decrypted.get("state") {
+        None => return Ok(form.state.clone()),
+        Some(Value::String(state)) => state,
+        _ => return Err(FlowVerificationSubmissionError::StateMismatch.into()),
+    };
+    if form
+        .state
+        .as_deref()
+        .is_some_and(|outer| !constant_time_equal(inner, outer))
     {
         return Err(FlowVerificationSubmissionError::StateMismatch.into());
     }
-    let inner_state = decrypted.get("state").and_then(Value::as_str);
-    if let (Some(inner), Some(outer)) = (inner_state, form.state.as_deref()) {
-        if !constant_time_equal(inner, outer) {
-            return Err(FlowVerificationSubmissionError::StateMismatch.into());
-        }
-    }
-    Ok(inner_state
-        .map(str::to_owned)
-        .or_else(|| form.state.clone()))
+    Ok(Some(inner.clone()))
 }
 
 fn validate_decline_shape(error: &str, mixed_response: bool) -> Result<(), FlowHttpError> {
@@ -655,6 +648,26 @@ async fn submit_dc_api(
             "Unsupported Digital Credentials protocol",
         ));
     }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let origin = origin.to_str().map_err(|_| {
+            FlowHttpError::new(
+                StatusCode::BAD_REQUEST,
+                "dc_api_origin_mismatch",
+                "Invalid browser origin",
+            )
+        })?;
+        if request
+            .origin
+            .as_deref()
+            .is_some_and(|claimed| claimed != origin)
+        {
+            return Err(FlowHttpError::new(
+                StatusCode::BAD_REQUEST,
+                "dc_api_origin_mismatch",
+                "Submitted origin differs from the browser origin",
+            ));
+        }
+    }
     let mut instance = required_instance(&state, &instance_id).await?;
     if instance
         .context
@@ -668,6 +681,17 @@ async fn submit_dc_api(
     // persisted preimage used by finalization's compare-and-swap.
     let expected_instance = instance.clone();
     let mut data = Value::Object(request.data.into_iter().collect());
+    if crate::verification_submission::is_dc_api_mdl(&instance.context)
+        && (headers.get_all(header::ORIGIN).iter().count() != 1
+            || headers[header::ORIGIN].as_bytes().ends_with(b"/")
+            || !data["response"].is_string())
+    {
+        return Err(FlowHttpError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_dc_api_submission",
+            "An encrypted response and one browser origin are required",
+        ));
+    }
     let mut response_mode = None;
     if let Some(response) = data
         .get("response")
@@ -1261,17 +1285,29 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            encrypted_decline_state(&json!({"error":"access_denied","state":"state-1"}), &form)
+            encrypted_response_state(&json!({"error":"access_denied","state":"state-1"}), &form)
                 .unwrap()
                 .as_deref(),
             Some("state-1")
         );
         for value in [
+            json!({"vp_token": "token"}),
+            json!({"vp_token": "token", "state": "state-1"}),
+        ] {
+            assert_eq!(
+                encrypted_response_state(&value, &form).unwrap().as_deref(),
+                Some("state-1")
+            );
+        }
+        for value in [
+            json!({"vp_token":"token","state":"other"}),
+            json!({"vp_token":"token","state":null}),
+            json!({"vp_token":"token","state":123}),
             json!({"error":"access_denied","state":"other"}),
             json!({"error":"access_denied","state":123}),
             json!({"error":"access_denied","vp_token":"token"}),
         ] {
-            assert!(encrypted_decline_state(&value, &form).is_err());
+            assert!(encrypted_response_state(&value, &form).is_err());
         }
     }
 

@@ -11,9 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
-	"strings"
 
-	jose "github.com/go-jose/go-jose/v4"
+	"github.com/idfoundry/oid4vcgo/jwe"
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
 )
@@ -259,19 +258,14 @@ func decryptHaipResponse(ctx context.Context, req *logical.Request, d *framework
 	}
 	defer clear(key.PrivateKey)
 	compact := d.Get("jwe").(string)
-	if err := validateHaipJWE(compact, "oid4vp-haip-"+key.Version); err != nil {
-		return logical.ErrorResponse("invalid HAIP response JWE"), logical.ErrInvalidRequest
-	}
 	private := &ecdsa.PrivateKey{
 		PublicKey: ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(key.PublicX), Y: new(big.Int).SetBytes(key.PublicY)},
 		D:         new(big.Int).SetBytes(key.PrivateKey),
 	}
-	parsed, err := jose.ParseEncrypted(compact, []jose.KeyAlgorithm{jose.ECDH_ES}, haipContentEncryptionAlgorithms)
+	plaintext, err := jwe.OpenUncompressed(private, compact, 2<<20, 4096, 1<<20, func(header map[string]any) error {
+		return validateHaipHeader(header, "oid4vp-haip-"+key.Version)
+	})
 	if err != nil {
-		return logical.ErrorResponse("invalid HAIP response JWE"), logical.ErrInvalidRequest
-	}
-	plaintext, err := parsed.Decrypt(private)
-	if err != nil || len(plaintext) == 0 || len(plaintext) > 1<<20 {
 		return logical.ErrorResponse("HAIP response decryption failed"), logical.ErrInvalidRequest
 	}
 	defer clear(plaintext)
@@ -281,35 +275,10 @@ func decryptHaipResponse(ctx context.Context, req *logical.Request, d *framework
 	}}, nil
 }
 
-// HAIP section 5 requires both GCM sizes. Use one allowlist for protected
-// header validation and the cryptographic parser, retaining direct ECDH-ES.
-var haipContentEncryptionAlgorithms = []jose.ContentEncryption{jose.A128GCM, jose.A256GCM}
-
-func supportedHaipContentEncryption(value string) bool {
-	for _, algorithm := range haipContentEncryptionAlgorithms {
-		if string(algorithm) == value {
-			return true
-		}
-	}
-	return false
-}
-
-func validateHaipJWE(compact, kid string) error {
-	if len(compact) == 0 || len(compact) > 2<<20 {
-		return errors.New("invalid JWE size")
-	}
-	parts := strings.Split(compact, ".")
-	if len(parts) != 5 || parts[1] != "" {
-		return errors.New("expected direct ECDH-ES compact JWE")
-	}
-	protected, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil || len(protected) > 4096 || rejectDuplicateJSONKeys(protected) != nil {
-		return errors.New("invalid protected header")
-	}
-	var header map[string]json.RawMessage
-	if err := json.Unmarshal(protected, &header); err != nil || len(header) == 0 {
-		return errors.New("invalid protected header")
-	}
+// Keep Marty's negotiated profile and legacy optional key-ID behavior.
+// OID4VCgo owns strict JSON, compact serialization, the ephemeral point,
+// party information, ECDH-ES, and authenticated AES-GCM opening.
+func validateHaipHeader(header map[string]any, kid string) error {
 	for field := range header {
 		switch field {
 		case "alg", "enc", "epk", "apu", "apv", "kid", "typ", "cty":
@@ -317,27 +286,18 @@ func validateHaipJWE(compact, kid string) error {
 			return errors.New("unsupported protected header")
 		}
 	}
-	var alg, enc, declaredKid string
-	_ = json.Unmarshal(header["alg"], &alg)
-	_ = json.Unmarshal(header["enc"], &enc)
-	_ = json.Unmarshal(header["kid"], &declaredKid)
-	if alg != "ECDH-ES" || !supportedHaipContentEncryption(enc) || (declaredKid != "" && declaredKid != kid) {
-		return errors.New("unsupported HAIP algorithms or key ID")
+	if header["alg"] != "ECDH-ES" || (header["enc"] != "A128GCM" && header["enc"] != "A256GCM") {
+		return errors.New("unsupported HAIP algorithms")
 	}
-	var epk map[string]json.RawMessage
-	if err := json.Unmarshal(header["epk"], &epk); err != nil || len(epk) != 4 || rejectDuplicateJSONKeys(header["epk"]) != nil {
+	if raw, present := header["kid"]; present {
+		declared, ok := raw.(string)
+		if !ok || (declared != "" && declared != kid) {
+			return errors.New("unexpected HAIP key ID")
+		}
+	}
+	epk, ok := header["epk"].(map[string]any)
+	if !ok || len(epk) != 4 {
 		return errors.New("invalid ephemeral public key")
-	}
-	var kty, curve, xEncoded, yEncoded string
-	_ = json.Unmarshal(epk["kty"], &kty)
-	_ = json.Unmarshal(epk["crv"], &curve)
-	_ = json.Unmarshal(epk["x"], &xEncoded)
-	_ = json.Unmarshal(epk["y"], &yEncoded)
-	x, xErr := base64.RawURLEncoding.DecodeString(xEncoded)
-	y, yErr := base64.RawURLEncoding.DecodeString(yEncoded)
-	if kty != "EC" || curve != "P-256" || xErr != nil || yErr != nil || len(x) != 32 || len(y) != 32 ||
-		!elliptic.P256().IsOnCurve(new(big.Int).SetBytes(x), new(big.Int).SetBytes(y)) {
-		return errors.New("invalid P-256 ephemeral public key")
 	}
 	return nil
 }

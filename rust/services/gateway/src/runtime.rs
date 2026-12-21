@@ -783,6 +783,21 @@ async fn authentication_middleware(
     };
     let route_request = GatewayRequest::new(lookup_method, request.uri().path(), now_ms());
     let required = match state.routes.find(&route_request) {
+        Ok(found) if found.route.pattern == crate::public_verification::DC_API_SUBMIT => {
+            if !crate::public_verification::dc_api_submission(request.uri().path()) {
+                return error_response(404, MipError::new("not_found", "Route not found"));
+            }
+            let headers = request.headers();
+            if !crate::public_verification::unambiguous_headers(headers)
+                || !headers
+                    .get(header::ORIGIN)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|origin| state.cors_origins.contains(origin))
+            {
+                return detail_response(403, "dc_api_origin_required");
+            }
+            found.route.auth_required
+        }
         Ok(found) => found.route.auth_required,
         Err(_) => {
             return error_response(404, MipError::new("not_found", "Route not found"));
@@ -1065,7 +1080,11 @@ async fn tenant_authorization_middleware(
     }
 
     let (parts, body) = request.into_parts();
-    let maximum_body_bytes = if crate::public_verification::is_public_path(parts.uri.path()) {
+    // Flow accepts encrypted presentations up to its JSON body limit.
+    // Keep the smaller ceiling for the catalog and visitor controls.
+    let maximum_body_bytes = if crate::public_verification::dc_api_submission(parts.uri.path()) {
+        (2 << 20).min(state.maximum_body_bytes)
+    } else if crate::public_verification::is_public_path(parts.uri.path()) {
         4_096.min(state.maximum_body_bytes)
     } else {
         state.maximum_body_bytes
@@ -1480,6 +1499,7 @@ async fn cors_middleware(
         && request
             .headers()
             .contains_key("access-control-request-method");
+    let dc_api = crate::public_verification::dc_api_submission(request.uri().path());
     let mut response = if preflight && allowed {
         StatusCode::OK.into_response()
     } else {
@@ -1492,8 +1512,17 @@ async fn cors_middleware(
             origin.as_deref().expect("allowed origin"),
         );
         insert_header(&mut response, "access-control-allow-credentials", "true");
-        insert_header(&mut response, "access-control-allow-methods", "*");
-        insert_header(&mut response, "access-control-allow-headers", "*");
+        // Credentialed browser requests need explicit preflight values.
+        insert_header(
+            &mut response,
+            "access-control-allow-methods",
+            if dc_api { "POST" } else { "*" },
+        );
+        insert_header(
+            &mut response,
+            "access-control-allow-headers",
+            if dc_api { "Content-Type" } else { "*" },
+        );
         insert_header(&mut response, "access-control-expose-headers", "*");
         insert_header(&mut response, "vary", "Origin");
     }

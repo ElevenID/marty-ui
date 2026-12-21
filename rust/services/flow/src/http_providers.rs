@@ -22,6 +22,10 @@ use crate::{
 };
 
 const MAXIMUM_RESPONSE_BYTES: usize = 1024 * 1024;
+const HAIP_DECRYPT_PATH: &str = "haip-response-keys/decrypt";
+// Signing Keys returns base64url plus two bounded scope identifiers,
+// a version and JSON framing. The decoded response stays capped at 1 MiB.
+const HAIP_DECRYPT_JSON_BYTES: usize = 4 * MAXIMUM_RESPONSE_BYTES.div_ceil(3) + 512;
 
 #[derive(Default)]
 struct RequestContext<'a> {
@@ -262,6 +266,11 @@ impl BoundedHttpClient {
         if !response.status().is_success() {
             return Err(http_status(self.provider, response.status()));
         }
+        let response_limit = if self.provider == "flow_key_envelope" && path == HAIP_DECRYPT_PATH {
+            HAIP_DECRYPT_JSON_BYTES
+        } else {
+            MAXIMUM_RESPONSE_BYTES
+        };
         let mut bytes = Vec::new();
         while let Some(chunk) =
             response
@@ -271,7 +280,7 @@ impl BoundedHttpClient {
                     provider: self.provider,
                 })?
         {
-            if bytes.len().saturating_add(chunk.len()) > MAXIMUM_RESPONSE_BYTES {
+            if bytes.len().saturating_add(chunk.len()) > response_limit {
                 return Err(invalid_response(self.provider));
             }
             bytes.extend_from_slice(&chunk);
@@ -788,7 +797,7 @@ impl FlowKeyEnvelopeProvider for HttpSigningProvider {
             .envelopes
             .json(
                 Method::POST,
-                "haip-response-keys/decrypt",
+                HAIP_DECRYPT_PATH,
                 &[("organization_id", organization_id)],
                 Some(json!({
                     "organization_id": organization_id,
@@ -1132,11 +1141,16 @@ mod tests {
         uri: Uri,
         Json(body): Json<Value>,
     ) -> Json<Value> {
+        let plaintext = match body["jwe"].as_str() {
+            Some("at-limit") => vec![b'x'; MAXIMUM_RESPONSE_BYTES],
+            Some("over-limit") => vec![b'x'; MAXIMUM_RESPONSE_BYTES + 1],
+            _ => br#"{"vp_token":"fixture"}"#.to_vec(),
+        };
         *captured.lock().unwrap() = Some((headers, uri, body));
         Json(json!({
             "organization_id":"org-1", "flow_instance_id":"flow-1",
             "version":"0123456789abcdef0123456789abcdef",
-            "plaintext_b64":URL_SAFE_NO_PAD.encode(br#"{"vp_token":"fixture"}"#),
+            "plaintext_b64":URL_SAFE_NO_PAD.encode(plaintext),
         }))
     }
 
@@ -1548,6 +1562,16 @@ mod tests {
                 "version":"0123456789abcdef0123456789abcdef", "jwe":"compact.jwe"
             })
         );
+        let version = "0123456789abcdef0123456789abcdef";
+        let at_limit = provider
+            .decrypt_haip_response("org-1", "flow-1", version, "at-limit")
+            .await
+            .unwrap();
+        assert_eq!(at_limit.len(), MAXIMUM_RESPONSE_BYTES);
+        assert!(provider
+            .decrypt_haip_response("org-1", "flow-1", version, "over-limit")
+            .await
+            .is_err());
         server.abort();
     }
 

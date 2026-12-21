@@ -98,6 +98,10 @@ rust/crates/oid4vp-contract/tests/transport_metadata.rs
 # Root-context release builders do not compile or run this test executable.
 rust/crates/flow-acceptance/tests/flow_published_schema_contract.rs
 rust/crates/flow-acceptance/tests/public_demo_signing_live_kms.rs
+integrations/oid4vcgo/fixtures/oid4vcgo_callback.rs
+integrations/oid4vcgo/fixtures/oid4vcgo_issuance.rs
+integrations/oid4vcgo/fixtures/oid4vcgo_policy.rs
+integrations/oid4vcgo/fixtures/oid4vcgo_registered.rs
 rust/crates/flow-acceptance/tests/support/public_demo_browser.rs
 rust/crates/flow-acceptance/tests/support/public_demo_canonical.rs
 rust/crates/flow-acceptance/tests/support/public_demo_gateway.rs
