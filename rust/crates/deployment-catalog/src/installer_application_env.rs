@@ -28,6 +28,9 @@ pub const OPTIONAL_INTEGRATION_SECRETS: [&str; 8] = [
     "notification_resend_api_key",
 ];
 
+pub(crate) const QUALIFICATION_SERVICES_PREFIX: &str =
+    "localhost:5000/marty-auth-preview/services@sha256:";
+
 pub struct ApplicationParameters {
     pub installation: PathBuf,
     pub applicant_container_group: ApplicantContainerGroup,
@@ -201,9 +204,7 @@ pub(crate) fn render_selected(
         let digest = image
             .strip_prefix(&released)
             .or_else(|| match (qualification, repository) {
-                (true, "services") => {
-                    image.strip_prefix("localhost:5000/marty-auth-preview/services@sha256:")
-                }
+                (true, "services") => image.strip_prefix(QUALIFICATION_SERVICES_PREFIX),
                 _ => None,
             });
         require(digest.is_some_and(|value| {
