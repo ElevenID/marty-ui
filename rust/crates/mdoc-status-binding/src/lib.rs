@@ -174,7 +174,10 @@ pub fn worker_mdoc_validity(
     if name != &text_key(namespace) || digests.len() != element_count {
         return Err(InvalidBinding);
     }
-    let device = field(field(&mso, text_key("deviceKeyInfo"))?, text_key("deviceKey"))?;
+    let device = field(
+        field(&mso, text_key("deviceKeyInfo"))?,
+        text_key("deviceKey"),
+    )?;
     if field(device, int_key(1))? != &int_key(2)
         || field(device, int_key(-1))? != &int_key(1)
         || field(device, int_key(-2))? != &Value::Bytes(holder_x.to_vec())
@@ -199,7 +202,9 @@ pub fn validate_worker_mdoc_credential(
     approved_chain: &[Vec<u8>],
 ) -> Result<(), InvalidBinding> {
     use coset::cbor::value::Value;
-    let raw = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| InvalidBinding)?;
+    let raw = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| InvalidBinding)?;
     let signed: IssuerSigned = isomdl::cbor::from_slice(&raw).map_err(|_| InvalidBinding)?;
     let auth = &signed.issuer_auth;
     if auth.tbs_data(&[]) != signing_input || auth.signature != signature {

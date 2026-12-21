@@ -1719,7 +1719,10 @@ mod tests {
             "y":"ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE"
         }));
 
-        let built = builder.build(&request).await.expect("real worker credential");
+        let built = builder
+            .build(&request)
+            .await
+            .expect("real worker credential");
         assert_eq!(built.credential_id, request.credential_id);
         let mut parts = built.credential.split('~');
         let jwt = parts.next().unwrap();
@@ -1758,13 +1761,20 @@ mod tests {
             vec![base64::engine::general_purpose::STANDARD.encode(certificate.der().as_ref())];
         mdoc_request.issuer_key_binding = request.issuer_key_binding.clone();
         mdoc_request.holder_jwk = request.holder_jwk.clone();
-        mdoc_request.claims.insert("birth_date".into(), json!("2001-02-03"));
-        let mdoc = builder.build(&mdoc_request).await.expect("real mdoc worker");
+        mdoc_request
+            .claims
+            .insert("birth_date".into(), json!("2001-02-03"));
+        let mdoc = builder
+            .build(&mdoc_request)
+            .await
+            .expect("real mdoc worker");
         assert_eq!(mdoc.credential_id, mdoc_request.credential_id);
-        assert!(marty_mdoc_status_binding::MdocStatusReference::from_issuer_signed_base64(
-            &mdoc.credential
-        )
-        .is_ok());
+        assert!(
+            marty_mdoc_status_binding::MdocStatusReference::from_issuer_signed_base64(
+                &mdoc.credential
+            )
+            .is_ok()
+        );
         {
             let recorded = signer.requests.lock().unwrap();
             assert_eq!(recorded.len(), 2);

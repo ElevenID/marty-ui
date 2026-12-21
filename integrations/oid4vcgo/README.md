@@ -304,13 +304,13 @@ JWT; the worker independently verifies the signature with the pinned public
 key. The caller never falls back to Rust for an operation selected for Go.
 
 Build with `CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o marty-oid4vcgo-issuer ./cmd/issuer`.
-The draft's explicit server-side `ISSUANCE_OID4VCGO_SD_JWT=true` selection
+The explicit server-side `ISSUANCE_OID4VCGO_SD_JWT=true` selection
 requires the binary installed at `/usr/local/bin/marty-oid4vcgo-issuer`.
 The candidate packages the worker in the per-service Issuance, full services, and Issuance acceptance images using the same pinned Go toolchain as OpenBao. It is off by default; no deployment manifest or image activation is changed.
 Legacy/unbound offers, non-holder-bound credentials and other formats retain
 their existing native behavior. Do not set this flag for live deployments
 until the production images and native grant/transaction end-to-end path are
-qualified; the candidate has a process-protocol test, not full parity evidence.
+qualified. The process-protocol and actual native builder-to-worker tests have passed, including the reserved credential identity and exact version-bound signing request. The live native grant/transaction path and deployment still require qualification.
 
 ### Certificate-bearing mdoc worker candidate
 
@@ -329,4 +329,4 @@ newly bound ES256, P-256 holder-bound and certificate-bearing mdoc offers with
 nonempty claims. Unbound and unsupported profiles stay native; operations
 selected for Go fail closed. JSON date tags and numeric domains have explicit
 conversion, with the OID4VCgo decoder's stricter container bounds. The flag
-remains off until the native process and live owner gate are qualified.
+remains off until the integrated live owner and transaction path is qualified. The actual native builder-to-worker test passed for both SD-JWT and mdoc ([qualification run 50916275600](https://github.com/ElevenID/marty-ui/actions/runs/50916275600)); this does not establish full production parity.
