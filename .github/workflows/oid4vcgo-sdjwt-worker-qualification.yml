@@ -1,0 +1,40 @@
+name: OID4VCgo SD-JWT worker qualification
+on:
+  push:
+    branches: [ci/oid4vcgo-sdjwt-worker-qualification]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: 59e0442b0e40d9a9a662eb05eebe2bb446f06294
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+          components: rustfmt
+      - name: Format candidate source
+        run: |
+          set -euo pipefail
+          gofmt -w integrations/oid4vcgo/cmd/issuer
+          cargo fmt --manifest-path rust/Cargo.toml --all
+          git diff -- integrations/oid4vcgo/cmd/issuer rust/services/issuance
+      - name: Test and build worker
+        working-directory: integrations/oid4vcgo
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          go mod download
+          go mod verify
+          go test -mod=readonly -race -timeout 2m ./cmd/issuer
+          go vet -mod=readonly ./cmd/issuer
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$RUNNER_TEMP/marty-oid4vcgo-issuer" ./cmd/issuer
