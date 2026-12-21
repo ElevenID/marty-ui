@@ -194,7 +194,12 @@ pub(crate) fn bind(inputs: &mut ComposeInputs, bundle: &Path) -> Result<()> {
             inputs.bound_inputs.push(file);
         }
     }
-    let script = crate::installer_application::bundle_bound(bundle, START)?;
+    let script_text =
+        crate::installer_tls_outputs::bundle_executable_text(bundle, START, 2 * 1024 * 1024)?;
+    let script = BoundFile {
+        path: bundle.join(START),
+        sha256: installer_release::sha256(script_text.as_bytes()),
+    };
     if !inputs
         .bound_inputs
         .iter()

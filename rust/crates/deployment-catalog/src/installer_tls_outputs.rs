@@ -141,6 +141,14 @@ fn read_file(file: &File, maximum: u64, owner: u32, mode: u32) -> Result<Vec<u8>
     Ok(bytes)
 }
 pub(crate) fn bundle_text(bundle: &Path, name: &str, maximum: u64) -> Result<String> {
+    bundle_text_with_mode(bundle, name, maximum, 0o644)
+}
+
+pub(crate) fn bundle_executable_text(bundle: &Path, name: &str, maximum: u64) -> Result<String> {
+    bundle_text_with_mode(bundle, name, maximum, 0o755)
+}
+
+fn bundle_text_with_mode(bundle: &Path, name: &str, maximum: u64, mode: u32) -> Result<String> {
     let path = bundle.join(name);
     require(path.is_absolute() && path.canonicalize().map_err(|_| REFUSED)? == path)?;
     let file = OpenOptions::new()
@@ -148,7 +156,7 @@ pub(crate) fn bundle_text(bundle: &Path, name: &str, maximum: u64) -> Result<Str
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(path)
         .map_err(|_| REFUSED)?;
-    let bytes = read_file(&file, maximum, unsafe { libc::geteuid() }, 0o644)?;
+    let bytes = read_file(&file, maximum, unsafe { libc::geteuid() }, mode)?;
     require(bytes.is_ascii())?;
     String::from_utf8(bytes).map_err(|_| REFUSED.into())
 }
@@ -587,6 +595,33 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn bundle_readers_require_the_expected_data_or_executable_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = root();
+        let script = root.path().join("registry-start.sh");
+        let text = "#!/bin/sh\nexit 0\n";
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            bundle_executable_text(root.path(), "registry-start.sh", 1024).unwrap(),
+            text
+        );
+        assert!(bundle_text(root.path(), "registry-start.sh", 1024).is_err());
+
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            bundle_text(root.path(), "registry-start.sh", 1024).unwrap(),
+            text
+        );
+        assert!(bundle_executable_text(root.path(), "registry-start.sh", 1024).is_err());
+
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(bundle_executable_text(root.path(), "registry-start.sh", 1024).is_err());
+    }
+
     #[test]
     fn shipped_wiring_accepts_actual_files_and_refuses_swaps_and_weak_references() {
         let example = include_str!("../../../../.env.selfhost.production.example");
