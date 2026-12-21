@@ -195,7 +195,11 @@ func bindSigner(t *testing.T, admin *api.Client, name string, version int, spki 
 	t.Helper()
 	const mount = "transit"
 	acl := `path "` + mount + "/sign/" + name + `" { capabilities=["update"] }`
-	client := scopedClient(t, admin, name, acl)
+	return transitSigner(t, scopedClient(t, admin, name, acl), name, version, spki)
+}
+
+func transitSigner(t *testing.T, client *api.Client, name string, version int, spki []byte) crypto.Signer {
+	t.Helper()
 	write := func(ctx context.Context, path string, data map[string]any) (map[string]any, error) {
 		result, err := client.Logical().WriteWithContext(ctx, path, data)
 		if err != nil {
@@ -206,9 +210,67 @@ func bindSigner(t *testing.T, admin *api.Client, name string, version int, spki 
 		}
 		return result.Data, nil
 	}
-	signer, err := openbao.NewES256Signer(write, mount, name, version, spki)
+	signer, err := openbao.NewES256Signer(write, "transit", name, version, spki)
 	check(t, err)
 	return signer
+}
+
+// The fixture administrator configures a short-lived workload role. Its
+// login and signing token each permit one use. No fallback to the admin client.
+func provisionDocumentRole(t *testing.T, admin *api.Client, version int) {
+	t.Helper()
+	if version == 1 {
+		_, err := admin.Logical().Write("sys/auth/approle", map[string]any{"type": "approle"})
+		check(t, err)
+	}
+	role := fmt.Sprintf("mdl-v%d", version)
+	acl := fmt.Sprintf(`path "transit/sign/%s" {
+		capabilities = ["update"]
+		required_parameters = ["key_version"]
+		allowed_parameters = { "key_version" = [%d], "*" = [] }
+	}`, documentRef, version)
+	check(t, admin.Sys().PutPolicy(role, acl))
+	_, err := admin.Logical().Write("auth/approle/role/"+role, map[string]any{
+		"token_policies": []string{role}, "token_no_default_policy": true,
+		"token_num_uses": 1, "token_ttl": "30s", "token_max_ttl": "30s",
+		"secret_id_num_uses": 1, "secret_id_ttl": "30s",
+	})
+	check(t, err)
+}
+
+func documentWorkload(t *testing.T, admin *api.Client, ca string, version int, spki []byte) crypto.Signer {
+	t.Helper()
+	path := fmt.Sprintf("auth/approle/role/mdl-v%d/", version)
+	role, err := admin.Logical().Read(path + "role-id")
+	check(t, err)
+	secret, err := admin.Logical().Write(path+"secret-id", map[string]any{})
+	check(t, err)
+	return loginDocumentSigner(t, admin.Address(), ca, role.Data["role_id"].(string), secret.Data["secret_id"].(string), version, spki)
+}
+
+func loginDocumentSigner(t *testing.T, address, ca, role, secret string, version int, spki []byte) crypto.Signer {
+	t.Helper()
+	cfg := api.DefaultConfig()
+	cfg.Address, cfg.MaxRetries, cfg.Timeout, cfg.DisableRedirects = address, 0, 3*time.Second, true
+	check(t, cfg.ConfigureTLS(&api.TLSConfig{CACert: ca}))
+	client, err := api.NewClient(cfg)
+	check(t, err)
+	client.ClearToken()
+	session, err := client.Logical().Write("auth/approle/login", map[string]any{"role_id": role, "secret_id": secret})
+	check(t, err)
+	if session == nil || session.Auth == nil || session.Auth.ClientToken == "" {
+		t.Fatal("missing workload grant")
+	}
+	client.SetToken(session.Auth.ClientToken)
+	return transitSigner(t, client, documentRef, version, spki)
+}
+
+func checkSpent(t *testing.T, signer crypto.Signer) {
+	t.Helper()
+	digest := sha256.Sum256([]byte("disposable single-use grant check"))
+	if _, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256); err == nil {
+		t.Fatal("document grant signed twice")
+	}
 }
 
 // Provision only on the disposable server. Each adapter receives a sign-only
@@ -283,6 +345,14 @@ func TestLiveResponse(t *testing.T) {
 				slot := fmt.Sprintf("00000000-0000-4000-8000-%06d%06d", len(flow), index)
 				admin, stop, ca := start(t)
 				signers := provisionSigners(t, admin, 1)
+				provisionDocumentRole(t, admin, 1)
+				spki, err := x509.MarshalPKIXPublicKey(signers.document.Public())
+				check(t, err)
+				once := documentWorkload(t, admin, ca, 1, spki)
+				digest := sha256.Sum256([]byte("document workload"))
+				_, err = once.Sign(rand.Reader, digest[:], crypto.SHA256)
+				check(t, err)
+				checkSpent(t, once)
 				ref, client := provision(t, admin, verifierMount, slot)
 				key, err := ref.ResponseKey(t.Context(), client.Logical())
 				check(t, err)
@@ -309,6 +379,7 @@ func TestLiveResponse(t *testing.T) {
 					})
 					// The pending case rotated both keys after its offer was created.
 					signers = provisionSigners(t, admin, 2)
+					provisionDocumentRole(t, admin, 2)
 					for _, adult := range []bool{true, false} {
 						t.Run(fmt.Sprintf("registered/age_over_18=%t", adult), func(t *testing.T) {
 							registeredExchange(t, signers, admin, ca, flow == "dcapi", "", adult, false, workload)
@@ -321,7 +392,7 @@ func TestLiveResponse(t *testing.T) {
 					}
 				}
 				// Retiring the document grant must leave the request grant intact.
-				digest := sha256.Sum256([]byte("pilot signing availability"))
+				digest = sha256.Sum256([]byte("pilot signing availability"))
 				sign := func(s crypto.Signer) error {
 					_, err := s.Sign(rand.Reader, digest[:], crypto.SHA256)
 					return err

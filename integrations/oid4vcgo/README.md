@@ -78,9 +78,16 @@ the approved profile, another fresh process accepts the original proof and
 nonce. The controller obtains a new sign-only client for the pinned version.
 A replay must return the same credential and notification without signing again.
 
-The private test directory holds the public approval snapshot for one offer.
+The pilot reserves a public approval in PostgreSQL before releasing the offer.
+The first insert wins. Recovery joins the reservation to the unexpired transaction,
+organization and profile. It checks the current profile and Transit metadata again.
 The controller passes the disposable database encryption key over stdin.
-Production approval storage and grant renewal remain outside this pilot.
+A separate OpenBao client logs in with a one-use AppRole SecretID. The workload
+policy restricts signing to the document key and approved version. The test
+requires the token to stop working after one signature. Role setup and SecretID
+delivery still belong to the disposable controller. The approval table lives
+outside the production Issuance schema.
+
 In the first registered case per transport, both keys rotate while the
 offer is pending. That case retains version 1. Subsequent cases use version 2.
 The controller still provisions the keys, grants and profiles for these tests.

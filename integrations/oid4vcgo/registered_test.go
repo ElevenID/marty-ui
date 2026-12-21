@@ -253,8 +253,9 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 	check(t, err)
 	spki, err := x509.MarshalPKIXPublicKey(documentKey)
 	check(t, err)
-	renewed := bindSigner(t, admin, documentRef, version, spki)
+	renewed := documentWorkload(t, admin, caFile, version, spki)
 	held := issue(renewed, "age_over_18", build.Claims["age_over_18"])
+	checkSpent(t, renewed)
 	reply(conn, held.Credential)
 
 	// Only present the credential delivered by the committed issuer response.

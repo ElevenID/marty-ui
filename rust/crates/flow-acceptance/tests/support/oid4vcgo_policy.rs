@@ -140,6 +140,12 @@ async fn migrate(pool: &PgPool, org: uuid::Uuid) {
             .await
             .unwrap();
     }
+    // Pilot-only storage. Leave the Issuance service's owned schema intact.
+    sqlx::query("CREATE TABLE IF NOT EXISTS public.oid4vcgo_approvals (
+        transaction_id varchar PRIMARY KEY REFERENCES issuance_service.issuance_transactions(id) ON DELETE CASCADE,
+        organization_id varchar NOT NULL, profile_id varchar NOT NULL,
+        binding jsonb NOT NULL, expires_at timestamptz NOT NULL
+    )").execute(pool).await.unwrap();
     marty_issuance_service::migration::validate(pool)
         .await
         .unwrap();
