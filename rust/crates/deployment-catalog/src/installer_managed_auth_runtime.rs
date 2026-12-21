@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{
-    installer_application::bound,
+    installer_application::{bound, bundle_bound},
     installer_compose::{
         managed_auth_job_evidence_names, validate_managed_auth_job_completion, BoundFile,
         ComposeInputs, ComposeReceipt, ComposeSession,
@@ -553,11 +553,8 @@ fn validate_extension(
                 .iter()
                 .all(|name| previous.model[name] == current.model[name]),
     )?;
-    let expected_layer = layer_path(&previous.inputs)?;
     let mut files = previous.inputs.files.clone();
-    if !files.iter().any(|file| file.path == expected_layer) {
-        files.push(bound(expected_layer)?);
-    }
+    include_setup_layer(&mut files, &bundle_path(&previous.inputs)?)?;
     require(
         equal(&files, &current.inputs.files)
             && previous.inputs.bound_inputs.iter().all(|file| {
@@ -1578,6 +1575,14 @@ fn complete_setup_job(
     String::from_utf8(encoded).map_err(|_| REFUSED.into())
 }
 
+fn include_setup_layer(files: &mut Vec<BoundFile>, bundle: &Path) -> Result<()> {
+    let layer = bundle.join(LAYER);
+    if !files.iter().any(|file| file.path == layer) {
+        files.push(bundle_bound(bundle, LAYER)?);
+    }
+    Ok(())
+}
+
 fn setup_inputs(
     installation: &Path,
     saved: &SavedSession,
@@ -1585,11 +1590,8 @@ fn setup_inputs(
 ) -> Result<(ComposeInputs, PathBuf)> {
     require(matches!(service, APPLY | UNDO))?;
     let mut inputs = saved.inputs.clone();
-    let layer = layer_path(&inputs)?;
     let bundle = bundle_path(&inputs)?;
-    if !inputs.files.iter().any(|file| file.path == layer) {
-        inputs.files.push(bound(layer)?);
-    }
+    include_setup_layer(&mut inputs.files, &bundle)?;
     inputs.environment = bound(installation.join("evidence").join(ENVIRONMENT))?;
     inputs.writable_bind_roots.insert(installation.join(OUTPUT));
     for name in INPUTS.into_iter().chain([AUTHORIZATION, REGISTRY]) {
