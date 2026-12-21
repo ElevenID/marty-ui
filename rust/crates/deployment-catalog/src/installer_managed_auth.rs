@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 #[path = "installer_managed_auth_qualification.rs"]
 mod qualification;
-pub(crate) use qualification::qualification_images;
+pub(crate) use qualification::{qualification_images, reviewed_provider_roots};
 #[path = "installer_managed_auth_runtime.rs"]
 mod runtime;
 pub(crate) use runtime::QualificationLoginStart;

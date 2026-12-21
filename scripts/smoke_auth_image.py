@@ -228,12 +228,13 @@ def project_model(source: dict, project: str, inputs: Path) -> dict:
             mount["source"] = str(inputs / "oidc-provider-credentials.json")
         if mount.get("target") == "/etc/marty/oidc-native-publishable-key":
             mount["source"] = str(inputs / "native-publishable-key")
-    auth["environment"]["SSL_CERT_FILE"] = "/etc/marty/auth-startup-ca.pem"
-    auth.setdefault("volumes", []).append({
-        "type": "bind", "source": str(inputs / "issuer-ca.pem"),
-        "target": "/etc/marty/auth-startup-ca.pem", "read_only": True,
-        "bind": {"create_host_path": False},
-    })
+    ca_target = "/etc/marty/oidc-reviewed-issuer-ca.pem"
+    ca_mounts = [mount for mount in auth.get("volumes", []) if mount.get("target") == ca_target]
+    require(auth["environment"].get("SSL_CERT_FILE") == ca_target and len(ca_mounts) == 1
+            and ca_mounts[0].get("type") == "bind" and ca_mounts[0].get("read_only") is True
+            and ca_mounts[0].get("bind", {}).get("create_host_path") is False,
+            "Prepared qualification layer must project the reviewed issuer trust into Auth")
+    ca_mounts[0]["source"] = str(inputs / "issuer-ca.pem")
     model["secrets"]["external_oidc_client_secret"]["file"] = str(inputs / "client-secret")
     order = dependency_closure(model)
     model["services"] = {name: services[name] for name in order}
@@ -486,7 +487,8 @@ def execute(args) -> dict:
     files = ("docker-compose.yml", "docker-compose.selfhost.openbao.yml",
              "deploy-config/compose/selfhost-installer/compose.installer.yml",
              "deploy-config/compose/selfhost-installer/compose.runtime.yml",
-             "deploy-config/compose/selfhost-installer/compose.oidc-registry.yml")
+             "deploy-config/compose/selfhost-installer/compose.oidc-registry.yml",
+             "deploy-config/compose/selfhost-installer/compose.oidc-qualification-trust.yml")
     render = ["compose", "--project-name", project, "--project-directory", str(bundle),
               "--env-file", str(args.env_file)]
     for relative in files:

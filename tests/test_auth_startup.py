@@ -353,7 +353,7 @@ def rendered_stack(tmp_path_factory):
     files = ["docker-compose.selfhost.prod.yml", "docker-compose.selfhost.bundle.override.yml",
              "docker-compose.selfhost.openbao.yml",
              *(f"deploy-config/compose/selfhost-installer/compose.{part}.yml"
-               for part in ("installer", "runtime", "oidc-registry"))]
+               for part in ("installer", "runtime", "oidc-registry", "oidc-qualification-trust"))]
     for relative in [*files, "docker-compose.service.issuance-native-runtime.yml", "docker/init-databases.sh",
                      "scripts/load-secrets-env.sh", "scripts/load-openbao-token-and-start.sh",
                      "scripts/installer-auth-registry-start.sh"]:
@@ -414,6 +414,18 @@ def rendered_stack(tmp_path_factory):
     args = dict(project=project, install_root=bundle, secret_root=secret, state_root=state,
                 expected_images=images, image_records=records, owned_network=network)
     return model, args, render
+
+
+def test_packaged_qualification_layer_keeps_the_issuer_ca_scoped_to_auth(rendered_stack):
+    model, args, _ = rendered_stack
+    target = "/etc/marty/oidc-reviewed-issuer-ca.pem"
+    auth = model["services"]["auth"]
+    assert auth["environment"]["SSL_CERT_FILE"] == target
+    paths = [mount for mount in auth["volumes"] if mount["target"] == target]
+    assert paths == [{"type": "bind", "source": str(args["secret_root"] / "auth-startup-inputs" / "issuer-ca.pem"),
+                      "target": target, "read_only": True, "bind": {"create_host_path": False}}]
+    assert all(mount["target"] != target for role, service in model["services"].items() if role != "auth"
+               for mount in service.get("volumes", []))
 
 
 def test_real_layers_and_frozen_model_pass_full_inventory_without_startup(rendered_stack):

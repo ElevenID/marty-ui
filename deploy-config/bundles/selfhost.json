@@ -26,6 +26,7 @@
     "deploy-config/compose/selfhost-installer/compose.managed-auth-bootstrap.yml",
     "deploy-config/compose/selfhost-installer/compose.managed-auth-inspect.yml",
     "deploy-config/compose/selfhost-installer/compose.oidc-registry.yml",
+    "deploy-config/compose/selfhost-installer/compose.oidc-qualification-trust.yml",
     "deploy-config/compose/selfhost-installer/feature-profile",
     "docker-compose.service.issuance-native-runtime.yml",
     ".env.selfhost.production.example",

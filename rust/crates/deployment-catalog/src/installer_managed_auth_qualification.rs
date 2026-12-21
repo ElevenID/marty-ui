@@ -39,6 +39,19 @@ pub(super) fn retained_stage(view: &LockedInspection) -> Result<QualificationSta
     })
 }
 
+/// Retrieve the CA whose exact bytes were admitted by the signed stage permit.
+pub(crate) fn reviewed_provider_roots(view: &LockedInspection) -> Result<Vec<u8>> {
+    let stage = retained_stage(view)?;
+    let raw_request = view.read_evidence("managed-auth-stage-request.json")?;
+    let request: Value = decode(&raw_request)?;
+    let roots = view.read_evidence("managed-auth-reviewed-provider-roots.pem")?;
+    require(
+        hash(&raw_request) == stage.approved_request_sha256
+            && request["context"]["trusted_roots_sha256"] == hash(&roots),
+    )?;
+    Ok(roots)
+}
+
 pub(crate) fn qualification_images(
     view: &LockedInspection,
     installation: &Path,

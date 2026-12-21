@@ -28,6 +28,10 @@ const FILES: [&str; 3] = [REGISTRY, CREDENTIALS, NATIVE_KEY];
 pub(crate) const TARGET: &str = "/etc/marty/oidc-provider-registry.json";
 const CREDENTIAL_SOURCE: &str = "/etc/marty/oidc-provider-credentials.json";
 const KEY_SOURCE: &str = "/etc/marty/oidc-native-publishable-key";
+pub(crate) const REVIEWED_CA: &str = "reviewed-issuer-ca.pem";
+const REVIEWED_CA_SOURCE: &str = "/etc/marty/oidc-reviewed-issuer-ca.pem";
+const TRUST_LAYER: &str =
+    "deploy-config/compose/selfhost-installer/compose.oidc-qualification-trust.yml";
 const PRIVATE: &str = "/run/marty-oidc-private";
 const START: &str = "scripts/installer-auth-registry-start.sh";
 
@@ -146,26 +150,35 @@ pub(crate) fn stage(state: &mut InstallerState, organization: &str, origin: &str
                 && !secret.chars().any(char::is_control),
         )?;
     }
-    state.stage_auth_provider_inputs(&projection(
-        &selection.configuration.external_oidc,
-        organization,
-        origin,
-    )?)?;
+    let mut values = projection(&selection.configuration.external_oidc, organization, origin)?;
+    if matches!(
+        state.journal().execution_scope(),
+        ExecutionScope::ManagedAuthOwnerReview(_)
+    ) {
+        let roots =
+            state.with_inspection(crate::installer_managed_auth::reviewed_provider_roots)?;
+        values.insert(REVIEWED_CA.into(), roots);
+    }
+    state.stage_auth_provider_inputs(&values)?;
     Ok(true)
 }
 
 fn read_inputs(installation: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let directory = fs::directory(&installation.join(DIRECTORY), REFUSED)?;
-    require(
-        fs::file_names(&directory, REFUSED)? == FILES.into_iter().map(str::to_owned).collect(),
-    )?;
-    FILES
+    let observed = fs::file_names(&directory, REFUSED)?;
+    let mut expected = FILES
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<std::collections::BTreeSet<_>>();
+    if observed.contains(REVIEWED_CA) {
+        expected.insert(REVIEWED_CA.into());
+    }
+    require(observed == expected)?;
+    expected
         .into_iter()
         .map(|name| {
-            Ok((
-                name.into(),
-                fs::read_entry(&directory, name, 0o444, false, REFUSED)?,
-            ))
+            let raw = fs::read_entry(&directory, &name, 0o444, false, REFUSED)?;
+            Ok((name, raw))
         })
         .collect()
 }
@@ -175,6 +188,12 @@ pub(crate) fn bind(inputs: &mut ComposeInputs, bundle: &Path) -> Result<()> {
     let layer = crate::installer_application::bundle_bound(bundle, LAYER)?;
     if !inputs.files.iter().any(|file| file.path == layer.path) {
         inputs.files.push(layer);
+    }
+    if values.contains_key(REVIEWED_CA) {
+        let trust = crate::installer_application::bundle_bound(bundle, TRUST_LAYER)?;
+        if !inputs.files.iter().any(|file| file.path == trust.path) {
+            inputs.files.push(trust);
+        }
     }
     inputs
         .readonly_bind_roots
@@ -218,6 +237,12 @@ pub(crate) fn selected(inputs: &ComposeInputs) -> Result<bool> {
         .filter(|file| file.path.ends_with(LAYER))
         .collect::<Vec<_>>();
     if layers.is_empty() {
+        require(
+            !inputs
+                .files
+                .iter()
+                .any(|file| file.path.ends_with(TRUST_LAYER)),
+        )?;
         return Ok(false);
     }
     let base = inputs
@@ -243,7 +268,25 @@ pub(crate) fn selected(inputs: &ComposeInputs) -> Result<bool> {
             && journal.feature_profile_sha256().is_none()
             && journal.external_postgres_selection_sha256().is_none(),
     )?;
-    for (name, raw) in read_inputs(&inputs.installation)? {
+    let values = read_inputs(&inputs.installation)?;
+    let trust_layers: Vec<_> = inputs
+        .files
+        .iter()
+        .filter(|file| file.path.ends_with(TRUST_LAYER))
+        .collect();
+    if values.contains_key(REVIEWED_CA) {
+        require(matches!(
+            journal.execution_scope(),
+            ExecutionScope::ManagedAuthOwnerReview(_)
+        ))?;
+        let [trust] = trust_layers.as_slice() else {
+            return Err(REFUSED.into());
+        };
+        require(trust.path == base[0].path.parent().ok_or(REFUSED)?.join(TRUST_LAYER))?;
+    } else {
+        require(trust_layers.is_empty())?;
+    }
+    for (name, raw) in values {
         let path = inputs.installation.join(DIRECTORY).join(name);
         require(
             inputs
@@ -291,8 +334,10 @@ pub(crate) fn validate_model(
         .get("AUTH_PUBLIC_API_ORIGIN")
         .and_then(Value::as_str)
         .ok_or(REFUSED)?;
+    let mut actual = read_inputs(&inputs.installation)?;
+    let has_reviewed_ca = actual.remove(REVIEWED_CA).is_some();
     require(
-        read_inputs(&inputs.installation)? == projection(oidc, organization, origin)?
+        actual == projection(oidc, organization, origin)?
             && env.get("OIDC_PROVIDER_MODE") == Some(&json!("registry"))
             && env.get("OIDC_PROVIDER_REGISTRY_FILE") == Some(&json!(TARGET))
             && env.get("OIDC_PROVIDER_CREDENTIALS_FILE")
@@ -326,6 +371,12 @@ pub(crate) fn validate_model(
     mounted(auth, &directory.join(REGISTRY), TARGET)?;
     mounted(auth, &directory.join(CREDENTIALS), CREDENTIAL_SOURCE)?;
     mounted(auth, &directory.join(NATIVE_KEY), KEY_SOURCE)?;
+    if has_reviewed_ca {
+        require(env.get("SSL_CERT_FILE") == Some(&json!(REVIEWED_CA_SOURCE)))?;
+        mounted(auth, &directory.join(REVIEWED_CA), REVIEWED_CA_SOURCE)?;
+    } else {
+        require(env.get("SSL_CERT_FILE").is_none())?;
+    }
     if let Some(flow) = services.get("flow") {
         require(
             flow["environment"]["OIDC_PROVIDER_REGISTRY_FILE"] == TARGET
@@ -358,6 +409,7 @@ pub(crate) fn validate_model(
                 require(
                     source != directory.join(CREDENTIALS)
                         && source != directory.join(NATIVE_KEY)
+                        && source != directory.join(REVIEWED_CA)
                         && source != directory,
                 )?;
             }

@@ -2573,12 +2573,18 @@ impl InstallerState {
         values: &BTreeMap<String, Vec<u8>>,
     ) -> Result<()> {
         self.require_live_phase(Phase::Provisioning)?;
-        if values.keys().map(String::as_str).collect::<BTreeSet<_>>()
-            != BTreeSet::from([
-                "oidc-provider-registry.json",
-                "oidc-provider-credentials.json",
-                "native-publishable-key",
-            ])
+        let mut allowed = BTreeSet::from([
+            "oidc-provider-registry.json",
+            "oidc-provider-credentials.json",
+            "native-publishable-key",
+        ]);
+        if matches!(
+            self.journal().execution_scope(),
+            ExecutionScope::ManagedAuthOwnerReview(_)
+        ) {
+            allowed.insert(crate::installer_oidc_registry::REVIEWED_CA);
+        }
+        if values.keys().map(String::as_str).collect::<BTreeSet<_>>() != allowed
             || values.values().any(|bytes| {
                 bytes.is_empty() || bytes.len() > 65_536 || !bytes.is_ascii() || bytes.contains(&0)
             })
