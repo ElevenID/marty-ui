@@ -302,6 +302,24 @@ pub(super) async fn issue(
     changed["verification_method_id"] = json!(format!("{ISSUER}#replacement"));
     signer.grant.store.put(&org.to_string(), &profile_id, changed).await.unwrap();
     let input = json!([socket, key, transaction, status_url]);
+    resume(input.clone()).await;
+    let blocked = repository.transaction_by_id(&transaction).await.unwrap().unwrap();
+    assert_eq!(blocked.status, CredentialTransactionStatus::Authorized);
+    assert!(repository.credential_by_transaction(&transaction).await.unwrap().is_none());
+    // Only the fixture controller restores the approved profile.
+    signer.grant.store.put(&org.to_string(), &profile_id, signer.grant.profile.clone()).await.unwrap();
+    resume(input).await;
+    let row = repository.transaction_by_id(&transaction).await.unwrap().unwrap();
+    assert_eq!(row.status, CredentialTransactionStatus::Issued);
+    assert_eq!(row.organization_id, org.to_string());
+    assert_eq!(row.credential_template_id, template);
+    let issued = repository.credential_by_transaction(&transaction).await.unwrap().unwrap();
+    let committed = json!({"credential":issued.credential,"notification_id":issued.notification_id});
+    assert_eq!(exchange(socket, committed), "received");
+    issued
+}
+
+async fn resume(input: Value) {
     tokio::task::spawn_blocking(move || {
         let mut child = std::process::Command::new(env::current_exe().unwrap())
             .args(["--ignored", "--exact", "public_gateway::oid4vcgo::registered::issuance::resume_credential", "--nocapture"])
@@ -311,14 +329,6 @@ pub(super) async fn issue(
         serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
         assert!(child.wait().unwrap().success());
     }).await.unwrap();
-    let row = repository.transaction_by_id(&transaction).await.unwrap().unwrap();
-    assert_eq!(row.status, CredentialTransactionStatus::Issued);
-    assert_eq!(row.organization_id, org.to_string());
-    assert_eq!(row.credential_template_id, template);
-    let issued = repository.credential_by_transaction(&transaction).await.unwrap().unwrap();
-    let committed = json!({"credential":issued.credential,"notification_id":issued.notification_id});
-    assert_eq!(exchange(socket, committed), "received");
-    issued
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -346,11 +356,8 @@ async fn resume_credential() {
         store, service,
     });
     let signer = Arc::new(Signer {
-        grant: grant.clone(), built: AtomicBool::new(false), socket: socket.clone(),
+        grant, built: AtomicBool::new(false), socket: socket.clone(),
     });
-    assert!(signer.resolve(&pending, "mso_mdoc", false).await.is_err());
-    // Only the fixture administrator restores the approved profile.
-    grant.store.put(&pending.organization_id, id, grant.profile.clone()).await.unwrap();
     let nonces = Arc::new(PostgresProofNonceRepository::new(pool.clone()));
     let service = credentials(&pool, &repository, &nonces, &signer, &status_url);
     let config = IssuanceServiceConfig::from_values(std::iter::empty::<(String, String)>()).unwrap();
@@ -365,6 +372,10 @@ async fn resume_credential() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let nonce = tokio::task::spawn_blocking(move || exchange(&socket, json!({"port":port}))).await.unwrap();
     server.abort();
-    assert!(signer.built.load(Ordering::SeqCst));
-    assert!(!nonces.consume_proof_nonce(&nonce).await.unwrap());
+    if nonce == "blocked" {
+        assert!(!signer.built.load(Ordering::SeqCst));
+    } else {
+        assert!(signer.built.load(Ordering::SeqCst));
+        assert!(!nonces.consume_proof_nonce(&nonce).await.unwrap());
+    }
 }

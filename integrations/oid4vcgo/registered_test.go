@@ -188,12 +188,16 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 	redeem := func() *http.Request { return post("credential", "application/json", string(credentialBody), token.Access) }
 	// The profile was revoked after reservation. Restore it only after
 	// proving that the wallet cannot redeem the pending offer.
-	var blocked struct{ Detail string }
-	resp, err = client.Do(redeem())
-	read(resp, err, http.StatusServiceUnavailable, &blocked)
-	if blocked.Detail != "inactive signing grant" {
-		t.Fatal("expected issuer profile denial")
+	expectDenied := func() {
+		t.Helper()
+		var blocked struct{ Detail string }
+		resp, err := client.Do(redeem())
+		read(resp, err, http.StatusServiceUnavailable, &blocked)
+		if blocked.Detail != "inactive signing grant" {
+			t.Fatal("expected issuer profile denial")
+		}
 	}
+	expectDenied()
 	if suspendPending {
 		for _, name := range []string{documentRef, requestRef} {
 			_, err := admin.Logical().Write("transit/keys/"+name+"/rotate", map[string]any{})
@@ -201,13 +205,22 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 		}
 	}
 	reply(control, "blocked")
-	var retry struct{ Port uint16 }
-	control = receive(&retry)
-	defer control.Close()
-	if retry.Port == 0 {
-		t.Fatal("missing restarted issuer")
+	restart := func() *net.UnixConn {
+		t.Helper()
+		var retry struct{ Port uint16 }
+		conn := receive(&retry)
+		if retry.Port == 0 {
+			t.Fatal("missing restarted issuer")
+		}
+		invitation.Port = retry.Port
+		return conn
 	}
-	invitation.Port = retry.Port
+	// An active profile with a different verification method is also denied.
+	control = restart()
+	expectDenied()
+	reply(control, "blocked")
+	control = restart()
+	defer control.Close()
 	// Retry the exact proof and nonce against the restarted credential handler.
 	first := redeem()
 	finished := make(chan struct{})

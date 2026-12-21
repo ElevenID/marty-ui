@@ -71,7 +71,16 @@ A read-only client checks the selected Transit version and public JWK against
 the test certificate before the controller uses its separate signing grant.
 Revoking the issuer profile after reservation makes the credential route
 return HTTP 503. The transaction stays authorized with no credential or
-signing call. Restoring the profile lets the wallet retry the same proof.
+signing call. The controller stops the listener and starts a fresh Rust
+process with the existing PostgreSQL transaction. An active replacement
+under the same profile ID also returns 503. After the controller restores
+the approved profile, another fresh process accepts the original proof and
+nonce. The controller obtains a new sign-only client for the pinned version.
+A replay must return the same credential and notification without signing again.
+
+The private test directory holds the public approval snapshot for one offer.
+The controller passes the disposable database encryption key over stdin.
+Production approval storage and grant renewal remain outside this pilot.
 In the first registered case per transport, both keys rotate while the
 offer is pending. That case retains version 1. Subsequent cases use version 2.
 The controller still provisions the keys, grants and profiles for these tests.
