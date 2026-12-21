@@ -123,6 +123,9 @@ def test_cold_bake_assembles_the_exact_scoped_runtime_inventory(
     copy = f"COPY --from={cold.COMPILED_CONTEXT} /usr/local/bin/"
     assert dedicated.count(copy) == (10 if issuance_only else 20)
     assert selfhost.count(copy) == (1 if issuance_only else len(names))
+    assert dedicated.count(reuse.ISSUER_WORKER_COPY) == selfhost.count(reuse.ISSUER_WORKER_COPY) == 1
+    assert reuse.issuer_worker_stage(RECIPE) in selfhost
+    assert reuse.issuer_worker_stage(RECIPE) in dedicated
     assert ("SERVICE_NAME" not in stages["selfhost"]["args"]) is issuance_only
     assert f"{copy}marty-issuance-service /usr/local/bin/marty-issuance-service" in selfhost
     assert all("--mount=type=secret" not in recipe for recipe in (dedicated, selfhost))
@@ -576,11 +579,20 @@ def test_dedicated_reuse_preserves_every_target_and_runtime_instruction():
     expected = reuse.DEDICATED_BINARY_COPY.sub(
         r"COPY --from=compiled /usr/local/bin/\1 /usr/local/bin/\1", original,
     )
-    assert rendered == f"# syntax=docker/dockerfile:1.7\nFROM {IMAGE} AS compiled\n\n{expected}"
+    assert rendered == (
+        f"# syntax=docker/dockerfile:1.7\nFROM {IMAGE} AS compiled\n\n"
+        + reuse.issuer_worker_stage(DEDICATED_RECIPE) + expected
+    )
     assert rendered.count("COPY --from=compiled") == 20
     assert "cargo build" not in rendered and "--mount=type=secret" not in rendered
     assert len(targets.splitlines()) == 16
     assert "verification\tmarty-verification-service:ci\n" in targets
+
+
+def test_worker_stage_must_remain_the_reviewed_public_build():
+    changed = RECIPE.replace("RUN go mod download && go mod verify", "RUN go mod download", 1)
+    with pytest.raises(ValueError, match="worker builder stage is not reviewed"):
+        reuse.binary_recipe(changed, IMAGE, SCRIPT)
 
 
 def test_dedicated_reuse_rejects_an_unreviewed_runtime_copy():

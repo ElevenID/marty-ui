@@ -18,9 +18,9 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 if __package__:
-    from .generate_local_runtime_dockerfiles import service_runtime
+    from .generate_local_runtime_dockerfiles import ISSUER_WORKER_COPY, issuer_worker_stage, service_runtime
 else:
-    from generate_local_runtime_dockerfiles import service_runtime
+    from generate_local_runtime_dockerfiles import ISSUER_WORKER_COPY, issuer_worker_stage, service_runtime
 
 
 REPOSITORY = "ElevenID/marty-ui"
@@ -31,6 +31,7 @@ DOCKERFILE = "services/Dockerfile"
 RELEASE_SEED_DOCKERFILE_SHA256 = "sha256:aad58b01ff27f34f4580157f71b821efcb7ec761bf3be4f4a6b5961c83442d43"
 RELEASE_SMOKE_DOCKERFILE_SHA256 = "sha256:91c8257490dde1414519da51866331753361d7b0c9b7c82adf9dc958a3c1a4aa"
 RELEASE_FANOUT_DOCKERFILE_SHA256 = "sha256:e80c4845a87de5eb1a9e828daf3c0fb3d18980b8405adb782ea66b836d3d4714"
+RELEASE_OID4VCGO_DOCKERFILE_SHA256 = "sha256:df1bbe4b95d9811facf033afd14fdc0d1e5ff8c9c2f54cd36f8af91c364381ba"
 DONOR_PIN = "release/services-image-donor.json"
 MIGRATIONS_IMAGE_PATH = "elevenid/marty-ui-oss/migrations"
 MIGRATIONS_DOCKERFILE = "services/Dockerfile.migrations"
@@ -95,7 +96,9 @@ def service_binary_runtime(source: str, build_script: str, *, issuance_only: boo
     require(names and len(names) == len(set(names))
             and set(names) == set(re.findall(r"--bin (marty-[a-z0-9-]+)", build_script)),
             "service compile and runtime inventories differ")
-    require(runtime.count("COPY --from=") == len(names), "unexpected runtime image copy")
+    require(runtime.count("COPY --from=") == len(names) + 1
+            and runtime.count(ISSUER_WORKER_COPY) == 1, "unexpected runtime image copy")
+    worker = issuer_worker_stage(source)
     require("RUN apt-get update && apt-get install" in runtime, "runtime package refresh missing")
     if issuance_only:
         marker = "FROM rust-service-runtime AS selfhost-issuance-acceptance\n"
@@ -106,7 +109,7 @@ def service_binary_runtime(source: str, build_script: str, *, issuance_only: boo
             "COPY --from=rust-service-acceptance-builder "
             "/build/rust/target/release/marty-issuance-service /usr/local/bin/marty-issuance-service"
         )
-        require(acceptance.splitlines() == [issuance_copy, "ENV SERVICE_NAME=issuance_native"],
+        require(acceptance.splitlines() == [issuance_copy, ISSUER_WORKER_COPY, "ENV SERVICE_NAME=issuance_native"],
                 "unexpected issuance acceptance stage instructions")
         require("marty-issuance-service" in names, "issuance executable missing from signed services")
         runtime = runtime.split("COPY --from=rust-service-builder ", 1)[0] + acceptance.replace(
@@ -114,7 +117,7 @@ def service_binary_runtime(source: str, build_script: str, *, issuance_only: boo
         )
     else:
         runtime = BINARY_COPY.sub(r"COPY --from=compiled /usr/local/bin/\1 /usr/local/bin/\1", runtime)
-    return runtime
+    return worker + runtime
 
 
 def binary_recipe(
@@ -154,7 +157,8 @@ def dedicated_runtime_recipe(source: str, build_script: str) -> tuple[str, str]:
     start = stages[0].start()
     runtime = source[start:]
     copies = DEDICATED_BINARY_COPY.findall(runtime)
-    require(len(copies) == len(set(copies)) == 20 and runtime.count("COPY --from=") == 20
+    require(len(copies) == len(set(copies)) == 20 and runtime.count("COPY --from=") == 21
+            and runtime.count(ISSUER_WORKER_COPY) == 1
             and set(copies) == set(re.findall(r"--bin (marty-[a-z0-9-]+)", source[:start]))
             and set(copies) <= set(re.findall(r"--bin (marty-[a-z0-9-]+)", build_script)),
             "dedicated runtime binary inventory differs")
@@ -163,9 +167,12 @@ def dedicated_runtime_recipe(source: str, build_script: str) -> tuple[str, str]:
             "dedicated runtime target inventory differs")
     require("RUN apt-get update" in runtime and "--mount=type=secret" not in runtime,
             "dedicated runtime refresh or secret boundary differs")
+    issuance = runtime.split("FROM runtime AS issuance\n", 1)[1].split("\nFROM ", 1)[0]
+    require(ISSUER_WORKER_COPY in issuance.splitlines(), "OID4VCgo worker is outside Issuance")
+    worker = issuer_worker_stage(source)
     aliases = {"verification": "verification-service"}
     rows = "".join(f"{target}\tmarty-{aliases.get(target, target.replace('_', '-'))}:ci\n" for target in targets)
-    return runtime, rows
+    return worker + runtime, rows
 
 
 def dedicated_binary_recipe(source: str, donor: str, build_script: str) -> tuple[str, str]:
@@ -216,6 +223,7 @@ def has_context_mount(dockerfile: str) -> bool:
 def require_same_inputs(root: Path, old: str, new: str, dockerfile: str, path: str = DOCKERFILE) -> None:
     reviewed_seed_context = path == DOCKERFILE and sha256(dockerfile.encode()) in {
         RELEASE_SEED_DOCKERFILE_SHA256, RELEASE_SMOKE_DOCKERFILE_SHA256, RELEASE_FANOUT_DOCKERFILE_SHA256,
+        RELEASE_OID4VCGO_DOCKERFILE_SHA256,
     }
     require(not re.search(r"(?mi)^\s*ADD\s", dockerfile)
             and (reviewed_seed_context or not has_context_mount(dockerfile)),
