@@ -322,6 +322,34 @@ mod tests {
         ];
         let selected = BTreeSet::from(["openbao".into()]);
         assert!(completed_selected(&resources, &rows, Some(&selected)));
+        let model = json!({"services": {
+            "openbao": {"depends_on": {"setup": {"condition": "service_completed_successfully"}}},
+            "setup": {"labels": {(SETUP_LABEL): "setup"}},
+            "app": {},
+        }});
+        let owner_with_setup = BTreeSet::from(["openbao".into(), "setup".into()]);
+        assert!(completed_startup_selection(
+            &model,
+            &resources,
+            &rows,
+            Some(&owner_with_setup),
+        ));
+        let mut no_setup = resources.clone();
+        no_setup.containers.remove("setup");
+        assert!(!completed_startup_selection(
+            &model,
+            &no_setup,
+            &rows[..2],
+            Some(&owner_with_setup),
+        ));
+        let mut unnamed_setup = model.clone();
+        unnamed_setup["services"]["setup"] = json!({});
+        assert!(!completed_startup_selection(
+            &unnamed_setup,
+            &resources,
+            &rows,
+            Some(&owner_with_setup),
+        ));
         assert!(!completed(&resources, &rows));
         assert!(!completed_selected(
             &resources,
@@ -341,7 +369,28 @@ mod tests {
             let mut invalid = rows.clone();
             invalid[row][field] = value;
             assert!(!completed_selected(&resources, &invalid, Some(&selected)));
+            assert!(!completed_startup_selection(
+                &model,
+                &resources,
+                &invalid,
+                Some(&owner_with_setup),
+            ));
         }
+        let mut restarted_setup = resources.clone();
+        restarted_setup
+            .containers
+            .get_mut("setup")
+            .unwrap()
+            .setup_execution
+            .as_mut()
+            .unwrap()
+            .completed_without_restart = false;
+        assert!(!completed_startup_selection(
+            &model,
+            &restarted_setup,
+            &rows,
+            Some(&owner_with_setup),
+        ));
         assert!(!completed_selected(&resources, &rows[..2], Some(&selected)));
         let mut duplicate = rows.clone();
         duplicate[1] = rows[0].clone();
@@ -2569,6 +2618,39 @@ fn completed(resources: &ProjectResources, status: &[Value]) -> bool {
     completed_selected(resources, status, None)
 }
 
+fn completed_startup_selection(
+    model: &Value,
+    resources: &ProjectResources,
+    status: &[Value],
+    selected: Option<&BTreeSet<String>>,
+) -> bool {
+    let Some(services) = model["services"].as_object() else {
+        return false;
+    };
+    let Some(selected) = selected else {
+        return services
+            .keys()
+            .all(|role| resources.containers.contains_key(role))
+            && completed(resources, status);
+    };
+    let mut runtime = BTreeSet::new();
+    for role in selected {
+        let (Some(service), Some(container)) = (services.get(role), resources.containers.get(role))
+        else {
+            return false;
+        };
+        if container.setup != (service["labels"][SETUP_LABEL] == "setup") {
+            return false;
+        }
+        if !container.setup {
+            runtime.insert(role.clone());
+        }
+    }
+    // The startup dependency closure includes finite setup jobs. Validate their
+    // retained exit and restart evidence while requiring the live roles' health.
+    completed_selected(resources, status, Some(&runtime))
+}
+
 /// A cold-start infrastructure phase must not require application health before
 /// recovering its credentials. Identity and completed setup custody still cover
 /// every retained container; only the selected runtime's health gates this step.
@@ -3956,12 +4038,7 @@ impl ComposeSession {
         let status = self.status();
         let complete = match (&resources, &status) {
             (Ok(resources), Ok(status)) => {
-                self.model["services"].as_object().is_some_and(|services| {
-                    services
-                        .keys()
-                        .filter(|role| selected.is_none_or(|selected| selected.contains(*role)))
-                        .all(|role| resources.containers.contains_key(role))
-                }) && completed_selected(resources, status, selected)
+                completed_startup_selection(&self.model, resources, status, selected)
             }
             _ => false,
         };
