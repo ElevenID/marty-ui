@@ -76,6 +76,7 @@ jobs:
           tar -C "$work" -xzf "$work/bao.tgz" bao
           go mod download
           go mod verify
+          go test -mod=readonly -race ./cmd/issuer
           go test -mod=readonly github.com/idfoundry/oid4vcgo/openbao
           go test -mod=readonly -race -c -o "$work/transit" github.com/idfoundry/oid4vcgo/openbao/testdata
           env -i PATH="$work:$PATH" HOME="$work" "$work/transit" -test.v -test.timeout=90s

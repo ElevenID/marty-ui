@@ -609,6 +609,7 @@ pub enum CredentialBuilderKind {
 
 #[derive(Clone, PartialEq)]
 pub struct CredentialBuildRequest {
+    pub issuer_key_binding: Option<IssuerKeyBinding>,
     pub organization_id: String,
     pub kind: CredentialBuilderKind,
     pub response_format: String,
@@ -1252,6 +1253,7 @@ pub(crate) async fn materialize_credential(
         transaction.selective_disclosure_claims.clone()
     };
     let build_request = CredentialBuildRequest {
+        issuer_key_binding: transaction.issuer_key_binding.clone(),
         organization_id: transaction.organization_id.clone(),
         kind: policy.kind,
         response_format: policy.response_format.clone(),
@@ -2057,6 +2059,7 @@ mod tests {
             "request-issuer-jwk-k-canary",
         ];
         let request = CredentialBuildRequest {
+            issuer_key_binding: None,
             jwt_vc_signing_timing: None,
 
             organization_id: REQUEST_CANARIES[0].to_owned(),

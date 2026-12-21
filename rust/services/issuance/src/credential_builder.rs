@@ -28,6 +28,9 @@ use crate::credential::{
     CredentialIssuanceError,
 };
 
+#[path = "oid4vcgo_issuer.rs"]
+mod oid4vcgo_issuer;
+
 const VCDM_CONTEXT: &str = "https://www.w3.org/ns/credentials/v2";
 const VCDM_PROTECTED_TERMS: &[&str] = &[
     "@context",
@@ -54,6 +57,7 @@ const VCDM_PROTECTED_TERMS: &[&str] = &[
 pub struct HttpCredentialBuilder {
     signer: Arc<dyn DidSigner>,
     machine_nested_vc2: bool,
+    oid4vcgo_sd_jwt: bool,
 }
 
 impl std::fmt::Debug for HttpCredentialBuilder {
@@ -73,6 +77,7 @@ impl HttpCredentialBuilder {
         Ok(Self {
             signer: Arc::new(HttpDidSigner::new(base_url, api_key, timeout)?),
             machine_nested_vc2: false,
+            oid4vcgo_sd_jwt: false,
         })
     }
 
@@ -88,6 +93,7 @@ impl HttpCredentialBuilder {
                     .with_grant_minter(SigningOrigin::IssuanceCredential, minter),
             ),
             machine_nested_vc2: false,
+            oid4vcgo_sd_jwt: false,
         })
     }
 
@@ -105,6 +111,7 @@ impl HttpCredentialBuilder {
                     .with_grant_minter(SigningOrigin::IssuanceCredential, minter),
             ),
             machine_nested_vc2: false,
+            oid4vcgo_sd_jwt: false,
         })
     }
 
@@ -119,11 +126,20 @@ impl HttpCredentialBuilder {
         self
     }
 
+    /// Only enable with an installed, qualified issuer worker. Selected
+    /// requests fail closed; there is no native retry after worker failure.
+    pub fn with_oid4vcgo_sd_jwt(mut self) -> Result<Self, CredentialIssuanceError> {
+        oid4vcgo_issuer::require_worker()?;
+        self.oid4vcgo_sd_jwt = true;
+        Ok(self)
+    }
+
     #[cfg(test)]
     fn with_signer(signer: Arc<dyn DidSigner>) -> Self {
         Self {
             signer,
             machine_nested_vc2: false,
+            oid4vcgo_sd_jwt: false,
         }
     }
 
@@ -170,6 +186,17 @@ impl HttpCredentialBuilder {
         request: &CredentialBuildRequest,
         claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
+        // Pre-existing, unbound offers and other formats retain the native
+        // implementation. The managed IETF profile has a single chosen engine.
+        if self.oid4vcgo_sd_jwt
+            && request.response_format == "dc+sd-jwt"
+            && request.remote_credential_format == "dc+sd-jwt"
+            && request.issuer_key_binding.is_some()
+            && request.subject_did.is_some()
+            && request.holder_jwk.is_some()
+        {
+            return self.build_oid4vcgo_sd_jwt(request, claims).await;
+        }
         let prepared = prepare_remote_sd_jwt(RemoteSdJwtRequest {
             issuer_id: request.issuer.issuer_did.clone(),
             verification_method_id: verification_method(request)?.to_owned(),
@@ -1458,6 +1485,7 @@ mod tests {
 
     fn request(kind: CredentialBuilderKind) -> CredentialBuildRequest {
         CredentialBuildRequest {
+            issuer_key_binding: None,
             jwt_vc_signing_timing: None,
 
             organization_id: "org-a".to_owned(),

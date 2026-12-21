@@ -1,0 +1,193 @@
+//! Private, process-local OID4VCgo issuer bridge. No network listener or
+//! signing credentials are supplied to the worker.
+use std::{collections::HashMap, process::Stdio, time::Duration};
+
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
+
+use super::*;
+
+const WORKER_PATH: &str = "/usr/local/bin/marty-oid4vcgo-issuer";
+const MAX_FRAME: usize = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerReply {
+    kind: String,
+    #[serde(default)]
+    payload: String,
+    #[serde(default)]
+    signature: String,
+    #[serde(default)]
+    credential: String,
+}
+
+fn worker_error() -> CredentialIssuanceError {
+    signing_error("OID4VCgo credential worker rejected operation")
+}
+
+pub(super) fn require_worker() -> Result<(), CredentialIssuanceError> {
+    if !std::path::Path::new(WORKER_PATH).is_file() {
+        return Err(signing_error("OID4VCgo issuer worker is not installed"));
+    }
+    Ok(())
+}
+
+async fn write_frame(
+    writer: &mut (impl AsyncWriteExt + Unpin),
+    value: Value,
+) -> Result<(), CredentialIssuanceError> {
+    let bytes = serde_json::to_vec(&value).map_err(|_| worker_error())?;
+    if bytes.is_empty() || bytes.len() > MAX_FRAME {
+        return Err(worker_error());
+    }
+    writer
+        .write_all(&(bytes.len() as u32).to_be_bytes())
+        .await
+        .map_err(|_| worker_error())?;
+    writer.write_all(&bytes).await.map_err(|_| worker_error())?;
+    writer.flush().await.map_err(|_| worker_error())
+}
+
+async fn read_frame(
+    reader: &mut (impl AsyncReadExt + Unpin),
+) -> Result<WorkerReply, CredentialIssuanceError> {
+    let size = reader.read_u32().await.map_err(|_| worker_error())? as usize;
+    if size == 0 || size > MAX_FRAME {
+        return Err(worker_error());
+    }
+    let mut bytes = vec![0; size];
+    reader
+        .read_exact(&mut bytes)
+        .await
+        .map_err(|_| worker_error())?;
+    serde_json::from_slice(&bytes).map_err(|_| worker_error())
+}
+
+impl HttpCredentialBuilder {
+    pub(super) async fn build_oid4vcgo_sd_jwt(
+        &self,
+        request: &CredentialBuildRequest,
+        claims: HashMap<String, Value>,
+    ) -> Result<BuiltCredential, CredentialIssuanceError> {
+        let binding = request.issuer_key_binding.as_ref().ok_or_else(worker_error)?;
+        let issuer_key = public_issuer_jwk(
+            request.issuer.public_jwk.clone(),
+            verification_method(request)?,
+        )?;
+        if request.issuer.managed_key_version() != Some(binding.version)
+            || request.issuer.signing_key_reference() != Some(binding.key_reference.as_str())
+            || verification_method(request)? != binding.verification_method_id.as_str()
+            || !["kty", "crv", "x", "y"].iter().all(|field| {
+                issuer_key.get(*field) == binding.public_jwk.get(*field)
+            })
+        {
+            return Err(worker_error());
+        }
+        let issued_at = OffsetDateTime::now_utc().unix_timestamp();
+        let expires_at = issued_at
+            .checked_add(request.validity_seconds)
+            .filter(|value| *value > issued_at)
+            .ok_or_else(worker_error)?;
+        let operation = json!({
+            "issuer_id": request.issuer.issuer_did,
+            "verification_method_id": binding.verification_method_id,
+            "credential_id": request.credential_id,
+            "vct": request.credential_type,
+            "subject": request.subject_did,
+            "issuer_jwk": binding.public_jwk,
+            "holder_jwk": request.holder_jwk,
+            "claims": claims,
+            "selective_disclosure": request.selective_disclosure_claims,
+            "issued_at": issued_at,
+            "expires_at": expires_at,
+            "certificate_chain": request.issuer.certificate_chain,
+        });
+        // The same authorization and payload-bound grant are used as in the
+        // native builder. A child cannot choose a key, purpose, version,
+        // issuer or operation ID.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let mut child = Command::new(WORKER_PATH)
+                .env_clear()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(|_| worker_error())?;
+            let mut input = child.stdin.take().ok_or_else(worker_error)?;
+            let mut output = child.stdout.take().ok_or_else(worker_error)?;
+            write_frame(&mut input, operation).await?;
+            let message = read_frame(&mut output).await?;
+            if message.kind != "sign"
+                || !message.signature.is_empty()
+                || !message.credential.is_empty()
+            {
+                return Err(worker_error());
+            }
+            let payload = URL_SAFE_NO_PAD
+                .decode(&message.payload)
+                .map_err(|_| worker_error())?;
+            if payload.is_empty() || payload.len() > MAX_FRAME {
+                return Err(worker_error());
+            }
+            let signing_input = std::str::from_utf8(&payload).map_err(|_| worker_error())?;
+            let (header, claims) = signing_input.split_once('.').ok_or_else(worker_error)?;
+            let decode_json = |segment| -> Result<Value, CredentialIssuanceError> {
+                let bytes = URL_SAFE_NO_PAD.decode(segment).map_err(|_| worker_error())?;
+                serde_json::from_slice(&bytes).map_err(|_| worker_error())
+            };
+            let header = decode_json(header)?;
+            let claims = decode_json(claims)?;
+            if header["alg"] != "ES256"
+                || header["typ"] != "dc+sd-jwt"
+                || header["kid"] != binding.verification_method_id
+                || claims["iss"] != request.issuer.issuer_did
+                || claims["vct"] != request.credential_type
+                || claims["nbf"] != issued_at
+                || claims["exp"] != expires_at
+                || claims["cnf"]["jwk"] != json!(request.holder_jwk)
+            {
+                return Err(worker_error());
+            }
+            let signature = self.sign(request, &payload, "ES256").await?;
+            let raw =
+                normalize_ecdsa_signature(&signature, "ES256").map_err(native_error)?;
+            if raw.len() != 64 {
+                return Err(worker_error());
+            }
+            let encoded = URL_SAFE_NO_PAD.encode(raw);
+            write_frame(
+                &mut input,
+                json!({"kind": "signature", "signature": encoded}),
+            )
+            .await?;
+            input.shutdown().await.map_err(|_| worker_error())?;
+            let reply = read_frame(&mut output).await?;
+            let expected_jwt = format!("{signing_input}.{encoded}");
+            if reply.kind != "credential"
+                || !reply.signature.is_empty()
+                || !reply.payload.is_empty()
+                || !reply.credential.ends_with('~')
+                || reply.credential.split('~').next() != Some(expected_jwt.as_str())
+            {
+                return Err(worker_error());
+            }
+            // No extra protocol frames and a clean process exit are required.
+            let mut extra = [0u8; 1];
+            if output.read(&mut extra).await.map_err(|_| worker_error())? != 0
+                || !child.wait().await.map_err(|_| worker_error())?.success()
+            {
+                return Err(worker_error());
+            }
+            Ok(BuiltCredential {
+                credential_id: request.credential_id.clone(),
+                credential: reply.credential,
+            })
+        })
+        .await
+        .map_err(|_| worker_error())?
+    }
+}

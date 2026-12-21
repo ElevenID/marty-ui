@@ -287,12 +287,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         token_hmac_key,
     ));
     let credential_grants = managed_grant_minter(SigningOrigin::IssuanceCredential)?;
-    let credential_builder = Arc::new(HttpCredentialBuilder::new_with_grant(
+    let credential_builder = HttpCredentialBuilder::new_with_grant(
         config.signing_keys_internal_url.clone(),
         config.issuer_sign_key.as_deref(),
         config.dependency_timeout,
         credential_grants.clone(),
-    )?);
+    )?;
+    let credential_builder = Arc::new(match std::env::var("ISSUANCE_OID4VCGO_SD_JWT") {
+        Ok(value) if value == "true" => credential_builder.with_oid4vcgo_sd_jwt()?,
+        Ok(value) if value == "false" => credential_builder,
+        Err(std::env::VarError::NotPresent) => credential_builder,
+        _ => return Err("ISSUANCE_OID4VCGO_SD_JWT must be true or false".into()),
+    });
     let credential_lifecycle = Arc::new(PostgresCredentialLifecycle::new(
         pool.clone(),
         config.revocation_profile_service_url.clone(),

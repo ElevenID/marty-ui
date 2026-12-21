@@ -289,3 +289,25 @@ OID4VCgo opener. Local and default limits remain 1 MiB. Flow allows
 base64url and JSON overhead only on the signing service HAIP decrypt
 response. Decoded plaintext is still limited to 1 MiB and visitor session
 controls to 4 KiB.
+
+
+### Managed SD-JWT worker candidate
+
+`cmd/issuer` delegates flat, holder-bound `dc+sd-jwt` assembly to OID4VCgo's
+`sdjwtvc.Issue`. The one-operation process has no listener, credential,
+database, signing key, token or grant minter. It uses a bounded, four-byte
+big-endian length-prefixed JSON conversation with Issuance: request, one raw
+signing input, the ES256 signature, and the credential. Issuance retains
+the exact transaction-owned issuer binding, native authorization, status,
+proof, signing grant and commit. It checks the signing envelope and resulting
+JWT; the worker independently verifies the signature with the pinned public
+key. The caller never falls back to Rust for an operation selected for Go.
+
+Build with `CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o marty-oid4vcgo-issuer ./cmd/issuer`.
+The draft's explicit server-side `ISSUANCE_OID4VCGO_SD_JWT=true` selection
+requires the binary installed at `/usr/local/bin/marty-oid4vcgo-issuer`.
+It is off by default; no deployment manifest or image activation is changed.
+Legacy/unbound offers, non-holder-bound credentials and other formats retain
+their existing native behavior. Do not set this flag for live deployments
+until the production images and native grant/transaction end-to-end path are
+qualified; the candidate has a process-protocol test, not full parity evidence.
