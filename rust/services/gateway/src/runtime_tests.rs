@@ -3436,6 +3436,19 @@ fn service_authenticated_proxies_receive_only_gateway_configured_credentials() {
 }
 
 #[test]
+fn identity_link_proxy_preserves_the_path_scoped_query() {
+    let state = runtime_state();
+    let identity = TrustedIdentityContext::default();
+    let overrides = proxy_overrides(
+        &state,
+        "/v1/organizations/11111111-1111-1111-1111-111111111111/members/22222222-2222-2222-2222-222222222222/identity-links",
+        &identity,
+    );
+    assert!(overrides.trusted_query.is_empty());
+    assert_eq!(overrides.headers["x-service-token"], "s".repeat(32));
+}
+
+#[test]
 fn legacy_api_key_routes_are_bound_to_the_authenticated_organization() {
     assert_eq!(
         compatibility_upstream_path("/v1/api-keys", Some("org-1")).expect("list path"),

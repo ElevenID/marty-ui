@@ -3237,7 +3237,11 @@ fn proxy_overrides(
                 .insert("x-service-token".into(), service_token.clone());
         }
     }
-    let trusted_organization = if owner.service == "organizations" {
+    // Identity lifecycle routes bind the organization in the path. Their list
+    // endpoint accepts only pagination parameters in the upstream query.
+    let trusted_organization = if owner.service == "organizations"
+        && !crate::identity_lifecycle::is_management_path(path)
+    {
         extract_org_id(path).map(str::to_owned).or_else(|| {
             path.starts_with("/v1/policy-sets")
                 .then(|| identity.organization_id.clone())
