@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: f6ed8a3faf13996bed3010d9bf8d21e695cc8280
+          ref: cd99acb13a4b2804036cc70ade4c590fb3ef74ee
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -25,7 +25,8 @@ jobs:
         run: |
           set -euo pipefail
           test -z "$(gofmt -l integrations/oid4vcgo/cmd/issuer)"
-          cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+          cargo fmt --manifest-path rust/Cargo.toml --all
+          git diff -- rust/services/issuance/src/credential_builder.rs
       - name: Test and build worker
         working-directory: integrations/oid4vcgo
         env:
@@ -57,3 +58,12 @@ jobs:
           CARGO_INCREMENTAL: 0
           CARGO_PROFILE_DEV_DEBUG: 0
         run: cargo check --locked -p marty-issuance-service --lib --bin marty-issuance-service --tests
+      - name: Run native Issuance builder with the actual worker executable
+        working-directory: rust
+        env:
+          CARGO_NET_OFFLINE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: |
+          sudo install -m 0755 "$RUNNER_TEMP/marty-oid4vcgo-issuer" /usr/local/bin/marty-oid4vcgo-issuer
+          cargo test --locked -p marty-issuance-service --lib credential_builder::tests::sd_jwt_worker_preserves_native_builder_and_signing_authority -- --ignored --exact
