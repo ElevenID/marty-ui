@@ -155,6 +155,10 @@ FLOW_PUBLISHED_TEST_FILES = (
 )
 FLOW_DEMO_TEST_FILES = (
     "public_demo_signing_live_kms.rs",
+    "support/oid4vcgo_callback.rs",
+    "support/oid4vcgo_issuance.rs",
+    "support/oid4vcgo_policy.rs",
+    "support/oid4vcgo_registered.rs",
     "support/public_demo_browser.rs",
     "support/public_demo_canonical.rs",
     "support/public_demo_gateway.rs",
@@ -171,6 +175,10 @@ FLOW_SUPPORT_OWNERS = {
     "flow_public_startup_peers.rs": "support/flow_public_startup.rs",
     "flow_rendered_selection.rs": "support/flow_native_consumer.rs",
     "managed_http_provider_tls.rs": "flow_published_schema_contract.rs",
+    "oid4vcgo_callback.rs": "support/public_demo_gateway.rs",
+    "oid4vcgo_issuance.rs": "support/oid4vcgo_registered.rs",
+    "oid4vcgo_policy.rs": "support/oid4vcgo_registered.rs",
+    "oid4vcgo_registered.rs": "support/public_demo_gateway.rs",
     "public_demo_browser.rs": "public_demo_signing_live_kms.rs",
     "public_demo_canonical.rs": "public_demo_signing_live_kms.rs",
     "public_demo_gateway.rs": "public_demo_signing_live_kms.rs",
