@@ -25,7 +25,7 @@ import installer_candidate_qemu_observe as observer
 from installer_candidate_vm_create import _bytes, _disk_digest, _read_record, _write
 from installer_candidate_vm_runtime import _named_disk, _same_path
 from installer_candidate_vm_seed import verify_seed
-from installer_candidate_vm_policy import ROOTLESS_PROFILES, memory_mib, seed_profile
+from installer_candidate_vm_policy import ROOTLESS_PROFILES, ROOTLESS_STARTUP_PROFILE, memory_mib, seed_profile
 import installer_release as release
 
 SCHEMA = "elevenid.installer-vm-launch/v1"
@@ -143,12 +143,16 @@ def _arguments(runtime_dir: Path, vm_id: str, port: int,
     disk = runtime_dir / "disk.qcow2"
     seed = runtime_dir / "seed.iso"
     qmp = runtime_dir / "qmp.sock"
+    # The startup trial runs the release operator on one local KVM host.
+    # QEMU's default x86 CPU omits AVX even when the host supports it.
+    cpu_args = ["-cpu", "host"] if resource_profile == ROOTLESS_STARTUP_PROFILE else []
     return [
         str(QEMU),
         "-name",
         "marty-" + vm_id,
         "-machine",
         "q35,accel=kvm",
+        *cpu_args,
         "-m",
         str(memory_mib(resource_profile)),
         "-smp",
