@@ -1540,13 +1540,12 @@ fn validate_and_complete(
         serde_json::to_string(&lifecycle)
             .map_err(|_| "cannot encode customer lifecycle commands")?
     );
-    completion_after_validation(state, invocation.completion, installation)
+    completion_after_validation(state, invocation.completion)
 }
 
 fn completion_after_validation(
     state: &InstallerState,
     completion: RuntimeCompletion,
-    installation: &Path,
 ) -> Result<()> {
     state.require_live_phase(Phase::Provisioning)?;
     if completion == RuntimeCompletion::CandidateTrialObserved {
@@ -1559,7 +1558,7 @@ fn completion_after_validation(
         eprintln!(
             "CANDIDATE TRIAL OBSERVED: application startup and required read-only validation passed. This experimental rootless stack is not production ready; the journal remains Provisioning, installation_ready is false, and installed-journey qualification was not performed."
         );
-        eprintln!("Retained Marty trial state: {:?}", installation);
+        eprintln!("Marty trial state is retained in the requested installation directory.");
         eprintln!(
             "Report feedback and the first failing stage to https://github.com/ElevenID/marty-ui/issues/1350"
         );
@@ -1683,21 +1682,15 @@ mod tests {
         state.advance(Phase::Verified).unwrap();
         state.advance(Phase::Provisioning).unwrap();
         let before = std::fs::read(directory.join("installation.json")).unwrap();
-        assert!(completion_after_validation(
-            &state,
-            RuntimeCompletion::CandidateTrialObserved,
-            &directory
-        )
-        .is_ok());
+        assert!(
+            completion_after_validation(&state, RuntimeCompletion::CandidateTrialObserved).is_ok()
+        );
         assert_eq!(state.journal().phase(), Phase::Provisioning);
         assert_eq!(
             std::fs::read(directory.join("installation.json")).unwrap(),
             before
         );
-        assert!(
-            completion_after_validation(&state, RuntimeCompletion::HoldIncomplete, &directory)
-                .is_err()
-        );
+        assert!(completion_after_validation(&state, RuntimeCompletion::HoldIncomplete).is_err());
         assert!(state.advance(Phase::Ready).is_err());
         let admitted_path = root.path().join("admitted");
         let mut admitted = InstallerState::create(
@@ -1711,12 +1704,10 @@ mod tests {
         .unwrap();
         admitted.advance(Phase::Verified).unwrap();
         admitted.advance(Phase::Provisioning).unwrap();
-        assert!(completion_after_validation(
-            &admitted,
-            RuntimeCompletion::CandidateTrialObserved,
-            &admitted_path,
-        )
-        .is_err());
+        assert!(
+            completion_after_validation(&admitted, RuntimeCompletion::CandidateTrialObserved)
+                .is_err()
+        );
     }
     #[test]
     fn shared_runtime_refuses_unverified_state_before_reading_bundle_or_running_docker() {
