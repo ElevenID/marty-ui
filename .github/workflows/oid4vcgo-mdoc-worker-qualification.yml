@@ -1,0 +1,35 @@
+name: OID4VCgo mdoc worker qualification
+on:
+  push:
+    branches: [ci/oid4vcgo-mdoc-worker-qualification]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: 4475d58abbc7ce841e70959b73224f71f0811960
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Format and run the common worker test for SD-JWT and mdoc
+        working-directory: integrations/oid4vcgo
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          gofmt -w cmd/issuer
+          git diff -- cmd/issuer
+          go mod download
+          go mod verify
+          go test -mod=readonly -race -timeout 2m -v ./cmd/issuer
+          go vet -mod=readonly ./cmd/issuer
+      - name: Build the private worker image stages
+        run: |
+          docker build --target oid4vcgo_issuer_builder -f services/Dockerfile -t oid4vcgo-mdoc-worker:full .
+          docker build --target oid4vcgo_issuer_builder -f rust/services/Dockerfile.ci -t oid4vcgo-mdoc-worker:ci .
