@@ -146,6 +146,7 @@ def test_legacy_seed_bytes_and_4gib_launch_are_unchanged():
     assert release.digest(rendered) == "098a7b8ba9f0b43fafa2f2acd7811db8c00cecfcb38020ef1e9ded4dbb567dd1"
     args = launch._arguments(Path("/runtime/vm"), "vm", 22022)
     assert args[args.index("-m") + 1] == "4096"
+    assert "-cpu" not in args
     assert preflight.purpose_policy(preflight.ENGINEERING)[0] == preflight.ENGINEERING_SCHEMA
 
 
@@ -175,6 +176,10 @@ def test_rootless_seed_is_explicit_pinned_guest_code_only(profile):
     assert not any(value in json.dumps(commands) for value in ("--force", "--skip-iptables", "curl", "sysctl"))
     args = launch._arguments(Path("/runtime/vm"), "vm", 22022, profile)
     assert args[args.index("-m") + 1] == "8192"
+    if profile == PROFILE:
+        assert args[args.index("-cpu") + 1] == "host"
+    else:
+        assert "-cpu" not in args
     assert policy.rootless_seed_fields(profile)["resource_profile"] == profile
 
 
