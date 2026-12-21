@@ -123,7 +123,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@aaf415dcd5f18150741a46f70b5b9c8b0271cbb0
+        uses: ElevenID/.github/.github/actions/open-source-audit@1020fe10d9725fc3b4ffad42af3c77d2b104cb8e
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -2355,6 +2355,11 @@ jobs:
         with:
           toolchain: 1.95.0
           targets: ${{ matrix.target }}
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       # Materialize private sources before the credential-free bounded target
       # fetch below. Both steps keep the same Cargo home and locked graph.
       - name: Fetch locked private fork dependencies
@@ -2451,6 +2456,11 @@ jobs:
         with:
           toolchain: 1.95.0
           components: clippy
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -3707,6 +3717,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true' && needs.changes.outputs.rollback_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true' && needs.changes.outputs.rollback_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         shell: bash
@@ -4124,6 +4139,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash

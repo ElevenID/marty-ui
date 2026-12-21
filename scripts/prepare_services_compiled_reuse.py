@@ -499,7 +499,8 @@ def require_ci_donor_pin(reviewed: bytes, proposed: bytes, version: str) -> None
     }, reason)
 
 
-def require_first_party_pr(root: Path, source: str, pin: str, version: str) -> None:
+def first_party_pr_merge_identity(root: Path, source: str) -> tuple[str, str, list[str]]:
+    """Read the trusted event identities and actual checked-out merge parents."""
     payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     pull = payload["pull_request"]
     base, head = pull["base"], pull["head"]
@@ -519,11 +520,16 @@ def require_first_party_pr(root: Path, source: str, pin: str, version: str) -> N
     header = command(root, "git", "cat-file", "-p", source).split(b"\n\n", 1)[0]
     parents = [line.removeprefix(b"parent ").decode()
                for line in header.splitlines() if line.startswith(b"parent ")]
-    require(parents == [base["sha"], head["sha"]],
+    return base["sha"], head["sha"], parents
+
+
+def require_first_party_pr(root: Path, source: str, pin: str, version: str) -> None:
+    base, head, parents = first_party_pr_merge_identity(root, source)
+    require(parents == [base, head],
             "signed CI donor source has unexpected PR merge parents")
     command(root, "git", "-c", f"core.hooksPath={os.devnull}", "fetch",
-            "--no-tags", "--depth=1", "origin", base["sha"])
-    require_ci_donor_pin(git_at(root, base["sha"], pin), git_at(root, source, pin), version)
+            "--no-tags", "--depth=1", "origin", base)
+    require_ci_donor_pin(git_at(root, base, pin), git_at(root, source, pin), version)
 
 
 def main() -> None:

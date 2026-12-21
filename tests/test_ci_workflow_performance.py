@@ -2157,8 +2157,15 @@ def test_native_operator_acquires_locked_targets_before_single_offline_execution
     fetch = next(step for step in steps if step.get("name") == "Fetch locked native operator dependencies")
     exercise = next(step for step in steps if step.get("name") == "Exercise the static native operator against real HTTPS")
     position = steps.index(fetch)
-    assert steps[position - 2]["uses"] == "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8"
-    assert steps[position - 2]["with"] == {"toolchain": "1.95.0", "targets": "${{ matrix.target }}"}
+    assert steps[position - 3]["uses"] == "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8"
+    assert steps[position - 3]["with"] == {"toolchain": "1.95.0", "targets": "${{ matrix.target }}"}
+    assert steps[position - 2] == {
+        "name": "Seed exact Application public PKI Git objects",
+        "if": "vars.PRIVATE_FORKS_ENABLED == 'true'",
+        "shell": "bash",
+        "working-directory": "${{ github.workspace }}",
+        "run": "python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock",
+    }
     assert steps[position - 1] == {
         "name": "Fetch locked private fork dependencies",
         "if": "vars.PRIVATE_FORKS_ENABLED == 'true'",

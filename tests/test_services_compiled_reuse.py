@@ -703,3 +703,80 @@ def test_shared_cold_preflight_preserves_warm_and_inconclusive_donors(
     assert cold.both_image_consumers_require_cold_build(ROOT, source) is expected
     assert len(commands) == 1 + same_pin
     assert len(verifies) == (same_pin and candidate_inputs == "tracked build inputs changed")
+
+@pytest.mark.parametrize("variant", [
+    "stale-base", "current-base", "wrong-head", "one-parent", "foreign-head",
+    "wrong-ref", "wrong-repository-id", "wrong-event-sha", "other-event",
+    "wrong-checkout", "invalid-parent", "malformed-event",
+])
+def test_shared_cold_route_only_recognizes_exact_stale_base_pr(
+    tmp_path, monkeypatch, variant,
+):
+    source, base, actual_base, head = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
+    repo = {"full_name": reuse.REPOSITORY}
+    payload = {"number": 42, "pull_request": {
+        "base": {"repo": repo, "ref": "main", "sha": base},
+        "head": {"repo": repo, "sha": head},
+    }}
+    parents = [actual_base, head]
+    if variant == "current-base":
+        parents[0] = base
+    elif variant == "wrong-head":
+        parents[1] = "e" * 40
+    elif variant == "one-parent":
+        parents = [head]
+    elif variant == "foreign-head":
+        payload["pull_request"]["head"]["repo"] = {"full_name": "other/fork"}
+    elif variant == "invalid-parent":
+        parents[0] = "not-a-commit"
+    path = tmp_path / "event.json"
+    path.write_text("not-json" if variant == "malformed-event" else json.dumps(payload))
+    env = {
+        "GITHUB_EVENT_NAME": "merge_group" if variant == "other-event" else "pull_request",
+        "GITHUB_REPOSITORY": reuse.REPOSITORY,
+        "GITHUB_REPOSITORY_ID": "999" if variant == "wrong-repository-id" else "1140864197",
+        "GITHUB_EVENT_PATH": str(path),
+        "GITHUB_SHA": "f" * 40 if variant == "wrong-event-sha" else source,
+        "GITHUB_REF": "refs/heads/main" if variant == "wrong-ref" else "refs/pull/42/merge",
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    calls = []
+
+    def command(root, *args):
+        assert root == tmp_path
+        calls.append(args)
+        if args == ("git", "rev-parse", "HEAD"):
+            return ("f" * 40 if variant == "wrong-checkout" else source).encode()
+        if args == ("git", "cat-file", "-p", source):
+            return ("tree " + "0" * 40 + "\n" +
+                    "".join("parent " + parent + "\n" for parent in parents) + "\nmessage").encode()
+        pytest.fail(f"unexpected Git operation: {args}")
+
+    monkeypatch.setattr(reuse, "command", command)
+    expected = variant == "stale-base"
+    assert cold.first_party_pr_has_stale_event_base(tmp_path, source) is expected
+    if expected:
+        # Both warm donors remain strictly ineligible. Shared cold routing
+        # never reads or authenticates an older donor and never fetches a base.
+        def candidate_recipe(root, checkout, file):
+            assert (root, checkout, file) == (tmp_path, source, reuse.DOCKERFILE)
+            return RECIPE.encode()
+
+        def compare(root, prior, candidate, recipe):
+            assert (root, prior, candidate, recipe) == (tmp_path, source, source, RECIPE)
+
+        monkeypatch.setattr(reuse, "git_at", candidate_recipe)
+        monkeypatch.setattr(reuse, "require_same_inputs", compare)
+        monkeypatch.setattr(reuse, "api", lambda *_: pytest.fail("look up old release"))
+        for pin in (reuse.DONOR_PIN, reuse.DEDICATED_DONOR_PIN):
+            with pytest.raises(reuse.ReuseRejected, match="unexpected PR merge parents"):
+                reuse.require_first_party_pr(tmp_path, source, pin, "1.1.301")
+        assert cold.both_image_consumers_require_cold_build(tmp_path, source)
+        def unsupported(*_):
+            raise reuse.ReuseRejected("unsupported extra build-context input")
+
+        monkeypatch.setattr(reuse, "require_same_inputs", unsupported)
+        assert not cold.both_image_consumers_require_cold_build(tmp_path, source)
+        assert all(args[1] != "fetch" for args in calls)
+
