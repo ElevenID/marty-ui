@@ -10,6 +10,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -22,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -199,13 +201,14 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 		}
 	}
 	reply(control, "blocked")
-	var retry string
+	var retry struct{ Port uint16 }
 	control = receive(&retry)
 	defer control.Close()
-	if retry != "retry" {
-		t.Fatal("expected profile restoration")
+	if retry.Port == 0 {
+		t.Fatal("missing restarted issuer")
 	}
-	// Retry the exact proof and nonce. Issuance now calls the signer.
+	invitation.Port = retry.Port
+	// Retry the exact proof and nonce against the restarted credential handler.
 	first := redeem()
 	finished := make(chan struct{})
 	var firstResponse *http.Response
@@ -231,7 +234,14 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 		len(build.Claims) != 2 || build.Claims["age_over_18"] != adult || build.Claims["family_name"] != "Undisclosed" {
 		t.Fatal("issuance changed the holder, document type or claims")
 	}
-	held := issue("age_over_18", build.Claims["age_over_18"])
+	// Replace the disposable sign-only grant only after Marty revalidates
+	// the reserved version. The certificate still pins its original public key.
+	version, err := strconv.Atoi(build.Version)
+	check(t, err)
+	spki, err := x509.MarshalPKIXPublicKey(documentKey)
+	check(t, err)
+	renewed := bindSigner(t, admin, documentRef, version, spki)
+	held := issue(renewed, "age_over_18", build.Claims["age_over_18"])
 	reply(conn, held.Credential)
 
 	// Only present the credential delivered by the committed issuer response.

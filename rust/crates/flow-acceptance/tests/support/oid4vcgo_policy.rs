@@ -242,7 +242,7 @@ impl Remote {
         let delivery = Arc::new(PostgresCredentialLifecycle::new(
             pool.clone(), base.parse().unwrap(), Some(WORKLOAD), Duration::from_secs(5),
         ).unwrap());
-        let issued = issuance::issue(pool, org, template_id, fixture, socket, document, delivery.clone()).await;
+        let issued = issuance::issue(pool, org, template_id, fixture, socket, document, &base).await;
         let reference = marty_mdoc_status_binding::MdocStatusReference::from_issuer_signed_base64(
             &issued.credential,
         )

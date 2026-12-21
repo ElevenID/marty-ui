@@ -128,12 +128,17 @@ impl ManagedGrant {
     }
 }
 
-async fn signing_profiles(org: &str, fixture: &Registration) -> (Arc<ManagedGrant>, Arc<ManagedGrant>) {
+async fn signing_services() -> (ProfileStore, Arc<SigningCompatibilityService>) {
     let registry = RegistryStore::connect(&env::var("HAIP_PROFILE_REDIS_URL").unwrap())
         .await.unwrap().with_managed_openbao(Some(env::var("BAO_ADDR").unwrap()));
     let store = ProfileStore::from_connection(registry.connection());
     let documents = DocumentStore::from_connection(registry.connection());
     let service = Arc::new(SigningCompatibilityService::new(registry, documents, store.clone(), None));
+    (store, service)
+}
+
+async fn signing_profiles(org: &str, fixture: &Registration) -> (Arc<ManagedGrant>, Arc<ManagedGrant>) {
+    let (store, service) = signing_services().await;
     let issuer = ManagedGrant::provision(&store, service.clone(), org, ISSUER, "mdoc_dsc",
         &fixture.document_ref, &fixture.issuer).await;
     let verifier = ManagedGrant::provision(&store, service, org, VERIFIER, "oid4vp_request_signing",

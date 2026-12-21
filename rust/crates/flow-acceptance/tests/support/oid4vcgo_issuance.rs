@@ -6,7 +6,7 @@ use marty_issuance_service::{
     credential::{
         BuiltCredential, CredentialBuildRequest, CredentialBuilder,
         CredentialIssuanceError, CredentialIssuanceService,
-        CredentialLifecycle, CredentialPorts, CredentialRepository, CredentialTransaction,
+        CredentialPorts, CredentialRepository, CredentialTransaction,
         CredentialTransactionStatus, ExistingCredential,
         IssuerContext, IssuerContextResolver, UuidNotificationIdGenerator,
     },
@@ -166,6 +166,36 @@ impl CredentialBuilder for Signer {
     }
 }
 
+fn credentials(
+    pool: &PgPool,
+    repository: &Arc<PostgresCredentialRepository>,
+    nonces: &Arc<PostgresProofNonceRepository>,
+    signer: &Arc<Signer>,
+    status_url: &str,
+) -> CredentialIssuanceService {
+    CredentialIssuanceService::new(
+        CredentialPorts {
+            repository: repository.clone(),
+            nonce_repository: nonces.clone(),
+            dpop_verifier: Arc::new(MartyDpopProofVerifier),
+            proof_verifier: Arc::new(NativeCredentialProofVerifier),
+            issuer_resolver: signer.clone(),
+            builder: signer.clone(),
+            lifecycle: Arc::new(marty_issuance_service::credential_lifecycle::PostgresCredentialLifecycle::new(
+                pool.clone(), status_url.parse().unwrap(), Some(WORKLOAD), std::time::Duration::from_secs(5),
+            )),
+            notification_ids: Arc::new(UuidNotificationIdGenerator),
+        },
+        BASE,
+    )
+}
+
+// The disposable controller directory stands in for protected approval storage.
+// Persist only the public binding. Never persist the sign-only client or its grant.
+fn approval_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(env::var_os("MARTY_TEST_WORK").unwrap()).join("issuer-approval.json")
+}
+
 pub(super) async fn issue(
     pool: &PgPool,
     org: uuid::Uuid,
@@ -173,7 +203,7 @@ pub(super) async fn issue(
     fixture: &Registration,
     socket: &Path,
     grant: Arc<ManagedGrant>,
-    lifecycle: Arc<dyn CredentialLifecycle>,
+    status_url: &str,
 ) -> ExistingCredential {
     let key = uuid::Uuid::new_v4().simple().to_string();
     let tokens = Arc::new(PostgresTokenExchangeRepository::new(pool.clone(), &key));
@@ -225,25 +255,17 @@ pub(super) async fn issue(
     assert_eq!(created.transaction.id, recovered.transaction.id);
     assert!(created.transaction.pre_authorized_code == recovered.transaction.pre_authorized_code);
     let profile_id = recovered.transaction.issuer_profile_id.clone().unwrap();
+    serde_json::to_writer(fs::File::create_new(approval_path()).unwrap(), &json!({
+        "transaction":created.transaction.id, "organization":org, "profile_id":profile_id,
+        "profile":signer.grant.profile, "version":signer.grant.version, "public":signer.grant.public,
+    })).unwrap();
     let mut revoked = signer.grant.profile.clone();
     revoked["status"] = json!("revoked");
     signer.grant.store.put(&org.to_string(), &profile_id, revoked).await.unwrap();
     let projected = InitiationOfferProjector::new(BASE, catalog).unwrap()
         .project(recovered, &request).await.unwrap();
     let transaction = projected.id;
-    let service = CredentialIssuanceService::new(
-        CredentialPorts {
-            repository: repository.clone(),
-            nonce_repository: nonces.clone(),
-            dpop_verifier: Arc::new(MartyDpopProofVerifier),
-            proof_verifier: Arc::new(NativeCredentialProofVerifier),
-            issuer_resolver: signer.clone(),
-            builder: signer.clone(),
-            lifecycle,
-            notification_ids: Arc::new(UuidNotificationIdGenerator),
-        },
-        BASE,
-    );
+    let service = credentials(pool, &repository, &nonces, &signer, status_url);
     // Mount only the three production wallet handlers on the disposable listener.
     let runtime = IssuanceRuntime::new(&config).unwrap();
     let discovery = || marty_oid4vci::discovery::StaticDiscoveryDocuments::new(
@@ -268,16 +290,27 @@ pub(super) async fn issue(
     let offer = json!({"port":port,"uri":projected.credential_offer_uri});
     let path = socket.to_owned();
     let result = tokio::task::spawn_blocking(move || exchange(&path, offer)).await.unwrap();
+    server.abort();
+    let _ = server.await;
     assert_eq!(result, "blocked");
     assert!(!signer.built.load(Ordering::SeqCst));
     let pending = repository.transaction_by_id(&transaction).await.unwrap().unwrap();
     assert_eq!(pending.status, CredentialTransactionStatus::Authorized);
     assert!(repository.credential_by_transaction(&transaction).await.unwrap().is_none());
-    signer.grant.store.put(&org.to_string(), &profile_id, signer.grant.profile.clone()).await.unwrap();
-    let path = socket.to_owned();
-    let nonce = tokio::task::spawn_blocking(move || exchange(&path, json!("retry"))).await.unwrap();
-    server.abort();
-    assert!(!nonces.consume_proof_nonce(&nonce).await.unwrap());
+    // Model an active replacement under the same profile id during downtime.
+    let mut changed = signer.grant.profile.clone();
+    changed["verification_method_id"] = json!(format!("{ISSUER}#replacement"));
+    signer.grant.store.put(&org.to_string(), &profile_id, changed).await.unwrap();
+    let input = json!([socket, key, transaction, status_url]);
+    tokio::task::spawn_blocking(move || {
+        let mut child = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "public_gateway::oid4vcgo::registered::issuance::resume_credential", "--nocapture"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn().unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
+        assert!(child.wait().unwrap().success());
+    }).await.unwrap();
     let row = repository.transaction_by_id(&transaction).await.unwrap().unwrap();
     assert_eq!(row.status, CredentialTransactionStatus::Issued);
     assert_eq!(row.organization_id, org.to_string());
@@ -286,4 +319,52 @@ pub(super) async fn issue(
     let committed = json!({"credential":issued.credential,"notification_id":issued.notification_id});
     assert_eq!(exchange(socket, committed), "received");
     issued
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "spawned only by the registered wallet harness"]
+async fn resume_credential() {
+    let (socket, key, transaction, status_url): (std::path::PathBuf, String, String, String) =
+        serde_json::from_reader(std::io::stdin().lock()).unwrap();
+    let options: PgConnectOptions = env::var("HAIP_FLOW_POSTGRES_TEST_URL").unwrap().parse().unwrap();
+    assert_eq!(options.get_host(), "127.0.0.1");
+    assert_eq!(options.get_database(), Some("marty_haip_http_test"));
+    let pool = PgPool::connect_with(options).await.unwrap();
+    let repository = Arc::new(PostgresCredentialRepository::new(pool.clone(), &key));
+    let pending = repository.transaction_by_id(&transaction).await.unwrap().unwrap();
+    assert_eq!(pending.status, CredentialTransactionStatus::Authorized);
+    let approval: Value = serde_json::from_reader(fs::File::open(approval_path()).unwrap()).unwrap();
+    assert_eq!(approval["transaction"], transaction);
+    assert_eq!(approval["organization"], pending.organization_id);
+    let id = pending.issuer_profile_id.as_deref().unwrap();
+    assert_eq!(approval["profile_id"], id);
+    let (store, service) = signing_services().await;
+    let grant = Arc::new(ManagedGrant {
+        version: approval["version"].as_str().unwrap().into(),
+        profile: approval["profile"].clone(),
+        public: serde_json::from_value(approval["public"].clone()).unwrap(),
+        store, service,
+    });
+    let signer = Arc::new(Signer {
+        grant: grant.clone(), built: AtomicBool::new(false), socket: socket.clone(),
+    });
+    assert!(signer.resolve(&pending, "mso_mdoc", false).await.is_err());
+    // Only the fixture administrator restores the approved profile.
+    grant.store.put(&pending.organization_id, id, grant.profile.clone()).await.unwrap();
+    let nonces = Arc::new(PostgresProofNonceRepository::new(pool.clone()));
+    let service = credentials(&pool, &repository, &nonces, &signer, &status_url);
+    let config = IssuanceServiceConfig::from_values(std::iter::empty::<(String, String)>()).unwrap();
+    let runtime = IssuanceRuntime::new(&config).unwrap();
+    let credential = router_with_credential_issuance(
+        runtime.state(), marty_oid4vci::discovery::StaticDiscoveryDocuments::new(BASE, &config.issuer_display_name),
+        TransportPolicy::new(config.cors_allowed_origins.clone()), service,
+    );
+    let app = axum::Router::new().route("/v1/issuance/credential", axum::routing::post_service(credential));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let nonce = tokio::task::spawn_blocking(move || exchange(&socket, json!({"port":port}))).await.unwrap();
+    server.abort();
+    assert!(signer.built.load(Ordering::SeqCst));
+    assert!(!nonces.consume_proof_nonce(&nonce).await.unwrap());
 }

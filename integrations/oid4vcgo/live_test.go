@@ -191,6 +191,26 @@ type pilotSigners struct {
 	document, request crypto.Signer
 }
 
+func bindSigner(t *testing.T, admin *api.Client, name string, version int, spki []byte) crypto.Signer {
+	t.Helper()
+	const mount = "transit"
+	acl := `path "` + mount + "/sign/" + name + `" { capabilities=["update"] }`
+	client := scopedClient(t, admin, name, acl)
+	write := func(ctx context.Context, path string, data map[string]any) (map[string]any, error) {
+		result, err := client.Logical().WriteWithContext(ctx, path, data)
+		if err != nil {
+			return nil, err
+		}
+		if result == nil {
+			return nil, errors.New("missing Transit response")
+		}
+		return result.Data, nil
+	}
+	signer, err := openbao.NewES256Signer(write, mount, name, version, spki)
+	check(t, err)
+	return signer
+}
+
 // Provision only on the disposable server. Each adapter receives a sign-only
 // client for one tenant and purpose and the trusted public key for the approved version.
 func provisionSigners(t *testing.T, admin *api.Client, version int) pilotSigners {
@@ -216,21 +236,7 @@ func provisionSigners(t *testing.T, admin *api.Client, version int) pilotSigners
 		if block == nil {
 			t.Fatal("missing Transit public key")
 		}
-		acl := `path "` + mount + "/sign/" + name + `" { capabilities=["update"] }`
-		client := scopedClient(t, admin, name, acl)
-		write := func(ctx context.Context, path string, data map[string]any) (map[string]any, error) {
-			result, err := client.Logical().WriteWithContext(ctx, path, data)
-			if err != nil {
-				return nil, err
-			}
-			if result == nil {
-				return nil, errors.New("missing Transit response")
-			}
-			return result.Data, nil
-		}
-		signer, err := openbao.NewES256Signer(write, mount, name, version, block.Bytes)
-		check(t, err)
-		return signer
+		return bindSigner(t, admin, name, version, block.Bytes)
 	}
 	keys := pilotSigners{version: fmt.Sprint(version), document: newSigner(documentRef), request: newSigner(requestRef)}
 	if keys.document.Public().(*ecdsa.PublicKey).Equal(keys.request.Public()) {
@@ -349,7 +355,7 @@ const (
 	mdlNamespace = "org.iso.18013.5.1"
 )
 
-func prepareLicence(t *testing.T, signer crypto.Signer, device *ecdsa.PrivateKey) (func(string, any) wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver, *x509.Certificate, *ecdsa.PublicKey) {
+func prepareLicence(t *testing.T, signer crypto.Signer, device *ecdsa.PrivateKey) (func(crypto.Signer, string, any) wallet.HeldCredential, verifier.X5ChainIssuerKeyResolver, verifier.X5ChainIssuerKeyResolver, *x509.Certificate, *ecdsa.PublicKey) {
 	t.Helper()
 	ca, caKey := verifiertest.ContractCA(t, "issuer root")
 	ca.RawSubject = nil
@@ -362,7 +368,7 @@ func prepareLicence(t *testing.T, signer crypto.Signer, device *ecdsa.PrivateKey
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	now := time.Now().Add(-time.Minute)
-	issue := func(claim string, value any) wallet.HeldCredential {
+	issue := func(signer crypto.Signer, claim string, value any) wallet.HeldCredential {
 		signed, err := mdoc.Issue(signer, oid4vci.COSEES256, mdoc.Claims{
 			DocType: mdlType, DeviceKey: &device.PublicKey, Signed: now, ValidFrom: now, ValidUntil: now.Add(time.Hour),
 			NameSpaces: map[string]map[string]any{mdlNamespace: {claim: value, "family_name": "Undisclosed"}},
@@ -451,7 +457,7 @@ func signedExchange(t *testing.T, signers pilotSigners, key *ResponseKey, dc boo
 	device, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	check(t, err)
 	issue, issuer, revoked, root, _ := prepareLicence(t, signers.document, device)
-	held := issue(claim, value)
+	held := issue(signers.document, claim, value)
 	anchor := sha256.Sum256(root.Raw)
 	verify := verifier.VerifyResponseRequest{Query: query, MdocIssuerKeys: issuer, ResponseEncryptionPublicKey: point}
 	var request wallet.AuthorizationRequest
