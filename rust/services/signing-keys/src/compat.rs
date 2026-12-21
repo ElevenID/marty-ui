@@ -570,7 +570,7 @@ impl SigningCompatibilityService {
         let key_purpose = required(&profile, "key_purpose")?;
         let resolved = self
             .resolve_issuer_did(&ResolveIssuerDidRequest {
-                key_version: request.expected_key_version,
+                key_version: None,
                 organization_id: organization_id.into(),
                 issuer_did: issuer_did.into(),
                 verification_method_id: clean(
@@ -796,7 +796,7 @@ impl SigningCompatibilityService {
         }
         let identity = self
             .resolve_issuer_did(&ResolveIssuerDidRequest {
-                key_version: None,
+                key_version: request.expected_key_version,
                 organization_id: request.organization_id.clone(),
                 issuer_did: request.issuer_did.clone(),
                 verification_method_id: request.verification_method_id.clone(),
