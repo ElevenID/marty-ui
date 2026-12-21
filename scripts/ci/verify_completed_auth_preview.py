@@ -107,13 +107,13 @@ def verify_preparation_binding(binding: dict, source_sha: str, run_id: str) -> N
     )
 
 
-def verified_artifact(artifacts: dict, name: str) -> tuple[dict, bytes]:
+def verified_artifact(artifacts: dict, name: str, *, maximum: int = 100_000) -> tuple[dict, bytes]:
     matches = [item for item in artifacts["artifacts"]
                if item["name"] == name]
     require(len(matches) == 1, f"Auth preview artifact is missing or ambiguous: {name}")
     artifact = matches[0]
     require(
-        artifact["expired"] is False and 0 < artifact["size_in_bytes"] <= 100_000,
+        artifact["expired"] is False and 0 < artifact["size_in_bytes"] <= maximum,
         "Auth preview preparation artifact is expired or oversized",
     )
     data = github("api", f"repos/{REPOSITORY}/actions/artifacts/{int(artifact['id'])}/zip")
