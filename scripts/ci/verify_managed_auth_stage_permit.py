@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from managed_auth_stage_request import CONTEXT_SCHEMA, REQUEST_SCHEMA, SCOPE, canonical
+from managed_auth_stage_request import REQUEST_SCHEMA, SCOPE, canonical, validate_context
 from verify_completed_auth_preview import REPOSITORY, digest, require
 
 # Use the installed controller's pinned verifier binaries and standard
@@ -53,10 +53,9 @@ def verify_request(raw: bytes, approved_sha256: str) -> dict:
         "Stage request schema or scope differs",
     )
     context = request["context"]
+    validate_context(context)
     require(
-        isinstance(context, dict) and context.get("schema") == CONTEXT_SCHEMA
-        and context.get("phase") == "staged" and context.get("runtime") == "rootless"
-        and all(re.fullmatch(r"[a-f0-9]{64}", request[key])
+        all(isinstance(request[key], str) and re.fullmatch(r"[a-f0-9]{64}", request[key])
                 for key in ("context_sha256", "qualification_inputs_sha256"))
         and digest(canonical(context)) == request["context_sha256"],
         "Approved stage request must identify one rootless context and its exact inputs",

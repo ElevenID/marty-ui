@@ -64,8 +64,8 @@ def test_ordinary_passkey_probe_keeps_qualified_dispatch_and_scoped_success_mark
 ):
     calls = []
 
-    def probe(keycloak, bao, output, *, require_browser, qualify_ready):
-        assert (keycloak, bao, require_browser) == ("keycloak-id", "bao-id", True)
+    def probe(keycloak, bao, *, qualify_ready):
+        assert (keycloak, bao) == ("keycloak-id", "bao-id")
         qualify_ready({"network": "owned-test-network"})
         calls.append("parent-custody-complete")
 

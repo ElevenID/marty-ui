@@ -10,6 +10,9 @@ on:
       - 'keycloak/openbao-provider/**'
       - 'openbao/didcomm-authcrypt/**'
       - 'scripts/probe_keycloak_remote_rs256.py'
+      - 'scripts/check_keycloak_fork_image.sh'
+      - 'tests/test_keycloak_fork_image.py'
+      - 'scripts/passport_supported_openbao_start.sh'
       - 'scripts/sql/keycloak-kms-only-verify.sql'
   workflow_dispatch:
 
@@ -37,6 +40,7 @@ jobs:
           git log -1 --format='%H'
           test ! -d keycloak/openbao-provider/src/main/java/org/keycloak/protocol
           ! grep -E 'jar[[:space:]]+uf' keycloak/openbao-provider/Dockerfile
+          python3 -m unittest discover -s tests -p test_keycloak_fork_image.py
           docker version
           df -h .
       - name: Build and load the fork-derived Keycloak image
@@ -45,6 +49,7 @@ jobs:
           set -euo pipefail
           docker build --progress=plain -f keycloak/openbao-provider/Dockerfile -t marty-keycloak-openbao:local .
           docker image inspect --format '{{.Id}}' marty-keycloak-openbao:local
+          bash scripts/check_keycloak_fork_image.sh marty-keycloak-openbao:local
       - name: Build and load the OpenBao plugin image
         shell: bash
         run: |
@@ -57,6 +62,6 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/keycloak-proof-venv"
           "$RUNNER_TEMP/keycloak-proof-venv/bin/python" -m pip install --disable-pip-version-check 'cryptography==50.0.2'
-          "$RUNNER_TEMP/keycloak-proof-venv/bin/python" scripts/probe_keycloak_remote_rs256.py --require-browser \
+          "$RUNNER_TEMP/keycloak-proof-venv/bin/python" scripts/probe_keycloak_remote_rs256.py \
             --keycloak-image marty-keycloak-openbao:local \
             --openbao-image marty-openbao-ha-probe:local

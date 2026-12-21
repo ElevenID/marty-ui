@@ -71,27 +71,33 @@ def uuid4(value) -> bool:
     return identifier.version == 4 and str(identifier) == value
 
 
-def stage_request(inputs: dict, context: dict) -> dict:
-    """Build a review request. A receipt producer must authenticate it separately."""
+def validate_context(context: dict) -> None:
+    """Require the target identity shape consumed by the protected controller and native operator."""
     require(
-        set(context) == {
+        isinstance(context, dict) and set(context) == {
             "schema", "source_sha", "phase", "runtime", "guest_id", "disk_id", "engine_id",
             "installation_id", "nonce", "provider_selection_sha256", "trusted_roots_sha256",
         }
         and context["schema"] == CONTEXT_SCHEMA
-        and context["source_sha"] == inputs["source_sha"]
-        and re.fullmatch(r"[a-f0-9]{40}", context["source_sha"])
         and context["phase"] == "staged" and context["runtime"] == "rootless"
-        and inputs["platform"] == "linux/amd64" and inputs["source_ref"] == SOURCE_REF,
-        "Stage context must match the exact draft on a disposable rootless Linux/amd64 installation",
+        and isinstance(context["source_sha"], str) and re.fullmatch(r"[a-f0-9]{40}", context["source_sha"]),
+        "Stage context must identify one exact draft source and rootless stage",
     )
     require(
-        all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", context[key])
-            for key in ("guest_id", "disk_id"))
-        and uuid4(context["engine_id"]) and uuid4(context["installation_id"])
-        and all(re.fullmatch(r"[a-f0-9]{64}", context[key])
-                for key in ("nonce", "provider_selection_sha256", "trusted_roots_sha256")),
-        "Stage context is missing an exact installation, engine, provider selection, or trust binding",
+        all(uuid4(context[key]) for key in ("guest_id", "engine_id", "installation_id"))
+        and all(isinstance(context[key], str) and re.fullmatch(r"[a-f0-9]{64}", context[key])
+                for key in ("disk_id", "nonce", "provider_selection_sha256", "trusted_roots_sha256")),
+        "Stage context needs canonical UUIDv4 guest, engine and installation IDs and exact disk and trust bindings",
+    )
+
+
+def stage_request(inputs: dict, context: dict) -> dict:
+    """Build a review request. A receipt producer must authenticate it separately."""
+    validate_context(context)
+    require(
+        context["source_sha"] == inputs["source_sha"]
+        and inputs["platform"] == "linux/amd64" and inputs["source_ref"] == SOURCE_REF,
+        "Stage context must match the exact draft on a disposable rootless Linux/amd64 installation",
     )
     staged = inputs.get("observed_private_staging", {})
     require(set(staged) == BOUND_FILES | {OPERATOR},

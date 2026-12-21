@@ -324,7 +324,7 @@ jobs:
           path: ${{ runner.temp }}/auth-preview/auth-preview-supabase-route.json
           if-no-files-found: error
           retention-days: 2
-      - name: Seal the exact observed registry archive
+      - name: Seal the exact observed registry archive and prepared package
         if: inputs.retain_rootless_images
         env:
           APPROVED_IMAGE_RECIPIENT_SHA256: ${{ inputs.image_recipient_sha256 }}
@@ -349,6 +349,20 @@ jobs:
           path: |
             ${{ runner.temp }}/auth-preview/encrypted-registry-transfer/auth-preview-registry-transfer.json
             ${{ runner.temp }}/auth-preview/encrypted-registry-transfer/auth-preview-registry.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        if: inputs.retain_rootless_images
+        with:
+          subject-path: ${{ runner.temp }}/auth-preview/encrypted-prepared-transfer/auth-preview-prepared-transfer.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.retain_rootless_images
+        with:
+          name: auth-preview-encrypted-prepared-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/auth-preview/encrypted-prepared-transfer/auth-preview-prepared-transfer.json
+            ${{ runner.temp }}/auth-preview/encrypted-prepared-transfer/auth-preview-prepared.cms
           if-no-files-found: error
           compression-level: 0
           retention-days: 1

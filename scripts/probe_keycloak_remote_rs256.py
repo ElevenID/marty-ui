@@ -443,16 +443,11 @@ def verify_jwt(jwt: str, jwks: dict, expected_kid: str,
     return decoded(key["n"])
 
 
-def probe(keycloak_image: str, openbao_image: str, jar: Path,
-          require_browser: bool = False,
+def probe(keycloak_image: str, openbao_image: str, *,
           qualify_ready: Callable[[dict], None] | None = None,
           qualification_theme: Path | None = None) -> None:
-    if qualify_ready is not None and not require_browser:
-        raise ValueError("Additional qualification requires the packaged browser/KMS fixture")
     if qualification_theme is not None and (qualify_ready is None or not qualification_theme.is_dir()):
         raise ValueError("A qualification theme requires the owned live fixture and an existing directory")
-    if not require_browser and not jar.is_file():
-        raise RuntimeError("Build keycloak/openbao-provider with Maven first")
     suffix = secrets.token_hex(5)
     network = "marty-keycloak-kms-net-" + suffix
     bao_name = "marty-keycloak-kms-bao-" + suffix
@@ -476,10 +471,9 @@ def probe(keycloak_image: str, openbao_image: str, jar: Path,
         scoped_token = root / "keycloak-token"
         root_token.write_text(secrets.token_hex(32), encoding="ascii")
         try:
-            if require_browser:
-                PendingCibaDevice.received_tokens = []
-                ciba_device = ThreadingHTTPServer(("0.0.0.0", 0), PendingCibaDevice)
-                threading.Thread(target=ciba_device.serve_forever, daemon=True).start()
+            PendingCibaDevice.received_tokens = []
+            ciba_device = ThreadingHTTPServer(("0.0.0.0", 0), PendingCibaDevice)
+            threading.Thread(target=ciba_device.serve_forever, daemon=True).start()
             run("docker", "network", "create", network)
             created_network = True
             run("docker", "run", "-d", "--name", pg_name,
@@ -510,10 +504,6 @@ def probe(keycloak_image: str, openbao_image: str, jar: Path,
                 time.sleep(0.3)
             else:
                 raise RuntimeError("Disposable Keycloak PostgreSQL did not start")
-            plugin_environment = (
-                ["-e", 'BAO_LOCAL_CONFIG={"plugin_directory":"/plugins"}']
-                if require_browser else []
-            )
             run(
                 "docker", "run", "-d", "--name", bao_name,
                 "--network", network, "--network-alias", "openbao",
@@ -523,7 +513,7 @@ def probe(keycloak_image: str, openbao_image: str, jar: Path,
                 "--mount", f"type=bind,src={root_token},dst=/run/secrets/bao_root_token,readonly",
                 "--mount", f"type=bind,src={ca_dir},dst=/bao/public-ca",
                 "-e", "PASSPORT_BAO_TLS_MODE=required",
-                *plugin_environment,
+                "-e", 'BAO_LOCAL_CONFIG={"plugin_directory":"/plugins"}',
                 "--entrypoint", "/bin/sh", openbao_image,
                 "/usr/local/bin/passport-supported-openbao-start",
             )
@@ -620,27 +610,26 @@ def probe(keycloak_image: str, openbao_image: str, jar: Path,
             bao("secrets", "enable", "transit")
             ciba_version = ""
             cookie_versions = {}
-            if require_browser:
-                digest = run("docker", "exec", bao_name, "sha256sum",
-                             "/plugins/openbao-didcomm-authcrypt").split()[0]
-                bao_api("sys/plugins/catalog/secret/openbao-didcomm-authcrypt", {
-                    "command": "openbao-didcomm-authcrypt", "sha256": digest,
-                })
-                bao_api("sys/mounts/didcomm", {"type": "openbao-didcomm-authcrypt"})
-                for realm, purpose in (("master", "cookie"), ("11id", "cookie"),
-                                       ("11id", "ciba")):
-                    reference = bao_api(f"didcomm/keycloak/keys/{realm}/{purpose}", {})["data"]
-                    version = reference["version"]
-                    if realm == "11id" and purpose == "ciba":
-                        ciba_version = version
-                    if purpose == "cookie":
-                        cookie_versions[realm] = version
-                    policy_name = f"keycloak-{realm}-{purpose}-probe"
-                    bao("policy", "write", policy_name, "-",
-                        input_text=jwe_policy(realm, purpose, (version,)))
-                    (jwe_token_dir / f"{realm}-{purpose}.token").write_text(
-                        bao("token", "create", f"-policy={policy_name}",
-                            "-ttl=1h", "-field=token"), encoding="ascii")
+            digest = run("docker", "exec", bao_name, "sha256sum",
+                         "/plugins/openbao-didcomm-authcrypt").split()[0]
+            bao_api("sys/plugins/catalog/secret/openbao-didcomm-authcrypt", {
+                "command": "openbao-didcomm-authcrypt", "sha256": digest,
+            })
+            bao_api("sys/mounts/didcomm", {"type": "openbao-didcomm-authcrypt"})
+            for realm, purpose in (("master", "cookie"), ("11id", "cookie"),
+                                   ("11id", "ciba")):
+                reference = bao_api(f"didcomm/keycloak/keys/{realm}/{purpose}", {})["data"]
+                version = reference["version"]
+                if realm == "11id" and purpose == "ciba":
+                    ciba_version = version
+                if purpose == "cookie":
+                    cookie_versions[realm] = version
+                policy_name = f"keycloak-{realm}-{purpose}-probe"
+                bao("policy", "write", policy_name, "-",
+                    input_text=jwe_policy(realm, purpose, (version,)))
+                (jwe_token_dir / f"{realm}-{purpose}.token").write_text(
+                    bao("token", "create", f"-policy={policy_name}",
+                        "-ttl=1h", "-field=token"), encoding="ascii")
             bao_api("sys/mounts/pki", {"type": "pki"})
             ca = bao_api("pki/root/generate/internal", {
                 "common_name": "Marty disposable Keycloak CA", "ttl": "24h",
@@ -680,15 +669,11 @@ def probe(keycloak_image: str, openbao_image: str, jar: Path,
             if not scoped_token.read_text().strip():
                 raise RuntimeError("Scoped OpenBao token is empty")
 
-            provider_mount = [] if require_browser else [
-                "--mount", f"type=bind,src={jar},dst=/opt/keycloak/providers/marty-kms-probe.jar,readonly",
-            ]
             run(
                 "docker", "run", "-d", "--name", kc_name,
                 "--network", network, "-p", "127.0.0.1::8080",
                 *(["--add-host", host_gateway_alias(network)]
-                  if require_browser and os.name != "nt" else []),
-                *provider_mount,
+                  if os.name != "nt" else []),
                 *(["--mount", f"type=bind,src={qualification_theme or ROOT / 'config/keycloak/themes/11id'},dst=/opt/keycloak/themes/11id,readonly"]
                   if qualify_ready is not None else []),
                 "--mount", f"type=bind,src={ca_dir / 'ca.crt'},dst=/run/kms/ca.crt,readonly",
@@ -739,71 +724,70 @@ def probe(keycloak_image: str, openbao_image: str, jar: Path,
                 logs = "\n".join(line for line in (observed.stdout + observed.stderr).splitlines()
                                  if "ERROR" in line or "Caused by" in line)[:2500]
                 raise RuntimeError(f"Keycloak token request failed: HTTP {error.code}\n{logs}") from error
-            if require_browser:
-                server_info = get_admin(base + "/admin/serverinfo", token)
-                providers = server_info.get("componentTypes", {}).get(
-                    "org.keycloak.keys.KeyProvider", [])
-                expected_providers = {
-                    "rsa-generated", "rsa-enc-generated",
-                    "hmac-generated", "aes-generated",
-                }
-                discovered = {provider.get("id") for provider in providers}
-                if discovered != expected_providers or len(providers) != 4:
-                    raise RuntimeError(f"Keycloak exposed unexpected key factories: {discovered}")
-                master_id = get_admin(base + "/admin/realms/master", token)["id"]
-                for field, value in (("privateKey", "synthetic-forbidden"),
-                                     ("algorithm", "synthetic-forbidden")):
-                    forbidden = Request(
-                        base + "/admin/realms/master/components",
-                        data=json.dumps({
-                            "name": "forbidden-local-key-probe",
-                            "parentId": master_id,
-                            "providerType": "org.keycloak.keys.KeyProvider",
-                            "providerId": "rsa-generated",
-                            "config": {field: [value]},
-                        }).encode(),
-                        headers={"Authorization": "Bearer " + token,
-                                 "Content-Type": "application/json"},
-                    )
-                    try:
-                        urlopen(forbidden, timeout=8)
-                    except HTTPError as error:
-                        if error.code < 400 or error.code >= 500:
-                            raise RuntimeError("Local-key component returned an unexpected status") from error
-                    else:
-                        raise RuntimeError("Keycloak accepted a local-key component")
-                    if database_key_counts(pg_name) != (0, 0):
-                        raise RuntimeError("Rejected local-key component reached PostgreSQL")
-                components = get_admin(
-                    base + "/admin/realms/master/components?type=org.keycloak.keys.KeyProvider",
-                    token,
-                )
-                rsa_component = next((component for component in components
-                                      if component.get("providerId") == "rsa-generated"), None)
-                if rsa_component is None:
-                    raise RuntimeError("Master remote RSA component is missing")
-                poisoned = {**rsa_component, "config": {"privateKey": ["synthetic-forbidden"]}}
-                update = Request(
-                    base + f"/admin/realms/master/components/{rsa_component['id']}",
-                    data=json.dumps(poisoned).encode(), method="PUT",
+            server_info = get_admin(base + "/admin/serverinfo", token)
+            providers = server_info.get("componentTypes", {}).get(
+                "org.keycloak.keys.KeyProvider", [])
+            expected_providers = {
+                "rsa-generated", "rsa-enc-generated",
+                "hmac-generated", "aes-generated",
+            }
+            discovered = {provider.get("id") for provider in providers}
+            if discovered != expected_providers or len(providers) != 4:
+                raise RuntimeError(f"Keycloak exposed unexpected key factories: {discovered}")
+            master_id = get_admin(base + "/admin/realms/master", token)["id"]
+            for field, value in (("privateKey", "synthetic-forbidden"),
+                                 ("algorithm", "synthetic-forbidden")):
+                forbidden = Request(
+                    base + "/admin/realms/master/components",
+                    data=json.dumps({
+                        "name": "forbidden-local-key-probe",
+                        "parentId": master_id,
+                        "providerType": "org.keycloak.keys.KeyProvider",
+                        "providerId": "rsa-generated",
+                        "config": {field: [value]},
+                    }).encode(),
                     headers={"Authorization": "Bearer " + token,
                              "Content-Type": "application/json"},
                 )
                 try:
-                    with urlopen(update, timeout=8):
-                        pass
+                    urlopen(forbidden, timeout=8)
                 except HTTPError as error:
                     if error.code < 400 or error.code >= 500:
-                        raise RuntimeError("Private-key component update returned an unexpected status") from error
+                        raise RuntimeError("Local-key component returned an unexpected status") from error
                 else:
-                    updated = get_admin(
-                        base + f"/admin/realms/master/components/{rsa_component['id']}",
-                        token,
-                    )
-                    if "synthetic-forbidden" in json.dumps(updated.get("config", {})):
-                        raise RuntimeError("Keycloak retained a private-key component update")
+                    raise RuntimeError("Keycloak accepted a local-key component")
                 if database_key_counts(pg_name) != (0, 0):
-                    raise RuntimeError("Rejected private-key update reached PostgreSQL")
+                    raise RuntimeError("Rejected local-key component reached PostgreSQL")
+            components = get_admin(
+                base + "/admin/realms/master/components?type=org.keycloak.keys.KeyProvider",
+                token,
+            )
+            rsa_component = next((component for component in components
+                                  if component.get("providerId") == "rsa-generated"), None)
+            if rsa_component is None:
+                raise RuntimeError("Master remote RSA component is missing")
+            poisoned = {**rsa_component, "config": {"privateKey": ["synthetic-forbidden"]}}
+            update = Request(
+                base + f"/admin/realms/master/components/{rsa_component['id']}",
+                data=json.dumps(poisoned).encode(), method="PUT",
+                headers={"Authorization": "Bearer " + token,
+                         "Content-Type": "application/json"},
+            )
+            try:
+                with urlopen(update, timeout=8):
+                    pass
+            except HTTPError as error:
+                if error.code < 400 or error.code >= 500:
+                    raise RuntimeError("Private-key component update returned an unexpected status") from error
+            else:
+                updated = get_admin(
+                    base + f"/admin/realms/master/components/{rsa_component['id']}",
+                    token,
+                )
+                if "synthetic-forbidden" in json.dumps(updated.get("config", {})):
+                    raise RuntimeError("Keycloak retained a private-key component update")
+            if database_key_counts(pg_name) != (0, 0):
+                raise RuntimeError("Rejected private-key update reached PostgreSQL")
             try:
                 jwks = http_json(base + "/realms/master/protocol/openid-connect/certs")
             except HTTPError as error:
@@ -862,225 +846,224 @@ def probe(keycloak_image: str, openbao_image: str, jar: Path,
                 verify_jwt(token, jwks, f"{prefix}-master-rs256-v1", base + "/realms/master")
                 verify_jwt(realm_tokens["access_token"], jwks_11id,
                            f"{prefix}-11id-rs256-v1", base + "/realms/11id")
-            if require_browser:
-                callback = base + "/probe-callback"
-                for realm in ("master", "11id"):
-                    post_admin(base + f"/admin/realms/{realm}/clients", token, {
-                        "clientId": "probe-browser", "enabled": True,
-                        "publicClient": True, "standardFlowEnabled": True,
-                        "directAccessGrantsEnabled": False,
-                        "protocol": "openid-connect", "redirectUris": [callback],
-                        "attributes": {"pkce.code.challenge.method": "S256"},
-                    })
-                    assert_stale_identity_cookie_shows_login(base, realm, "probe-browser", callback)
-                post_admin(base + "/admin/realms/11id/clients", token, {
-                    "clientId": "probe-ciba", "enabled": True,
-                    "publicClient": False, "clientAuthenticatorType": "client-secret",
-                    "secret": "synthetic-ciba-probe-only",
-                    "standardFlowEnabled": False,
+            callback = base + "/probe-callback"
+            for realm in ("master", "11id"):
+                post_admin(base + f"/admin/realms/{realm}/clients", token, {
+                    "clientId": "probe-browser", "enabled": True,
+                    "publicClient": True, "standardFlowEnabled": True,
                     "directAccessGrantsEnabled": False,
-                    "protocol": "openid-connect",
-                    "attributes": {"oidc.ciba.grant.enabled": "true"},
+                    "protocol": "openid-connect", "redirectUris": [callback],
+                    "attributes": {"pkce.code.challenge.method": "S256"},
                 })
-                ciba = http_json(base + "/realms/11id/protocol/openid-connect/ext/ciba/auth", {
+                assert_stale_identity_cookie_shows_login(base, realm, "probe-browser", callback)
+            post_admin(base + "/admin/realms/11id/clients", token, {
+                "clientId": "probe-ciba", "enabled": True,
+                "publicClient": False, "clientAuthenticatorType": "client-secret",
+                "secret": "synthetic-ciba-probe-only",
+                "standardFlowEnabled": False,
+                "directAccessGrantsEnabled": False,
+                "protocol": "openid-connect",
+                "attributes": {"oidc.ciba.grant.enabled": "true"},
+            })
+            ciba = http_json(base + "/realms/11id/protocol/openid-connect/ext/ciba/auth", {
+                "client_id": "probe-ciba",
+                "client_secret": "synthetic-ciba-probe-only",
+                "login_hint": "probe11", "scope": "openid",
+            })
+            auth_req_id = ciba.get("auth_req_id", "")
+            header = jwe_header(auth_req_id)
+            if (header.get("alg"), header.get("enc"), header.get("kid")) != (
+                "dir", "A256CBC-HS512", f"keycloak-11id-ciba-{ciba_version}"
+            ):
+                raise RuntimeError("CIBA request ID did not use the scoped remote JWE key")
+            new_ciba_version = rotate_jwe("11id", "ciba", ciba_version)
+            try:
+                http_json(base + "/realms/11id/protocol/openid-connect/token", {
                     "client_id": "probe-ciba",
                     "client_secret": "synthetic-ciba-probe-only",
-                    "login_hint": "probe11", "scope": "openid",
+                    "grant_type": "urn:openid:params:grant-type:ciba",
+                    "auth_req_id": auth_req_id,
                 })
-                auth_req_id = ciba.get("auth_req_id", "")
-                header = jwe_header(auth_req_id)
-                if (header.get("alg"), header.get("enc"), header.get("kid")) != (
-                    "dir", "A256CBC-HS512", f"keycloak-11id-ciba-{ciba_version}"
-                ):
-                    raise RuntimeError("CIBA request ID did not use the scoped remote JWE key")
-                new_ciba_version = rotate_jwe("11id", "ciba", ciba_version)
+            except HTTPError as error:
+                if error.code != 400 or json.loads(error.read()).get("error") != "authorization_pending":
+                    raise RuntimeError("CIBA polling did not decrypt the remote request ID") from error
+            else:
+                raise RuntimeError("Unapproved CIBA request unexpectedly issued a token")
+            if len(PendingCibaDevice.received_tokens) != 1:
+                raise RuntimeError("CIBA device did not receive one callback capability")
+            callback_request = Request(
+                base + "/realms/11id/protocol/openid-connect/ext/ciba/auth/callback",
+                data=json.dumps({"status": "SUCCEED"}).encode(),
+                headers={"Content-Type": "application/json",
+                         "Authorization": PendingCibaDevice.received_tokens.pop()},
+            )
+            with urlopen(callback_request, timeout=8) as response:
+                if response.status != 200:
+                    raise RuntimeError("CIBA device approval was not acknowledged")
+            approved = None
+            for _ in range(4):
+                time.sleep(max(1, int(ciba.get("interval", 5))))
                 try:
-                    http_json(base + "/realms/11id/protocol/openid-connect/token", {
+                    approved = http_json(base + "/realms/11id/protocol/openid-connect/token", {
                         "client_id": "probe-ciba",
                         "client_secret": "synthetic-ciba-probe-only",
                         "grant_type": "urn:openid:params:grant-type:ciba",
                         "auth_req_id": auth_req_id,
                     })
+                    break
                 except HTTPError as error:
-                    if error.code != 400 or json.loads(error.read()).get("error") != "authorization_pending":
-                        raise RuntimeError("CIBA polling did not decrypt the remote request ID") from error
-                else:
-                    raise RuntimeError("Unapproved CIBA request unexpectedly issued a token")
-                if len(PendingCibaDevice.received_tokens) != 1:
-                    raise RuntimeError("CIBA device did not receive one callback capability")
-                callback_request = Request(
-                    base + "/realms/11id/protocol/openid-connect/ext/ciba/auth/callback",
-                    data=json.dumps({"status": "SUCCEED"}).encode(),
-                    headers={"Content-Type": "application/json",
-                             "Authorization": PendingCibaDevice.received_tokens.pop()},
-                )
-                with urlopen(callback_request, timeout=8) as response:
-                    if response.status != 200:
-                        raise RuntimeError("CIBA device approval was not acknowledged")
-                approved = None
-                for _ in range(4):
-                    time.sleep(max(1, int(ciba.get("interval", 5))))
-                    try:
-                        approved = http_json(base + "/realms/11id/protocol/openid-connect/token", {
-                            "client_id": "probe-ciba",
-                            "client_secret": "synthetic-ciba-probe-only",
-                            "grant_type": "urn:openid:params:grant-type:ciba",
-                            "auth_req_id": auth_req_id,
-                        })
-                        break
-                    except HTTPError as error:
-                        details = json.loads(error.read())
-                        if error.code != 400 or details.get("error") not in (
-                            "authorization_pending", "slow_down"
-                        ):
-                            raise RuntimeError(
-                                f"Approved CIBA poll failed: HTTP {error.code} "
-                                f"{details.get('error')}"
-                            ) from error
-                if approved is None:
-                    raise RuntimeError("Approved CIBA request never issued a token")
-                for field in ("access_token", "id_token"):
-                    verify_jwt(approved[field], jwks_11id,
-                               f"{prefix}-11id-rs256-v1", base + "/realms/11id")
-                approved_claims = json.loads(base64.urlsafe_b64decode(
-                    approved["access_token"].split(".")[1] + "=="))
-                if approved_claims.get("preferred_username") != "probe11":
-                    raise RuntimeError("CIBA approved the wrong user")
-                after_rotation = http_json(
-                    base + "/realms/11id/protocol/openid-connect/ext/ciba/auth", {
-                        "client_id": "probe-ciba",
-                        "client_secret": "synthetic-ciba-probe-only",
-                        "login_hint": "probe11", "scope": "openid",
-                    })
-                new_header = jwe_header(after_rotation["auth_req_id"])
-                if new_header.get("kid") != f"keycloak-11id-ciba-{new_ciba_version}":
-                    raise RuntimeError("CIBA did not use the new remote key after rotation")
-                ciba_token_file = jwe_token_dir / "11id-ciba.token"
-                valid_ciba_token = ciba_token_file.read_text(encoding="ascii")
-                ciba_token_file.write_text("invalid-disposable-token", encoding="ascii")
+                    details = json.loads(error.read())
+                    if error.code != 400 or details.get("error") not in (
+                        "authorization_pending", "slow_down"
+                    ):
+                        raise RuntimeError(
+                            f"Approved CIBA poll failed: HTTP {error.code} "
+                            f"{details.get('error')}"
+                        ) from error
+            if approved is None:
+                raise RuntimeError("Approved CIBA request never issued a token")
+            for field in ("access_token", "id_token"):
+                verify_jwt(approved[field], jwks_11id,
+                           f"{prefix}-11id-rs256-v1", base + "/realms/11id")
+            approved_claims = json.loads(base64.urlsafe_b64decode(
+                approved["access_token"].split(".")[1] + "=="))
+            if approved_claims.get("preferred_username") != "probe11":
+                raise RuntimeError("CIBA approved the wrong user")
+            after_rotation = http_json(
+                base + "/realms/11id/protocol/openid-connect/ext/ciba/auth", {
+                    "client_id": "probe-ciba",
+                    "client_secret": "synthetic-ciba-probe-only",
+                    "login_hint": "probe11", "scope": "openid",
+                })
+            new_header = jwe_header(after_rotation["auth_req_id"])
+            if new_header.get("kid") != f"keycloak-11id-ciba-{new_ciba_version}":
+                raise RuntimeError("CIBA did not use the new remote key after rotation")
+            ciba_token_file = jwe_token_dir / "11id-ciba.token"
+            valid_ciba_token = ciba_token_file.read_text(encoding="ascii")
+            ciba_token_file.write_text("invalid-disposable-token", encoding="ascii")
+            try:
+                http_json(base + "/realms/11id/protocol/openid-connect/ext/ciba/auth", {
+                    "client_id": "probe-ciba",
+                    "client_secret": "synthetic-ciba-probe-only",
+                    "login_hint": "probe11", "scope": "openid",
+                })
+            except HTTPError as error:
+                if error.code != 503:
+                    raise RuntimeError("CIBA key loss returned an unexpected status") from error
+            else:
+                raise RuntimeError("CIBA request succeeded without its remote key")
+            finally:
+                ciba_token_file.write_text(valid_ciba_token, encoding="ascii")
+            recovered_ciba = http_json(
+                base + "/realms/11id/protocol/openid-connect/ext/ciba/auth", {
+                    "client_id": "probe-ciba",
+                    "client_secret": "synthetic-ciba-probe-only",
+                    "login_hint": "probe11", "scope": "openid",
+                })
+            if jwe_header(recovered_ciba["auth_req_id"]).get("kid") != (
+                f"keycloak-11id-ciba-{new_ciba_version}"
+            ):
+                raise RuntimeError("CIBA remote key did not recover after token restoration")
+            browser_log_since = datetime.now(timezone.utc).isoformat(
+                timespec="milliseconds").replace("+00:00", "Z")
+            for realm, username, realm_jwks in (
+                ("master", "probe", jwks),
+                ("11id", "probe11", jwks_11id),
+            ):
+                baseline_cookies = browser_cookie_jar()
+                baseline_browser = build_opener(
+                    HTTPCookieProcessor(baseline_cookies), StopAtCallback(callback))
                 try:
-                    http_json(base + "/realms/11id/protocol/openid-connect/ext/ciba/auth", {
-                        "client_id": "probe-ciba",
-                        "client_secret": "synthetic-ciba-probe-only",
-                        "login_hint": "probe11", "scope": "openid",
-                    })
-                except HTTPError as error:
-                    if error.code != 503:
-                        raise RuntimeError("CIBA key loss returned an unexpected status") from error
-                else:
-                    raise RuntimeError("CIBA request succeeded without its remote key")
-                finally:
-                    ciba_token_file.write_text(valid_ciba_token, encoding="ascii")
-                recovered_ciba = http_json(
-                    base + "/realms/11id/protocol/openid-connect/ext/ciba/auth", {
-                        "client_id": "probe-ciba",
-                        "client_secret": "synthetic-ciba-probe-only",
-                        "login_hint": "probe11", "scope": "openid",
-                    })
-                if jwe_header(recovered_ciba["auth_req_id"]).get("kid") != (
-                    f"keycloak-11id-ciba-{new_ciba_version}"
-                ):
-                    raise RuntimeError("CIBA remote key did not recover after token restoration")
-                browser_log_since = datetime.now(timezone.utc).isoformat(
-                    timespec="milliseconds").replace("+00:00", "Z")
-                for realm, username, realm_jwks in (
-                    ("master", "probe", jwks),
-                    ("11id", "probe11", jwks_11id),
-                ):
-                    baseline_cookies = browser_cookie_jar()
-                    baseline_browser = build_opener(
-                        HTTPCookieProcessor(baseline_cookies), StopAtCallback(callback))
+                    baseline_tokens = browser_code(
+                        baseline_browser, base, callback, realm, username, login=True)
+                except Exception as error:
+                    raise RuntimeError(
+                        f"{realm} baseline browser login failed: {error}; "
+                        f"cookies {browser_cookie_summary(baseline_cookies)}\n"
+                        + browser_log_summary(kc_name, browser_log_since)
+                    ) from error
+                for field in ("access_token", "id_token"):
+                    verify_jwt(baseline_tokens[field], realm_jwks,
+                               f"{prefix}-{realm}-rs256-v1",
+                               base + f"/realms/{realm}")
+                browser_cookies = browser_cookie_jar()
+                browser = build_opener(HTTPCookieProcessor(browser_cookies),
+                                       StopAtCallback(callback))
+                def rotate_during_login() -> None:
+                    restart = next((cookie for cookie in browser_cookies
+                                    if cookie.name == "KC_RESTART"), None)
+                    if restart is None:
+                        raise RuntimeError("Keycloak did not issue a restart cookie before rotation")
+                    old_version = cookie_versions[realm]
+                    if jwe_header(restart.value).get("kid") != f"keycloak-{realm}-cookie-{old_version}":
+                        raise RuntimeError("Restart cookie did not use the old remote key")
+                    cookie_versions[realm] = rotate_jwe(realm, "cookie", old_version)
+                    decrypted = bao_api(
+                        f"didcomm/keycloak/jwe/decode/{realm}/cookie/{old_version}",
+                        {"jwe": restart.value},
+                        token=(jwe_token_dir / f"{realm}-cookie.token").read_text(),
+                    )["data"]["plaintext_base64"]
+                    signed = base64.b64decode(decrypted)
+                    parts = signed.split(b".")
+                    if len(parts) != 3:
+                        raise RuntimeError("Old restart cookie did not survive remote rotation")
+                    header = json.loads(base64.urlsafe_b64decode(
+                        parts[0] + b"=" * (-len(parts[0]) % 4)))
+                    if (header.get("alg") != "HS512" or
+                            header.get("kid") != f"{prefix}-{realm}-hs512-v1"):
+                        raise RuntimeError("Restart cookie lacks the scoped remote HS512 signature")
+                    signature = base64.urlsafe_b64decode(
+                        parts[2] + b"=" * (-len(parts[2]) % 4))
+                    verification = bao_api(
+                        f"transit/verify/{prefix}-{realm}-hs512/sha2-512",
+                        {"input": base64.b64encode(b".".join(parts[:2])).decode(),
+                         "hmac": "vault:v1:" + base64.b64encode(signature).decode()},
+                    )["data"]
+                    if verification.get("valid") is not True:
+                        raise RuntimeError("Restart cookie JWS failed remote HS512 verification")
+                for login in (True, False):
                     try:
-                        baseline_tokens = browser_code(
-                            baseline_browser, base, callback, realm, username, login=True)
+                        browser_tokens = browser_code(browser, base, callback,
+                                                      realm, username, login=login,
+                                                      before_submit=rotate_during_login
+                                                      if login else None)
                     except Exception as error:
                         raise RuntimeError(
-                            f"{realm} baseline browser login failed: {error}; "
-                            f"cookies {browser_cookie_summary(baseline_cookies)}\n"
+                            f"{realm} rotated browser flow failed: {error}; "
+                            f"cookies {browser_cookie_summary(browser_cookies)}\n"
                             + browser_log_summary(kc_name, browser_log_since)
                         ) from error
                     for field in ("access_token", "id_token"):
-                        verify_jwt(baseline_tokens[field], realm_jwks,
+                        verify_jwt(browser_tokens[field], realm_jwks,
                                    f"{prefix}-{realm}-rs256-v1",
                                    base + f"/realms/{realm}")
-                    browser_cookies = browser_cookie_jar()
-                    browser = build_opener(HTTPCookieProcessor(browser_cookies),
-                                           StopAtCallback(callback))
-                    def rotate_during_login() -> None:
-                        restart = next((cookie for cookie in browser_cookies
-                                        if cookie.name == "KC_RESTART"), None)
-                        if restart is None:
-                            raise RuntimeError("Keycloak did not issue a restart cookie before rotation")
-                        old_version = cookie_versions[realm]
-                        if jwe_header(restart.value).get("kid") != f"keycloak-{realm}-cookie-{old_version}":
-                            raise RuntimeError("Restart cookie did not use the old remote key")
-                        cookie_versions[realm] = rotate_jwe(realm, "cookie", old_version)
-                        decrypted = bao_api(
-                            f"didcomm/keycloak/jwe/decode/{realm}/cookie/{old_version}",
-                            {"jwe": restart.value},
-                            token=(jwe_token_dir / f"{realm}-cookie.token").read_text(),
-                        )["data"]["plaintext_base64"]
-                        signed = base64.b64decode(decrypted)
-                        parts = signed.split(b".")
-                        if len(parts) != 3:
-                            raise RuntimeError("Old restart cookie did not survive remote rotation")
-                        header = json.loads(base64.urlsafe_b64decode(
-                            parts[0] + b"=" * (-len(parts[0]) % 4)))
-                        if (header.get("alg") != "HS512" or
-                                header.get("kid") != f"{prefix}-{realm}-hs512-v1"):
-                            raise RuntimeError("Restart cookie lacks the scoped remote HS512 signature")
-                        signature = base64.urlsafe_b64decode(
-                            parts[2] + b"=" * (-len(parts[2]) % 4))
-                        verification = bao_api(
-                            f"transit/verify/{prefix}-{realm}-hs512/sha2-512",
-                            {"input": base64.b64encode(b".".join(parts[:2])).decode(),
-                             "hmac": "vault:v1:" + base64.b64encode(signature).decode()},
-                        )["data"]
-                        if verification.get("valid") is not True:
-                            raise RuntimeError("Restart cookie JWS failed remote HS512 verification")
-                    for login in (True, False):
-                        try:
-                            browser_tokens = browser_code(browser, base, callback,
-                                                          realm, username, login=login,
-                                                          before_submit=rotate_during_login
-                                                          if login else None)
-                        except Exception as error:
-                            raise RuntimeError(
-                                f"{realm} rotated browser flow failed: {error}; "
-                                f"cookies {browser_cookie_summary(browser_cookies)}\n"
-                                + browser_log_summary(kc_name, browser_log_since)
-                            ) from error
-                        for field in ("access_token", "id_token"):
-                            verify_jwt(browser_tokens[field], realm_jwks,
-                                       f"{prefix}-{realm}-rs256-v1",
-                                       base + f"/realms/{realm}")
-                    fresh_cookies = browser_cookie_jar()
-                    fresh_browser = build_opener(HTTPCookieProcessor(fresh_cookies),
-                                                 StopAtCallback(callback))
-                    def verify_new_cookie() -> None:
-                        restart = next((cookie for cookie in fresh_cookies
-                                        if cookie.name == "KC_RESTART"), None)
-                        if (restart is None or jwe_header(restart.value).get("kid") !=
-                                f"keycloak-{realm}-cookie-{cookie_versions[realm]}"):
-                            raise RuntimeError("New restart cookie did not use the rotated key")
-                    fresh_tokens = browser_code(fresh_browser, base, callback,
-                                                realm, username, login=True,
-                                                before_submit=verify_new_cookie)
-                    verify_jwt(fresh_tokens["access_token"], realm_jwks,
-                               f"{prefix}-{realm}-rs256-v1",
-                               base + f"/realms/{realm}")
-                    (jwe_token_dir / f"{realm}-cookie.token").write_text(
-                        "invalid-disposable-token", encoding="ascii")
-                    denied_browser = build_opener(HTTPCookieProcessor(browser_cookie_jar()),
-                                                  StopAtCallback(callback))
-                    try:
-                        browser_code(denied_browser, base, callback,
-                                     realm, username, login=True)
-                    except RuntimeError as error:
-                        if "HTTP 400" not in str(error) and "HTTP 500" not in str(error):
-                            raise RuntimeError("Unexpected browser KMS-loss result") from error
-                    else:
-                        raise RuntimeError(f"{realm} browser login succeeded without its remote cookie key")
+                fresh_cookies = browser_cookie_jar()
+                fresh_browser = build_opener(HTTPCookieProcessor(fresh_cookies),
+                                             StopAtCallback(callback))
+                def verify_new_cookie() -> None:
+                    restart = next((cookie for cookie in fresh_cookies
+                                    if cookie.name == "KC_RESTART"), None)
+                    if (restart is None or jwe_header(restart.value).get("kid") !=
+                            f"keycloak-{realm}-cookie-{cookie_versions[realm]}"):
+                        raise RuntimeError("New restart cookie did not use the rotated key")
+                fresh_tokens = browser_code(fresh_browser, base, callback,
+                                            realm, username, login=True,
+                                            before_submit=verify_new_cookie)
+                verify_jwt(fresh_tokens["access_token"], realm_jwks,
+                           f"{prefix}-{realm}-rs256-v1",
+                           base + f"/realms/{realm}")
+                (jwe_token_dir / f"{realm}-cookie.token").write_text(
+                    "invalid-disposable-token", encoding="ascii")
+                denied_browser = build_opener(HTTPCookieProcessor(browser_cookie_jar()),
+                                              StopAtCallback(callback))
+                try:
+                    browser_code(denied_browser, base, callback,
+                                 realm, username, login=True)
+                except RuntimeError as error:
+                    if "HTTP 400" not in str(error) and "HTTP 500" not in str(error):
+                        raise RuntimeError("Unexpected browser KMS-loss result") from error
+                else:
+                    raise RuntimeError(f"{realm} browser login succeeded without its remote cookie key")
             refreshed_tokens = {}
             for realm, issued, jwks_for_realm in (
                 ("master", master_tokens, jwks),
@@ -1138,8 +1121,8 @@ def probe(keycloak_image: str, openbao_image: str, jar: Path,
             if database_key_counts(pg_name) != (0, 0):
                 raise RuntimeError("OpenBao loss caused local key storage")
             verify_database_gate(pg_name)
-            browser_result = "rotated browser/cookie and completed CIBA, " if require_browser else ""
-            print(f"Remote RS256 master/11id {browser_result}token/refresh/JWKS, KMS-loss denial, and PostgreSQL custody gate passed")
+            print("Remote RS256 master/11id rotated browser/cookie and completed CIBA, "
+                  "token/refresh/JWKS, KMS-loss denial, and PostgreSQL custody gate passed")
         finally:
             if ciba_device:
                 ciba_device.shutdown()
@@ -1156,12 +1139,9 @@ def probe(keycloak_image: str, openbao_image: str, jar: Path,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--keycloak-image", default="quay.io/keycloak/keycloak:26.8.0")
-    parser.add_argument("--openbao-image", default="quay.io/openbao/openbao:2")
-    parser.add_argument("--jar", type=Path,
-                        default=ROOT / "keycloak/openbao-provider/target/keycloak-openbao-provider-0.0.0-probe.jar")
-    parser.add_argument("--require-browser", action="store_true",
-                        help="Require an authorization-code login and silent session reuse")
+    parser.add_argument("--keycloak-image", required=True,
+                        help="Packaged remote-only Keycloak image built from the pinned fork")
+    parser.add_argument("--openbao-image", required=True,
+                        help="Packaged OpenBao image containing the DIDComm plugin")
     args = parser.parse_args()
-    probe(args.keycloak_image, args.openbao_image, args.jar.resolve(),
-          require_browser=args.require_browser)
+    probe(args.keycloak_image, args.openbao_image)

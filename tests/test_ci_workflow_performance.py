@@ -66,7 +66,7 @@ RELEASE_TEST_COMMAND = (
     'if [[ "$UI_DEPENDENCY_SECURITY_SELECTED" == true ]]; then\n'
     '  pytest_exclusions+=("--ignore=tests/test_ui_dependency_security.py")\n'
     'fi\n'
-    'python -X faulthandler -m pytest tests -n 2 --dist=loadscope -v --tb=short --durations=20 "${pytest_exclusions[@]}"\n'
+    'python -X faulthandler -m pytest tests -n 3 --dist=loadscope -v --tb=short --durations=20 "${pytest_exclusions[@]}"\n'
 )
 ROOT_OPTIONAL_SECRET_CASES = (
     "test_creates_exact_seven_empty_private_files",
@@ -4638,10 +4638,9 @@ def test_required_rust_lanes_use_uncached_compiler_only_when_optional_cache_fail
         == service_steps[service_fallback]["run"]
         == fallback_command
     )
-    assert (
-        steps[lint]["run"]
-        == "cargo clippy --locked --workspace --all-targets -- -D warnings"
-    )
+    lint_command = steps[lint]["run"]
+    assert lint_command.strip().endswith("cargo clippy --locked --workspace --all-targets -- -D warnings")
+    assert "unset RUSTC_WRAPPER" in lint_command
     assert not steps[lint].get("continue-on-error", False)
     assert (
         "cargo test --locked --workspace --no-run"
@@ -5487,6 +5486,54 @@ def test_acme_fixture_proof_uses_the_packaging_owner():
     assert "cargo test --locked -p marty-deployment-catalog --lib 'installer_acme::tests::'" in step["run"]
     assert "set -euo pipefail" in step["run"]
     assert "[1-9][0-9]* passed; 0 failed;" in step["run"]
+
+
+@pytest.mark.parametrize(
+    ("private_forks", "wrapper", "expected_wrapper"),
+    [
+        ("true", "/runner-temp/registry-rustc", "<unset>"),
+        ("true", "", "<unset>"),
+        ("false", "sccache", "sccache"),
+        ("false", "", ""),
+    ],
+)
+@pytest.mark.parametrize("cargo_exit", [0, 42])
+def test_installer_seed_does_not_wrap_clippy_or_reset_build_flags(
+    private_forks, wrapper, expected_wrapper, cargo_exit
+) -> None:
+    _, workflow = _workflow(CI_PATH)
+    steps = workflow["jobs"]["rust-lint-policy"]["steps"]
+    names = [step.get("name") for step in steps]
+    restore = names.index("Restore the attested public seed for protected installer tests")
+    lint = names.index("Lint Rust services")
+    assert restore < lint < names.index("Test the opt-in unsigned installer development boundary")
+    assert steps[restore]["if"] == (
+        "github.event_name == 'merge_group' && runner.arch == 'X64' && "
+        "github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true' && "
+        "(needs.changes.outputs.rust_runtime == 'true' || needs.changes.outputs.acme_fixture_only == 'true')"
+    )
+    result = subprocess.run(
+        ["bash", "-c", (
+            'cargo() { printf "%s\\n" "${RUSTC_WRAPPER-<unset>}" "$RUSTFLAGS" "$CARGO_TARGET_DIR" "$@"; '
+            'return "$CARGO_MOCK_EXIT"; }\n' + steps[lint]["run"]
+        )],
+        env={
+            **os.environ,
+            "PRIVATE_FORKS_ENABLED": private_forks,
+            "RUSTC_WRAPPER": wrapper,
+            "RUSTFLAGS": "-C link-arg=-fuse-ld=mold",
+            "CARGO_TARGET_DIR": "/workspace/rust/target",
+            "CARGO_MOCK_EXIT": str(cargo_exit),
+        },
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == cargo_exit, result.stderr
+    assert result.stdout.splitlines() == [
+        expected_wrapper, "-C link-arg=-fuse-ld=mold", "/workspace/rust/target",
+        "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings",
+    ]
 
 
 def test_scoped_rust_retains_lint_and_gates_installer_packaging_on_runtime_scope() -> None:

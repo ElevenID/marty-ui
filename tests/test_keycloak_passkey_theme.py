@@ -15,9 +15,9 @@ email_renderer = email_contract.renderer
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PARENT_URL = "https://raw.githubusercontent.com/keycloak/keycloak/26.8.0/themes/src/main/resources/theme/base/login/passkeys.ftl"
+PARENT_URL = "https://raw.githubusercontent.com/keycloak/keycloak/26.8.3/themes/src/main/resources/theme/base/login/passkeys.ftl"
 PARENT_SHA256 = "64acd32cc34fa1e4537912f0c54e1730bb8b7b29d04640804c8bf7a6029a2f01"
-ERROR_URL = "https://raw.githubusercontent.com/keycloak/keycloak/26.8.0/themes/src/main/resources/theme/base/login/error.ftl"
+ERROR_URL = "https://raw.githubusercontent.com/keycloak/keycloak/26.8.3/themes/src/main/resources/theme/base/login/error.ftl"
 ERROR_SHA256 = "1a358dc521c16ac678d72de5dfa1a4fa356f2fb0e532cadfffcc6e6caa283bc3"
 
 

@@ -130,5 +130,4 @@ def qualify_passkeys(context):
 
 
 def test_packaged_passkeys_keep_remote_custody_and_surviving_authentication_methods():
-    kms.probe(KEYCLOAK_IMAGE, OPENBAO_IMAGE, Path("unused-bundled-provider"),
-              require_browser=True, qualify_ready=qualify_passkeys)
+    kms.probe(KEYCLOAK_IMAGE, OPENBAO_IMAGE, qualify_ready=qualify_passkeys)

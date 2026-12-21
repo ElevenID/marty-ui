@@ -116,10 +116,44 @@ def prepare(root: Path, output: Path, donor: Path, source: str, image_source: st
     return plan_path
 
 
+def first_party_pr_has_stale_event_base(root: Path, source: str) -> bool:
+    """Both signed-donor paths reject an event base that differs from HEAD^1.
+
+    Only select the existing shared *cold* route for a verified first-party
+    candidate whose second parent is still the exact event head. This never
+    accepts a stale base for signed donor reuse or changes the artifact identity.
+    """
+    if (
+        os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
+        or os.environ.get("GITHUB_REPOSITORY_ID") != "1140864197"
+        or os.environ.get("GITHUB_SHA") != source
+    ):
+        return False
+    try:
+        base, head, parents = reuse.first_party_pr_merge_identity(root, source)
+        return (
+            len(parents) == 2
+            and re.fullmatch(reuse.SHA, parents[0]) is not None
+            and parents[0] != base
+            and parents[1] == head
+        )
+    except (KeyError, OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
+
+
 def both_image_consumers_require_cold_build(root: Path, source: str) -> bool:
-    """Select sharing only for a proven common build-input mismatch."""
+    """Select sharing only when both original image consumers require a cold build."""
     if not re.fullmatch(reuse.SHA, source) or reuse.command(root, "git", "rev-parse", "HEAD").decode().strip() != source:
         raise reuse.ReuseRejected("the cold preflight does not use the exact checkout")
+    if first_party_pr_has_stale_event_base(root, source):
+        try:
+            # Preserve the existing supported-context checks. Compare only the
+            # exact current candidate against itself; no old donor is admitted.
+            dockerfile = reuse.git_at(root, source, reuse.DOCKERFILE).decode()
+            reuse.require_same_inputs(root, source, source, dockerfile)
+        except (KeyError, OSError, ValueError, TypeError, subprocess.SubprocessError):
+            return False
+        return True
     try:
         selfhost = json.loads(reuse.git_at(root, source, reuse.DONOR_PIN))
         dedicated = json.loads(reuse.git_at(root, source, reuse.DEDICATED_DONOR_PIN))

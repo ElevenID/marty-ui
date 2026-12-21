@@ -6,7 +6,7 @@ use rcgen::{
     Issuer, KeyPair, KeyUsagePurpose,
 };
 use spki::der::EncodePem;
-use std::{io, sync::Arc};
+use std::{io, net::SocketAddr, sync::Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const OWNER: &str = "12345678-1234-4234-8234-123456789abc";
@@ -129,12 +129,25 @@ fn fixture() -> (IngressIdentity, BTreeMap<String, Vec<u8>>, Vec<Reply>) {
     (identity, before, steps)
 }
 
+fn is_non_tls_peer(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::InvalidData
+        && matches!(
+            error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<rustls::Error>()),
+            Some(rustls::Error::InvalidMessage(
+                rustls::InvalidMessage::InvalidContentType
+            ))
+        )
+}
+
 async fn scripted_bao(
     replies: Vec<Reply>,
 ) -> (
     tempfile::TempDir,
     OpenBaoHttp,
-    tokio::task::JoinHandle<usize>,
+    SocketAddr,
+    tokio::task::JoinHandle<(usize, usize)>,
 ) {
     let files = tempfile::tempdir().unwrap();
     let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
@@ -157,13 +170,30 @@ async fn scripted_bao(
     .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("https://{}", listener.local_addr().unwrap());
+    let address = listener.local_addr().unwrap();
+    let origin = format!("https://{address}");
     let bao = OpenBaoHttp::connect(&origin, Some(&ca_path), Duration::from_secs(5)).unwrap();
     let task = tokio::spawn(async move {
         let count = replies.len();
+        let mut rejected_non_tls = 0;
         for reply in replies {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let mut stream = acceptor.accept(tcp).await.unwrap();
+            let mut stream = loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                match acceptor.accept(tcp).await {
+                    Ok(stream) => break stream,
+                    Err(error) if is_non_tls_peer(&error) => {
+                        // A concurrent loopback probe can reach this ephemeral port.
+                        // Reject only unframed traffic, without consuming a scripted
+                        // reply. All other handshake and request failures remain fatal.
+                        rejected_non_tls += 1;
+                        assert!(
+                            rejected_non_tls <= 2,
+                            "too many non-TLS peers reached the renewal fixture"
+                        );
+                    }
+                    Err(error) => panic!("renewal fixture TLS handshake failed: {error}"),
+                }
+            };
             let mut received = Vec::new();
             let (header_end, body_len) = loop {
                 let mut block = [0u8; 4096];
@@ -199,9 +229,9 @@ async fn scripted_bao(
             // response is already written; close-notify is best effort only.
             let _ = stream.shutdown().await;
         }
-        count
+        (count, rejected_non_tls)
     });
-    (files, bao, task)
+    (files, bao, address, task)
 }
 
 async fn run(
@@ -209,8 +239,32 @@ async fn run(
     identity: &IngressIdentity,
     before: &BTreeMap<String, Vec<u8>>,
 ) -> (Result<RenewedIngress>, RenewalStage, String) {
+    run_with_probe(replies, identity, before, false).await
+}
+
+async fn run_with_probe(
+    replies: Vec<Reply>,
+    identity: &IngressIdentity,
+    before: &BTreeMap<String, Vec<u8>>,
+    inject_plaintext_probe: bool,
+) -> (Result<RenewedIngress>, RenewalStage, String) {
     let expected = replies.len();
-    let (_files, bao, server) = scripted_bao(replies).await;
+    let (_files, bao, address, server) = scripted_bao(replies).await;
+    if inject_plaintext_probe {
+        let mut probe = tokio::net::TcpStream::connect(address).await.unwrap();
+        probe
+            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        probe.shutdown().await.unwrap();
+        // Wait for the fixture to reject this peer before starting the TLS
+        // client. A TLS alert, EOF or connection reset is acceptable here;
+        // the server's bounded rejection and exact reply counts are checked below.
+        let mut discarded = [0u8; 64];
+        let _ = tokio::time::timeout(Duration::from_secs(5), probe.read(&mut discarded))
+            .await
+            .unwrap();
+    }
     let mut stage = RenewalStage::Authority;
     let result = tokio::time::timeout(
         Duration::from_secs(5),
@@ -218,13 +272,14 @@ async fn run(
     )
     .await
     .unwrap();
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), server)
-            .await
-            .unwrap()
-            .unwrap(),
-        expected
-    );
+    let (completed, rejected_non_tls) = tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(completed, expected);
+    if inject_plaintext_probe {
+        assert!(rejected_non_tls >= 1);
+    }
     let mut diagnostic = Vec::new();
     let result = report_failure(result, stage, &mut diagnostic);
     (result, stage, String::from_utf8(diagnostic).unwrap())
@@ -261,6 +316,37 @@ async fn renewal_request_failures_report_only_the_exact_closed_stage() {
             assert!(!output.contains(secret));
         }
     }
+}
+
+#[test]
+fn non_tls_peer_detection_is_exact() {
+    let invalid_record = io::Error::new(
+        io::ErrorKind::InvalidData,
+        rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType),
+    );
+    assert!(is_non_tls_peer(&invalid_record));
+    for error in [
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidServerName),
+        ),
+        io::Error::new(io::ErrorKind::InvalidData, "not a rustls record error"),
+        io::Error::new(io::ErrorKind::UnexpectedEof, "incomplete handshake"),
+    ] {
+        assert!(!is_non_tls_peer(&error));
+    }
+}
+
+#[tokio::test]
+async fn plaintext_probe_does_not_consume_a_renewal_reply() {
+    let (identity, before, mut replies) = fixture();
+    replies.truncate(1);
+    replies[0].status = 500;
+    replies[0].body = json!({"errors":[BACKEND_SECRET]});
+    let (result, stage, output) = run_with_probe(replies, &identity, &before, true).await;
+    assert!(result.is_err());
+    assert_eq!(stage, RenewalStage::Authority);
+    assert_eq!(output, diagnostic(RenewalStage::Authority));
 }
 
 #[tokio::test]

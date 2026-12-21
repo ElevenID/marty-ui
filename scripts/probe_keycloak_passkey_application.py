@@ -174,7 +174,7 @@ def main():
         QualifiedApplication(context).bootstrap()
 
     kms.probe(
-        keycloak, bao, Path("unused"), require_browser=True, qualify_ready=qualify
+        keycloak, bao, qualify_ready=qualify
     )
     # This marker is emitted only after the parent KMS/custody checks and cleanup
     # have also completed. Earlier per-journey files are partial diagnostics.

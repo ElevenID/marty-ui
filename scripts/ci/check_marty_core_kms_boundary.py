@@ -7,7 +7,8 @@ import sys
 import tomllib
 from pathlib import Path
 
-CORE_REVISION = "70bf09550ff0bf70cf8f7e5592ceb3211f8a0ba0"
+CORE_VERSION = "0.3.0"
+CORE_REVISION = "2fa01b3562f88f673d63da454d3324ede04bb98a"
 CORE_REF = CORE_REVISION
 CORE_SOURCE = (
     "git+https://github.com/ElevenID/marty-core"
@@ -103,7 +104,7 @@ def check(metadata: dict) -> None:
 
     for package in core:
         name = package["name"]
-        if package["version"] != "0.2.2" or package["source"] != CORE_SOURCE:
+        if package["version"] != CORE_VERSION or package["source"] != CORE_SOURCE:
             raise ValueError(f"{name} is not pinned to the reviewed KMS-only Core revision")
         features = set(nodes[package["id"]]["features"])
         forbidden = features & FORBIDDEN_FEATURES
@@ -139,7 +140,7 @@ def check_standalone_probe_lock(path: Path) -> None:
     ]
     if {package["name"] for package in core} != PROBE_CORE_CRATES:
         raise ValueError("Standalone feature probe Core package graph changed")
-    if any(package["source"] != CORE_SOURCE for package in core):
+    if any(package["version"] != CORE_VERSION or package["source"] != CORE_SOURCE for package in core):
         raise ValueError("Standalone feature probe is not pinned to reviewed Core")
     check_fork_sources(packages)
 
