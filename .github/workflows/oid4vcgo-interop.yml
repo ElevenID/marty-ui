@@ -20,6 +20,9 @@ on:
       - rust/services/signing-keys/src/registry.rs
       - rust/services/signing-keys/src/kms.rs
       - rust/services/issuance/src/credential*.rs
+      - rust/services/issuance/src/oid4vcgo_issuer.rs
+      - services/Dockerfile
+      - rust/services/Dockerfile.ci
       - rust/services/issuance/src/initiation*.rs
       - rust/services/issuance/src/token*.rs
       - rust/services/issuance/src/proof_nonce.rs
@@ -142,6 +145,16 @@ jobs:
           go mod verify
           go vet -mod=readonly -tags=openbao_live ./...
           PATH="$work:$PATH" bash live.sh "$executable"
+      - name: Exercise the native Issuance builder with the packaged worker
+        env:
+          GOTOOLCHAIN: local
+          CARGO_NET_OFFLINE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          (cd integrations/oid4vcgo && CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$RUNNER_TEMP/marty-oid4vcgo-issuer" ./cmd/issuer)
+          sudo install -m 0755 "$RUNNER_TEMP/marty-oid4vcgo-issuer" /usr/local/bin/marty-oid4vcgo-issuer
+          cd rust
+          cargo test --locked -p marty-issuance-service --lib credential_builder::tests::sd_jwt_worker_preserves_native_builder_and_signing_authority -- --ignored --exact
       - name: Check request metadata, state, wallet errors, size limits and routing
         working-directory: rust
         env:
