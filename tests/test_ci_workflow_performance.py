@@ -105,6 +105,15 @@ def test_draft_sources_have_preflight_without_satisfying_the_required_ci_gate() 
             + selector + " || 'false' }}"
         )
 
+    # Only lightweight source feedback uses the ungated classifier output.
+    assert changes["outputs"]["development_ui"] == "${{ steps.classify.outputs.ui }}"
+    feedback = jobs["fast-feedback"]
+    assert feedback["if"] == "needs.changes.outputs.development_ui == 'true'"
+    assert "secrets." not in yaml.safe_dump(feedback)
+    assert not feedback.get("environment")
+    assert jobs["test-ui"]["if"] == "needs.changes.outputs.ui == 'true'"
+    assert jobs["test-credential-lifecycle-browser"]["if"] == "needs.changes.outputs.ui == 'true'"
+
     gate = jobs["ci-gate"]
     assert gate["if"] == f"always() && ({normal})"
     assert gate["name"] == (
@@ -1535,6 +1544,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "early_workflow_contracts",
         "all",
         "ui",
+        "development_ui",
         "website",
         "website_only",
         "entrypoint_docs_only",
@@ -1650,7 +1660,8 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     }
     for flag, names in groups.items():
         for name in names:
-            expected = f"needs.changes.outputs.{flag} == 'true'"
+            selector = "development_ui" if name == "fast-feedback" else flag
+            expected = f"needs.changes.outputs.{selector} == 'true'"
             if name in {"test-rust-services", "test-native-operator"}:
                 expected += " && needs.changes.outputs.acme_fixture_only != 'true'"
             assert jobs[name]["if"] == expected
