@@ -90,6 +90,7 @@ async fn prerequisite_postgres_fences_omission_retargeting_unsupported_writers_a
         include_str!("../migrations/0000_issuance_service_baseline.sql"),
         include_str!("../migrations/0001_oid4vci_public_protocol.sql"),
         include_str!("../migrations/0013_explicit_jwt_vc_profile.sql"),
+        include_str!("../migrations/0021_issuer_key_binding.sql"),
     ] {
         sqlx::raw_sql(source).execute(&pool).await.unwrap();
     }
