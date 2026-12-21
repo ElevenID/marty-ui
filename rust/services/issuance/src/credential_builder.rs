@@ -1683,7 +1683,10 @@ mod tests {
             "y":"ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE"
         }));
 
-        let built = builder.build(&request).await.expect("real worker credential");
+        let built = builder
+            .build(&request)
+            .await
+            .expect("real worker credential");
         assert_eq!(built.credential_id, request.credential_id);
         let mut parts = built.credential.split('~');
         let jwt = parts.next().unwrap();
