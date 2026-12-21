@@ -63,3 +63,21 @@ jobs:
                               if sev in ["info","low","moderate","high","critical"]: print(name,sev)
               print("count",len(rows))
           PY
+      - name: Resolve the advisory with the registry and verify candidate
+        env:
+          npm_config_ignore_scripts: "true"
+          npm_config_registry: https://registry.npmjs.org
+        run: |
+          npm view parse5@latest version dist.integrity dist.tarball dependencies --json
+          cd ui/profiles/application
+          npm audit --json --omit=optional --package-lock-only --audit-level=low > /tmp/audit.json || true
+          python3 - <<'PY'
+          import json
+          data = json.load(open('/tmp/audit.json'))
+          for name, finding in data.get("vulnerabilities", {}).items():
+              if name == 'parse5':
+                  print(json.dumps(finding))
+          PY
+          npm audit fix --package-lock-only --omit=optional --ignore-scripts --audit-level=low || true
+          node -e 'const p=require("./package-lock.json").packages["node_modules/parse5"]; console.log(JSON.stringify(p))'
+          npm audit --omit=optional --package-lock-only --audit-level=low
