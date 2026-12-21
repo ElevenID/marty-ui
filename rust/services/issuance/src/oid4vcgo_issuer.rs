@@ -67,10 +67,11 @@ async fn read_frame(
 }
 
 impl HttpCredentialBuilder {
-    pub(super) async fn build_oid4vcgo_sd_jwt(
+    pub(super) async fn build_oid4vcgo_credential(
         &self,
         request: &CredentialBuildRequest,
         claims: HashMap<String, Value>,
+        namespace: Option<&str>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
         let binding = request
             .issuer_key_binding
@@ -94,7 +95,10 @@ impl HttpCredentialBuilder {
             .checked_add(request.validity_seconds)
             .filter(|value| *value > issued_at)
             .ok_or_else(worker_error)?;
+        let element_count = claims.len();
         let operation = json!({
+            "format": request.response_format,
+            "namespace": namespace.unwrap_or(""),
             "issuer_id": request.issuer.issuer_did,
             "verification_method_id": binding.verification_method_id,
             "credential_id": request.credential_id,
@@ -136,33 +140,63 @@ impl HttpCredentialBuilder {
             if payload.is_empty() || payload.len() > MAX_FRAME {
                 return Err(worker_error());
             }
-            let signing_input = std::str::from_utf8(&payload).map_err(|_| worker_error())?;
-            let (header, claims) = signing_input.split_once('.').ok_or_else(worker_error)?;
-            let decode_json = |segment| -> Result<Value, CredentialIssuanceError> {
-                let bytes = URL_SAFE_NO_PAD
-                    .decode(segment)
+            if let Some(namespace) = namespace {
+                let holder = request.holder_jwk.as_ref().ok_or_else(worker_error)?;
+                let x = URL_SAFE_NO_PAD
+                    .decode(holder["x"].as_str().ok_or_else(worker_error)?)
                     .map_err(|_| worker_error())?;
-                serde_json::from_slice(&bytes).map_err(|_| worker_error())
-            };
-            let header = decode_json(header)?;
-            let claims = decode_json(claims)?;
-            if header["alg"] != "ES256"
-                || header["typ"] != "dc+sd-jwt"
-                || header["kid"] != binding.verification_method_id
-                || claims["iss"] != request.issuer.issuer_did
-                || claims["vct"] != request.credential_type
-                || claims["nbf"] != issued_at
-                || claims["exp"] != expires_at
-                || claims["cnf"]["jwk"] != json!(request.holder_jwk)
-            {
-                return Err(worker_error());
+                let y = URL_SAFE_NO_PAD
+                    .decode(holder["y"].as_str().ok_or_else(worker_error)?)
+                    .map_err(|_| worker_error())?;
+                let validity = marty_mdoc_status_binding::worker_mdoc_validity(
+                    &payload,
+                    &request.credential_type,
+                    namespace,
+                    &binding.verification_method_id,
+                    &x,
+                    &y,
+                    element_count,
+                )
+                .map_err(|_| worker_error())?;
+                for (value, expected) in validity.iter().zip([issued_at, issued_at, expires_at]) {
+                    let parsed = OffsetDateTime::parse(
+                        value,
+                        &time::format_description::well_known::Rfc3339,
+                    )
+                    .map_err(|_| worker_error())?;
+                    if parsed.unix_timestamp() != expected || parsed.nanosecond() != 0 {
+                        return Err(worker_error());
+                    }
+                }
+            } else {
+                let signing_input = std::str::from_utf8(&payload).map_err(|_| worker_error())?;
+                let (header, claims) = signing_input.split_once('.').ok_or_else(worker_error)?;
+                let decode_json = |segment| -> Result<Value, CredentialIssuanceError> {
+                    let bytes = URL_SAFE_NO_PAD
+                        .decode(segment)
+                        .map_err(|_| worker_error())?;
+                    serde_json::from_slice(&bytes).map_err(|_| worker_error())
+                };
+                let header = decode_json(header)?;
+                let claims = decode_json(claims)?;
+                if header["alg"] != "ES256"
+                    || header["typ"] != "dc+sd-jwt"
+                    || header["kid"] != binding.verification_method_id
+                    || claims["iss"] != request.issuer.issuer_did
+                    || claims["vct"] != request.credential_type
+                    || claims["nbf"] != issued_at
+                    || claims["exp"] != expires_at
+                    || claims["cnf"]["jwk"] != json!(request.holder_jwk)
+                {
+                    return Err(worker_error());
+                }
             }
             let signature = self.sign(request, &payload, "ES256").await?;
             let raw = normalize_ecdsa_signature(&signature, "ES256").map_err(native_error)?;
             if raw.len() != 64 {
                 return Err(worker_error());
             }
-            let encoded = URL_SAFE_NO_PAD.encode(raw);
+            let encoded = URL_SAFE_NO_PAD.encode(&raw);
             write_frame(
                 &mut input,
                 json!({"kind": "signature", "signature": encoded}),
@@ -170,14 +204,39 @@ impl HttpCredentialBuilder {
             .await?;
             input.shutdown().await.map_err(|_| worker_error())?;
             let reply = read_frame(&mut output).await?;
-            let expected_jwt = format!("{signing_input}.{encoded}");
             if reply.kind != "credential"
                 || !reply.signature.is_empty()
                 || !reply.payload.is_empty()
-                || !reply.credential.ends_with('~')
-                || reply.credential.split('~').next() != Some(expected_jwt.as_str())
             {
                 return Err(worker_error());
+            }
+            if namespace.is_some() {
+                let chain = request
+                    .issuer
+                    .certificate_chain
+                    .iter()
+                    .map(|certificate| {
+                        base64::engine::general_purpose::STANDARD
+                            .decode(certificate)
+                            .or_else(|_| URL_SAFE_NO_PAD.decode(certificate))
+                            .map_err(|_| worker_error())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                marty_mdoc_status_binding::validate_worker_mdoc_credential(
+                    &reply.credential,
+                    &payload,
+                    &raw,
+                    &chain,
+                )
+                .map_err(|_| worker_error())?;
+            } else {
+                let signing_input = std::str::from_utf8(&payload).map_err(|_| worker_error())?;
+                let expected_jwt = format!("{signing_input}.{encoded}");
+                if !reply.credential.ends_with('~')
+                    || reply.credential.split('~').next() != Some(expected_jwt.as_str())
+                {
+                    return Err(worker_error());
+                }
             }
             // No extra protocol frames and a clean process exit are required.
             let mut extra = [0u8; 1];

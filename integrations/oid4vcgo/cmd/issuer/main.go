@@ -32,8 +32,8 @@ const maxFrame = 4 << 20
 var denied = errors.New("credential worker rejected request")
 
 type operation struct {
-	Format string `json:"format,omitempty"`
-	Namespace string `json:"namespace,omitempty"`
+	Format               string         `json:"format,omitempty"`
+	Namespace            string         `json:"namespace,omitempty"`
 	IssuerID             string         `json:"issuer_id"`
 	VerificationMethodID string         `json:"verification_method_id"`
 	CredentialID         string         `json:"credential_id"`

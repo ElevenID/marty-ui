@@ -293,11 +293,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         config.dependency_timeout,
         credential_grants.clone(),
     )?;
-    let credential_builder = Arc::new(match std::env::var("ISSUANCE_OID4VCGO_SD_JWT") {
+    let credential_builder = match std::env::var("ISSUANCE_OID4VCGO_SD_JWT") {
         Ok(value) if value == "true" => credential_builder.with_oid4vcgo_sd_jwt()?,
         Ok(value) if value == "false" => credential_builder,
         Err(std::env::VarError::NotPresent) => credential_builder,
         _ => return Err("ISSUANCE_OID4VCGO_SD_JWT must be true or false".into()),
+    };
+    let credential_builder = Arc::new(match std::env::var("ISSUANCE_OID4VCGO_MDOC") {
+        Ok(value) if value == "true" => credential_builder.with_oid4vcgo_mdoc()?,
+        Ok(value) if value == "false" => credential_builder,
+        Err(std::env::VarError::NotPresent) => credential_builder,
+        _ => return Err("ISSUANCE_OID4VCGO_MDOC must be true or false".into()),
     });
     let credential_lifecycle = Arc::new(PostgresCredentialLifecycle::new(
         pool.clone(),

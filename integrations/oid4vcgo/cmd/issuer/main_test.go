@@ -7,17 +7,17 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
-	"math/big"
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
 
 	oid4vci "github.com/idfoundry/oid4vcgo"
-	"github.com/idfoundry/oid4vcgo/credential/sdjwtvc"
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
+	"github.com/idfoundry/oid4vcgo/credential/sdjwtvc"
 )
 
 func publicJWK(key *ecdsa.PublicKey) map[string]any {
@@ -48,106 +48,106 @@ func TestWorkerBoundSignature(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, format := range []string{"dc+sd-jwt", "mso_mdoc"} {
-	for _, wrong := range []bool{false, true} {
-		in, clientIn := io.Pipe()
-		clientOut, out := io.Pipe()
-		done := make(chan error, 1)
-		go func() {
-			done <- run(in, out)
-			out.Close()
-			in.Close()
-		}()
-		w := bufio.NewWriter(clientIn)
-		subject := "did:example:holder"
-		issuedAt := now.Unix()
-		op := operation{
-			IssuerID: "did:example:issuer", VerificationMethodID: "did:example:issuer#key",
-			CredentialID: "urn:uuid:3a04ff88-e209-4d16-b13f-c15725f2669d", VCT: "urn:example:employee",
-			Format: format, Subject: &subject, IssuerJWK: publicJWK(&issuer.PublicKey), HolderJWK: publicJWK(&holder.PublicKey),
-			Claims:              map[string]any{"family_name": "Synthetic", "active": true},
-			SelectiveDisclosure: []string{"family_name"}, IssuedAt: issuedAt, ExpiresAt: issuedAt + 600,
-		}
-		if format == "mso_mdoc" {
-			op.VCT = "org.iso.18013.5.1.mDL"
-			op.Namespace = "org.iso.18013.5.1"
-			op.CertificateChain = []string{base64.StdEncoding.EncodeToString(der)}
-			op.Claims["birth_date"] = "2001-02-03"
-		}
-		if err = writeFrame(w, op); err != nil {
-			t.Fatal(err)
-		}
-		var sign exchange
-		if err = readFrame(clientOut, &sign); err != nil || sign.Kind != "sign" {
-			t.Fatal("expected one signing request", err)
-		}
-		payload, err := base64.RawURLEncoding.DecodeString(sign.Payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		digest := sha256.Sum256(payload)
-		key := issuer
-		if wrong {
-			key = holder
-		}
-		r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
-		if err != nil {
-			t.Fatal(err)
-		}
-		signature := append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...)
-		encoded := base64.RawURLEncoding.EncodeToString(signature)
-		if err = writeFrame(w, exchange{Kind: "signature", Signature: encoded}); err != nil {
-			t.Fatal(err)
-		}
-		clientIn.Close()
-		var result exchange
-		err = readFrame(clientOut, &result)
-		runErr := <-done
-		clientOut.Close()
-		if wrong {
-			if err == nil || runErr == nil {
-				t.Fatal("released credential for wrong key")
+		for _, wrong := range []bool{false, true} {
+			in, clientIn := io.Pipe()
+			clientOut, out := io.Pipe()
+			done := make(chan error, 1)
+			go func() {
+				done <- run(in, out)
+				out.Close()
+				in.Close()
+			}()
+			w := bufio.NewWriter(clientIn)
+			subject := "did:example:holder"
+			issuedAt := now.Unix()
+			op := operation{
+				IssuerID: "did:example:issuer", VerificationMethodID: "did:example:issuer#key",
+				CredentialID: "urn:uuid:3a04ff88-e209-4d16-b13f-c15725f2669d", VCT: "urn:example:employee",
+				Format: format, Subject: &subject, IssuerJWK: publicJWK(&issuer.PublicKey), HolderJWK: publicJWK(&holder.PublicKey),
+				Claims:              map[string]any{"family_name": "Synthetic", "active": true},
+				SelectiveDisclosure: []string{"family_name"}, IssuedAt: issuedAt, ExpiresAt: issuedAt + 600,
 			}
-			continue
-		}
-		if err != nil || runErr != nil || result.Kind != "credential" {
-			t.Fatal("worker failed", err, runErr)
-		}
-		if format == "mso_mdoc" {
-			raw, err := base64.RawURLEncoding.DecodeString(result.Credential)
+			if format == "mso_mdoc" {
+				op.VCT = "org.iso.18013.5.1.mDL"
+				op.Namespace = "org.iso.18013.5.1"
+				op.CertificateChain = []string{base64.StdEncoding.EncodeToString(der)}
+				op.Claims["birth_date"] = "2001-02-03"
+			}
+			if err = writeFrame(w, op); err != nil {
+				t.Fatal(err)
+			}
+			var sign exchange
+			if err = readFrame(clientOut, &sign); err != nil || sign.Kind != "sign" {
+				t.Fatal("expected one signing request", err)
+			}
+			payload, err := base64.RawURLEncoding.DecodeString(sign.Payload)
 			if err != nil {
 				t.Fatal(err)
 			}
-			signed, err := mdoc.UnmarshalIssuerSigned(raw)
+			digest := sha256.Sum256(payload)
+			key := issuer
+			if wrong {
+				key = holder
+			}
+			r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
 			if err != nil {
 				t.Fatal(err)
 			}
-			verified, err := mdoc.Verify(signed, op.VCT, &issuer.PublicKey, oid4vci.COSEES256,
-				mdoc.VerifyOptions{Now: func() time.Time { return now }})
-			if err != nil || verified.NameSpaces[op.Namespace]["family_name"] != "Synthetic" ||
-				!holder.PublicKey.Equal(verified.DeviceKey) || verified.ValidityInfo.ValidUntil.Unix() != op.ExpiresAt {
-				t.Fatal("mdoc authority, claims or validity changed", err)
+			signature := append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...)
+			encoded := base64.RawURLEncoding.EncodeToString(signature)
+			if err = writeFrame(w, exchange{Kind: "signature", Signature: encoded}); err != nil {
+				t.Fatal(err)
 			}
-			continue
+			clientIn.Close()
+			var result exchange
+			err = readFrame(clientOut, &result)
+			runErr := <-done
+			clientOut.Close()
+			if wrong {
+				if err == nil || runErr == nil {
+					t.Fatal("released credential for wrong key")
+				}
+				continue
+			}
+			if err != nil || runErr != nil || result.Kind != "credential" {
+				t.Fatal("worker failed", err, runErr)
+			}
+			if format == "mso_mdoc" {
+				raw, err := base64.RawURLEncoding.DecodeString(result.Credential)
+				if err != nil {
+					t.Fatal(err)
+				}
+				signed, err := mdoc.UnmarshalIssuerSigned(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				verified, err := mdoc.Verify(signed, op.VCT, &issuer.PublicKey, oid4vci.COSEES256,
+					mdoc.VerifyOptions{Now: func() time.Time { return now }})
+				if err != nil || verified.NameSpaces[op.Namespace]["family_name"] != "Synthetic" ||
+					!holder.PublicKey.Equal(verified.DeviceKey) || verified.ValidityInfo.ValidUntil.Unix() != op.ExpiresAt {
+					t.Fatal("mdoc authority, claims or validity changed", err)
+				}
+				continue
+			}
+			compact := strings.Split(result.Credential, "~")[0]
+			if compact != string(payload)+"."+encoded {
+				t.Fatal("credential not bound to signed message")
+			}
+			parts := strings.Split(compact, ".")
+			raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var plaintext map[string]any
+			if json.Unmarshal(raw, &plaintext) != nil || plaintext["family_name"] != nil {
+				t.Fatal("selective claim in plaintext")
+			}
+			claims, header, err := sdjwtvc.Verify(result.Credential, &issuer.PublicKey, oid4vci.ES256,
+				sdjwtvc.VerifyOptions{RequireKeyBinding: sdjwtvc.KeyBindingNotRequired})
+			if err != nil || claims["family_name"] != "Synthetic" || claims["jti"] != op.CredentialID ||
+				claims["sub"] != subject || header["kid"] != op.VerificationMethodID {
+				t.Fatal("credential claims or header changed", err)
+			}
 		}
-		compact := strings.Split(result.Credential, "~")[0]
-		if compact != string(payload)+"."+encoded {
-			t.Fatal("credential not bound to signed message")
-		}
-		parts := strings.Split(compact, ".")
-		raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-		if err != nil {
-			t.Fatal(err)
-		}
-		var plaintext map[string]any
-		if json.Unmarshal(raw, &plaintext) != nil || plaintext["family_name"] != nil {
-			t.Fatal("selective claim in plaintext")
-		}
-		claims, header, err := sdjwtvc.Verify(result.Credential, &issuer.PublicKey, oid4vci.ES256,
-			sdjwtvc.VerifyOptions{RequireKeyBinding: sdjwtvc.KeyBindingNotRequired})
-		if err != nil || claims["family_name"] != "Synthetic" || claims["jti"] != op.CredentialID ||
-			claims["sub"] != subject || header["kid"] != op.VerificationMethodID {
-			t.Fatal("credential claims or header changed", err)
-		}
-	}
 	}
 }

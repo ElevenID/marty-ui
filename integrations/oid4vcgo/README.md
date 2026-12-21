@@ -311,3 +311,22 @@ Legacy/unbound offers, non-holder-bound credentials and other formats retain
 their existing native behavior. Do not set this flag for live deployments
 until the production images and native grant/transaction end-to-end path are
 qualified; the candidate has a process-protocol test, not full parity evidence.
+
+### Certificate-bearing mdoc worker candidate
+
+The same executable and the same owned signing grant also support
+`mso_mdoc`: OID4VCgo owns the IssuerSignedItem salts, digest table, MSO,
+and COSE_Sign1 construction. The existing native mdoc status-binding parser
+checks the exact returned signing input, signature and certificate chain.
+Before signing, Issuance checks the selected document type, namespace, digest
+count, P-256 holder coordinates, key ID and validity interval against the
+transaction. The worker independently verifies the marshalled mdoc and
+element digests before returning it. No separate authorization or signing
+transport is introduced.
+
+The explicit `ISSUANCE_OID4VCGO_MDOC=true` flag selects the new path only for
+newly bound ES256, P-256 holder-bound and certificate-bearing mdoc offers with
+nonempty claims. Unbound and unsupported profiles stay native; operations
+selected for Go fail closed. JSON date tags and numeric domains have explicit
+conversion, with the OID4VCgo decoder's stricter container bounds. The flag
+remains off until the native process and live owner gate are qualified.

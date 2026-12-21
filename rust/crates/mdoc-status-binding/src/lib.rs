@@ -94,6 +94,147 @@ impl fmt::Display for MdocStatusReference {
     }
 }
 
+/// Validate the limited COSE message a packaged mdoc worker may send to the
+/// issuance-owned signing grant. This is a structural authority check, not an
+/// implementation of issuer or presentation verification.
+pub fn worker_mdoc_validity(
+    signing_input: &[u8],
+    doc_type: &str,
+    namespace: &str,
+    key_id: &str,
+    holder_x: &[u8],
+    holder_y: &[u8],
+    element_count: usize,
+) -> Result<[String; 3], InvalidBinding> {
+    use coset::cbor::value::Value;
+    fn field<'a>(value: &'a Value, key: Value) -> Result<&'a Value, InvalidBinding> {
+        let Value::Map(entries) = value else {
+            return Err(InvalidBinding);
+        };
+        let mut matching = entries.iter().filter(|(name, _)| *name == key);
+        let (_, found) = matching.next().ok_or(InvalidBinding)?;
+        if matching.next().is_some() {
+            return Err(InvalidBinding);
+        }
+        Ok(found)
+    }
+    fn text_key(key: &str) -> Value {
+        Value::Text(key.into())
+    }
+    fn int_key(key: i64) -> Value {
+        Value::Integer(key.into())
+    }
+    fn date(value: &Value) -> Result<String, InvalidBinding> {
+        let Value::Tag(0, text) = value else {
+            return Err(InvalidBinding);
+        };
+        let Value::Text(text) = text.as_ref() else {
+            return Err(InvalidBinding);
+        };
+        Ok(text.clone())
+    }
+    let decoded: Value = isomdl::cbor::from_slice(signing_input).map_err(|_| InvalidBinding)?;
+    let Value::Array(parts) = decoded else {
+        return Err(InvalidBinding);
+    };
+    let [Value::Text(context), Value::Bytes(protected), Value::Bytes(aad), Value::Bytes(payload)] =
+        parts.as_slice()
+    else {
+        return Err(InvalidBinding);
+    };
+    if context != "Signature1" || !aad.is_empty() {
+        return Err(InvalidBinding);
+    }
+    let protected: Value = isomdl::cbor::from_slice(protected).map_err(|_| InvalidBinding)?;
+    if field(&protected, int_key(1))? != &int_key(-7)
+        || field(&protected, int_key(4))? != &Value::Bytes(key_id.as_bytes().to_vec())
+    {
+        return Err(InvalidBinding);
+    }
+    let tagged: Value = isomdl::cbor::from_slice(payload).map_err(|_| InvalidBinding)?;
+    let Value::Tag(24, inner) = tagged else {
+        return Err(InvalidBinding);
+    };
+    let Value::Bytes(inner) = inner.as_ref() else {
+        return Err(InvalidBinding);
+    };
+    let mso: Value = isomdl::cbor::from_slice(inner).map_err(|_| InvalidBinding)?;
+    if field(&mso, text_key("version"))? != &text_key("1.0")
+        || field(&mso, text_key("digestAlgorithm"))? != &text_key("SHA-256")
+        || field(&mso, text_key("docType"))? != &text_key(doc_type)
+    {
+        return Err(InvalidBinding);
+    }
+    let Value::Map(namespaces) = field(&mso, text_key("valueDigests"))? else {
+        return Err(InvalidBinding);
+    };
+    let [(name, Value::Map(digests))] = namespaces.as_slice() else {
+        return Err(InvalidBinding);
+    };
+    if name != &text_key(namespace) || digests.len() != element_count {
+        return Err(InvalidBinding);
+    }
+    let device = field(field(&mso, text_key("deviceKeyInfo"))?, text_key("deviceKey"))?;
+    if field(device, int_key(1))? != &int_key(2)
+        || field(device, int_key(-1))? != &int_key(1)
+        || field(device, int_key(-2))? != &Value::Bytes(holder_x.to_vec())
+        || field(device, int_key(-3))? != &Value::Bytes(holder_y.to_vec())
+    {
+        return Err(InvalidBinding);
+    }
+    let validity = field(&mso, text_key("validityInfo"))?;
+    Ok([
+        date(field(validity, text_key("signed"))?)?,
+        date(field(validity, text_key("validFrom"))?)?,
+        date(field(validity, text_key("validUntil"))?)?,
+    ])
+}
+
+/// Ensure the returned IssuerSigned contains exactly the signed COSE payload,
+/// signature and approved certificate chain, using the existing mdoc parser.
+pub fn validate_worker_mdoc_credential(
+    encoded: &str,
+    signing_input: &[u8],
+    signature: &[u8],
+    approved_chain: &[Vec<u8>],
+) -> Result<(), InvalidBinding> {
+    use coset::cbor::value::Value;
+    let raw = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| InvalidBinding)?;
+    let signed: IssuerSigned = isomdl::cbor::from_slice(&raw).map_err(|_| InvalidBinding)?;
+    let auth = &signed.issuer_auth;
+    if auth.tbs_data(&[]) != signing_input || auth.signature != signature {
+        return Err(InvalidBinding);
+    }
+    let chains = auth
+        .protected
+        .header
+        .rest
+        .iter()
+        .chain(auth.unprotected.rest.iter())
+        .filter(|(label, _)| label == &Label::Int(X5CHAIN_COSE_HEADER_LABEL))
+        .map(|(_, value)| value)
+        .collect::<Vec<_>>();
+    let [chain] = chains.as_slice() else {
+        return Err(InvalidBinding);
+    };
+    let chain = X5Chain::from_cbor((*chain).clone()).map_err(|_| InvalidBinding)?;
+    let chain = match chain.into_cbor() {
+        Value::Bytes(bytes) => vec![bytes],
+        Value::Array(entries) => entries
+            .into_iter()
+            .map(|entry| match entry {
+                Value::Bytes(bytes) => Ok(bytes),
+                _ => Err(InvalidBinding),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => return Err(InvalidBinding),
+    };
+    if chain != approved_chain {
+        return Err(InvalidBinding);
+    }
+    Ok(())
+}
+
 fn sha256_hex(value: &str) -> bool {
     value.len() == 64
         && value

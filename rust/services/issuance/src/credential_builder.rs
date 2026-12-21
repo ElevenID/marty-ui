@@ -58,6 +58,7 @@ pub struct HttpCredentialBuilder {
     signer: Arc<dyn DidSigner>,
     machine_nested_vc2: bool,
     oid4vcgo_sd_jwt: bool,
+    oid4vcgo_mdoc: bool,
 }
 
 impl std::fmt::Debug for HttpCredentialBuilder {
@@ -78,6 +79,7 @@ impl HttpCredentialBuilder {
             signer: Arc::new(HttpDidSigner::new(base_url, api_key, timeout)?),
             machine_nested_vc2: false,
             oid4vcgo_sd_jwt: false,
+            oid4vcgo_mdoc: false,
         })
     }
 
@@ -94,6 +96,7 @@ impl HttpCredentialBuilder {
             ),
             machine_nested_vc2: false,
             oid4vcgo_sd_jwt: false,
+            oid4vcgo_mdoc: false,
         })
     }
 
@@ -112,6 +115,7 @@ impl HttpCredentialBuilder {
             ),
             machine_nested_vc2: false,
             oid4vcgo_sd_jwt: false,
+            oid4vcgo_mdoc: false,
         })
     }
 
@@ -134,12 +138,20 @@ impl HttpCredentialBuilder {
         Ok(self)
     }
 
+    /// Select the qualified, certificate-bearing P-256 mdoc worker profile.
+    pub fn with_oid4vcgo_mdoc(mut self) -> Result<Self, CredentialIssuanceError> {
+        oid4vcgo_issuer::require_worker()?;
+        self.oid4vcgo_mdoc = true;
+        Ok(self)
+    }
+
     #[cfg(test)]
     fn with_signer(signer: Arc<dyn DidSigner>) -> Self {
         Self {
             signer,
             machine_nested_vc2: false,
             oid4vcgo_sd_jwt: false,
+            oid4vcgo_mdoc: false,
         }
     }
 
@@ -195,7 +207,7 @@ impl HttpCredentialBuilder {
             && request.subject_did.is_some()
             && request.holder_jwk.is_some()
         {
-            return self.build_oid4vcgo_sd_jwt(request, claims).await;
+            return self.build_oid4vcgo_credential(request, claims, None).await;
         }
         let prepared = prepare_remote_sd_jwt(RemoteSdJwtRequest {
             issuer_id: request.issuer.issuer_did.clone(),
@@ -373,6 +385,23 @@ impl HttpCredentialBuilder {
         mut claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
         claims.remove("_mdoc_x5c");
+        if self.oid4vcgo_mdoc
+            && request.response_format == "mso_mdoc"
+            && request.remote_credential_format == "mso_mdoc"
+            && request.issuer_key_binding.is_some()
+            && !request.issuer.certificate_chain.is_empty()
+            && !claims.is_empty()
+            && request
+                .holder_jwk
+                .as_ref()
+                .is_some_and(|jwk| jwk["kty"] == "EC" && jwk["crv"] == "P-256")
+        {
+            let namespace = marty_oid4vci::discovery::mdoc_namespace(&request.credential_type)
+                .ok_or_else(|| signing_error("Unsupported mdoc credential namespace"))?;
+            return self
+                .build_oid4vcgo_credential(request, claims, Some(namespace))
+                .await;
+        }
         if !request.issuer.certificate_chain.is_empty() {
             claims.insert(
                 "_mdoc_x5c".to_owned(),
@@ -1620,7 +1649,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the installed OID4VCgo worker binary"]
-    async fn sd_jwt_worker_preserves_native_builder_and_signing_authority() {
+    async fn oid4vcgo_worker_preserves_native_builder_and_signing_authority() {
         // A synthetic signer exercises the actual native builder and executable.
         // The joined OpenBao gate separately proves the real remote key owner.
         struct TestSigner {
@@ -1657,6 +1686,10 @@ mod tests {
             "x":URL_SAFE_NO_PAD.encode(&point[1..33]),
             "y":URL_SAFE_NO_PAD.encode(&point[33..65])
         });
+        let certificate = rcgen::CertificateParams::new(Vec::<String>::new())
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
         let private_key = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()),
         );
@@ -1666,7 +1699,10 @@ mod tests {
         });
         let builder = HttpCredentialBuilder::with_signer(signer.clone())
             .with_oid4vcgo_sd_jwt()
+            .unwrap()
+            .with_oid4vcgo_mdoc()
             .unwrap();
+        let mut mdoc_request = request(CredentialBuilderKind::Mdoc);
         let mut request = request(CredentialBuilderKind::SdJwt);
         request.issuer.public_jwk = Some(public_jwk.clone());
         request.issuer.signing_service_id = "managed-openbao-transit".into();
@@ -1717,10 +1753,29 @@ mod tests {
             assert_eq!(recorded[0].organization_id, "org-a");
             assert_eq!(recorded[0].key_purpose, "vc_jwt_issuer");
         }
+        mdoc_request.issuer = request.issuer.clone();
+        mdoc_request.issuer.certificate_chain =
+            vec![base64::engine::general_purpose::STANDARD.encode(certificate.der().as_ref())];
+        mdoc_request.issuer_key_binding = request.issuer_key_binding.clone();
+        mdoc_request.holder_jwk = request.holder_jwk.clone();
+        mdoc_request.claims.insert("birth_date".into(), json!("2001-02-03"));
+        let mdoc = builder.build(&mdoc_request).await.expect("real mdoc worker");
+        assert_eq!(mdoc.credential_id, mdoc_request.credential_id);
+        assert!(marty_mdoc_status_binding::MdocStatusReference::from_issuer_signed_base64(
+            &mdoc.credential
+        )
+        .is_ok());
+        {
+            let recorded = signer.requests.lock().unwrap();
+            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded[1].expected_key_version, Some(3));
+            assert_eq!(recorded[1].key_purpose, "mdoc_dsc");
+            assert_eq!(recorded[1].credential_format, "mso_mdoc");
+        }
         // Retargeting the transaction's frozen key cannot trigger another sign.
         request.issuer_key_binding.as_mut().unwrap().version = 4;
         assert!(builder.build(&request).await.is_err());
-        assert_eq!(signer.requests.lock().unwrap().len(), 1);
+        assert_eq!(signer.requests.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
