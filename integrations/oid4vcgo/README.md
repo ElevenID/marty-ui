@@ -330,3 +330,7 @@ nonempty claims. Unbound and unsupported profiles stay native; operations
 selected for Go fail closed. JSON date tags and numeric domains have explicit
 conversion, with the OID4VCgo decoder's stricter container bounds. The flag
 remains off until the integrated live owner and transaction path is qualified. The actual native builder-to-worker test passed for both SD-JWT and mdoc ([qualification run 50916275600](https://github.com/ElevenID/marty-ui/actions/runs/50916275600)); this does not establish full production parity.
+
+### Deployment selections
+
+Both self-host Compose Issuance aliases and the native beta overlay pass through the same two explicit environment selections (default `false`). Helm already permits the equivalent string-valued `config` overrides. For a disposable qualified pilot, enable one format at a time; verify successful issuance, independent wallet validation, status/revocation, and exact owner grant audit records. Existing unbound/unsupported transactions remain native. For rollback, reset the selection to `false` and recreate the Issuance services; this changes assembly only, not transaction ownership, the persisted issuer binding or remote custody. Do not enable live production merely because the isolated worker checks passed.
