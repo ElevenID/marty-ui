@@ -1261,13 +1261,15 @@ mod tests {
             "oid4vp_response_encryption_jwk":key, "haip_response_encryption_public_jwk":key
         });
         let context = state.as_object_mut().unwrap();
-        let expected = dc_api_transcript(context, audience, "nonce").unwrap();
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let other_nonce = uuid::Uuid::new_v4().to_string();
+        let expected = dc_api_transcript(context, audience, &nonce).unwrap();
         assert_ne!(
             expected,
-            dc_api_transcript(context, audience, "new").unwrap()
+            dc_api_transcript(context, audience, &other_nonce).unwrap()
         );
-        assert!(dc_api_transcript(context, None, "nonce").is_err());
-        assert!(dc_api_transcript(context, Some("origin:https://other.example"), "nonce").is_err());
+        assert!(dc_api_transcript(context, None, &nonce).is_err());
+        assert!(dc_api_transcript(context, Some("origin:https://other.example"), &nonce).is_err());
         for (name, value) in [
             ("dc_api_expected_origins", json!(["https://other.example"])),
             ("dc_api_last_response_mode", Value::Null),
@@ -1280,7 +1282,7 @@ mod tests {
         ] {
             let mut changed = context.clone();
             changed.insert(name.into(), value);
-            assert!(dc_api_transcript(&changed, audience, "nonce").is_err());
+            assert!(dc_api_transcript(&changed, audience, &nonce).is_err());
         }
     }
 
