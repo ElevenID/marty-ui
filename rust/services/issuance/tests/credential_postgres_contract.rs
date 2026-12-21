@@ -2775,6 +2775,14 @@ async fn assert_initiation_idempotency_race(repository: &PostgresCredentialRepos
     let key_hash = "a".repeat(64);
     let request_hash = "b".repeat(64);
     let transaction = CredentialTransaction {
+        issuer_key_binding: Some(marty_issuance_service::credential::IssuerKeyBinding {
+            key_reference: "fixture-issuer-key".into(),
+            verification_method_id: "did:web:issuer.example#key".into(),
+            version: 1,
+            public_jwk: json!({"kty":"EC","crv":"P-256",
+                "x":"axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY",
+                "y":"T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"}),
+        }),
         jwt_vc_profile: None,
         jwt_vc_signing_timing: None,
         issuance_intent: None,
@@ -2806,7 +2814,7 @@ async fn assert_initiation_idempotency_race(repository: &PostgresCredentialRepos
         issuer_mode: "org_managed".to_owned(),
         issuer_did: Some("did:web:issuer.example".to_owned()),
         issuer_algorithm: Some("ES256".to_owned()),
-        signing_service_id: Some("kms-initiation".to_owned()),
+        signing_service_id: Some("managed-openbao-transit".to_owned()),
         reserved_credential_id: None,
         oid4vci_client_id: Some("wallet-client-initiation".to_owned()),
         created_at: now,
@@ -2886,6 +2894,7 @@ async fn assert_initiation_idempotency_race(repository: &PostgresCredentialRepos
     let mut retry = transaction.clone();
     retry.id = Uuid::new_v4().to_string();
     retry.pre_authorized_code = format!("pre-auth-{}", Uuid::new_v4());
+    retry.issuer_key_binding.as_mut().unwrap().version = 2;
     let (first, second) = tokio::join!(
         repository.reserve_idempotently(&transaction),
         repository.reserve_idempotently(&retry)
@@ -2893,6 +2902,9 @@ async fn assert_initiation_idempotency_race(repository: &PostgresCredentialRepos
     let first = first.unwrap();
     let second = second.unwrap();
     assert_ne!(first.created, second.created);
+    let winner = if first.created { &transaction } else { &retry };
+    assert_eq!(first.transaction.issuer_key_binding, winner.issuer_key_binding);
+    assert_eq!(second.transaction.issuer_key_binding, winner.issuer_key_binding);
     assert_eq!(first.transaction.id, second.transaction.id);
     assert_eq!(first.transaction.created_at, second.transaction.created_at);
     assert_eq!(first.transaction.expires_at, second.transaction.expires_at);
@@ -3625,6 +3637,7 @@ async fn create_contract_schema(pool: &sqlx::PgPool) {
     drop_contract_schema(pool).await;
     for statement in [
         "CREATE TABLE issuance_service.issuance_transactions (
+            issuer_key_binding JSONB,
             id TEXT PRIMARY KEY, organization_id TEXT NOT NULL,
             credential_template_id TEXT NOT NULL DEFAULT '', revocation_profile_id TEXT,
             renewal_of_credential_id TEXT, applicant_id TEXT, application_id TEXT,

@@ -55,6 +55,7 @@ impl ContractRepository {
                 setup: setup.to_owned(),
                 notification_id: inputs["notification_id"].as_str().unwrap().to_owned(),
                 transaction: CredentialTransaction {
+                    issuer_key_binding: None,
                     jwt_vc_profile: None,
                     jwt_vc_signing_timing: None,
                     issuance_intent: None,

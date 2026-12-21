@@ -11,7 +11,7 @@ use thiserror::Error;
 use time::{Duration, OffsetDateTime};
 
 use crate::credential::{
-    remote_credential_format, CredentialTransaction, CredentialTransactionStatus,
+    bind_issuer_context, remote_credential_format, CredentialTransaction, CredentialTransactionStatus,
     IssuerContextResolver,
 };
 
@@ -552,6 +552,7 @@ impl InitiationService {
             );
         }
         let mut transaction = CredentialTransaction {
+            issuer_key_binding: None,
             id: seed.transaction_id,
             organization_id: request.organization_id.clone(),
             credential_template_id: request
@@ -611,10 +612,8 @@ impl InitiationService {
         {
             return Err(InitiationServiceError::IssuerContextMismatch);
         }
-        transaction.issuer_profile_id = Some(issuer.issuer_profile_id);
-        transaction.issuer_did = Some(issuer.issuer_did);
-        transaction.issuer_algorithm = Some(issuer.algorithm);
-        transaction.signing_service_id = Some(issuer.signing_service_id);
+        bind_issuer_context(&mut transaction, &issuer)
+            .map_err(|_| InitiationServiceError::IssuerUnavailable)?;
         if let Some(prerequisite) = prerequisite {
             transaction.issuance_intent = Some(
                 crate::verification_prerequisite::bind_intent(

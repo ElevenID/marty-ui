@@ -71,6 +71,7 @@ async fn transaction_contract(claims_type: &str) {
         .expect("stale issuance contract table must be removable");
     sqlx::query(
         "CREATE TABLE issuance_service.issuance_transactions (
+            issuer_key_binding JSONB,
             id TEXT PRIMARY KEY,
             organization_id TEXT NOT NULL,
             credential_template_id TEXT NOT NULL,

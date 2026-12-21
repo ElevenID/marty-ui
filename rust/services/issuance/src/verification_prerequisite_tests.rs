@@ -29,6 +29,7 @@ fn policy() -> IssuancePrerequisitePolicyV1 {
 fn transaction(id: &str) -> CredentialTransaction {
     let now = marty_service_contracts::utc_timestamp::from_unix_micros(now_micros()).unwrap();
     let mut transaction = CredentialTransaction {
+        issuer_key_binding: None,
         id: id.into(),
         organization_id: "organization-one".into(),
         credential_template_id: "template-one".into(),

@@ -617,6 +617,7 @@ mod tests {
 
     fn transaction(now: OffsetDateTime) -> CredentialTransaction {
         CredentialTransaction {
+            issuer_key_binding: None,
             jwt_vc_profile: None,
             jwt_vc_signing_timing: None,
             issuance_intent: None,

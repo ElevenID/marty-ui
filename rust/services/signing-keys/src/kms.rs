@@ -621,6 +621,11 @@ async fn sign_openbao(config: &Value, payload: &[u8]) -> Result<Vec<u8>, KmsErro
                 "Managed OpenBao key is not under active non-exportable custody".into(),
             ));
         }
+        if config.get("expected_public_jwk").is_some_and(|expected| {
+            !crate::documents::same_public_jwk(expected, &metadata["public_jwk"])
+        }) {
+            return Err(KmsError::InvalidResponse("Managed OpenBao key does not match the prepared issuer binding".into()));
+        }
         if metadata
             .get("public_jwk")
             .and_then(managed_public_key_algorithm)

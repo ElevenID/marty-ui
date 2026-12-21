@@ -55,6 +55,7 @@ pub fn source(snapshot: &Value) -> Option<RenewalSource> {
 
 pub fn transaction(value: &Value) -> CredentialTransaction {
     CredentialTransaction {
+        issuer_key_binding: None,
         jwt_vc_profile: None,
         jwt_vc_signing_timing: None,
         issuance_intent: None,

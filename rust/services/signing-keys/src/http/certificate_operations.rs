@@ -369,6 +369,7 @@ pub(super) async fn generate_public_issuer_csr(
         );
     }
     let request = ResolveIssuerDidRequest {
+        key_version: None,
         organization_id: scope.organization_id.clone(),
         issuer_did: input.issuer_did.clone(),
         verification_method_id: None,
@@ -397,6 +398,7 @@ pub(super) async fn generate_public_issuer_csr(
         Err(error) => return public_error(StatusCode::UNPROCESSABLE_ENTITY, &error.to_string()),
     };
     let signing_request = IssuerDidSignRequest {
+        expected_key_version: None,
         organization_id: scope.organization_id.clone(),
         issuer_did: input.issuer_did.clone(),
         credential_format: input.credential_format.clone(),
@@ -670,6 +672,7 @@ pub(super) async fn issue_managed_csca_self_signed(
         )
     })?;
     let sign = |payload: &[u8]| IssuerDidSignRequest {
+        expected_key_version: None,
         organization_id: organization_id.into(),
         issuer_did: input.issuer_did.clone(),
         credential_format: role.credential_format().into(),
@@ -795,6 +798,7 @@ pub(super) async fn issue_managed_csca_self_signed(
     };
     let resolved = compatibility
         .resolve_issuer_did(&ResolveIssuerDidRequest {
+            key_version: None,
             organization_id: organization_id.into(),
             issuer_did: input.issuer_did.clone(),
             verification_method_id: None,
@@ -1104,6 +1108,7 @@ pub(super) async fn checked_dsc_profile_key(
 ) -> Result<Value, PublicSigningError> {
     let resolved = compatibility
         .resolve_issuer_did(&ResolveIssuerDidRequest {
+            key_version: None,
             organization_id: organization_id.into(),
             issuer_did: identity.issuer_did.clone(),
             verification_method_id: None,
@@ -1307,6 +1312,7 @@ pub(super) async fn issue_claimed_dsc_certificate(
     let csr = certificate_csr::prepare(&dsc_jwk, "ES256", &subject)
         .map_err(|error| public_failure(StatusCode::UNPROCESSABLE_ENTITY, &error.to_string()))?;
     let csr_request = IssuerDidSignRequest {
+        expected_key_version: None,
         organization_id: organization_id.into(),
         issuer_did: input.dsc_issuer_did.clone(),
         credential_format: input.credential_format.clone(),
@@ -1448,6 +1454,7 @@ pub(super) async fn issue_signed_dsc_certificate(
         .metadata()
         .map_err(|error| public_failure(StatusCode::UNPROCESSABLE_ENTITY, &error.to_string()))?;
     let certificate_request = IssuerDidSignRequest {
+        expected_key_version: None,
         organization_id: organization_id.into(),
         issuer_did: input.csca_issuer_did.clone(),
         credential_format: input.credential_format.clone(),
@@ -2279,6 +2286,7 @@ pub(super) async fn enroll_public_csca_certificate(
         };
         let resolved = match compatibility
             .resolve_issuer_did(&ResolveIssuerDidRequest {
+                key_version: None,
                 organization_id: scope.organization_id.clone(),
                 issuer_did: input.issuer_did.clone(),
                 verification_method_id: None,

@@ -210,6 +210,7 @@ impl OrdinaryInternalApplicationApprover {
             .filter(|value| !value.is_empty())
             .ok_or(InternalApplicationApprovalError::Unavailable)?;
         Ok(CredentialTransaction {
+            issuer_key_binding: None,
             jwt_vc_profile: None,
             jwt_vc_signing_timing: None,
             issuance_intent: None,

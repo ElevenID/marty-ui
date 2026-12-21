@@ -71,6 +71,7 @@ fn native_resolution_posts_the_exact_owner_selection_and_preserves_legacy_query_
             "jwt_vc_json",
             "vc_jwt_issuer",
             "ES256",
+            None,
         )
         .unwrap()
         .build()
@@ -87,6 +88,23 @@ fn native_resolution_posts_the_exact_owner_selection_and_preserves_legacy_query_
         json!({"organization_id":"org-selected","issuer_did":ISSUER,
         "credential_format":"jwt_vc_json","key_purpose":"vc_jwt_issuer","algorithm":"ES256"})
     );
+    let binding = crate::credential::IssuerKeyBinding {
+        key_reference: "test-key-reference".into(),
+        verification_method_id: format!("{ISSUER}#approved"),
+        version: 3,
+        public_jwk: json!({}),
+    };
+    let request = resolver
+        .context_request(
+            "org-selected", ISSUER, Some("org_managed"), "mso_mdoc", "mdoc_dsc",
+            "ES256", Some(&binding),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+    assert_eq!(body["key_version"], 3);
+    assert_eq!(body["verification_method_id"], binding.verification_method_id);
     let legacy = HttpIssuerContextResolver::new(
         "https://gateway.example/internal/signing-keys"
             .parse()
@@ -103,6 +121,7 @@ fn native_resolution_posts_the_exact_owner_selection_and_preserves_legacy_query_
             "jwt_vc_json",
             "vc_jwt_issuer",
             "ES256",
+            None,
         )
         .unwrap()
         .build()
@@ -177,6 +196,7 @@ async fn native_signing_keeps_exact_organization_key_payload_and_owner_route_gra
         );
         signer.native_owner = native_owner;
         let request = SignRequest {
+            expected_key_version: None,
             organization_id: "org-selected".into(),
             operation_id: "urn:uuid:managed-machine".into(),
             issuer_did: ISSUER.into(),
