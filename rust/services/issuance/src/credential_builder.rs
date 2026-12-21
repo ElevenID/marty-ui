@@ -1650,31 +1650,57 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the installed OID4VCgo worker binary"]
     async fn oid4vcgo_worker_preserves_native_builder_and_signing_authority() {
-        // A synthetic signer exercises the actual native builder and executable.
-        // The joined OpenBao gate separately proves the real remote key owner.
-        struct TestSigner {
+        // Exercise the installed worker and the real native HTTP signing
+        // envelope. Only the loopback owner and grant signature are fixtures.
+        use marty_signing_grant::{payload_digest, GrantEnvelope};
+
+        struct TestOwner {
             key: Arc<dyn rustls::sign::SigningKey>,
-            requests: Mutex<Vec<SignRequest>>,
+            requests: Mutex<Vec<(GrantEnvelope, Value)>>,
         }
 
-        #[async_trait]
-        impl DidSigner for TestSigner {
-            async fn sign(
-                &self,
-                request: SignRequest,
-            ) -> Result<SignResponse, CredentialIssuanceError> {
-                let signature = self
-                    .key
-                    .choose_scheme(&[rustls::SignatureScheme::ECDSA_NISTP256_SHA256])
-                    .unwrap()
-                    .sign(&request.payload)
-                    .unwrap();
-                self.requests.lock().unwrap().push(request);
-                Ok(SignResponse {
-                    signature_b64: URL_SAFE_NO_PAD.encode(signature),
-                    signature_native_b64: None,
-                })
-            }
+        async fn sign(
+            State(owner): State<Arc<TestOwner>>,
+            headers: HeaderMap,
+            Json(body): Json<Value>,
+        ) -> Json<Value> {
+            let grant =
+                GrantEnvelope::from_header_value(headers[HEADER_NAME].to_str().unwrap()).unwrap();
+            let payload = URL_SAFE_NO_PAD
+                .decode(body["payload_b64"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(grant.claims.origin, SigningOrigin::IssuanceCredential);
+            assert_eq!(grant.claims.route, "/internal/compat/issuer-dids/sign");
+            assert_eq!(body["organization_id"], grant.claims.organization_id);
+            assert_eq!(body["key_purpose"], grant.claims.key_purpose);
+            assert_eq!(body["algorithm"], grant.claims.algorithm);
+            assert_eq!(
+                grant.claims.key_reference.as_deref(),
+                body["key_reference"].as_str()
+            );
+            assert_eq!(
+                grant.claims.issuer_did.as_deref(),
+                body["issuer_did"].as_str()
+            );
+            assert_eq!(grant.claims.payload_sha256_b64, payload_digest(&payload));
+            assert_eq!(body["expected_key_version"], 3);
+            assert!(body.get("issuer_profile_id").is_none());
+            let signature = owner
+                .key
+                .choose_scheme(&[rustls::SignatureScheme::ECDSA_NISTP256_SHA256])
+                .unwrap()
+                .sign(&payload)
+                .unwrap();
+            let response = json!({
+                "ok": true,
+                "issuer_did": body["issuer_did"],
+                "algorithm": body["algorithm"],
+                "verification_method_id": body["verification_method_id"],
+                "key_version": 3,
+                "signature_b64": URL_SAFE_NO_PAD.encode(signature)
+            });
+            owner.requests.lock().unwrap().push((grant, body));
+            Json(response)
         }
 
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
@@ -1693,11 +1719,30 @@ mod tests {
         let private_key = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()),
         );
-        let signer = Arc::new(TestSigner {
+        let owner = Arc::new(TestOwner {
             key: rustls::crypto::aws_lc_rs::sign::any_supported_type(&private_key).unwrap(),
             requests: Mutex::new(Vec::new()),
         });
-        let builder = HttpCredentialBuilder::with_signer(signer.clone())
+        let router = Router::new()
+            .route("/internal/compat/issuer-dids/sign", post(sign))
+            .with_state(owner.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        // The public native-owner constructor still requires HTTPS; only this
+        // test selects its native request shape over a private loopback port.
+        let mut signer = HttpDidSigner::new(
+            format!("http://{address}/internal/compat").parse().unwrap(),
+            None,
+            Duration::from_secs(2),
+        )
+        .unwrap()
+        .with_grant_minter(
+            SigningOrigin::IssuanceCredential,
+            crate::signing_grant_config::ContractGrantMinter(SigningOrigin::IssuanceCredential),
+        );
+        signer.native_owner = true;
+        let builder = HttpCredentialBuilder::with_signer(Arc::new(signer))
             .with_oid4vcgo_sd_jwt()
             .unwrap()
             .with_oid4vcgo_mdoc()
@@ -1747,14 +1792,15 @@ mod tests {
         assert_eq!(parts.next(), None);
 
         {
-            let recorded = signer.requests.lock().unwrap();
+            let recorded = owner.requests.lock().unwrap();
             assert_eq!(recorded.len(), 1);
-            assert_eq!(recorded[0].payload, signed_input.as_bytes());
-            assert_eq!(recorded[0].expected_key_version, Some(3));
-            assert_eq!(recorded[0].expected_public_jwk, Some(public_jwk));
-            assert_eq!(recorded[0].operation_id, request.credential_id);
-            assert_eq!(recorded[0].organization_id, "org-a");
-            assert_eq!(recorded[0].key_purpose, "vc_jwt_issuer");
+            let (grant, body) = &recorded[0];
+            assert_eq!(body["payload_b64"], URL_SAFE_NO_PAD.encode(signed_input));
+            assert_eq!(body["expected_key_version"], 3);
+            assert_eq!(body["expected_public_jwk"], public_jwk);
+            assert_eq!(grant.claims.operation_id, request.credential_id);
+            assert_eq!(grant.claims.organization_id, "org-a");
+            assert_eq!(grant.claims.key_purpose, "vc_jwt_issuer");
         }
         mdoc_request.issuer = request.issuer.clone();
         mdoc_request.issuer.certificate_chain =
@@ -1776,16 +1822,19 @@ mod tests {
             .is_ok()
         );
         {
-            let recorded = signer.requests.lock().unwrap();
+            let recorded = owner.requests.lock().unwrap();
             assert_eq!(recorded.len(), 2);
-            assert_eq!(recorded[1].expected_key_version, Some(3));
-            assert_eq!(recorded[1].key_purpose, "mdoc_dsc");
-            assert_eq!(recorded[1].credential_format, "mso_mdoc");
+            let (grant, body) = &recorded[1];
+            assert_eq!(body["expected_key_version"], 3);
+            assert_eq!(grant.claims.operation_id, mdoc_request.credential_id);
+            assert_eq!(grant.claims.key_purpose, "mdoc_dsc");
+            assert_eq!(body["credential_format"], "mso_mdoc");
         }
         // Retargeting the transaction's frozen key cannot trigger another sign.
         request.issuer_key_binding.as_mut().unwrap().version = 4;
         assert!(builder.build(&request).await.is_err());
-        assert_eq!(signer.requests.lock().unwrap().len(), 2);
+        assert_eq!(owner.requests.lock().unwrap().len(), 2);
+        server.abort();
     }
 
     #[tokio::test]
