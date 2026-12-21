@@ -7,11 +7,11 @@ permissions:
 jobs:
   qualify:
     runs-on: ubuntu-26.04
-    timeout-minutes: 12
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: 59e0442b0e40d9a9a662eb05eebe2bb446f06294
+          ref: f6ed8a3faf13996bed3010d9bf8d21e695cc8280
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -24,9 +24,8 @@ jobs:
       - name: Format candidate source
         run: |
           set -euo pipefail
-          gofmt -w integrations/oid4vcgo/cmd/issuer
-          cargo fmt --manifest-path rust/Cargo.toml --all
-          git diff -- integrations/oid4vcgo/cmd/issuer rust/services/issuance
+          test -z "$(gofmt -l integrations/oid4vcgo/cmd/issuer)"
+          cargo fmt --manifest-path rust/Cargo.toml --all -- --check
       - name: Test and build worker
         working-directory: integrations/oid4vcgo
         env:
@@ -38,3 +37,23 @@ jobs:
           go test -mod=readonly -race -timeout 2m ./cmd/issuer
           go vet -mod=readonly ./cmd/issuer
           CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$RUNNER_TEMP/marty-oid4vcgo-issuer" ./cmd/issuer
+      - name: Build both existing native issuer image worker stages
+        run: |
+          set -euo pipefail
+          docker build --target oid4vcgo_issuer_builder -f services/Dockerfile -t oid4vcgo-worker-check:full .
+          docker build --target oid4vcgo_issuer_builder -f rust/services/Dockerfile.ci -t oid4vcgo-worker-check:ci .
+      - name: Authorize private fork access
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        run: python3 ".github/scripts/private-forks.py" check
+      - name: Fetch locked private fork dependencies
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml"
+      - name: Compile native Issuance bridge
+        working-directory: rust
+        env:
+          CARGO_NET_OFFLINE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: cargo check --locked -p marty-issuance-service --lib --bin marty-issuance-service --tests
