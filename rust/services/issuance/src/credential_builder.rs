@@ -136,6 +136,7 @@ impl HttpCredentialBuilder {
         let response = self
             .signer
             .sign(SignRequest {
+                expected_key_version: request.issuer.managed_key_version(),
                 organization_id: request.organization_id.clone(),
                 operation_id: request.credential_id.clone(),
                 issuer_did: request.issuer.issuer_did.clone(),
@@ -574,6 +575,7 @@ pub(crate) struct SignRequest {
     pub(crate) algorithm: String,
     pub(crate) verification_method_id: String,
     pub(crate) expected_public_jwk: Option<Value>,
+    pub(crate) expected_key_version: Option<u64>,
     pub(crate) signing_key_reference: String,
 }
 
@@ -707,6 +709,8 @@ struct SignBody<'a> {
     verification_method_id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     expected_public_jwk: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_key_version: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -767,6 +771,7 @@ impl DidSigner for HttpDidSigner {
                 .then_some(request.organization_id.as_str()),
             verification_method_id: &request.verification_method_id,
             expected_public_jwk: expected_public_jwk.as_ref(),
+            expected_key_version: request.expected_key_version,
             issuer_did: &request.issuer_did,
             credential_format: &request.credential_format,
             key_purpose: &request.key_purpose,
@@ -795,6 +800,13 @@ impl DidSigner for HttpDidSigner {
             crate::signing_http_response::success_json(response, operation)
                 .await
                 .map_err(CredentialIssuanceError::SigningResponse)?;
+        if request.expected_key_version.is_some_and(|expected| {
+            body.extra.get("key_version").and_then(Value::as_u64) != Some(expected)
+        }) {
+            return Err(signing_error(
+                "DID-mediated signer returned a different key version",
+            ));
+        }
         if body.ok != Some(true) {
             return Err(signing_error(
                 "DID-mediated signer returned an invalid response",
@@ -1418,6 +1430,7 @@ mod tests {
         let payload_secret = "private-signing-payload";
         let signature_secret = "private-signature";
         let request = SignRequest {
+            expected_key_version: None,
             organization_id: "org-safe-id".to_owned(),
             operation_id: "synthetic-operation".to_owned(),
             issuer_did: "did:web:issuer.example".to_owned(),
@@ -2010,6 +2023,7 @@ mod tests {
             "kid": "did:web:issuer.example#key-1"
         });
         let request = SignRequest {
+            expected_key_version: None,
             organization_id: "org-a".to_owned(),
             operation_id: "synthetic-operation".to_owned(),
             issuer_did: "did:web:issuer.example".to_owned(),
@@ -2084,6 +2098,7 @@ mod tests {
         assert!(body.get("service_id").is_none());
         let missing_key = signer
             .sign(SignRequest {
+                expected_key_version: None,
                 organization_id: "org-a".to_owned(),
                 operation_id: "synthetic-operation".to_owned(),
                 issuer_did: "did:web:issuer.example".to_owned(),
@@ -2123,6 +2138,7 @@ mod tests {
 
         let error = signer
             .sign(SignRequest {
+                expected_key_version: None,
                 organization_id: "org-a".to_owned(),
                 operation_id: "synthetic-operation".to_owned(),
                 issuer_did: "did:web:issuer.example".to_owned(),

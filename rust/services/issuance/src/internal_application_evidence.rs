@@ -772,6 +772,7 @@ mod tests {
         ) -> Result<CredentialTransaction, InternalApplicationApprovalError> {
             let now = OffsetDateTime::now_utc();
             Ok(CredentialTransaction {
+                issuer_key_binding: None,
                 jwt_vc_profile: None,
                 jwt_vc_signing_timing: None,
                 issuance_intent: None,

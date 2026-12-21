@@ -1103,6 +1103,7 @@ impl UpstreamClient for SuccessfulUpstream {
                         "verification_method_id": "did:web:issuer.example#issuer-key",
                         "key_purpose": "vc_jwt_issuer",
                         "algorithm": "ES256",
+                        "key_version": body["key_version"],
                         "issuer_profile":{"organization_id":"org-1","issuer_did":"did:web:issuer.example","key_purpose":"vc_jwt_issuer","credential_format":"SD_JWT_VC","algorithm":"ES256","status":"active"},
                         "public_jwk": {"kty": "EC", "crv": "P-256", "x": "x", "y": "y"}
                     }))
@@ -7109,7 +7110,7 @@ async fn issuer_identity_routes_delegate_only_trusted_organization_scope() {
     let resolved = runtime_router()
             .oneshot(
                 Request::builder()
-                    .uri("/internal/signing-keys/resolve-issuer-did?organization_id=org-1&issuer_did=did%3Aweb%3Aissuer.example&key_purpose=vc_jwt_issuer&algorithm=ES256")
+                    .uri("/internal/signing-keys/resolve-issuer-did?organization_id=org-1&issuer_did=did%3Aweb%3Aissuer.example&key_purpose=vc_jwt_issuer&algorithm=ES256&credential_format=dc%2Bsd-jwt&key_version=2&verification_method_id=did%3Aweb%3Aissuer.example%23issuer-key")
                     .header("x-api-key", "internal-signing-key")
                     .body(Body::empty())
                     .expect("request"),
@@ -7127,6 +7128,24 @@ async fn issuer_identity_routes_delegate_only_trusted_organization_scope() {
         body["verification_method_id"],
         "did:web:issuer.example#issuer-key"
     );
+
+    assert_eq!(body["key_version"], 2);
+    for invalid in ["0", "bad", "2&key_version=3"] {
+        let path = format!(
+            "/internal/signing-keys/resolve-issuer-did?organization_id=org-1&issuer_did=did%3Aweb%3Aissuer.example&key_version={invalid}"
+        );
+        let response = runtime_router()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("x-api-key", "internal-signing-key")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
 
     for (path, expected_field) in [
             (

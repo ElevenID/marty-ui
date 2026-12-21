@@ -244,6 +244,8 @@ pub struct IssuerContextRequest {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ResolveIssuerDidRequest {
+    #[serde(default)]
+    pub key_version: Option<u64>,
     pub organization_id: String,
     pub issuer_did: String,
     #[serde(default)]
@@ -290,6 +292,8 @@ pub struct IssuerDidSignRequest {
     pub verification_method_id: Option<String>,
     #[serde(default)]
     pub expected_public_jwk: Option<Value>,
+    #[serde(default)]
+    pub expected_key_version: Option<u64>,
     #[serde(default)]
     pub payload_b64: Option<String>,
     #[serde(default)]
@@ -423,14 +427,82 @@ impl SigningCompatibilityService {
         let did_document = self
             .load_identity_document(&request.organization_id, &request.issuer_did)
             .await?;
-        resolve_issuer_identity(
+        let mut identity = resolve_issuer_identity(
             &profile_document,
             &registry,
             &certificates,
             &did_document,
             request,
         )
-        .await
+        .await?;
+        let profile = &identity["issuer_profile"];
+        if profile["signing_service_id"] == "managed-openbao-transit"
+            && identity["algorithm"] == "ES256"
+            && matches!(
+                (
+                    request.credential_format.as_deref(),
+                    request.key_purpose.as_deref()
+                ),
+                (Some("mso_mdoc"), Some("mdoc_dsc")) | (Some("dc+sd-jwt"), Some("vc_jwt_issuer"))
+            )
+        {
+            if request.key_version.is_some()
+                && (request.key_version == Some(0)
+                    || request.verification_method_id.as_deref()
+                        != identity["verification_method_id"].as_str()
+                    || profile["verification_method_id"]
+                        .as_str()
+                        .and_then(|method| normalize_method_id(&request.issuer_did, method))
+                        .as_deref()
+                        != identity["verification_method_id"].as_str())
+            {
+                return Err(CompatibilityError::Conflict(
+                    "Approved issuer verification method is no longer active".into(),
+                ));
+            }
+            let reference = required(profile, "signing_key_reference")?;
+            if !crate::registry::managed_profile_key_belongs_to_tenant(
+                &request.organization_id,
+                profile,
+                reference,
+            ) {
+                return Err(CompatibilityError::Conflict(
+                    "Managed issuer key is outside its profile".into(),
+                ));
+            }
+            let mut service = service_for(&registry, "managed-openbao-transit")
+                .ok_or(CompatibilityError::ServiceNotFound)?;
+            service.insert("key_reference".into(), Value::String(reference.to_owned()));
+            if let Some(version) = request.key_version {
+                service.insert("key_version".into(), json!(version));
+            }
+            let metadata = kms::read_managed_openbao(ProviderRequest {
+                service_config: Value::Object(service),
+            })
+            .await
+            .map_err(map_kms_error)?;
+            let version = metadata["selected_version"]
+                .as_str()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|value| *value > 0)
+                .ok_or(CompatibilityError::Unavailable)?;
+            if request
+                .key_version
+                .is_some_and(|expected| expected != version)
+                || metadata["status"] != "active"
+                || !documents::same_public_jwk(&identity["public_jwk"], &metadata["public_jwk"])
+            {
+                return Err(CompatibilityError::Conflict(
+                    "DID verification method does not match the approved managed key".into(),
+                ));
+            }
+            identity["key_version"] = json!(version);
+        } else if request.key_version.is_some() {
+            return Err(CompatibilityError::Conflict(
+                "Issuer key version is not supported by this profile".into(),
+            ));
+        }
+        Ok(identity)
     }
 
     /// Read the current public key from the configured KMS service for this
@@ -521,6 +593,7 @@ impl SigningCompatibilityService {
         let key_purpose = required(&profile, "key_purpose")?;
         let resolved = self
             .resolve_issuer_did(&ResolveIssuerDidRequest {
+                key_version: None,
                 organization_id: organization_id.into(),
                 issuer_did: issuer_did.into(),
                 verification_method_id: clean(
@@ -591,6 +664,17 @@ impl SigningCompatibilityService {
         service_id: &str,
         request: &ServiceSignRequest,
         authorization: SignAuthorization,
+    ) -> Result<Value, CompatibilityError> {
+        self.sign_with_service_bound(service_id, request, authorization, None)
+            .await
+    }
+
+    async fn sign_with_service_bound(
+        &self,
+        service_id: &str,
+        request: &ServiceSignRequest,
+        authorization: SignAuthorization,
+        managed_binding: Option<(u64, &Value)>,
     ) -> Result<Value, CompatibilityError> {
         if request.organization_id.trim().is_empty() {
             return Err(CompatibilityError::Invalid(
@@ -674,6 +758,15 @@ impl SigningCompatibilityService {
         }) {
             return Err(CompatibilityError::Unauthorized);
         }
+        if let Some((version, public)) = managed_binding {
+            if service_id != "managed-openbao-transit" || version == 0 {
+                return Err(CompatibilityError::Unavailable);
+            }
+            // The key version and public key come from the authorized DID
+            // resolution, not an untrusted request or a fresh latest-key read.
+            service.insert("key_version".into(), json!(version));
+            service.insert("expected_public_jwk".into(), public.clone());
+        }
         let signed = kms::sign(kms::SignRequest {
             service_config: Value::Object(service),
             payload_b64: URL_SAFE_NO_PAD.encode(&payload),
@@ -691,6 +784,9 @@ impl SigningCompatibilityService {
             "signature_hex": encode_hex(&signature),
             "signed_at": marty_service_contracts::utc_timestamp::format_with_offset(time::OffsetDateTime::now_utc())
         });
+        if let Some((version, _)) = managed_binding {
+            response["key_version"] = json!(version);
+        }
         if let Some(raw_b64) = signed.transcoded_signature_b64 {
             let raw = decode_base64(&raw_b64, "transcoded provider signature")?;
             response["signature_raw_b64"] = Value::String(raw_b64);
@@ -724,6 +820,7 @@ impl SigningCompatibilityService {
         }
         let identity = self
             .resolve_issuer_did(&ResolveIssuerDidRequest {
+                key_version: request.expected_key_version,
                 organization_id: request.organization_id.clone(),
                 issuer_did: request.issuer_did.clone(),
                 verification_method_id: request.verification_method_id.clone(),
@@ -767,7 +864,10 @@ impl SigningCompatibilityService {
         }
         // Receipt keys use explicitly registered custody services. Re-read
         // their provider key too; a stale DID must not authorize a rotated key.
-        if service_id == "managed-openbao-transit"
+        let managed_binding = identity["key_version"]
+            .as_u64()
+            .map(|version| (version, &identity["public_jwk"]));
+        if (service_id == "managed-openbao-transit" && managed_binding.is_none())
             || profile_purpose == marty_signing_grant::delegated_decision::KEY_PURPOSE
         {
             let current = self
@@ -784,7 +884,7 @@ impl SigningCompatibilityService {
             }
         }
         let mut signed = self
-            .sign_with_service(
+            .sign_with_service_bound(
                 &service_id,
                 &ServiceSignRequest {
                     organization_id: request.organization_id.clone(),
@@ -795,6 +895,7 @@ impl SigningCompatibilityService {
                     key_purpose: Some(profile_purpose),
                 },
                 authorization,
+                managed_binding,
             )
             .await?;
         let body = signed
@@ -2638,6 +2739,15 @@ fn validate_prepared_issuer_binding(
             "Issuer verification method changed after credential preparation.".into(),
         ));
     }
+    if request.expected_key_version.is_some_and(|version| {
+        version == 0
+            || request.expected_public_jwk.is_none()
+            || identity["key_version"].as_u64() != Some(version)
+    }) {
+        return Err(CompatibilityError::Conflict(
+            "Issuer key version changed after credential preparation".into(),
+        ));
+    }
     if let Some(expected) = &request.expected_public_jwk {
         if request
             .verification_method_id
@@ -2864,6 +2974,7 @@ mod tests {
     fn prepared_issuer_binding_rejects_rotation_or_method_change() {
         let key = json!({"kty":"OKP", "crv":"Ed25519", "x":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"});
         let request = IssuerDidSignRequest {
+            expected_key_version: None,
             organization_id: "tenant-1".into(),
             issuer_did: "did:web:issuer.example".into(),
             credential_format: "dc+sd-jwt".into(),
@@ -2880,6 +2991,16 @@ mod tests {
             "public_jwk":key
         });
         assert!(validate_prepared_issuer_binding(&request, &identity).is_ok());
+        let mut version_bound = request.clone();
+        version_bound.expected_key_version = Some(1);
+        let mut versioned = identity.clone();
+        versioned["key_version"] = json!(1);
+        assert!(validate_prepared_issuer_binding(&version_bound, &versioned).is_ok());
+        versioned["key_version"] = json!(2);
+        assert!(matches!(
+            validate_prepared_issuer_binding(&version_bound, &versioned),
+            Err(CompatibilityError::Conflict(_))
+        ));
         let mut rotated = identity.clone();
         rotated["public_jwk"]["x"] = json!("AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI");
         assert!(matches!(
@@ -2912,6 +3033,7 @@ mod tests {
     #[test]
     fn certificate_authorization_rejects_resolved_key_or_payload_change() {
         let request = IssuerDidSignRequest {
+            expected_key_version: None,
             organization_id: "tenant-1".into(),
             issuer_did: "did:web:issuer.example".into(),
             credential_format: "ICAO_EMRTD".into(),
@@ -2966,6 +3088,7 @@ mod tests {
     #[test]
     fn crl_authorization_is_distinct_and_bound_to_exact_tbs_key_and_mdoc_tuple() {
         let request = IssuerDidSignRequest {
+            expected_key_version: None,
             organization_id: "tenant-1".into(),
             issuer_did: "did:web:issuer.example".into(),
             credential_format: "MDOC".into(),

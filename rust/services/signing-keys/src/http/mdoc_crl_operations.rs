@@ -532,6 +532,7 @@ async fn publish_mdoc_crl_inner(
     }
     let prepared = prepare_document_crl(&next, &cert_der)?;
     let request = IssuerDidSignRequest {
+        expected_key_version: None,
         organization_id: org.into(),
         issuer_did: input.issuer_did.clone(),
         credential_format: "MDOC".into(),

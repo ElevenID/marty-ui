@@ -881,6 +881,7 @@ async fn prepared_issuer_binding_rejects_changed_public_key_before_provider_sign
     let profile = profiles.list(&organization_id).await.unwrap()["profiles"][0].clone();
     let resolved = compatibility
         .resolve_issuer_did(&marty_signing_keys::compat::ResolveIssuerDidRequest {
+            key_version: None,
             organization_id: organization_id.clone(),
             issuer_did: did.clone(),
             verification_method_id: None,
@@ -891,6 +892,7 @@ async fn prepared_issuer_binding_rejects_changed_public_key_before_provider_sign
         .await
         .unwrap();
     let request = IssuerDidSignRequest {
+        expected_key_version: None,
         organization_id: organization_id.clone(),
         issuer_did: did,
         credential_format: "SD_JWT_VC".into(),

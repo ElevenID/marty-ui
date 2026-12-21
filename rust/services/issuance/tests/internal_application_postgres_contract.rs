@@ -126,6 +126,7 @@ async fn internal_application_repository_round_trips_filters_and_compares_exact_
             expires_at TIMESTAMPTZ NOT NULL
         )",
         "CREATE TABLE issuance_service.issuance_transactions (
+            issuer_key_binding JSONB,
             jwt_vc_profile JSONB, jwt_vc_signing_timing JSONB, issuance_intent JSONB,
             id TEXT PRIMARY KEY,
             organization_id TEXT NOT NULL,
@@ -1133,6 +1134,7 @@ fn approval_transaction(
     now: time::OffsetDateTime,
 ) -> CredentialTransaction {
     CredentialTransaction {
+        issuer_key_binding: None,
         jwt_vc_profile: None,
         jwt_vc_signing_timing: None,
         issuance_intent: None,

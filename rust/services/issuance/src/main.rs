@@ -158,6 +158,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             async {
                 migration::migrate(&pool).await?;
                 migration::migrate_jwt_vc_profile(&pool).await?;
+                migration::migrate_issuer_key_binding(&pool).await?;
                 marty_issuance_service::verification_prerequisite::migrate(&pool).await
             }
             .await
@@ -165,6 +166,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         SchemaStartupMode::Validate => {
             async {
                 migration::validate(&pool).await?;
+                migration::validate_issuer_key_binding(&pool).await?;
                 migration::validate_jwt_vc_profile(&pool).await?;
                 marty_issuance_service::verification_prerequisite::validate(&pool).await
             }

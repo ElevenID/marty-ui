@@ -230,16 +230,16 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 	redeem := func() *http.Request { return post("credential", "application/json", string(credentialBody), token.Access) }
 	// The profile was revoked after reservation. Restore it only after
 	// proving that the wallet cannot redeem the pending offer.
-	expectDenied := func() {
+	expectDenied := func(expected string) {
 		t.Helper()
 		var blocked struct{ Detail string }
 		resp, err := client.Do(redeem())
 		read(resp, err, http.StatusServiceUnavailable, &blocked)
-		if blocked.Detail != "inactive signing grant" {
-			t.Fatal("expected issuer profile denial")
+		if blocked.Detail != expected {
+			t.Fatalf("expected issuer profile denial %q, got %q", expected, blocked.Detail)
 		}
 	}
-	expectDenied()
+	expectDenied("inactive signing grant")
 	if suspendPending {
 		for _, name := range []string{documentRef, requestRef} {
 			_, err := admin.Logical().Write("transit/keys/"+name+"/rotate", map[string]any{})
@@ -259,7 +259,7 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 	}
 	// An active profile with a different verification method is also denied.
 	control = restart()
-	expectDenied()
+	expectDenied("Approved issuer binding changed")
 	reply(control, "blocked")
 	control = restart()
 	defer control.Close()

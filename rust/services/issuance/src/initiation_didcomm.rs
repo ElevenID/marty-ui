@@ -32,10 +32,10 @@ use url::Host;
 use crate::{
     credential::{
         apply_issuer_context, didcomm_format_policy, materialize_credential,
-        reject_retired_open_badge, reserved_credential_id, CredentialBuilder,
-        CredentialIssuanceError, CredentialLifecycle, CredentialMaterializationContext,
-        CredentialTransaction, CredentialTransactionStatus, IssuedCredential,
-        IssuerContextResolver, VerifiedCredentialProof,
+        reject_retired_open_badge, reserved_credential_id, validate_bound_issuer,
+        CredentialBuilder, CredentialIssuanceError, CredentialLifecycle,
+        CredentialMaterializationContext, CredentialTransaction, CredentialTransactionStatus,
+        IssuedCredential, IssuerContextResolver, VerifiedCredentialProof,
     },
     didcomm_kms::RegisteredDidcommKms,
     initiation_response::{
@@ -1195,12 +1195,16 @@ impl NativeInitiationDidcommDelivery {
             .resolve(&prepared_transaction, &policy.remote_format, false)
             .await
             .map_err(|_| NativeInitiationDidcommDeliveryError::CredentialUnavailable)?;
+        validate_bound_issuer(&prepared_transaction, &initial_issuer)
+            .map_err(|_| NativeInitiationDidcommDeliveryError::CredentialUnavailable)?;
         apply_issuer_context(&mut prepared_transaction, &initial_issuer);
         let issuer = self
             .ports
             .issuer_resolver
             .resolve(&prepared_transaction, &policy.remote_format, true)
             .await
+            .map_err(|_| NativeInitiationDidcommDeliveryError::CredentialUnavailable)?;
+        validate_bound_issuer(&prepared_transaction, &issuer)
             .map_err(|_| NativeInitiationDidcommDeliveryError::CredentialUnavailable)?;
         apply_issuer_context(&mut prepared_transaction, &issuer);
         self.ports
@@ -1880,6 +1884,7 @@ mod tests {
 
     fn transaction() -> CredentialTransaction {
         CredentialTransaction {
+            issuer_key_binding: None,
             jwt_vc_profile: None,
             jwt_vc_signing_timing: None,
             issuance_intent: None,
