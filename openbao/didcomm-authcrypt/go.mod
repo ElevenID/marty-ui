@@ -1,10 +1,11 @@
 module github.com/ElevenID/marty-ui/openbao/didcomm-authcrypt
 
-go 1.26.0
+go 1.26.11
 
 require (
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/hashicorp/go-hclog v1.6.3
+	github.com/idfoundry/oid4vcgo v0.0.0
 	github.com/openbao/openbao/api/v2 v2.5.1
 	github.com/openbao/openbao/sdk/v2 v2.5.1
 )
@@ -59,3 +60,5 @@ require (
 	google.golang.org/protobuf v1.36.11 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
+
+replace github.com/idfoundry/oid4vcgo => github.com/ElevenID/OID4VCgo v0.0.0-20261221165756-6ceb32748167
