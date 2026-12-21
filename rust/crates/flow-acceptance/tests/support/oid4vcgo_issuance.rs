@@ -3,6 +3,9 @@
 use super::*;
 use marty_issuance_service::{
     client_auth::RegisteredClientAuthenticator,
+    credential_management_grpc::IssuanceGrpcPlatform,
+    transaction_postgres::PostgresTransactionReadRepository,
+    transaction_reads::TransactionReadService,
     credential::{
         BuiltCredential, CredentialBuildRequest, CredentialBuilder,
         CredentialIssuanceError, CredentialIssuanceService,
@@ -223,7 +226,10 @@ impl ManagedGrant {
     }
 }
 
-async fn approval(pool: &PgPool, id: &str, org: &str, profile: &str) -> Result<Option<Value>, sqlx::Error> {
+async fn approval<'a>(
+    pool: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+    id: &str, org: &str, profile: &str,
+) -> Result<Option<Value>, sqlx::Error> {
     sqlx::query_scalar("SELECT a.binding FROM public.oid4vcgo_approvals a
         JOIN issuance_service.issuance_transactions t ON t.id=a.transaction_id
           AND t.organization_id=a.organization_id AND t.issuer_profile_id=a.profile_id
@@ -241,7 +247,7 @@ pub(super) async fn issue(
     socket: &Path,
     grant: Arc<ManagedGrant>,
     status_url: &str,
-) -> ExistingCredential {
+) -> (ExistingCredential, IssuanceGrpcPlatform) {
     let key = uuid::Uuid::new_v4().simple().to_string();
     let tokens = Arc::new(PostgresTokenExchangeRepository::new(pool.clone(), &key));
     let exchange_service = TokenExchangeService::new(
@@ -300,13 +306,24 @@ pub(super) async fn issue(
     assert_eq!(approval(pool, tx, &org_id, &profile_id).await.unwrap(), Some(signer.grant.binding()));
     assert!(approval(pool, tx, &uuid::Uuid::new_v4().to_string(), &profile_id).await.unwrap().is_none());
     assert!(approval(pool, tx, &org_id, "another-profile").await.unwrap().is_none());
+    // Backdate only inside a rolled-back fixture transaction.
+    let mut expired = pool.begin().await.unwrap();
+    sqlx::query("UPDATE public.oid4vcgo_approvals SET expires_at=clock_timestamp() WHERE transaction_id=$1")
+        .bind(tx).execute(&mut *expired).await.unwrap();
+    assert!(approval(&mut *expired, tx, &org_id, &profile_id).await.unwrap().is_none());
+    expired.rollback().await.unwrap();
     let mut revoked = signer.grant.profile.clone();
     revoked["status"] = json!("revoked");
     signer.grant.store.put(&org.to_string(), &profile_id, revoked).await.unwrap();
-    let projected = InitiationOfferProjector::new(BASE, catalog).unwrap()
-        .project(recovered, &request).await.unwrap();
+    let projector = InitiationOfferProjector::new(BASE, catalog).unwrap();
+    let projected = projector.project(recovered, &request).await.unwrap();
     let transaction = projected.id;
     let service = credentials(pool, &repository, &nonces, &signer, status_url);
+    let platform = IssuanceGrpcPlatform::new(
+        initiation, projector, exchange_service.clone(), service.clone(),
+        TransactionReadService::new(Arc::new(PostgresTransactionReadRepository::new(pool.clone())), None, BASE),
+        BASE,
+    );
     // Mount only the three production wallet handlers on the disposable listener.
     let runtime = IssuanceRuntime::new(&config).unwrap();
     let discovery = || marty_oid4vci::discovery::StaticDiscoveryDocuments::new(
@@ -358,7 +375,7 @@ pub(super) async fn issue(
     let issued = repository.credential_by_transaction(&transaction).await.unwrap().unwrap();
     let committed = json!({"credential":issued.credential,"notification_id":issued.notification_id});
     assert_eq!(exchange(socket, committed), "received");
-    issued
+    (issued, platform)
 }
 
 async fn resume(input: Value) {

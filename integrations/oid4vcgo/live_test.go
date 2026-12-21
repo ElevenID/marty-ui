@@ -238,17 +238,17 @@ func provisionDocumentRole(t *testing.T, admin *api.Client, version int) {
 	check(t, err)
 }
 
-func documentWorkload(t *testing.T, admin *api.Client, ca string, version int, spki []byte) crypto.Signer {
+func documentWorkload(t *testing.T, admin *api.Client, ca string, version int) *api.Client {
 	t.Helper()
 	path := fmt.Sprintf("auth/approle/role/mdl-v%d/", version)
 	role, err := admin.Logical().Read(path + "role-id")
 	check(t, err)
 	secret, err := admin.Logical().Write(path+"secret-id", map[string]any{})
 	check(t, err)
-	return loginDocumentSigner(t, admin.Address(), ca, role.Data["role_id"].(string), secret.Data["secret_id"].(string), version, spki)
+	return loginDocumentWorkload(t, admin.Address(), ca, role.Data["role_id"].(string), secret.Data["secret_id"].(string))
 }
 
-func loginDocumentSigner(t *testing.T, address, ca, role, secret string, version int, spki []byte) crypto.Signer {
+func loginDocumentWorkload(t *testing.T, address, ca, role, secret string) *api.Client {
 	t.Helper()
 	cfg := api.DefaultConfig()
 	cfg.Address, cfg.MaxRetries, cfg.Timeout, cfg.DisableRedirects = address, 0, 3*time.Second, true
@@ -262,7 +262,7 @@ func loginDocumentSigner(t *testing.T, address, ca, role, secret string, version
 		t.Fatal("missing workload grant")
 	}
 	client.SetToken(session.Auth.ClientToken)
-	return transitSigner(t, client, documentRef, version, spki)
+	return client
 }
 
 func checkSpent(t *testing.T, signer crypto.Signer) {
@@ -348,7 +348,7 @@ func TestLiveResponse(t *testing.T) {
 				provisionDocumentRole(t, admin, 1)
 				spki, err := x509.MarshalPKIXPublicKey(signers.document.Public())
 				check(t, err)
-				once := documentWorkload(t, admin, ca, 1, spki)
+				once := transitSigner(t, documentWorkload(t, admin, ca, 1), documentRef, 1, spki)
 				digest := sha256.Sum256([]byte("document workload"))
 				_, err = once.Sign(rand.Reader, digest[:], crypto.SHA256)
 				check(t, err)
@@ -380,6 +380,15 @@ func TestLiveResponse(t *testing.T) {
 					// The pending case rotated both keys after its offer was created.
 					signers = provisionSigners(t, admin, 2)
 					provisionDocumentRole(t, admin, 2)
+					// The old role must fail at the ACL even though both versions exist.
+					old := documentWorkload(t, admin, ca, 1)
+					_, err = old.Logical().Write("transit/sign/"+documentRef, map[string]any{
+						"key_version": 2, "input": base64.StdEncoding.EncodeToString(digest[:]), "prehashed": true,
+					})
+					var denial *api.ResponseError
+					if !errors.As(err, &denial) || denial.StatusCode != 403 {
+						t.Fatal("expected version-scoped Transit policy denial")
+					}
 					for _, adult := range []bool{true, false} {
 						t.Run(fmt.Sprintf("registered/age_over_18=%t", adult), func(t *testing.T) {
 							registeredExchange(t, signers, admin, ca, flow == "dcapi", "", adult, false, workload)

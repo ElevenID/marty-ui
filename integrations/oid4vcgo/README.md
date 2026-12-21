@@ -232,10 +232,12 @@ claims or changes to the committed flow. The Revocation Profile service uses
 PostgreSQL for reservations and Redis for token status lists. The test
 checks the allocated index and public HTTP JSON against the stored list
 at issuance (0), suspension (2) and revocation (1). It also checks each
-transition on the Issuance event bus for the same tenant, template,
-credential and transaction. The mDL still uses the issuer-bound status
-reference. Signed third-party status lists and external event consumers
-remain outside this test.
+transition through an authenticated loopback Issuance gRPC subscriber for
+the same tenant, template, credential and transaction. Anonymous subscription
+fails. After each disconnect the client subscribes again and reconciles
+current status through GetCredentialStatus. Historical event replay and
+signed third-party status lists remain outside this test. The mDL still uses
+the issuer-bound status reference.
 
 For registered DC API the test controller uses the pinned OID4VCgo
 handover builder with the frozen nonce, expected origin and published

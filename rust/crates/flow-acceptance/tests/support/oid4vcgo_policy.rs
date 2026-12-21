@@ -13,7 +13,12 @@ use marty_issuance_service::{
         CredentialLifecycleAction, CredentialManagementRepository, CredentialManagementService,
         ManagedCredential,
     },
-    credential_management_events::{CredentialLifecycleEventBus, CredentialLifecycleEventFilter},
+    credential_management_events::CredentialLifecycleEventBus,
+    credential_management_grpc::CredentialManagementGrpcService,
+    issuance_proto::{
+        issuance_service_client::IssuanceServiceClient, issuance_service_server::IssuanceServiceServer,
+        GetCredentialStatusRequest, StreamCredentialEventsRequest,
+    },
     credential_management_http::CredentialManagementHttpService,
     credential_management_postgres::PostgresCredentialManagementRepository,
     http::router_with_credential_management,
@@ -40,7 +45,7 @@ pub(in super::super) struct Remote {
     issued_id: String,
     publication: Publication,
     pub(in super::super) active: std::sync::OnceLock<PresentationEvaluationRequest>,
-    servers: [tokio::task::JoinHandle<()>; 3],
+    servers: [tokio::task::JoinHandle<()>; 4],
 }
 
 impl Drop for Remote {
@@ -58,7 +63,7 @@ const STATUS_KEY: &str = "disposable-issuance-status-key-00000001";
 struct Publication {
     owner: rp::RevocationProfileService,
     base: String,
-    events: Arc<CredentialLifecycleEventBus>,
+    events_url: String,
     row: ManagedCredential,
 }
 
@@ -151,14 +156,28 @@ async fn migrate(pool: &PgPool, org: uuid::Uuid) {
         .unwrap();
 }
 
+fn internal<T>(message: T) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(message);
+    request.metadata_mut().insert("x-service-token", WORKLOAD.parse().unwrap());
+    request.set_timeout(Duration::from_secs(5));
+    request
+}
+
 impl Remote {
     // Re-evaluate after the committed Flow decision. Never restore a revoked row.
     pub(super) async fn check_inactive_status(&self) {
         let request = self.active.get().unwrap();
         let row = &self.publication.row;
-        let mut events = self.publication.events.subscribe(CredentialLifecycleEventFilter::new(
-            Some(&row.organization_id), Some(&row.credential_template_id), Vec::new(),
-        ));
+        let subscribe = || StreamCredentialEventsRequest {
+            organization_id: row.organization_id.clone(),
+            credential_template_id: row.credential_template_id.clone(),
+            event_types: vec![],
+        };
+        let connect = || IssuanceServiceClient::connect(self.publication.events_url.clone());
+        let mut client = connect().await.unwrap();
+        let denied = client.stream_credential_events(subscribe()).await.err().unwrap();
+        assert_eq!(denied.code(), tonic::Code::Unauthenticated);
+        let mut events = client.stream_credential_events(internal(subscribe())).await.unwrap().into_inner();
         for action in [
             CredentialLifecycleAction::Suspend,
             CredentialLifecycleAction::Revoke,
@@ -175,11 +194,24 @@ impl Remote {
                 .await
                 .unwrap();
             assert_eq!(state.status, action.target_status().as_str());
-            let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+            let event = tokio::time::timeout(Duration::from_secs(2), events.message()).await.unwrap().unwrap().unwrap();
+            assert_eq!(event.organization_id, row.organization_id);
+            assert_eq!(event.credential_template_id, row.credential_template_id);
             assert_eq!(event.event_type, action.event_type());
             assert_eq!(event.status, state.status);
             assert_eq!(event.credential_id, row.id);
             assert_eq!(event.transaction_id, row.transaction_id);
+            drop(events);
+            drop(client);
+            // Reconnect and subscribe before reconciling current state.
+            // The Issuance event bus has no historical replay log.
+            client = connect().await.unwrap();
+            events = client.stream_credential_events(internal(subscribe())).await.unwrap().into_inner();
+            let snapshot = client.get_credential_status(internal(GetCredentialStatusRequest {
+                credential_id: row.id.clone(),
+            })).await.unwrap().into_inner();
+            assert_eq!(snapshot.id, row.id);
+            assert_eq!(snapshot.status, state.status);
             self.publication.check(if matches!(action, CredentialLifecycleAction::Suspend) { 2 } else { 1 }).await;
             let before = self.status_reads.load(Ordering::SeqCst);
             let denied = self.client.evaluate(request).await.unwrap();
@@ -252,7 +284,7 @@ impl Remote {
         .unwrap();
         let (revocation, base, publisher) = start_publication(pool, &org.to_string()).await;
         let delivery = lifecycle(pool, &base);
-        let issued = issuance::issue(pool, org, template_id, fixture, socket, document, &base).await;
+        let (issued, platform) = issuance::issue(pool, org, template_id, fixture, socket, document, &base).await;
         let reference = marty_mdoc_status_binding::MdocStatusReference::from_issuer_signed_base64(
             &issued.credential,
         )
@@ -284,14 +316,24 @@ impl Remote {
         let reads = status_reads.clone();
         let reference = reference.to_string();
         let repository = Arc::new(PostgresCredentialManagementRepository::new(pool.clone()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let events_url = format!("http://{}", listener.local_addr().unwrap());
+        let events = CredentialLifecycleEventBus::default();
         let publication = Publication {
-            owner: revocation, base, events: Arc::new(CredentialLifecycleEventBus::default()),
+            owner: revocation, base, events_url,
             row: repository.get(&issued_id).await.unwrap().unwrap(),
         };
         publication.check(0).await;
         let lifecycle = CredentialManagementService::new(
-            repository, Arc::new(delivery.status_publisher()), publication.events.clone(),
+            repository, Arc::new(delivery.status_publisher()), Arc::new(events.clone()),
         );
+        let grpc = CredentialManagementGrpcService::new(lifecycle.clone(), events, platform, Some(WORKLOAD));
+        let subscriber = tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .add_service(IssuanceServiceServer::new(grpc))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                .await.unwrap();
+        });
         let status = CredentialManagementHttpService::new(lifecycle, Some(STATUS_KEY));
         let tenant = org.to_string();
         let active = status
@@ -494,7 +536,7 @@ impl Remote {
             issued_id,
             active: Default::default(),
             publication,
-            servers: [server, sources, publisher],
+            servers: [server, sources, publisher, subscriber],
         }
     }
 }
