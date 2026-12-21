@@ -852,7 +852,8 @@ mod oid4vcgo {
                 .is_err());
             verification.callback_secret = Some(uuid::Uuid::new_v4().to_string());
             owner.pending(id, &mut pending, &destination);
-            Some(listener)
+            let login = callback::pending(&owner.policy, id, verification.callback_secret.clone().unwrap()).await;
+            Some((listener, login))
         } else {
             pending["nonce"] = json!("fixture-nonce");
             if input.dc {
@@ -894,7 +895,8 @@ mod oid4vcgo {
         let gateway = wrap(flow, ORIGIN, None).await;
         if let Some(owner) = owner {
             check_decision(&gateway, &input, &pool, &owner).await;
-            callback::deliver(&pool, callback.unwrap(), &verification, id).await;
+            let (listener, login) = callback.unwrap();
+            callback::deliver(&pool, listener, &verification, id, login).await;
             server.abort();
             pool.close().await;
             return;

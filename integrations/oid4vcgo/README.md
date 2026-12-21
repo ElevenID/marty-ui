@@ -172,11 +172,15 @@ receipt against both the stored result and the callback, then retries the
 submission and compares all three rows.
 
 Only then does Flow dispatch the saved event to an organization-registered
-loopback listener. Auth's callback verifier checks the signed headers,
-timestamp, decision digest and receipt on each attempt. The receiver
-returns HTTP 503 once and accepts the retry. The delivered row must clear
-the destination and payload, and a third poll must find no work. This
-does not start an Auth login or contact an external destination.
+loopback listener. Before the wallet decision the harness saves a pending
+login with a fixture application binding and the frozen policy revision.
+Auth's callback application verifies the receipt, timestamp and signature.
+An age-only allow lacks a managed subject and must fail login without a
+member lookup. A deny also fails login. The receiver returns HTTP 503 after
+committing that result. Auth recognizes redelivery, and a simulated clock
+advance confirms claim expiry. The delivered row must clear the destination
+and payload, and a third poll must find no work. Registered age checks
+cannot be loaded as delegated challenges before or after completion.
 
 These eight callback cases deliberately use a prepared request, a fixture
 policy and a fixture trust profile. The signer CRL covers the certificate

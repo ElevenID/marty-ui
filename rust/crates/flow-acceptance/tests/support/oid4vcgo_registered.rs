@@ -604,6 +604,13 @@ pub(super) async fn run(
     let remote = owner.remote.as_ref().unwrap();
     let jwt = retrieve(&gateway, &path, nonce, 200).await;
     let stored = saved().await.unwrap().unwrap();
+    // Ordinary registered age checks cannot double as delegated challenges.
+    use marty_delegated_authority::DelegationOid4vpChallengeStore;
+    let delegated = marty_flow::FlowDelegationOid4vpChallengeStore::new(repository.clone());
+    let challenge = uuid::Uuid::parse_str(&input.flow).unwrap();
+    let grant = uuid::Uuid::new_v4();
+    let delegation = || delegated.load_active(owner.policy.organization_id, grant, challenge);
+    assert!(delegation().await.is_err());
     let context = &stored.context;
     let frozen = &context["_marty_presentation_request_v1"];
     assert!(frozen == &before.context["_marty_presentation_request_v1"]);
@@ -671,6 +678,7 @@ pub(super) async fn run(
     catalog.change_rule(false).await;
     check_decision(&gateway, &input, pool, &owner).await;
     let committed = saved().await.unwrap().unwrap();
+    assert!(delegation().await.is_err());
     remote.check_inactive_status().await;
     remote.check_catalog_changes(&owner.policy).await;
     assert!(saved().await.unwrap().unwrap() == committed);
