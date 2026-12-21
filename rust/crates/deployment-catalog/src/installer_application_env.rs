@@ -39,6 +39,12 @@ pub struct ApplicationParameters {
     pub edge_port: u16,
     pub openbao_port: u16,
 }
+pub(crate) enum ApplicationImages<'a> {
+    Released(&'a BTreeMap<String, String>),
+    // These references come from the signed disposable stage's verified lock.
+    ManagedAuthQualification(&'a BTreeMap<String, String>),
+}
+
 #[derive(Serialize)]
 pub struct ApplicationEnvironment {
     pub env_bytes: Vec<u8>,
@@ -124,7 +130,7 @@ pub fn render(
         compose,
         tls_fragment,
         p,
-        images,
+        ApplicationImages::Released(images),
         None,
         None,
         None,
@@ -141,7 +147,7 @@ pub(crate) fn render_selected(
     compose: &str,
     tls_fragment: &str,
     p: &ApplicationParameters,
-    images: &BTreeMap<String, String>,
+    image_source: ApplicationImages<'_>,
     foundation: Option<&crate::installer_foundation::Selection>,
     hosting: Option<&crate::installer_hosting::Selection>,
     settings: Option<&crate::installer_settings::Selection>,
@@ -182,13 +188,30 @@ pub(crate) fn render_selected(
         ports.iter().all(|port| *port >= 1024)
             && ports.into_iter().collect::<BTreeSet<_>>().len() == 5,
     )?;
-    let image_pattern=regex::Regex::new(r"\Aghcr\.io/elevenid/marty-ui-oss/(services|keycloak|openbao-didcomm)@sha256:[0-9a-f]{64}\z").unwrap();
+    let (images, qualification) = match image_source {
+        ApplicationImages::Released(images) => (images, false),
+        ApplicationImages::ManagedAuthQualification(images) => {
+            require(external_oidc.is_some())?;
+            (images, true)
+        }
+    };
     let selected = |role: &str, repository: &str| -> Result<String> {
         let image = images.get(role).ok_or(REFUSED)?;
-        require(
-            image_pattern.is_match(image)
-                && image.starts_with(&format!("ghcr.io/elevenid/marty-ui-oss/{repository}@")),
-        )?;
+        let released = format!("ghcr.io/elevenid/marty-ui-oss/{repository}@sha256:");
+        let digest = image
+            .strip_prefix(&released)
+            .or_else(|| match (qualification, repository) {
+                (true, "services") => {
+                    image.strip_prefix("localhost:5000/marty-auth-preview/services@sha256:")
+                }
+                _ => None,
+            });
+        require(digest.is_some_and(|value| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }))?;
         Ok(image.clone())
     };
     let services = selected("gateway", "services")?;
@@ -576,7 +599,7 @@ mod tests {
             COMPOSE,
             &tls(),
             &parameters(),
-            &images(),
+            ApplicationImages::Released(&images()),
             None,
             Some(&selection),
             None,
@@ -606,7 +629,7 @@ mod tests {
                 COMPOSE,
                 &tls(),
                 &parameters(),
-                &selected_images,
+                ApplicationImages::Released(&selected_images),
                 None,
                 None,
                 None,
@@ -640,7 +663,7 @@ mod tests {
             COMPOSE,
             &tls(),
             &parameters(),
-            &selected_images,
+            ApplicationImages::Released(&selected_images),
             None,
             None,
             None,
@@ -655,6 +678,45 @@ mod tests {
         assert!(!text.contains("KEYCLOAK_REALM="));
         assert!(!result.operator_account_created);
         assert!(!result.installation_ready);
+
+        let preview_services = format!(
+            "localhost:5000/marty-auth-preview/services@sha256:{}",
+            "a".repeat(64)
+        );
+        for role in ["gateway", "signing-keys", "issuance", "issuance-native"] {
+            selected_images.insert(role.into(), preview_services.clone());
+        }
+        let render_with = |images| {
+            render_selected(
+                EXAMPLE,
+                COMPOSE,
+                &tls(),
+                &parameters(),
+                images,
+                None,
+                None,
+                None,
+                Some(&oidc),
+            )
+        };
+        assert!(render_with(ApplicationImages::Released(&selected_images)).is_err());
+        let preview = render_with(ApplicationImages::ManagedAuthQualification(
+            &selected_images,
+        ))
+        .unwrap();
+        let text = String::from_utf8(preview.env_bytes).unwrap();
+        assert!(text.contains(&format!("MARTY_ISSUANCE_IMAGE='{preview_services}'\n")));
+        assert!(!preview.installation_ready);
+
+        let mut wrong_repository = selected_images.clone();
+        wrong_repository.insert(
+            "gateway".into(),
+            preview_services.replace("localhost:5000", "registry.example.test"),
+        );
+        assert!(render_with(ApplicationImages::ManagedAuthQualification(
+            &wrong_repository
+        ))
+        .is_err());
     }
 
     #[test]
@@ -698,7 +760,7 @@ mod tests {
             COMPOSE,
             &tls(),
             &parameters,
-            &images(),
+            ApplicationImages::Released(&images()),
             None,
             Some(&selection),
             None,
@@ -735,7 +797,7 @@ mod tests {
             COMPOSE,
             &tls(),
             &parameters,
-            &images(),
+            ApplicationImages::Released(&images()),
             None,
             Some(&selection),
             None,

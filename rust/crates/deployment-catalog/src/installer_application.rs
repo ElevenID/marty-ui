@@ -2,7 +2,7 @@
 //! Service topology, limits and lifecycle dependencies live in verified YAML.
 #![cfg(target_os = "linux")]
 use crate::{
-    installer_application_env::{self, ApplicationParameters},
+    installer_application_env::{self, ApplicationImages, ApplicationParameters},
     installer_compose::{
         BoundFile, ComposeInputs, ComposeReceipt, ComposeSession, RuntimeCleanupPlan,
         RUNTIME_CLEANUP_PLAN,
@@ -526,7 +526,11 @@ fn start_inner(
         &bundle_text(bundle, "docker-compose.yml", 262144)?,
         std::str::from_utf8(&tls).map_err(|_| "invalid TLS environment fragment")?,
         &parameters,
-        images,
+        if owner_review {
+            ApplicationImages::ManagedAuthQualification(images)
+        } else {
+            ApplicationImages::Released(images)
+        },
         foundation.as_ref(),
         Some(&hosting),
         state

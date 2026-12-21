@@ -142,7 +142,9 @@ fn legacy_journal_remains_readable_but_a_partial_new_selection_is_not_adopted() 
 
 #[test]
 fn selected_public_values_reach_canonical_environment_and_survive_generation_selection() {
-    use crate::installer_application_env::{render_selected, ApplicationParameters};
+    use crate::installer_application_env::{
+        render_selected, ApplicationImages, ApplicationParameters,
+    };
     let root = private_root();
     let config = configuration(
         json!({"ORGANIZATION_CREATION_ENABLED":true,
@@ -206,7 +208,7 @@ fn selected_public_values_reach_canonical_environment_and_survive_generation_sel
         include_str!("../../../../docker-compose.selfhost.prod.yml"),
         &tls,
         &parameters,
-        &images,
+        ApplicationImages::Released(&images),
         None,
         None,
         Some(&selected),
