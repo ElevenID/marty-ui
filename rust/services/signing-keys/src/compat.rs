@@ -438,23 +438,37 @@ impl SigningCompatibilityService {
         let profile = &identity["issuer_profile"];
         if profile["signing_service_id"] == "managed-openbao-transit"
             && identity["algorithm"] == "ES256"
-            && matches!((request.credential_format.as_deref(), request.key_purpose.as_deref()),
+            && matches!(
+                (
+                    request.credential_format.as_deref(),
+                    request.key_purpose.as_deref()
+                ),
                 (Some("mso_mdoc"), Some("mdoc_dsc")) | (Some("dc+sd-jwt"), Some("vc_jwt_issuer"))
             )
         {
-            if request.key_version.is_some() && (request.key_version == Some(0)
-                || request.verification_method_id.as_deref() != identity["verification_method_id"].as_str()
-                || profile["verification_method_id"].as_str()
-                    .and_then(|method| normalize_method_id(&request.issuer_did, method)).as_deref()
-                    != identity["verification_method_id"].as_str())
+            if request.key_version.is_some()
+                && (request.key_version == Some(0)
+                    || request.verification_method_id.as_deref()
+                        != identity["verification_method_id"].as_str()
+                    || profile["verification_method_id"]
+                        .as_str()
+                        .and_then(|method| normalize_method_id(&request.issuer_did, method))
+                        .as_deref()
+                        != identity["verification_method_id"].as_str())
             {
-                return Err(CompatibilityError::Conflict("Approved issuer verification method is no longer active".into()));
+                return Err(CompatibilityError::Conflict(
+                    "Approved issuer verification method is no longer active".into(),
+                ));
             }
             let reference = required(profile, "signing_key_reference")?;
             if !crate::registry::managed_profile_key_belongs_to_tenant(
-                &request.organization_id, profile, reference,
+                &request.organization_id,
+                profile,
+                reference,
             ) {
-                return Err(CompatibilityError::Conflict("Managed issuer key is outside its profile".into()));
+                return Err(CompatibilityError::Conflict(
+                    "Managed issuer key is outside its profile".into(),
+                ));
             }
             let mut service = service_for(&registry, "managed-openbao-transit")
                 .ok_or(CompatibilityError::ServiceNotFound)?;
@@ -464,20 +478,29 @@ impl SigningCompatibilityService {
             }
             let metadata = kms::read_managed_openbao(ProviderRequest {
                 service_config: Value::Object(service),
-            }).await.map_err(map_kms_error)?;
-            let version = metadata["selected_version"].as_str()
+            })
+            .await
+            .map_err(map_kms_error)?;
+            let version = metadata["selected_version"]
+                .as_str()
                 .and_then(|value| value.parse::<u64>().ok())
                 .filter(|value| *value > 0)
                 .ok_or(CompatibilityError::Unavailable)?;
-            if request.key_version.is_some_and(|expected| expected != version)
+            if request
+                .key_version
+                .is_some_and(|expected| expected != version)
                 || metadata["status"] != "active"
                 || !documents::same_public_jwk(&identity["public_jwk"], &metadata["public_jwk"])
             {
-                return Err(CompatibilityError::Conflict("DID verification method does not match the approved managed key".into()));
+                return Err(CompatibilityError::Conflict(
+                    "DID verification method does not match the approved managed key".into(),
+                ));
             }
             identity["key_version"] = json!(version);
         } else if request.key_version.is_some() {
-            return Err(CompatibilityError::Conflict("Issuer key version is not supported by this profile".into()));
+            return Err(CompatibilityError::Conflict(
+                "Issuer key version is not supported by this profile".into(),
+            ));
         }
         Ok(identity)
     }
@@ -642,7 +665,8 @@ impl SigningCompatibilityService {
         request: &ServiceSignRequest,
         authorization: SignAuthorization,
     ) -> Result<Value, CompatibilityError> {
-        self.sign_with_service_bound(service_id, request, authorization, None).await
+        self.sign_with_service_bound(service_id, request, authorization, None)
+            .await
     }
 
     async fn sign_with_service_bound(
@@ -840,7 +864,8 @@ impl SigningCompatibilityService {
         }
         // Receipt keys use explicitly registered custody services. Re-read
         // their provider key too; a stale DID must not authorize a rotated key.
-        let managed_binding = identity["key_version"].as_u64()
+        let managed_binding = identity["key_version"]
+            .as_u64()
             .map(|version| (version, &identity["public_jwk"]));
         if (service_id == "managed-openbao-transit" && managed_binding.is_none())
             || profile_purpose == marty_signing_grant::delegated_decision::KEY_PURPOSE
@@ -2715,10 +2740,13 @@ fn validate_prepared_issuer_binding(
         ));
     }
     if request.expected_key_version.is_some_and(|version| {
-        version == 0 || request.expected_public_jwk.is_none()
+        version == 0
+            || request.expected_public_jwk.is_none()
             || identity["key_version"].as_u64() != Some(version)
     }) {
-        return Err(CompatibilityError::Conflict("Issuer key version changed after credential preparation".into()));
+        return Err(CompatibilityError::Conflict(
+            "Issuer key version changed after credential preparation".into(),
+        ));
     }
     if let Some(expected) = &request.expected_public_jwk {
         if request

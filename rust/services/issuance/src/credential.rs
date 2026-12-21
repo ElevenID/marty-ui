@@ -421,15 +421,22 @@ pub struct IssuerKeyBinding {
 }
 
 impl IssuerKeyBinding {
-    fn capture(issuer: &IssuerContext, format: &str) -> Result<Option<Self>, CredentialIssuanceError> {
+    fn capture(
+        issuer: &IssuerContext,
+        format: &str,
+    ) -> Result<Option<Self>, CredentialIssuanceError> {
         if issuer.signing_service_id != "managed-openbao-transit"
             || issuer.algorithm != "ES256"
             || !matches!(format, "mso_mdoc" | "dc+sd-jwt")
         {
             return Ok(None);
         }
-        let invalid = || CredentialIssuanceError::IssuerUnavailable("No approved issuer key version".into());
-        let key_reference = issuer.signing_key_reference().ok_or_else(invalid)?.to_owned();
+        let invalid =
+            || CredentialIssuanceError::IssuerUnavailable("No approved issuer key version".into());
+        let key_reference = issuer
+            .signing_key_reference()
+            .ok_or_else(invalid)?
+            .to_owned();
         let verification_method_id = issuer.verification_method_id.clone().ok_or_else(invalid)?;
         let version = issuer.managed_key_version().ok_or_else(invalid)?;
         let key = issuer.public_jwk.as_ref().ok_or_else(invalid)?;
@@ -439,7 +446,12 @@ impl IssuerKeyBinding {
         let public_jwk = serde_json::json!({
             "kty": key["kty"], "crv": key["crv"], "x": key["x"], "y": key["y"]
         });
-        let binding = Self { key_reference, verification_method_id, version, public_jwk };
+        let binding = Self {
+            key_reference,
+            verification_method_id,
+            version,
+            public_jwk,
+        };
         if !binding.valid_public_key() {
             return Err(invalid());
         }
@@ -450,12 +462,17 @@ impl IssuerKeyBinding {
         !self.key_reference.trim().is_empty()
             && !self.verification_method_id.trim().is_empty()
             && self.version > 0
-            && self.public_jwk.as_object().is_some_and(|key| key.len() == 4)
+            && self
+                .public_jwk
+                .as_object()
+                .is_some_and(|key| key.len() == 4)
             && self.public_jwk["kty"] == "EC"
             && self.public_jwk["crv"] == "P-256"
             && ["x", "y"].iter().all(|name| {
                 self.public_jwk[*name].as_str().is_some_and(|value| {
-                    URL_SAFE_NO_PAD.decode(value).is_ok_and(|point| point.len() == 32)
+                    URL_SAFE_NO_PAD
+                        .decode(value)
+                        .is_ok_and(|point| point.len() == 32)
                 })
             })
             && marty_crypto::jwk::PublicJwk::from_json(&self.public_jwk.to_string()).is_ok()
@@ -463,12 +480,18 @@ impl IssuerKeyBinding {
 
     fn validate(&self, transaction: &CredentialTransaction) -> Result<(), CredentialIssuanceError> {
         if !self.valid_public_key()
-            || transaction.issuer_profile_id.as_deref().is_none_or(str::is_empty)
+            || transaction
+                .issuer_profile_id
+                .as_deref()
+                .is_none_or(str::is_empty)
             || transaction.issuer_did.as_deref().is_none_or(str::is_empty)
             || transaction.issuer_mode != "org_managed"
             || transaction.issuer_algorithm.as_deref() != Some("ES256")
             || transaction.signing_service_id.as_deref() != Some("managed-openbao-transit")
-            || !matches!(remote_credential_format(&transaction.credential_payload_format).as_deref(), Ok("mso_mdoc" | "dc+sd-jwt"))
+            || !matches!(
+                remote_credential_format(&transaction.credential_payload_format).as_deref(),
+                Ok("mso_mdoc" | "dc+sd-jwt")
+            )
         {
             return Err(CredentialIssuanceError::InvalidTransactionState);
         }
@@ -504,7 +527,9 @@ pub(crate) fn validate_bound_issuer(
             || transaction.issuer_algorithm.as_deref() != Some(issuer.algorithm.as_str())
             || transaction.signing_service_id.as_deref() != Some(issuer.signing_service_id.as_str())
         {
-            return Err(CredentialIssuanceError::IssuerUnavailable("Approved issuer binding changed".into()));
+            return Err(CredentialIssuanceError::IssuerUnavailable(
+                "Approved issuer binding changed".into(),
+            ));
         }
     }
     Ok(())
@@ -515,9 +540,10 @@ impl IssuerContext {
         if self.signing_service_id != "managed-openbao-transit" || self.algorithm != "ES256" {
             return None;
         }
-        self.raw_context.get("key_version").and_then(|value| {
-            value.as_u64().or_else(|| value.as_str()?.parse().ok())
-        }).filter(|version| *version > 0)
+        self.raw_context
+            .get("key_version")
+            .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
+            .filter(|version| *version > 0)
     }
 
     /// Return the remote key selected by the resolved issuer profile only

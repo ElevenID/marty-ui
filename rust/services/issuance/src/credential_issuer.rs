@@ -129,9 +129,16 @@ impl HttpIssuerContextResolver {
         algorithm: &str,
     ) -> Result<Value, CredentialIssuanceError> {
         self.resolve_raw_for_binding(
-            operation, organization_id, issuer_did, issuer_mode, credential_format,
-            key_purpose, algorithm, None,
-        ).await
+            operation,
+            organization_id,
+            issuer_did,
+            issuer_mode,
+            credential_format,
+            key_purpose,
+            algorithm,
+            None,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -222,7 +229,10 @@ impl HttpIssuerContextResolver {
             if let Some(binding) = binding {
                 request.query(&[
                     ("key_version", binding.version.to_string()),
-                    ("verification_method_id", binding.verification_method_id.clone()),
+                    (
+                        "verification_method_id",
+                        binding.verification_method_id.clone(),
+                    ),
                 ])
             } else {
                 request

@@ -293,7 +293,12 @@ where
                 .as_ref()
                 .map(|value| json!(value)),
         )
-        .bind(transaction.issuer_key_binding.as_ref().map(|value| json!(value)))
+        .bind(
+            transaction
+                .issuer_key_binding
+                .as_ref()
+                .map(|value| json!(value)),
+        )
         .fetch_optional(executor)
         .await
         .map_err(|_| CredentialIssuanceError::RepositoryUnavailable)?
@@ -380,7 +385,12 @@ where
         .bind(&prepared.issuer_algorithm)
         .bind(&prepared.signing_service_id)
         .bind(application_id)
-        .bind(prepared.issuer_key_binding.as_ref().map(|binding| json!(binding)));
+        .bind(
+            prepared
+                .issuer_key_binding
+                .as_ref()
+                .map(|binding| json!(binding)),
+        );
     query
         .fetch_optional(executor)
         .await
@@ -1338,7 +1348,12 @@ impl InitiationDidcommRepository for PostgresCredentialRepository {
             .bind(&transaction.signing_service_id)
             .bind(&transaction.organization_id)
             .bind(transaction.status.as_str())
-            .bind(transaction.issuer_key_binding.as_ref().map(|binding| json!(binding)))
+            .bind(
+                transaction
+                    .issuer_key_binding
+                    .as_ref()
+                    .map(|binding| json!(binding)),
+            )
             .fetch_optional(&self.pool)
             .await
             .map_err(repository_error)?

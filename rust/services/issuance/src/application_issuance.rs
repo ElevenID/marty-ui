@@ -1,7 +1,7 @@
 //! Provider-neutral application issuance primitives and required issuer validation.
 use crate::credential::{
-    bind_issuer_context, remote_credential_format, CredentialIssuanceError, CredentialTransaction, IssuerContext,
-    IssuerContextResolver,
+    bind_issuer_context, remote_credential_format, CredentialIssuanceError, CredentialTransaction,
+    IssuerContext, IssuerContextResolver,
 };
 use crate::internal_application_diagnostics::InternalApplicationDiagnosticCategory;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};

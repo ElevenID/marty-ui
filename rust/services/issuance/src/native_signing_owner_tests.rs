@@ -96,15 +96,23 @@ fn native_resolution_posts_the_exact_owner_selection_and_preserves_legacy_query_
     };
     let request = resolver
         .context_request(
-            "org-selected", ISSUER, Some("org_managed"), "mso_mdoc", "mdoc_dsc",
-            "ES256", Some(&binding),
+            "org-selected",
+            ISSUER,
+            Some("org_managed"),
+            "mso_mdoc",
+            "mdoc_dsc",
+            "ES256",
+            Some(&binding),
         )
         .unwrap()
         .build()
         .unwrap();
     let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
     assert_eq!(body["key_version"], 3);
-    assert_eq!(body["verification_method_id"], binding.verification_method_id);
+    assert_eq!(
+        body["verification_method_id"],
+        binding.verification_method_id
+    );
     let legacy = HttpIssuerContextResolver::new(
         "https://gateway.example/internal/signing-keys"
             .parse()

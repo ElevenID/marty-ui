@@ -2903,8 +2903,14 @@ async fn assert_initiation_idempotency_race(repository: &PostgresCredentialRepos
     let second = second.unwrap();
     assert_ne!(first.created, second.created);
     let winner = if first.created { &transaction } else { &retry };
-    assert_eq!(first.transaction.issuer_key_binding, winner.issuer_key_binding);
-    assert_eq!(second.transaction.issuer_key_binding, winner.issuer_key_binding);
+    assert_eq!(
+        first.transaction.issuer_key_binding,
+        winner.issuer_key_binding
+    );
+    assert_eq!(
+        second.transaction.issuer_key_binding,
+        winner.issuer_key_binding
+    );
     assert_eq!(first.transaction.id, second.transaction.id);
     assert_eq!(first.transaction.created_at, second.transaction.created_at);
     assert_eq!(first.transaction.expires_at, second.transaction.expires_at);

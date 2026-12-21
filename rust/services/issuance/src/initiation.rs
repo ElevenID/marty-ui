@@ -11,8 +11,8 @@ use thiserror::Error;
 use time::{Duration, OffsetDateTime};
 
 use crate::credential::{
-    bind_issuer_context, remote_credential_format, CredentialTransaction, CredentialTransactionStatus,
-    IssuerContextResolver,
+    bind_issuer_context, remote_credential_format, CredentialTransaction,
+    CredentialTransactionStatus, IssuerContextResolver,
 };
 
 const IDEMPOTENCY_KEY_PREFIX: &str = "marty:issuance-idempotency-key:v1:";

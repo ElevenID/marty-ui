@@ -803,7 +803,9 @@ impl DidSigner for HttpDidSigner {
         if request.expected_key_version.is_some_and(|expected| {
             body.extra.get("key_version").and_then(Value::as_u64) != Some(expected)
         }) {
-            return Err(signing_error("DID-mediated signer returned a different key version"));
+            return Err(signing_error(
+                "DID-mediated signer returned a different key version",
+            ));
         }
         if body.ok != Some(true) {
             return Err(signing_error(

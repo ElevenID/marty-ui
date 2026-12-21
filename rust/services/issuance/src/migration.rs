@@ -300,7 +300,9 @@ pub async fn validate_issuer_key_binding(pool: &PgPool) -> Result<(), sqlx::Erro
     validate_issuer_key_binding_connection(&mut conn).await
 }
 
-async fn validate_issuer_key_binding_connection(connection: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
+async fn validate_issuer_key_binding_connection(
+    connection: &mut sqlx::PgConnection,
+) -> Result<(), sqlx::Error> {
     let binding_column: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM information_schema.columns
           WHERE table_schema = 'issuance_service' AND table_name = 'issuance_transactions'
@@ -311,7 +313,9 @@ async fn validate_issuer_key_binding_connection(connection: &mut sqlx::PgConnect
     .fetch_one(&mut *connection)
     .await?;
     if !binding_column {
-        return Err(sqlx::Error::Protocol("missing issuance key binding column".into()));
+        return Err(sqlx::Error::Protocol(
+            "missing issuance key binding column".into(),
+        ));
     }
     Ok(())
 }

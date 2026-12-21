@@ -31,11 +31,11 @@ use url::Host;
 
 use crate::{
     credential::{
-        apply_issuer_context, didcomm_format_policy, materialize_credential, validate_bound_issuer,
-        reject_retired_open_badge, reserved_credential_id, CredentialBuilder,
-        CredentialIssuanceError, CredentialLifecycle, CredentialMaterializationContext,
-        CredentialTransaction, CredentialTransactionStatus, IssuedCredential,
-        IssuerContextResolver, VerifiedCredentialProof,
+        apply_issuer_context, didcomm_format_policy, materialize_credential,
+        reject_retired_open_badge, reserved_credential_id, validate_bound_issuer,
+        CredentialBuilder, CredentialIssuanceError, CredentialLifecycle,
+        CredentialMaterializationContext, CredentialTransaction, CredentialTransactionStatus,
+        IssuedCredential, IssuerContextResolver, VerifiedCredentialProof,
     },
     didcomm_kms::RegisteredDidcommKms,
     initiation_response::{
