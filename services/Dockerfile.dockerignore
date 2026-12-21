@@ -49,3 +49,13 @@ rust/services/issuance/src/token_rate_limit_http_tests.rs
 rust/crates/flow-acceptance/tests/support/base_runtime_redis.rs
 rust/crates/flow-acceptance/tests/support/didcomm_gateway_replay.rs
 rust/services/delegated-authority/src/commands/delegated_authority_command_tests.rs
+
+# Only the Go worker's locked module and production source enter the image.
+!integrations/
+!integrations/oid4vcgo/
+!integrations/oid4vcgo/go.mod
+!integrations/oid4vcgo/go.sum
+!integrations/oid4vcgo/cmd/
+!integrations/oid4vcgo/cmd/issuer/
+!integrations/oid4vcgo/cmd/issuer/main.go
+!scripts/install-oid4vcgo-go-toolchain.sh

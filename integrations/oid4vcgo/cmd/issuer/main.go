@@ -27,18 +27,18 @@ const maxFrame = 4 << 20
 var denied = errors.New("credential worker rejected request")
 
 type operation struct {
-	IssuerID              string         `json:"issuer_id"`
-	VerificationMethodID  string         `json:"verification_method_id"`
-	CredentialID          string         `json:"credential_id"`
-	VCT                   string         `json:"vct"`
-	Subject               *string        `json:"subject"`
-	IssuerJWK             map[string]any `json:"issuer_jwk"`
-	HolderJWK             map[string]any `json:"holder_jwk"`
-	Claims                map[string]any `json:"claims"`
-	SelectiveDisclosure   []string       `json:"selective_disclosure"`
-	IssuedAt              int64          `json:"issued_at"`
-	ExpiresAt             int64          `json:"expires_at"`
-	CertificateChain      []string       `json:"certificate_chain"`
+	IssuerID             string         `json:"issuer_id"`
+	VerificationMethodID string         `json:"verification_method_id"`
+	CredentialID         string         `json:"credential_id"`
+	VCT                  string         `json:"vct"`
+	Subject              *string        `json:"subject"`
+	IssuerJWK            map[string]any `json:"issuer_jwk"`
+	HolderJWK            map[string]any `json:"holder_jwk"`
+	Claims               map[string]any `json:"claims"`
+	SelectiveDisclosure  []string       `json:"selective_disclosure"`
+	IssuedAt             int64          `json:"issued_at"`
+	ExpiresAt            int64          `json:"expires_at"`
+	CertificateChain     []string       `json:"certificate_chain"`
 }
 
 type exchange struct {
@@ -160,7 +160,7 @@ func (op operation) prepare() (sdjwtvc.Claims, sdjwtvc.IssueOptions, error) {
 	}
 	claims = sdjwtvc.Claims{
 		VCT: op.VCT, Iss: op.IssuerID, Nbf: &op.IssuedAt, Exp: &op.ExpiresAt,
-		CNF: map[string]any{"jwk": op.HolderJWK},
+		CNF:        map[string]any{"jwk": op.HolderJWK},
 		Additional: map[string]any{"jti": op.CredentialID, "iat": op.IssuedAt, "sub": *op.Subject},
 	}
 	for name, value := range op.Claims {

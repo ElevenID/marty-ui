@@ -53,7 +53,7 @@ func TestWorkerBoundSignature(t *testing.T) {
 			IssuerID: "did:example:issuer", VerificationMethodID: "did:example:issuer#key",
 			CredentialID: "urn:uuid:3a04ff88-e209-4d16-b13f-c15725f2669d", VCT: "urn:example:employee",
 			Subject: &subject, IssuerJWK: publicJWK(&issuer.PublicKey), HolderJWK: publicJWK(&holder.PublicKey),
-			Claims: map[string]any{"family_name": "Synthetic", "active": true},
+			Claims:              map[string]any{"family_name": "Synthetic", "active": true},
 			SelectiveDisclosure: []string{"family_name"}, IssuedAt: now, ExpiresAt: now + 600,
 		}
 		if err = writeFrame(w, op); err != nil {

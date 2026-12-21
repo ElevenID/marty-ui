@@ -72,7 +72,10 @@ impl HttpCredentialBuilder {
         request: &CredentialBuildRequest,
         claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
-        let binding = request.issuer_key_binding.as_ref().ok_or_else(worker_error)?;
+        let binding = request
+            .issuer_key_binding
+            .as_ref()
+            .ok_or_else(worker_error)?;
         let issuer_key = public_issuer_jwk(
             request.issuer.public_jwk.clone(),
             verification_method(request)?,
@@ -80,9 +83,9 @@ impl HttpCredentialBuilder {
         if request.issuer.managed_key_version() != Some(binding.version)
             || request.issuer.signing_key_reference() != Some(binding.key_reference.as_str())
             || verification_method(request)? != binding.verification_method_id.as_str()
-            || !["kty", "crv", "x", "y"].iter().all(|field| {
-                issuer_key.get(*field) == binding.public_jwk.get(*field)
-            })
+            || !["kty", "crv", "x", "y"]
+                .iter()
+                .all(|field| issuer_key.get(*field) == binding.public_jwk.get(*field))
         {
             return Err(worker_error());
         }
@@ -136,7 +139,9 @@ impl HttpCredentialBuilder {
             let signing_input = std::str::from_utf8(&payload).map_err(|_| worker_error())?;
             let (header, claims) = signing_input.split_once('.').ok_or_else(worker_error)?;
             let decode_json = |segment| -> Result<Value, CredentialIssuanceError> {
-                let bytes = URL_SAFE_NO_PAD.decode(segment).map_err(|_| worker_error())?;
+                let bytes = URL_SAFE_NO_PAD
+                    .decode(segment)
+                    .map_err(|_| worker_error())?;
                 serde_json::from_slice(&bytes).map_err(|_| worker_error())
             };
             let header = decode_json(header)?;
@@ -153,8 +158,7 @@ impl HttpCredentialBuilder {
                 return Err(worker_error());
             }
             let signature = self.sign(request, &payload, "ES256").await?;
-            let raw =
-                normalize_ecdsa_signature(&signature, "ES256").map_err(native_error)?;
+            let raw = normalize_ecdsa_signature(&signature, "ES256").map_err(native_error)?;
             if raw.len() != 64 {
                 return Err(worker_error());
             }
