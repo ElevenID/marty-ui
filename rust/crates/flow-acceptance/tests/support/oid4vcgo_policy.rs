@@ -64,6 +64,7 @@ struct Publication {
     owner: rp::RevocationProfileService,
     base: String,
     events_url: String,
+    socket: std::path::PathBuf,
     row: ManagedCredential,
 }
 
@@ -90,6 +91,12 @@ impl Publication {
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["sub"], canonical);
         assert_eq!(body["status_list"], json!(record.token_claim().unwrap()));
+        // The independent consumer receives the published list and reserved
+        // reference, never the expected status or a precomputed decision.
+        let observed = exchange(&self.socket, json!({
+            "reference":{"uri":canonical,"idx":index}, "list":body["status_list"],
+        }));
+        assert_eq!(observed, expected.to_string());
     }
 }
 
@@ -320,7 +327,7 @@ impl Remote {
         let events_url = format!("http://{}", listener.local_addr().unwrap());
         let events = CredentialLifecycleEventBus::default();
         let publication = Publication {
-            owner: revocation, base, events_url,
+            owner: revocation, base, events_url, socket: socket.into(),
             row: repository.get(&issued_id).await.unwrap().unwrap(),
         };
         publication.check(0).await;

@@ -122,7 +122,11 @@ func (p *decisionProbe) run(ctx context.Context, cmd *exec.Cmd, dir string, m ve
 		return nil, err
 	}
 	defer listener.Close()
-	return p.receive(ctx, listener, done, m, 3)
+	plain, err := p.receive(ctx, listener, m, 3)
+	if err != nil {
+		return nil, err
+	}
+	return plain, <-done
 }
 
 func startFlow(cmd *exec.Cmd, dir string) (*net.UnixListener, <-chan error, error) {
@@ -143,7 +147,7 @@ func startFlow(cmd *exec.Cmd, dir string) (*net.UnixListener, <-chan error, erro
 	return listener, done, nil
 }
 
-func (p *decisionProbe) receive(ctx context.Context, listener *net.UnixListener, done <-chan error, m verifier.EncryptedResponse, attempts int) ([]byte, error) {
+func (p *decisionProbe) receive(ctx context.Context, listener *net.UnixListener, m verifier.EncryptedResponse, attempts int) ([]byte, error) {
 	var plain []byte
 	// The callback-enabled fixture also exercises an occupied outbox.
 	for i := range attempts {
@@ -173,5 +177,5 @@ func (p *decisionProbe) receive(ctx context.Context, listener *net.UnixListener,
 			return nil, errRecipient
 		}
 	}
-	return plain, <-done
+	return plain, nil
 }

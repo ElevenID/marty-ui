@@ -50,13 +50,14 @@ The response private key stays in the OpenBao plugin.
 
 ## Signing keys
 
-The controller provisions two non-exportable P-256 Transit keys on the
+The controller provisions three non-exportable P-256 Transit keys on the
 disposable server. It binds each approved public key to a test certificate
 and gives each signer update access only to its own path.
 
 | Purpose | Transit signing path |
 | --- | --- |
 | mDL issuer | `transit/sign/cred-dsc-{tenant UUIDv5}-pilot` |
+| Status list | `transit/sign/status-{tenant UUIDv5}-pilot` |
 | Verifier request | `transit/sign/oid4vp-verifier-{tenant UUIDv5}-pilot` |
 
 OID4VCgo accepts the fork's `openbao.NewES256Signer` directly as a
@@ -235,9 +236,14 @@ at issuance (0), suspension (2) and revocation (1). It also checks each
 transition through an authenticated loopback Issuance gRPC subscriber for
 the same tenant, template, credential and transaction. Anonymous subscription
 fails. After each disconnect the client subscribes again and reconciles
-current status through GetCredentialStatus. Historical event replay and
-signed third-party status lists remain outside this test. The mDL still uses
-the issuer-bound status reference.
+current status through GetCredentialStatus. Historical replay remains untested.
+
+An independent OID4VCgo consumer checks the same reserved index at all three
+states. The harness signs the published list as a CWT under a dedicated
+Transit key. A disposable HTTPS mirror serves the token. The consumer pins
+the status key, checks the canonical subject and expiry, and rejects the
+document key, a different subject and stale evidence. This is a parallel
+interoperability check. Policy still uses the issuer-bound mDL reference.
 
 For registered DC API the test controller uses the pinned OID4VCgo
 handover builder with the frozen nonce, expected origin and published
@@ -254,8 +260,8 @@ from migrated PostgreSQL stores. Flow's catalog adapter reads those same
 records. The checks reject a foreign organization, observe template
 deprecation and reject a suspended profile after completion. The test
 seeds the records and uses fixtures for membership, publisher credentials
-and wallet format discovery. The tests exercise neither a production trust registry nor a
-signed external status list, delegated use or an external wallet.
+and wallet format discovery. Production trust discovery, independent
+third-party publishers, delegated use and external wallets remain untested.
 No production traffic or key material is used.
 
 ## Compatibility limits

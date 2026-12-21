@@ -18,6 +18,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -34,6 +35,7 @@ import (
 	oid4vci "github.com/idfoundry/oid4vcgo"
 	"github.com/idfoundry/oid4vcgo/dcql"
 	"github.com/idfoundry/oid4vcgo/oid4vpmdoc"
+	"github.com/idfoundry/oid4vcgo/statuslist"
 	"github.com/idfoundry/oid4vcgo/verifier"
 	"github.com/idfoundry/oid4vcgo/wallet"
 	api "github.com/openbao/openbao/api/v2"
@@ -52,6 +54,46 @@ func provisionPolicyTLS(t *testing.T, admin *api.Client, ca string) map[string]s
 	var files map[string]string
 	check(t, json.Unmarshal(payload, &files))
 	return files
+}
+
+// Sign the published bytes under a dedicated status key. The HTTPS mirror
+// is disposable. The signed subject remains the canonical Marty list URI.
+func consumeStatus(t *testing.T, ctx context.Context, keys pilotSigners, ref statuslist.StatusListRef, list statuslist.StatusList) string {
+	t.Helper()
+	now := time.Now().Unix()
+	exp := now + 60
+	token, err := statuslist.IssueTokenCWT(keys.status, oid4vci.COSEES256, statuslist.TokenClaims{
+		Sub: ref.URI, Iat: now, Exp: &exp, StatusList: list,
+	}, nil)
+	check(t, err)
+	mirror := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", statuslist.CWTTokenMediaType)
+		_, _ = w.Write(token)
+	}))
+	defer mirror.Close()
+	fetcher := statuslist.Fetcher{HTTP: mirror.Client(), AllowLoopback: true}
+	body, err := fetcher.Fetch(ctx, mirror.URL+"/list", statuslist.CWTTokenMediaType)
+	check(t, err)
+	opts := statuslist.VerifyOptions{RequireExp: true, MaxAge: time.Minute}
+	verify := func(key crypto.PublicKey, reference statuslist.StatusListRef) (statuslist.StatusType, error) {
+		state, _, err := statuslist.CheckCWT(body, key, oid4vci.COSEES256, reference, opts)
+		return state, err
+	}
+	if _, err := verify(keys.document.Public(), ref); err == nil {
+		t.Fatal("document key accepted for status list")
+	}
+	other := ref
+	other.URI += "/other"
+	if _, err := verify(keys.status.Public(), other); err == nil {
+		t.Fatal("wrong status list subject accepted")
+	}
+	state, err := verify(keys.status.Public(), ref)
+	check(t, err)
+	opts.Now = func() time.Time { return time.Unix(exp+120, 0) }
+	if _, err := verify(keys.status.Public(), ref); err == nil {
+		t.Fatal("stale status list accepted")
+	}
+	return strconv.Itoa(int(state))
 }
 
 // The test controller owns provisioning and a disposable request signer. Flow
@@ -285,6 +327,22 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 	}
 	reply(conn, "received")
 
+	var original *statuslist.StatusListRef
+	readStatus := func() {
+		var publication struct {
+			Reference statuslist.StatusListRef
+			List      statuslist.StatusList
+		}
+		c := receive(&publication)
+		defer c.Close()
+		ref := publication.Reference
+		if ref.URI == "" || (original != nil && (ref.URI != original.URI || ref.Idx != original.Idx)) {
+			t.Fatal("status publication changed its reference")
+		}
+		original = &ref
+		reply(c, consumeStatus(t, ctx, signers, ref, publication.List))
+	}
+	readStatus()
 	var slot string
 	conn = receive(&slot)
 	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(slot) {
@@ -407,7 +465,13 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 	source.open = func(ctx context.Context, m verifier.EncryptedResponse) ([]byte, error) {
 		reply(conn, compact)
 		// Revoked signer, unavailable status owner, then active status.
-		return probe.receive(ctx, listener, done, m, 3)
+		plain, err := probe.receive(ctx, listener, m, 3)
+		if err != nil {
+			return nil, err
+		}
+		readStatus() // suspended
+		readStatus() // revoked
+		return plain, <-done
 	}
 	_, err = source.Parse(ctx, v, frozen.Query, compact)
 	check(t, err)

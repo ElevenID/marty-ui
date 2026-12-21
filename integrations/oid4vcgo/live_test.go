@@ -34,6 +34,7 @@ import (
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
 	"github.com/idfoundry/oid4vcgo/dcql"
 	"github.com/idfoundry/oid4vcgo/openbao"
+	"github.com/idfoundry/oid4vcgo/statuslist"
 	"github.com/idfoundry/oid4vcgo/verifier"
 	"github.com/idfoundry/oid4vcgo/verifier/verifiertest"
 	"github.com/idfoundry/oid4vcgo/wallet"
@@ -189,6 +190,7 @@ const (
 type pilotSigners struct {
 	version           string
 	document, request crypto.Signer
+	status            crypto.Signer
 }
 
 func bindSigner(t *testing.T, admin *api.Client, name string, version int, spki []byte) crypto.Signer {
@@ -281,7 +283,7 @@ func provisionSigners(t *testing.T, admin *api.Client, version int) pilotSigners
 	if version == 1 {
 		check(t, admin.Sys().Mount(mount, &api.MountInput{Type: "transit"}))
 	}
-	newSigner := func(name string) crypto.Signer {
+	newSigner := func(name string, selected int) crypto.Signer {
 		t.Helper()
 		path := mount + "/keys/" + name
 		if version == 1 {
@@ -293,14 +295,17 @@ func provisionSigners(t *testing.T, admin *api.Client, version int) pilotSigners
 		if metadata.Data["exportable"] != false || metadata.Data["allow_plaintext_backup"] != false {
 			t.Fatal("expected a non-exportable Transit key")
 		}
-		key := metadata.Data["keys"].(map[string]any)[fmt.Sprint(version)].(map[string]any)
+		key := metadata.Data["keys"].(map[string]any)[fmt.Sprint(selected)].(map[string]any)
 		block, _ := pem.Decode([]byte(key["public_key"].(string)))
 		if block == nil {
 			t.Fatal("missing Transit public key")
 		}
-		return bindSigner(t, admin, name, version, block.Bytes)
+		return bindSigner(t, admin, name, selected, block.Bytes)
 	}
-	keys := pilotSigners{version: fmt.Sprint(version), document: newSigner(documentRef), request: newSigner(requestRef)}
+	keys := pilotSigners{
+		version: fmt.Sprint(version), document: newSigner(documentRef, version), request: newSigner(requestRef, version),
+		status: newSigner("status-"+tenantNamespace+"-pilot", 1),
+	}
 	if keys.document.Public().(*ecdsa.PublicKey).Equal(keys.request.Public()) {
 		t.Fatal("issuer and verifier must have separate signing keys")
 	}
@@ -353,6 +358,12 @@ func TestLiveResponse(t *testing.T) {
 				_, err = once.Sign(rand.Reader, digest[:], crypto.SHA256)
 				check(t, err)
 				checkSpent(t, once)
+				list, err := statuslist.New(8, []uint8{0, 2}, "")
+				check(t, err)
+				entry := statuslist.StatusListRef{URI: "https://status.example/list", Idx: 1}
+				if consumeStatus(t, t.Context(), signers, entry, list) != "2" {
+					t.Fatal("expected suspended entry")
+				}
 				ref, client := provision(t, admin, verifierMount, slot)
 				key, err := ref.ResponseKey(t.Context(), client.Logical())
 				check(t, err)
