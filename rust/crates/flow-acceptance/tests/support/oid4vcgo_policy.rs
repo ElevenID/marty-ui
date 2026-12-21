@@ -90,6 +90,12 @@ impl Publication {
 
 const PUBLIC: &str = "https://status.example";
 
+pub(super) fn lifecycle(pool: &PgPool, base: &str) -> Arc<PostgresCredentialLifecycle> {
+    Arc::new(PostgresCredentialLifecycle::new(
+        pool.clone(), base.parse().unwrap(), Some(WORKLOAD), Duration::from_secs(5),
+    ).unwrap())
+}
+
 async fn start_publication(pool: &PgPool, org: &str) -> (
     rp::RevocationProfileService, String, tokio::task::JoinHandle<()>,
 ) {
@@ -239,9 +245,7 @@ impl Remote {
         .await
         .unwrap();
         let (revocation, base, publisher) = start_publication(pool, &org.to_string()).await;
-        let delivery = Arc::new(PostgresCredentialLifecycle::new(
-            pool.clone(), base.parse().unwrap(), Some(WORKLOAD), Duration::from_secs(5),
-        ).unwrap());
+        let delivery = lifecycle(pool, &base);
         let issued = issuance::issue(pool, org, template_id, fixture, socket, document, &base).await;
         let reference = marty_mdoc_status_binding::MdocStatusReference::from_issuer_signed_base64(
             &issued.credential,

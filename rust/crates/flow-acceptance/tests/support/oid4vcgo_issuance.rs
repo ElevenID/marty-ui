@@ -181,9 +181,7 @@ fn credentials(
             proof_verifier: Arc::new(NativeCredentialProofVerifier),
             issuer_resolver: signer.clone(),
             builder: signer.clone(),
-            lifecycle: Arc::new(marty_issuance_service::credential_lifecycle::PostgresCredentialLifecycle::new(
-                pool.clone(), status_url.parse().unwrap(), Some(WORKLOAD), std::time::Duration::from_secs(5),
-            )),
+            lifecycle: super::policy::lifecycle(pool, status_url),
             notification_ids: Arc::new(UuidNotificationIdGenerator),
         },
         BASE,
