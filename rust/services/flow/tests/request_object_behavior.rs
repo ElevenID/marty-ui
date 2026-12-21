@@ -138,6 +138,33 @@ async fn reissuing_haip_request_requires_the_stored_remote_key_version() {
         )]
     );
 
+    // Reuse the same fixture to reject legacy and incomplete stored bindings
+    // without resolving or provisioning a replacement key.
+    for (field, value) in [
+        (
+            "haip_response_encryption_key_envelope",
+            json!("vault:old-key"),
+        ),
+        ("haip_response_encryption_key_reference", Value::Null),
+        ("haip_response_encryption_public_jwk", Value::Null),
+    ] {
+        let mut invalid = flow.clone();
+        invalid.context[field] = value;
+        assert!(build_standard_request_object(
+            &providers,
+            invalid,
+            Some(&artifacts),
+            "https://verifier.example",
+            None,
+            None,
+            now(),
+        )
+        .await
+        .is_err());
+    }
+    assert!(envelopes.requests.lock().unwrap().is_empty());
+    assert_eq!(envelopes.resolutions.lock().unwrap().len(), 1);
+
     let missing = FlowProviderRegistry {
         signing_identity: Some(Arc::new(Signing::default())),
         flow_key_envelope: Some(Arc::new(Envelopes {
@@ -569,49 +596,6 @@ async fn haip_keys_are_remote_and_only_the_reference_is_persisted() {
         .context
         .get("haip_response_encryption_key_envelope")
         .is_none());
-}
-
-#[tokio::test]
-async fn old_haip_envelope_cannot_be_reissued_or_combined_with_remote_reference() {
-    let envelopes = Envelopes::default();
-    let providers = FlowProviderRegistry {
-        signing_identity: Some(Arc::new(Signing::default())),
-        flow_key_envelope: Some(Arc::new(envelopes.clone())),
-        ..Default::default()
-    };
-    let artifacts = PresentationRequestArtifacts {
-        presentation_definition: json!({"id": "pd-1"}),
-        dcql_query: json!({"credentials": [{"id": "member", "format": "dc+sd-jwt"}]}),
-    };
-    let mut flow = instance("verification");
-    flow.context["oid4vp_profile"] = json!("haip");
-    flow.context["haip_response_encryption_key_envelope"] = json!("vault:old-key");
-    assert!(build_standard_request_object(
-        &providers,
-        flow.clone(),
-        Some(&artifacts),
-        "https://verifier.example",
-        None,
-        None,
-        now(),
-    )
-    .await
-    .is_err());
-    let remote = haip_remote_fixture::key(&flow.organization_id, &flow.id);
-    flow.context["haip_response_encryption_key_reference"] = json!(remote.key_reference);
-    flow.context["haip_response_encryption_public_jwk"] = remote.public_jwk;
-    assert!(build_standard_request_object(
-        &providers,
-        flow,
-        Some(&artifacts),
-        "https://verifier.example",
-        None,
-        None,
-        now(),
-    )
-    .await
-    .is_err());
-    assert!(envelopes.requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

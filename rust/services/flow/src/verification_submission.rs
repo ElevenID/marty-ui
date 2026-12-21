@@ -111,31 +111,8 @@ pub async fn decrypt_verification_response(
         .ok_or(FlowProviderError::Unavailable {
             provider: "flow_key_envelope",
         })?;
-    if instance
-        .context
-        .get("haip_response_encryption_key_envelope")
-        .is_some()
-    {
-        return Err(FlowVerificationSubmissionError::InvalidEncryptedResponse);
-    }
-    let reference = instance
-        .context
-        .get("haip_response_encryption_key_reference")
-        .and_then(Value::as_str)
+    let (_, version, _) = crate::request_object::stored_haip_key(instance)
         .ok_or(FlowVerificationSubmissionError::InvalidEncryptedResponse)?;
-    let version = marty_oid4vp_contract::haip_key::version_for(
-        reference,
-        &instance.organization_id,
-        &instance.id,
-    )
-    .ok_or(FlowVerificationSubmissionError::InvalidEncryptedResponse)?;
-    let public = instance
-        .context
-        .get("haip_response_encryption_public_jwk")
-        .ok_or(FlowVerificationSubmissionError::InvalidEncryptedResponse)?;
-    if !marty_oid4vp_contract::haip_key::matches_public_jwk(public, version) {
-        return Err(FlowVerificationSubmissionError::InvalidEncryptedResponse);
-    }
     let plaintext = provider
         .decrypt_haip_response(
             &instance.organization_id,
