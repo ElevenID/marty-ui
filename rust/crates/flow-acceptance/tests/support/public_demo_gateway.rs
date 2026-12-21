@@ -415,7 +415,8 @@ mod oid4vcgo {
             let response: Value = serde_json::from_slice(&opened).unwrap();
             let query_id = probe.query["credentials"][0]["id"].as_str().unwrap();
             assert!(response["vp_token"] == json!({(query_id):[input.presentation]}));
-            assert!(transport.vp_token_raw == response["vp_token"].to_string());
+            let expected_vp_token = response["vp_token"].to_string();
+            assert!(transport.vp_token_raw == expected_vp_token);
 
             // Only Flow's authenticated plaintext goes to the test verifier.
             // A failed credential check cannot yield a policy fact.
