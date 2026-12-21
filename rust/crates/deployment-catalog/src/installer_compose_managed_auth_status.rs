@@ -5,6 +5,16 @@
 
 use super::*;
 
+fn mounts_by_destination(mounts: &Value) -> Result<BTreeMap<&str, &Value>> {
+    // Docker can return the same mount records in a different order on each inspect.
+    let mut by_destination = BTreeMap::new();
+    for mount in mounts.as_array().ok_or(REFUSED)? {
+        let destination = text(&mount["Destination"])?;
+        require(by_destination.insert(destination, mount).is_none())?;
+    }
+    Ok(by_destination)
+}
+
 impl ComposeSession {
     fn managed_auth_owner_snapshot(&self, role: &str) -> Result<Value> {
         require(
@@ -95,7 +105,8 @@ impl ComposeSession {
                     .is_some_and(|value| value["NetworkID"] == *network_id),
             )?;
         }
-        for mount in container["Mounts"].as_array().ok_or(REFUSED)? {
+        let mounts = mounts_by_destination(&container["Mounts"])?;
+        for mount in mounts.values() {
             if mount["Type"] == "volume" {
                 require(resources.volumes.contains(text(&mount["Name"])?))?;
             }
@@ -117,7 +128,7 @@ impl ComposeSession {
         Ok(json!({
             "id":container["Id"], "image":container["Image"],
             "config":config, "host_config":container["HostConfig"],
-            "mounts":container["Mounts"], "networks":container["NetworkSettings"]["Networks"],
+            "mounts":mounts, "networks":container["NetworkSettings"]["Networks"],
             "network_sandbox":container["NetworkSettings"]["SandboxID"],
             "pid":state["Pid"], "started_at":state["StartedAt"],
             "restart_count":container["RestartCount"],
@@ -143,5 +154,41 @@ impl ComposeSession {
         // timeout authorizes a retry, restart, or alternate container.
         require(self.managed_auth_owner_snapshot(role)? == before)?;
         output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mount_snapshots_ignore_order_but_reject_changes_and_duplicate_destinations() {
+        let secret = json!({
+            "Destination": "/run/secrets/example",
+            "Source": "/private/example",
+            "Type": "bind",
+            "RW": false,
+        });
+        let volume = json!({
+            "Destination": "/run/marty-redis",
+            "Name": "marty-redis",
+            "Type": "volume",
+            "RW": true,
+        });
+        let before = json!([secret.clone(), volume.clone()]);
+        let reordered = json!([volume.clone(), secret.clone()]);
+        assert_eq!(
+            mounts_by_destination(&before).unwrap(),
+            mounts_by_destination(&reordered).unwrap(),
+        );
+
+        let mut writable_secret = secret.clone();
+        writable_secret["RW"] = json!(true);
+        let changed = json!([volume, writable_secret]);
+        assert_ne!(
+            mounts_by_destination(&before).unwrap(),
+            mounts_by_destination(&changed).unwrap(),
+        );
+        assert!(mounts_by_destination(&json!([secret.clone(), secret])).is_err());
     }
 }
