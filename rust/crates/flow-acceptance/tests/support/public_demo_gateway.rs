@@ -852,7 +852,12 @@ mod oid4vcgo {
                 .is_err());
             verification.callback_secret = Some(uuid::Uuid::new_v4().to_string());
             owner.pending(id, &mut pending, &destination);
-            let login = callback::pending(&owner.policy, id, verification.callback_secret.clone().unwrap()).await;
+            let login = callback::pending(
+                &owner.policy,
+                id,
+                verification.callback_secret.clone().unwrap(),
+            )
+            .await;
             Some((listener, login))
         } else {
             pending["nonce"] = json!("fixture-nonce");
