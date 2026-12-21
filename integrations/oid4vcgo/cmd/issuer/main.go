@@ -17,8 +17,13 @@ import (
 	"io"
 	"math/big"
 	"os"
+	"strings"
+	"time"
+
+	"github.com/fxamacker/cbor/v2"
 
 	oid4vci "github.com/idfoundry/oid4vcgo"
+	"github.com/idfoundry/oid4vcgo/credential/mdoc"
 	"github.com/idfoundry/oid4vcgo/credential/sdjwtvc"
 )
 
@@ -27,6 +32,8 @@ const maxFrame = 4 << 20
 var denied = errors.New("credential worker rejected request")
 
 type operation struct {
+	Format string `json:"format,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
 	IssuerID             string         `json:"issuer_id"`
 	VerificationMethodID string         `json:"verification_method_id"`
 	CredentialID         string         `json:"credential_id"`
@@ -225,6 +232,128 @@ func (op operation) prepare() (sdjwtvc.Claims, sdjwtvc.IssueOptions, error) {
 	return claims, opts, nil
 }
 
+// Convert Marty's JSON data elements to ISO mdoc CBOR without treating
+// arbitrary text as bytes. Match the existing full-date/date-time distinction.
+func mdocValue(value any, depth int) (any, error) {
+	switch v := value.(type) {
+	case nil, bool:
+		return value, nil
+	case string:
+		if len(v) == 10 {
+			if _, err := time.Parse("2006-01-02", v); err == nil {
+				return cbor.Tag{Number: 1004, Content: v}, nil
+			}
+		}
+		if _, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			return cbor.Tag{Number: 0, Content: v}, nil
+		}
+		return v, nil
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return n, nil
+		}
+		if !strings.ContainsAny(string(v), ".eE") {
+			n, ok := new(big.Int).SetString(string(v), 10)
+			if !ok {
+				return nil, denied
+			}
+			if n.Sign() >= 0 && n.IsUint64() {
+				return n.Uint64(), nil
+			}
+			// Negative CBOR major type 1 also covers -2^64.
+			if n.Sign() < 0 && new(big.Int).Sub(new(big.Int).Neg(n), big.NewInt(1)).BitLen() <= 64 {
+				return n, nil
+			}
+			return nil, denied
+		}
+		return v.Float64()
+	case []any:
+		if depth >= mdoc.MaxCBORNestedLevels-6 {
+			return nil, denied
+		}
+		out := make([]any, len(v))
+		for i, item := range v {
+			var err error
+			out[i], err = mdocValue(item, depth+1)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	case map[string]any:
+		if depth >= mdoc.MaxCBORNestedLevels-6 {
+			return nil, denied
+		}
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			var err error
+			out[k], err = mdocValue(item, depth+1)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	default:
+		return nil, denied
+	}
+}
+
+func (op operation) issueMdoc(signer *messageSigner) (string, error) {
+	if op.IssuerID == "" || op.VerificationMethodID == "" || op.CredentialID == "" ||
+		op.VCT == "" || op.Namespace == "" || op.IssuedAt <= 0 || op.ExpiresAt <= op.IssuedAt ||
+		len(op.Claims) == 0 || len(op.CertificateChain) == 0 {
+		return "", denied
+	}
+	holder, err := publicOnly(op.HolderJWK)
+	if err != nil {
+		return "", denied
+	}
+	values := make(map[string]any, len(op.Claims))
+	for name, value := range op.Claims {
+		if name == "_mdoc_x5c" || name == "" {
+			return "", denied
+		}
+		values[name], err = mdocValue(value, 0)
+		if err != nil {
+			return "", denied
+		}
+	}
+	chain := make([][]byte, 0, len(op.CertificateChain))
+	for _, item := range op.CertificateChain {
+		der, err := base64.StdEncoding.Strict().DecodeString(item)
+		if err != nil {
+			der, err = base64.RawURLEncoding.Strict().DecodeString(item)
+		}
+		if err != nil {
+			return "", denied
+		}
+		chain = append(chain, der)
+	}
+	now := time.Unix(op.IssuedAt, 0).UTC()
+	signed, err := mdoc.Issue(signer, oid4vci.COSEES256, mdoc.Claims{
+		DocType: op.VCT, NameSpaces: map[string]map[string]any{op.Namespace: values},
+		DeviceKey: holder, Signed: now, ValidFrom: now, ValidUntil: time.Unix(op.ExpiresAt, 0).UTC(),
+	}, mdoc.IssueOptions{X5Chain: chain, KeyID: []byte(op.VerificationMethodID)})
+	if err != nil {
+		return "", denied
+	}
+	raw, err := signed.Marshal()
+	if err != nil {
+		return "", denied
+	}
+	// Qualify the actual bytes handed back to Issuance, including the
+	// salted element digests and issuer-auth signature.
+	decoded, err := mdoc.UnmarshalIssuerSigned(raw)
+	if err != nil {
+		return "", denied
+	}
+	if _, err := mdoc.Verify(decoded, op.VCT, signer.key, oid4vci.COSEES256,
+		mdoc.VerifyOptions{Now: func() time.Time { return now }}); err != nil {
+		return "", denied
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
 func run(in io.Reader, writer io.Writer) error {
 	var op operation
 	if readFrame(in, &op) != nil {
@@ -235,13 +364,21 @@ func run(in io.Reader, writer io.Writer) error {
 	if err != nil || !ok || pub.Curve.Params().Name != "P-256" {
 		return denied
 	}
-	claims, opts, err := op.prepare()
-	if err != nil {
-		return denied
-	}
 	out := bufio.NewWriter(writer)
 	signer := &messageSigner{key: pub, in: in, out: out}
-	credential, _, err := sdjwtvc.Issue(signer, oid4vci.ES256, claims, opts)
+	var credential string
+	switch op.Format {
+	case "", "dc+sd-jwt":
+		claims, opts, prepareErr := op.prepare()
+		if prepareErr != nil {
+			return denied
+		}
+		credential, _, err = sdjwtvc.Issue(signer, oid4vci.ES256, claims, opts)
+	case "mso_mdoc":
+		credential, err = op.issueMdoc(signer)
+	default:
+		return denied
+	}
 	if err != nil || !signer.used {
 		return denied
 	}
