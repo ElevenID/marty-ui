@@ -81,3 +81,24 @@ jobs:
           npm audit fix --package-lock-only --omit=optional --ignore-scripts --audit-level=low || true
           node -e 'const p=require("./package-lock.json").packages["node_modules/parse5"]; console.log(JSON.stringify(p))'
           npm audit --omit=optional --package-lock-only --audit-level=low
+      - name: Generate all committed audit lock updates
+        env:
+          npm_config_ignore_scripts: "true"
+          npm_config_registry: https://registry.npmjs.org
+        run: |
+          git restore ui/profiles/application/package-lock.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for target in ('ui/package.json', 'ui/profiles/application/package.json'):
+              path = Path(target)
+              data = json.loads(path.read_text())
+              data['overrides']['parse5'] = '8.1.1'
+              data['overrides'] = dict(sorted(data['overrides'].items()))
+              path.write_text(json.dumps(data, indent=2) + '\n')
+          PY
+          (cd ui && npm install --package-lock-only --ignore-scripts --no-audit && npm audit --omit=optional --package-lock-only --audit-level=low)
+          (cd ui/profiles/application && npm install --package-lock-only --ignore-scripts --no-audit && npm audit --omit=optional --package-lock-only --audit-level=low)
+          (cd ui && bun install --lockfile-only --ignore-scripts && bun audit)
+          git diff --stat
+          git diff -- ui/package.json ui/profiles/application/package.json ui/package-lock.json ui/profiles/application/package-lock.json ui/bun.lock
