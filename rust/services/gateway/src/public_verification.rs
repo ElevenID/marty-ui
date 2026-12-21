@@ -9,7 +9,10 @@ use axum::{
 use mmf_platform::HttpMethod;
 use std::collections::BTreeMap;
 
+pub(crate) const DC_API_SUBMIT: &str = "/v1/flows/instances/{instance_id}/submit/dc-api";
+
 pub const ROUTES: &[(HttpMethod, &str)] = &[
+    (HttpMethod::Post, DC_API_SUBMIT),
     (HttpMethod::Get, "/v1/flows/public/verification/catalog"),
     (HttpMethod::Post, "/v1/flows/public/verification/preview"),
     (HttpMethod::Post, "/v1/flows/public/verification/sessions"),
@@ -27,14 +30,22 @@ pub const ROUTES: &[(HttpMethod, &str)] = &[
     ),
 ];
 
+pub(crate) fn dc_api_submission(path: &str) -> bool {
+    path.strip_prefix("/v1/flows/instances/")
+        .and_then(|tail| tail.strip_suffix("/submit/dc-api"))
+        .is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
+}
+
 #[must_use]
 pub fn is_public_path(path: &str) -> bool {
-    if matches!(
-        path,
-        "/v1/flows/public/verification/catalog"
-            | "/v1/flows/public/verification/preview"
-            | "/v1/flows/public/verification/sessions"
-    ) {
+    if dc_api_submission(path)
+        || matches!(
+            path,
+            "/v1/flows/public/verification/catalog"
+                | "/v1/flows/public/verification/preview"
+                | "/v1/flows/public/verification/sessions"
+        )
+    {
         return true;
     }
     let Some(tail) = path.strip_prefix("/v1/flows/public/verification/sessions/") else {
@@ -94,10 +105,8 @@ pub fn restrict_headers(headers: &mut BTreeMap<String, String>) {
 }
 
 pub async fn no_store(request: Request, next: Next) -> Response {
-    let public = request
-        .uri()
-        .path()
-        .starts_with("/v1/flows/public/verification/");
+    let path = request.uri().path();
+    let public = path.starts_with("/v1/flows/public/verification/") || dc_api_submission(path);
     let mut response = next.run(request).await;
     if public {
         response
@@ -117,6 +126,8 @@ mod tests {
     #[test]
     fn management_and_extra_suffixes_never_become_public() {
         for path in [
+            "/v1/flows/instances/unknown/submit/dc-api",
+            "/v1/flows/instances/54cfd66e-b7ed-8926-9f8b-18e63fa83797/submit/dc-api/result",
             "/v1/flows/instances/54cfd66e-b7ed-8926-9f8b-18e63fa83797/result",
             "/v1/flows/definitions", "/v1/flows/public/verification/definitions",
             "/v1/flows/public/verification/sessions/unknown",
