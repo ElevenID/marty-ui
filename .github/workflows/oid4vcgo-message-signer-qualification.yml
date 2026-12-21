@@ -1,0 +1,36 @@
+name: OID4VCgo message signer qualification
+on:
+  push:
+    branches: [ci/oid4vcgo-message-signer-qualification]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ElevenID/OID4VCgo
+          ref: 5069cc2d1ee85d638f114abc48d386e68499f913
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Qualify message signer and digest signer compatibility
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 5069cc2d1ee85d638f114abc48d386e68499f913
+          go mod download
+          go mod verify
+          test -z "$(gofmt -l internal/cose/cose.go internal/jose/jose.go internal/testsigner/message_test.go)"
+          go test -mod=readonly -race ./internal/cose ./internal/jose ./internal/testsigner ./credential/mdoc ./credential/sdjwtvc
+          go vet -mod=readonly ./internal/cose ./internal/jose ./internal/testsigner ./credential/mdoc ./credential/sdjwtvc
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          go mod init qualification
+          go mod download -json github.com/ElevenID/OID4VCgo@v0.0.0-20261221212915-5069cc2d1ee8
