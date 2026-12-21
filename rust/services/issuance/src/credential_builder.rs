@@ -1619,6 +1619,111 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires the installed OID4VCgo worker binary"]
+    async fn sd_jwt_worker_preserves_native_builder_and_signing_authority() {
+        // A synthetic signer exercises the actual native builder and executable.
+        // The joined OpenBao gate separately proves the real remote key owner.
+        struct TestSigner {
+            key: Arc<dyn rustls::sign::SigningKey>,
+            requests: Mutex<Vec<SignRequest>>,
+        }
+
+        #[async_trait]
+        impl DidSigner for TestSigner {
+            async fn sign(
+                &self,
+                request: SignRequest,
+            ) -> Result<SignResponse, CredentialIssuanceError> {
+                let signature = self
+                    .key
+                    .choose_scheme(&[rustls::SignatureScheme::ECDSA_NISTP256_SHA256])
+                    .unwrap()
+                    .sign(&request.payload)
+                    .unwrap();
+                self.requests.lock().unwrap().push(request);
+                Ok(SignResponse {
+                    signature_b64: URL_SAFE_NO_PAD.encode(signature),
+                    signature_native_b64: None,
+                })
+            }
+        }
+
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let point = key.public_key_raw();
+        assert_eq!(point.len(), 65);
+        assert_eq!(point[0], 4);
+        let public_jwk = json!({
+            "kty":"EC", "crv":"P-256",
+            "x":URL_SAFE_NO_PAD.encode(&point[1..33]),
+            "y":URL_SAFE_NO_PAD.encode(&point[33..65])
+        });
+        let private_key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()),
+        );
+        let signer = Arc::new(TestSigner {
+            key: rustls::crypto::aws_lc_rs::sign::any_supported_type(&private_key).unwrap(),
+            requests: Mutex::new(Vec::new()),
+        });
+        let builder = HttpCredentialBuilder::with_signer(signer.clone())
+            .with_oid4vcgo_sd_jwt()
+            .unwrap();
+        let mut request = request(CredentialBuilderKind::SdJwt);
+        request.issuer.public_jwk = Some(public_jwk.clone());
+        request.issuer.signing_service_id = "managed-openbao-transit".into();
+        request.issuer.raw_context["key_version"] = json!(3);
+        request.issuer_key_binding = Some(crate::credential::IssuerKeyBinding {
+            key_reference: "transit/keys/issuer-1".into(),
+            version: 3,
+            verification_method_id: "did:web:issuer.example#key-1".into(),
+            public_jwk: public_jwk.clone(),
+        });
+        request.holder_jwk = Some(json!({
+            "kty":"EC", "crv":"P-256",
+            "x":"UadYCDOJjqGxg8vXNQpAmQeMbvHB4Y6XDNdoMDXyXn0",
+            "y":"ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE"
+        }));
+
+        let built = builder.build(&request).await.expect("real worker credential");
+        assert_eq!(built.credential_id, request.credential_id);
+        let mut parts = built.credential.split('~');
+        let jwt = parts.next().unwrap();
+        let signed_input = jwt.rsplit_once('.').unwrap().0;
+        let payload: Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(jwt.split('.').nth(1).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload["jti"], request.credential_id);
+        assert_eq!(payload["sub"], request.subject_did.as_deref().unwrap());
+        assert_eq!(payload["cnf"]["jwk"], json!(request.holder_jwk));
+        assert_eq!(payload["credentialStatus"]["statusListIndex"], "7");
+        assert!(payload.get("name").is_none());
+        let disclosure: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts.next().unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(disclosure[1], "name");
+        assert_eq!(disclosure[2], "Alice");
+        assert_eq!(parts.next(), Some(""));
+        assert_eq!(parts.next(), None);
+
+        {
+            let recorded = signer.requests.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].payload, signed_input.as_bytes());
+            assert_eq!(recorded[0].expected_key_version, Some(3));
+            assert_eq!(recorded[0].expected_public_jwk, Some(public_jwk));
+            assert_eq!(recorded[0].operation_id, request.credential_id);
+            assert_eq!(recorded[0].organization_id, "org-a");
+            assert_eq!(recorded[0].key_purpose, "vc_jwt_issuer");
+        }
+        // Retargeting the transaction's frozen key cannot trigger another sign.
+        request.issuer_key_binding.as_mut().unwrap().version = 4;
+        assert!(builder.build(&request).await.is_err());
+        assert_eq!(signer.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn sd_jwt_rejects_private_holder_jwk_before_signing() {
         let signer = RecordingSigner::fixed();
         let builder = HttpCredentialBuilder::with_signer(signer.clone());
