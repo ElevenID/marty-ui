@@ -1,0 +1,16 @@
+name: OID4VCgo packaging policy qualification
+on:
+  push:
+    branches: [ci/oid4vcgo-packaging-policy-qualification]
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: af82c6bd228032aa66838eb50fd7f3d9238ceb65
+          persist-credentials: false
+      - uses: ElevenID/.github/.github/actions/open-source-audit@f6f4e9bc97e6dae7f620b0622dfbb7d32ba7e4bd
