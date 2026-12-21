@@ -39,18 +39,24 @@ pub(super) fn retained_stage(view: &LockedInspection) -> Result<QualificationSta
     })
 }
 
-fn stage_images(
+pub(crate) fn qualification_images(
     view: &LockedInspection,
     installation: &Path,
-    grant: &Authorization,
 ) -> Result<(BTreeMap<String, String>, Value)> {
-    let inputs: Value = decode(&view.read_evidence("managed-auth-qualification-inputs.json")?)?;
+    let stage = retained_stage(view)?;
+    let raw = view.read_evidence("managed-auth-qualification-inputs.json")?;
+    let identity = view.journal().identity();
+    require(
+        hash(&raw) == stage.qualification_inputs_sha256
+            && identity.inventory_sha256 == format!("sha256:{}", stage.qualification_inputs_sha256),
+    )?;
+    let inputs: Value = decode(&raw)?;
     let reviewed = &inputs["observed_staged_runtime"];
     let lock = view.read_evidence("prepared-selfhost-images.json")?;
     require(
-        inputs["source_sha"] == grant.boundary.source_sha
+        inputs["source_sha"] == identity.source_sha
             && inputs["candidate_operator_receipt"]["build"]["sha256"]
-                == grant.boundary.operator_sha256
+                == installer_verify::operator_digest(&installation.join("marty-deploy"))?
             && reviewed["image_lock_sha256"] == hash(&lock),
     )?;
     let references = reviewed["images"]
@@ -120,7 +126,7 @@ pub(super) fn run(
     for (path, original) in proof_paths.iter().zip(&proofs) {
         require(installer_verify::read_private_bytes(path, 1024 * 1024)? == *original)?;
     }
-    let (images, reviewed_images) = stage_images(&view, installation, &grant)?;
+    let (images, reviewed_images) = qualification_images(&view, installation)?;
     let identity = view.journal().identity().clone();
     view.require_unchanged()?;
     let mut state = InstallerState::continue_managed_auth(view, installation, &identity, true)?;

@@ -4,7 +4,7 @@
 
 use crate::{
     installer_compose::{self, ComposeInputs, ComposeReceipt, ComposeSession, ProjectResources},
-    installer_state::{LockedInspection, RuntimeBinding},
+    installer_state::{ExecutionScope, LockedInspection, RuntimeBinding},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -141,7 +141,7 @@ fn validate_saved(
     Ok(())
 }
 
-/// Rebind the private session to the release inventory, journal, exact files,
+/// Rebind the private session to its admitted image set, journal, exact files,
 /// and native model. This does not contact Docker or grant lifecycle authority.
 pub(crate) fn load_initial_session(
     state: &LockedInspection,
@@ -158,26 +158,33 @@ pub(crate) fn load_initial_session(
     } else {
         failed_runtime_session(state, installation)?
     };
-    let inventory_bytes = state.read_evidence("installer-inventory.json")?;
     let journal = state.journal();
-    require(
-        format!(
-            "sha256:{}",
-            crate::installer_release::sha256(&inventory_bytes)
-        ) == journal.identity().inventory_sha256,
-    )?;
-    let inventory = crate::installer_release::parse_retained_inventory(
-        &inventory_bytes,
-        journal.execution_scope(),
-    )?;
-    require(
-        inventory.source_sha == journal.identity().source_sha
-            && inventory.release_tag == journal.identity().release_tag,
-    )?;
     let binding = journal.runtime().ok_or(REFUSED)?;
     binding.validate()?;
-    let mut approved_images = inventory.images.values().cloned().collect::<BTreeSet<_>>();
-    approved_images.extend(crate::installer_hosting_addon::approved_images(state)?);
+    let approved_images = if matches!(
+        journal.execution_scope(),
+        ExecutionScope::ManagedAuthOwnerReview(_)
+    ) {
+        let (images, _) = crate::installer_managed_auth::qualification_images(state, installation)?;
+        images.into_values().collect::<BTreeSet<_>>()
+    } else {
+        const INVENTORY: &str = "installer-inventory.json";
+        let bytes = state.read_evidence(INVENTORY)?;
+        require(
+            format!("sha256:{}", crate::installer_release::sha256(&bytes))
+                == journal.identity().inventory_sha256,
+        )?;
+        let inventory =
+            crate::installer_release::parse_retained_inventory(&bytes, journal.execution_scope())?;
+        require(
+            inventory.source_sha == journal.identity().source_sha
+                && inventory.release_tag == journal.identity().release_tag,
+        )?;
+        records.push((INVENTORY, bytes));
+        let mut images = inventory.images.into_values().collect::<BTreeSet<_>>();
+        images.extend(crate::installer_hosting_addon::approved_images(state)?);
+        images
+    };
     #[cfg(feature = "installer-development")]
     let approved_images = {
         let mut images = approved_images;
@@ -219,10 +226,7 @@ pub(crate) fn load_initial_session(
     for (name, bytes) in records {
         require(bytes == state.read_evidence(name)?)?;
     }
-    require(
-        session_bytes == state.diagnostic_record(SESSION_RECORD, true)?
-            && inventory_bytes == state.read_evidence("installer-inventory.json")?,
-    )?;
+    require(session_bytes == state.diagnostic_record(SESSION_RECORD, true)?)?;
     state.require_unchanged()?;
     Ok(saved)
 }
