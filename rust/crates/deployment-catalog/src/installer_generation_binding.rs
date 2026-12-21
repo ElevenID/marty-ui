@@ -1826,6 +1826,7 @@ mod tests {
         .unwrap();
         state.advance(Phase::Verified).unwrap();
         state.advance(Phase::Provisioning).unwrap();
+        state.create_private_directory("evidence").unwrap();
         state
             .write_evidence("managed-auth-qualification-inputs.json", &inputs)
             .unwrap();
