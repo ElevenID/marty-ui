@@ -139,7 +139,7 @@ async fn migrate(pool: &PgPool, org: uuid::Uuid) {
         .unwrap();
     if fresh {
         sqlx::raw_sql(include_str!(
-            "../../../../services/organization/migrations/0001_organization_schema.sql"
+            "../../../rust/services/organization/migrations/0001_organization_schema.sql"
         ))
         .execute(pool)
         .await

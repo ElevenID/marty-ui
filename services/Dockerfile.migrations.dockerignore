@@ -47,10 +47,6 @@ rust/crates/oid4vp-contract/tests/contract_vectors.rs
 rust/crates/oid4vp-contract/tests/transport_metadata.rs
 rust/crates/flow-acceptance/tests/flow_published_schema_contract.rs
 rust/crates/flow-acceptance/tests/public_demo_signing_live_kms.rs
-rust/crates/flow-acceptance/tests/support/oid4vcgo_callback.rs
-rust/crates/flow-acceptance/tests/support/oid4vcgo_issuance.rs
-rust/crates/flow-acceptance/tests/support/oid4vcgo_policy.rs
-rust/crates/flow-acceptance/tests/support/oid4vcgo_registered.rs
 rust/crates/flow-acceptance/tests/support/public_demo_browser.rs
 rust/crates/flow-acceptance/tests/support/public_demo_canonical.rs
 rust/crates/flow-acceptance/tests/support/public_demo_gateway.rs

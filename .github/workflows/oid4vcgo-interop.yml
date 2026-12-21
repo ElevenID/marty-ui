@@ -7,8 +7,6 @@ on:
       - contracts/flow-request-object-behavior.json
       - openbao/didcomm-authcrypt/**
       - rust/crates/flow-acceptance/tests/support/public_demo_gateway.rs
-      - rust/crates/flow-acceptance/tests/support/oid4vcgo_registered.rs
-      - rust/crates/flow-acceptance/tests/support/oid4vcgo_policy.rs
       - rust/services/flow/src/grpc_providers.rs
       - rust/services/credential-template/src/http_service.rs
       - rust/services/credential-template/src/postgres.rs
@@ -16,7 +14,6 @@ on:
       - rust/services/trust-profile/src/http_service.rs
       - rust/services/trust-profile/src/postgres.rs
       - rust/services/trust-profile/migrations/**
-      - rust/crates/flow-acceptance/tests/support/oid4vcgo_issuance.rs
       - rust/services/revocation-profile/src/**
       - rust/services/signing-keys/src/compat.rs
       - rust/services/signing-keys/src/profiles.rs
@@ -34,7 +31,6 @@ on:
       - rust/services/presentation-policy/src/native_kernel.rs
       - rust/services/presentation-policy/src/verification.rs
       - scripts/with_disposable_policy_owner_kms.py
-      - rust/crates/flow-acceptance/tests/support/oid4vcgo_callback.rs
       - rust/services/flow/src/callback_delivery.rs
       - rust/services/auth/src/credential_state.rs
       - rust/services/flow/src/registered_verification.rs

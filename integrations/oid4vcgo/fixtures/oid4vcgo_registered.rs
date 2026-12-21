@@ -512,7 +512,7 @@ pub(super) async fn run(
     work: &Path,
 ) {
     sqlx::raw_sql(include_str!(
-        "../../../../services/flow/migrations/0009_registered_verification.sql"
+        "../../../rust/services/flow/migrations/0009_registered_verification.sql"
     ))
     .execute(pool)
     .await

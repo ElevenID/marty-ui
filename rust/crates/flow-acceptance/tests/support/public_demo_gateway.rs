@@ -220,10 +220,10 @@ mod oid4vcgo {
     use tower::ServiceExt;
 
     mod callback {
-        include!("oid4vcgo_callback.rs");
+        include!("../../../../../integrations/oid4vcgo/fixtures/oid4vcgo_callback.rs");
     }
     mod registered {
-        include!("oid4vcgo_registered.rs");
+        include!("../../../../../integrations/oid4vcgo/fixtures/oid4vcgo_registered.rs");
     }
 
     const ORIGIN: &str = "https://verifier.example";
