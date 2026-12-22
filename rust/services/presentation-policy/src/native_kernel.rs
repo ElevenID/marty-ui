@@ -2647,15 +2647,15 @@ mod tests {
     fn authenticated_issuer_contract_counts_unicode_scalars_and_bounds_provenance() {
         let context = context(json!({"status":"active"}));
         let maximal = json!({
-            "issuer_id":"ç•Œ".repeat(2048),
-            "key_id":"ðŸ”‘".repeat(2048),
+            "issuer_id":"界".repeat(2048),
+            "key_id":"🔑".repeat(2048),
             "algorithm":"A".repeat(64),
             "provenance":{
                 "mechanism":"DID_ASSERTION_METHOD",
                 "trust_profile_id":Uuid::from_u128(1),
                 "organization_id":Uuid::from_u128(2),
-                "issuer_organization_id":"çµ„".repeat(128),
-                "source":"æº".repeat(256),
+                "issuer_organization_id":"組".repeat(128),
+                "source":"源".repeat(256),
                 "retrieved_at":format!("2026-11-07T12:00:00.{}Z", "0".repeat(43)),
                 "content_sha256":"a".repeat(64)
             }
@@ -2685,7 +2685,7 @@ mod tests {
         ] {
             for length in [0, bound + 1] {
                 let mut invalid = maximal.clone();
-                *invalid.pointer_mut(pointer).unwrap() = json!("ç•Œ".repeat(length));
+                *invalid.pointer_mut(pointer).unwrap() = json!("界".repeat(length));
                 assert!(authenticate(invalid).is_none(), "{pointer} length {length}");
             }
         }
