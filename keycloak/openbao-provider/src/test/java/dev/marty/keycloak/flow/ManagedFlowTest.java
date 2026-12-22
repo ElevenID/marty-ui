@@ -83,6 +83,17 @@ class ManagedFlowTest {
         assertTrue(s.failed);
     }
 
+    @Test void browserSubmissionUsesOnlyTheOwnedCopyOfTheBuiltInBrowser() {
+        var healthy = new Scenario();
+        assertDoesNotThrow(() -> ManagedIssuerPolicy.requireManagedClient(healthy.realm, healthy.client));
+        var shared = new Scenario();
+        shared.useSharedBrowser = true;
+        assertThrows(IllegalStateException.class, () -> ManagedIssuerPolicy.requireManagedClient(shared.realm, shared.client));
+        var changed = new Scenario();
+        changed.removeCopiedPasswordCheck = true;
+        assertThrows(IllegalStateException.class, () -> ManagedIssuerPolicy.requireManagedClient(changed.realm, changed.client));
+    }
+
     @Test void changedOrganizationApplicationNonceOrTabCannotComplete() {
         for (String field : List.of("marty.organization_id", "marty.application_id", "nonce", "tab")) {
             var s = new Scenario();
@@ -282,6 +293,7 @@ class ManagedFlowTest {
         String firstAuthenticator = "deny-access-authenticator";
         AuthenticationExecutionModel.Requirement postRequirement = AuthenticationExecutionModel.Requirement.REQUIRED;
         boolean issuerPolicyEnabled = true;
+        boolean useSharedBrowser, removeCopiedPasswordCheck;
         final RealmModel realm = proxy(RealmModel.class, (p, m, a) -> switch (m.getName()) {
             case "getRequiredActionProviderByAlias" -> gate;
             case "getId" -> "realm";
@@ -289,7 +301,9 @@ class ManagedFlowTest {
             case "isRegistrationEmailAsUsername" -> false;
             case "getBrowserFlow" -> flow("managed-browser");
             case "getDirectGrantFlow", "getFirstBrokerLoginFlow" -> flow("first");
+            case "getFlowByAlias" -> "browser".equals(a[0]) ? flow("browser") : null;
             case "getAuthenticationFlowById" -> flow((String) a[0]);
+            case "getAuthenticationExecutionByFlowId" -> owningExecution((String) a[0]);
             case "getAuthenticationExecutionsStream" -> executions((String) a[0]).stream();
             default -> null;
         });
@@ -370,30 +384,53 @@ class ManagedFlowTest {
             var model = new AuthenticationFlowModel();
             model.setId(id);
             model.setAlias(switch (id) {
-                case "managed-browser" -> "marty-managed-browser-v2";
-                case "native" -> "marty-managed-native";
+                case "managed-browser" -> ManagedIssuerPolicy.MANAGED_BROWSER;
+                case "native" -> ManagedIssuerPolicy.NATIVE_METHOD;
                 case "browser" -> "browser";
+                case "forms" -> "browser forms";
+                case "native-browser" -> ManagedIssuerPolicy.NATIVE_BROWSER;
+                case "native-forms" -> ManagedIssuerPolicy.NATIVE_BROWSER + " browser forms";
                 case "first" -> "marty-managed-first-broker";
                 case "post" -> "marty-managed-post-broker";
                 default -> throw new IllegalArgumentException(id);
             });
             model.setProviderId("basic-flow");
-            model.setTopLevel(!"native".equals(id));
+            model.setTopLevel(List.of("browser", "managed-browser", "first", "post").contains(id));
+            model.setBuiltIn(List.of("browser", "forms").contains(id));
             return model;
         }
 
         private List<AuthenticationExecutionModel> executions(String id) {
             var required = AuthenticationExecutionModel.Requirement.REQUIRED;
-            return switch (id) {
+            var alternative = AuthenticationExecutionModel.Requirement.ALTERNATIVE;
+            var executions = switch (id) {
                 case "managed-browser" -> List.of(execution("marty-flow-admission", null, required, 0),
                         execution(null, "native", AuthenticationExecutionModel.Requirement.CONDITIONAL, 1),
                         execution("marty-flow-completion", null, required, 2));
                 case "native" -> List.of(execution(ManagedNativeMethodCondition.ID, null, required, 0),
-                        execution(null, "browser", required, 1));
+                        execution(null, useSharedBrowser ? "browser" : "native-browser", required, 1));
+                case "browser" -> List.of(execution("auth-cookie", null, alternative, 0),
+                        execution(null, "forms", alternative, 1));
+                case "native-browser" -> List.of(execution("auth-cookie", null, alternative, 0),
+                        execution(null, "native-forms", alternative, 1));
+                case "forms" -> List.of(execution("auth-username-password-form", null, required, 0));
+                case "native-forms" -> List.of(execution(
+                        removeCopiedPasswordCheck ? "auth-cookie" : "auth-username-password-form", null, required, 0));
                 case "first" -> List.of(execution(firstAuthenticator, null, required, 0));
                 case "post" -> List.of(execution("marty-flow-completion", null, postRequirement, 0));
                 default -> throw new IllegalArgumentException(id);
             };
+            for (var execution : executions) {
+                execution.setParentFlow(id);
+                execution.setId(id + "-" + execution.getPriority());
+            }
+            return executions;
+        }
+
+        private AuthenticationExecutionModel owningExecution(String childId) {
+            return List.of("managed-browser", "native", "browser", "native-browser").stream()
+                    .flatMap(id -> executions(id).stream())
+                    .filter(row -> childId.equals(row.getFlowId())).findFirst().orElse(null);
         }
 
         private static AuthenticationExecutionModel execution(String authenticator, String flow,

@@ -151,22 +151,20 @@ for grant semantics and the trusted realm-policy administration boundary.
 
 ## Versioned setup migration
 
-Setup source prepares a new wrapper, `marty-managed-browser-v2`, and selects it
-only after all required managed configuration has succeeded:
+Setup prepares `marty-managed-browser-v3` and selects it after the required
+issuer policy and execution graph have passed readback.
 
 | Flow | Ordered execution |
 | --- | --- |
-| `marty-managed-browser-v2` | `marty-flow-admission` REQUIRED; `marty-managed-native` CONDITIONAL; `marty-flow-completion` REQUIRED |
-| `marty-managed-native` | `marty-flow-native-method` REQUIRED; existing built-in `browser` REQUIRED |
+| `marty-managed-browser-v3` | `marty-flow-admission` REQUIRED; `marty-managed-native-v3` CONDITIONAL; `marty-flow-completion` REQUIRED |
+| `marty-managed-native-v3` | `marty-flow-native-method` REQUIRED; `marty-managed-native-browser-v3` REQUIRED |
 
-The previous `marty-managed-browser` and built-in `browser` are preserved. The
-pinned Keycloak API cannot safely convert the old execution reference in place,
-and deleting a referenced execution can delete its child flow. The configurator
-therefore creates the versioned graph instead of deleting or rewriting the old
-one. Known exact staged prefixes can resume; unexpected edits or conflicting
-graphs are refused. The runtime requires the completed v2 graph. This is source
-migration behavior, not a report that setup has run or that an image contains
-the new condition/template.
+Keycloak copies the built-in browser flow into `marty-managed-native-browser-v3`.
+The copy has distinct execution IDs and a parent chain under the active wrapper,
+which Keycloak validates when a form is submitted. Setup preserves the built-in
+browser and previous wrappers. It resumes matching staged prefixes and refuses
+conflicting graphs. The issuer checks the owned copy and its configuration
+against the built-in browser before admitting or issuing managed authentication.
 
 Keep the registered client configuration, issuer profile/policy, deny-first
 fresh realm selection and operator bootstrap boundary described in

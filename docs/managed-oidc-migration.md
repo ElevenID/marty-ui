@@ -20,7 +20,7 @@ An existing installation with only direct-external Auth or external-foundation s
 
 ## Install the managed transport and gates
 
-Use the pinned Keycloak 26.8.0 image containing `marty-flow-admission`,
+Use the pinned Keycloak 26.8.3 image containing `marty-flow-admission`,
 `marty-flow-completion`, `marty-flow-native-method`, `marty-flow-required`, the
 native credential challenge and the `marty-flow-issuer` client-policy executor.
 Fresh imports initially select a required deny flow.
@@ -31,8 +31,8 @@ client profiles/policies:
 
 | Path | Required behavior |
 | --- | --- |
-| `marty-managed-browser-v2` | Admission REQUIRED → `marty-managed-native` CONDITIONAL → completion REQUIRED |
-| `marty-managed-native` | `marty-flow-native-method` REQUIRED → existing native `browser` REQUIRED; skip only for consumed credential-method evidence in the exact authentication session |
+| `marty-managed-browser-v3` | Admission REQUIRED → `marty-managed-native-v3` CONDITIONAL → completion REQUIRED |
+| `marty-managed-native-v3` | `marty-flow-native-method` REQUIRED → owned `marty-managed-native-browser-v3` copy REQUIRED; skip only for consumed credential-method evidence in the exact authentication session |
 | `marty-managed-first-broker` | One REQUIRED `deny-access-authenticator`; unlinked upstream users are denied |
 | `marty-managed-post-broker` | One REQUIRED `marty-flow-completion` |
 | `marty-flow-required` | Enabled, not a default action, priority `2000000000`; revalidates completed Flow immediately before issuance, after other required actions |
@@ -40,16 +40,14 @@ client profiles/policies:
 | `marty-managed-issuer` policy | Enabled, mode `STRICT`, exactly one native `any-client` condition with empty configuration, and exactly the managed issuer profile |
 | Realm direct grant | Uses the required deny flow; no human password-grant bypass |
 
-The setup script builds the new versioned wrapper and leaves the previous
-`marty-managed-browser` and built-in `browser` intact. It selects v2 only after
-all managed configuration succeeds. Known exact staged prefixes can resume;
-altered managed graphs or conflicting managed policy entries are refused.
-The pinned API cannot safely retarget the old execution reference in place,
-and deleting it can delete the referenced child flow. This source therefore
-does not delete or rewrite the old wrapper to migrate it. Runtime policy
-requires the complete v2 graph. Its bounded helper preserves every unrelated
-entry and compares the full collections on readback; it does not overwrite them with a one-entry
-policy file. The pinned Admin API has no collection CAS, so use one configurator
+The setup script preserves the previous wrappers and built-in `browser` flow.
+It selects v3 after the managed configuration and browser-copy readbacks pass.
+Known staged prefixes can resume, and conflicting policy or graph changes stop
+setup. The versioned graph gives each copied execution its own ID and parent
+under the active realm wrapper. The issuer requires the complete v3 graph and
+checks that the owned copy matches the built-in browser. Policy readback
+compares the full collections and preserves unrelated entries.
+The pinned Admin API has no collection CAS, so use one configurator
 and avoid concurrent administrator policy edits. The native
 password/passkey/OTP implementation is retained, and the `master` realm is
 refused by managed setup to preserve the separate operator bootstrap path.

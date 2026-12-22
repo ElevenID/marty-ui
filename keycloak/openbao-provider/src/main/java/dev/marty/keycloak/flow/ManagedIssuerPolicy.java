@@ -2,9 +2,11 @@ package dev.marty.keycloak.flow;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.keycloak.common.Profile;
 import org.keycloak.models.AuthenticationExecutionModel;
+import org.keycloak.models.AuthenticationFlowModel;
 import org.keycloak.models.ClientModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
@@ -15,6 +17,9 @@ final class ManagedIssuerPolicy {
     static final String PROFILE = "marty-managed-issuer";
     static final String POLICY = "marty-managed-issuer";
     static final String EXECUTOR = "marty-flow-issuer";
+    static final String MANAGED_BROWSER = "marty-managed-browser-v3";
+    static final String NATIVE_METHOD = "marty-managed-native-v3";
+    static final String NATIVE_BROWSER = "marty-managed-native-browser-v3";
 
     private ManagedIssuerPolicy() { }
 
@@ -69,7 +74,7 @@ final class ManagedIssuerPolicy {
                 || action == null || !action.isEnabled()
                 || !ManagedFlowRequiredAction.ID.equals(action.getProviderId())
                 || action.getPriority() != 2000000000
-                || browser == null || !"marty-managed-browser-v2".equals(browser.getAlias())
+                || browser == null || !MANAGED_BROWSER.equals(browser.getAlias())
                 || !browser.isTopLevel() || !"basic-flow".equals(browser.getProviderId())) {
             throw new IllegalStateException("Registered managed OIDC application required");
         }
@@ -88,7 +93,7 @@ final class ManagedIssuerPolicy {
             throw new IllegalStateException("Managed browser flow changed");
         }
         var nativeMethod = realm.getAuthenticationFlowById(rows.get(1).getFlowId());
-        if (nativeMethod == null || !"marty-managed-native".equals(nativeMethod.getAlias())
+        if (nativeMethod == null || !NATIVE_METHOD.equals(nativeMethod.getAlias())
                 || nativeMethod.isTopLevel() || !"basic-flow".equals(nativeMethod.getProviderId())) {
             throw new IllegalStateException("Managed native method changed");
         }
@@ -100,11 +105,66 @@ final class ManagedIssuerPolicy {
             throw new IllegalStateException("Managed native method changed");
         }
         var nativeBrowser = realm.getAuthenticationFlowById(nativeRows.get(1).getFlowId());
-        if (nativeBrowser == null || !"browser".equals(nativeBrowser.getAlias())) {
+        var builtInBrowser = realm.getFlowByAlias("browser");
+        if (nativeBrowser == null || !NATIVE_BROWSER.equals(nativeBrowser.getAlias())
+                || builtInBrowser == null || !builtInBrowser.isBuiltIn() || !builtInBrowser.isTopLevel()
+                || !ownsSubflow(realm, rows.get(1), browser, nativeMethod)
+                || !ownsSubflow(realm, nativeRows.get(1), nativeMethod, nativeBrowser)
+                || !matchesBrowserCopy(realm, builtInBrowser, nativeBrowser, 0)) {
             throw new IllegalStateException("Managed browser flow changed");
         }
         requireDenyFlow(realm, realm.getDirectGrantFlow());
         requireDenyFlow(realm, realm.getFirstBrokerLoginFlow());
+    }
+
+    private static boolean ownsSubflow(RealmModel realm, AuthenticationExecutionModel execution,
+            AuthenticationFlowModel parent, AuthenticationFlowModel child) {
+        var owner = realm.getAuthenticationExecutionByFlowId(child.getId());
+        return owner != null && execution.getId().equals(owner.getId())
+                && parent.getId().equals(owner.getParentFlow());
+    }
+
+    private static boolean matchesBrowserCopy(RealmModel realm, AuthenticationFlowModel original,
+            AuthenticationFlowModel copy, int depth) {
+        if (depth > 16 || copy.isBuiltIn() || copy.isTopLevel() || copy.getId().equals(original.getId())
+                || !Objects.equals(copy.getProviderId(), original.getProviderId())) {
+            return false;
+        }
+        var originalRows = realm.getAuthenticationExecutionsStream(original.getId())
+                .sorted(Comparator.comparingInt(AuthenticationExecutionModel::getPriority)).toList();
+        var copiedRows = realm.getAuthenticationExecutionsStream(copy.getId())
+                .sorted(Comparator.comparingInt(AuthenticationExecutionModel::getPriority)).toList();
+        if (originalRows.size() != copiedRows.size() || (depth == 0 && originalRows.isEmpty())) return false;
+        for (int index = 0; index < originalRows.size(); index++) {
+            var left = originalRows.get(index);
+            var right = copiedRows.get(index);
+            if (!copy.getId().equals(right.getParentFlow()) || Objects.equals(left.getId(), right.getId())
+                    || left.getRequirement() != right.getRequirement() || left.getPriority() != right.getPriority()
+                    || left.isAuthenticatorFlow() != right.isAuthenticatorFlow()
+                    || !Objects.equals(left.getAuthenticator(), right.getAuthenticator())
+                    || !matchesCopiedConfig(realm, left.getAuthenticatorConfig(), right.getAuthenticatorConfig())) {
+                return false;
+            }
+            if (left.isAuthenticatorFlow()) {
+                var originalChild = realm.getAuthenticationFlowById(left.getFlowId());
+                var copiedChild = realm.getAuthenticationFlowById(right.getFlowId());
+                if (originalChild == null || copiedChild == null
+                        || !(NATIVE_BROWSER + " " + originalChild.getAlias()).equals(copiedChild.getAlias())
+                        || !ownsSubflow(realm, right, copy, copiedChild)
+                        || !matchesBrowserCopy(realm, originalChild, copiedChild, depth + 1)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean matchesCopiedConfig(RealmModel realm, String originalId, String copyId) {
+        if (Objects.equals(originalId, copyId)) return true;
+        if (originalId == null || copyId == null) return false;
+        var original = realm.getAuthenticatorConfigById(originalId);
+        var copy = realm.getAuthenticatorConfigById(copyId);
+        return original != null && copy != null && Objects.equals(original.getConfig(), copy.getConfig());
     }
 
     private static boolean enabledOrUnknown(ClientModel client, String name) {

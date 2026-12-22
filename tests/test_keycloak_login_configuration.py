@@ -387,7 +387,8 @@ def test_production_compose_propagates_configuration_failure_through_real_wrappe
 
 MANAGED_SETUP = """
 managed_flow_id() { if [ "$1" = browser ]; then echo native-browser; else echo "$1-id"; fi; }
-managed_native_flow_id() { echo "$1-id"; }
+managed_subflow_id() { echo "$1-id"; }
+ensure_managed_browser_copy() { echo native-browser-copy; }
 get_client_uuid() { echo managed-client; }
 # Model the Java collection helper at its process boundary. The shell still has
 # to snapshot, compare, write and read back both collections before activation.
@@ -404,10 +405,10 @@ configure_managed_authentication
 POLICY_READBACKS = ['{"systemInfo":{"version":"26.8.0"}}', "{}", "{}", "{}", "{}",
                     '{"fixture":"profiles"}', '{"fixture":"policies"}']
 NATIVE = ("marty-flow-native-method,,REQUIRED,,0\n"
-          ",true,REQUIRED,native-browser,0\n"
+          ",true,REQUIRED,native-browser-copy,0\n"
           "auth-cookie,,ALTERNATIVE,,1")
 ADMISSION = "marty-flow-admission,,REQUIRED,,0"
-METHOD = ADMISSION + "\n,true,CONDITIONAL,marty-managed-native-id,0"
+METHOD = ADMISSION + "\n,true,CONDITIONAL,marty-managed-native-v3-id,0"
 MANAGED_WRAPPER = METHOD + "\nmarty-flow-completion,null,REQUIRED,null,0"
 
 
@@ -441,14 +442,14 @@ def test_managed_wrapper_preserves_native_browser_and_gates_every_login(tmp_path
                   "oauth2.jwt.authorization.grant.enabled", "standard.token.exchange.enabled"):
         assert f'attributes."{grant}"=false' in client
     assert 'attributes."marty.organization_id"=' + org in tenant
-    assert "browserFlow=marty-managed-browser-v2" in realm
+    assert "browserFlow=marty-managed-browser-v3" in realm
     assert "directGrantFlow=marty-managed-first-broker" in realm
     assert calls[-1]["args"] == realm
     creates = [call["args"] for call in calls if call["args"][0] == "create"]
     if create:
         admission, method, completion = creates
         assert "requirement=REQUIRED" in admission and "requirement=REQUIRED" in completion
-        assert "requirement=CONDITIONAL" in method and "flowId=marty-managed-native-id" in method
+        assert "requirement=CONDITIONAL" in method and "flowId=marty-managed-native-v3-id" in method
     else:
         assert creates == []
     assert all(call["args"][0] != "delete" for call in calls)
@@ -456,14 +457,14 @@ def test_managed_wrapper_preserves_native_browser_and_gates_every_login(tmp_path
 
 @pytest.mark.parametrize("changed", [
     MANAGED_WRAPPER.replace("marty-flow-admission,,REQUIRED", "marty-flow-admission,,ALTERNATIVE"),
-    MANAGED_WRAPPER.replace("marty-managed-native-id", "other-browser"),
+    MANAGED_WRAPPER.replace("marty-managed-native-v3-id", "other-browser"),
     MANAGED_WRAPPER.replace("CONDITIONAL", "ALTERNATIVE"),
     MANAGED_WRAPPER + "\nauth-cookie,,ALTERNATIVE,,0",
 ])
 def test_changed_managed_wrapper_cannot_enable_realm_sign_in(tmp_path, changed):
     result, calls = run_setup(tmp_path, MANAGED_SETUP, readbacks=managed_readbacks(changed))
     assert result.returncode != 0
-    assert "Managed browser v2 differs" in result.stderr
+    assert "Managed browser v3 differs" in result.stderr
     assert not any("browserFlow=" in arg for call in calls for arg in call["args"])
 
 
@@ -478,7 +479,7 @@ def test_managed_gate_priority_must_be_effective_before_browser_mutation(tmp_pat
 def test_managed_native_flow_is_resolved_through_its_method_execution(tmp_path, parent_matches):
     method_id = "9107860c-a55f-451e-83f1-dedbe841be2f"
     parent_id = "086fc1c2-644f-42d0-92e8-22ff01e25d56"
-    alias = "marty-managed-native"
+    alias = "marty-managed-native-v3"
     readbacks = [
         f"{method_id},marty-flow-native-method,0\n"
         "9efd61e2-12f8-4d50-b3ae-c4ab24b22a3c,marty-flow-native-method,1",
@@ -499,6 +500,31 @@ def test_managed_native_flow_is_resolved_through_its_method_execution(tmp_path, 
     else:
         assert result.returncode != 0
         assert "parent does not match" in result.stderr
+
+
+@pytest.mark.parametrize("copied_graph_matches", [True, False])
+def test_keycloak_browser_copy_uses_its_own_nested_flow(tmp_path, copied_graph_matches):
+    source_rows = "auth-cookie,false,ALTERNATIVE,0,0,10\nauth-otp-form,false,REQUIRED,1,0,20"
+    result, calls = run_setup(
+        tmp_path,
+        'managed_flow_id() { if [ "$1" = browser ]; then echo original; else echo copy; fi; }; '
+        'ensure_managed_browser_copy',
+        readbacks=[
+            "original,browser,basic-flow,true,true",
+            "copy,marty-managed-native-browser-v3,basic-flow,true,false",
+            "copy,marty-managed-native-browser-v3,basic-flow,false,false",
+            source_rows,
+            source_rows if copied_graph_matches else source_rows.replace("auth-otp-form", "auth-cookie"),
+        ],
+    )
+    updates = [call["args"] for call in calls if call["args"][0] == "update"]
+    assert updates == [["update", "authentication/flows/copy", "-r", "11id", "-s", "topLevel=false"]]
+    if copied_graph_matches:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "copy"
+    else:
+        assert result.returncode != 0
+        assert "Managed browser copy differs" in result.stderr
 
 
 def test_managed_execution_readback_works_without_awk(tmp_path):

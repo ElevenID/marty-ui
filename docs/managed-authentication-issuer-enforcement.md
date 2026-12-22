@@ -120,13 +120,12 @@ configurator with no concurrent administrator policy edits; these checks do not
 claim an atomic cross-resource update. A conflicting entry or readback stops
 setup. No automatic repair removes an operator's policy.
 
-Installation/readback precedes the required-action, wrapper-graph and client
-configuration work; selecting `marty-managed-browser-v2` is the final step of
-that managed configuration. Its conditional native subflow retains the
-built-in browser for native/broker authentication and skips it only for the
-consumed binding-selected credential method. Setup creates the new versioned
-wrapper and preserves the previous wrapper and built-in browser; it does not
-delete an execution to rewrite the old graph. See the
+Issuer policy readback precedes the required-action, wrapper graph and client
+configuration. Setup selects `marty-managed-browser-v3` after these checks pass.
+Its conditional subflow uses an owned copy of the built-in browser for
+native or broker authentication. The credential method requires consumed
+evidence from the binding-selected credential challenge. Setup preserves the
+previous wrappers and built-in browser. See the
 [credential-method migration](managed-keycloak-credential-method.md#versioned-setup-migration)
 for the exact graph and staged-prefix behavior. Fresh imports retain their
 existing deny flow until this succeeds. The Helm copy of the setup script is

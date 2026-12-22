@@ -142,11 +142,12 @@ saved Presentation Policy determines accepted Open Badge credentials and
 issuer trust. Consumption resolves only an existing enabled non-machine
 Keycloak account by exact subject; no account is created or linked by email.
 
-The new `marty-flow-native-method` condition skips the built-in browser only
-with consumed evidence in the frozen authentication session. Setup constructs
-`marty-managed-browser-v2` with a conditional `marty-managed-native` middle
-subflow, preserves the previous wrapper and built-in browser, and selects v2
-only after configuration succeeds. Ordinary credential login and RP
+The `marty-flow-native-method` condition uses consumed evidence in the frozen
+authentication session to select the credential method. Setup constructs
+`marty-managed-browser-v3` with a conditional `marty-managed-native-v3` subflow
+and an owned copy of the built-in browser graph. It preserves the previous
+wrappers and built-in browser and selects v3 after the policy and execution
+readbacks pass. Ordinary credential login and RP
 credential/approval composition remain independent. See the
 [credential-method source and migration contract](../../docs/managed-keycloak-credential-method.md).
 Production Java compilation and provider JAR packaging cover these additions.
