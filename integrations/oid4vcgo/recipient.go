@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"time"
 
 	oid4vci "github.com/idfoundry/oid4vcgo"
@@ -79,6 +80,41 @@ func (r Recipient) ResponseKey(ctx context.Context, client *api.Logical) (*Respo
 
 // Public returns the public recipient for the wallet.
 func (k *ResponseKey) Public() oid4vci.JWK { return k.public }
+
+// Verify checks one encrypted presentation against trusted request state.
+// Redirects require state. DC API uses the browser origin instead. The
+// caller owns replay protection and the decision to accept verified claims.
+func (k *ResponseKey) Verify(ctx context.Context, v *verifier.Verifier, compact, state string, req verifier.VerifyResponseRequest) (verifier.VerifyResponseResult, error) {
+	bound, err := k.boundRequest(ctx, v, compact, state, req)
+	if err != nil {
+		return verifier.VerifyResponseResult{}, err
+	}
+	return v.VerifyResponse(ctx, bound)
+}
+
+func (k *ResponseKey) boundRequest(ctx context.Context, v *verifier.Verifier, compact, state string, req verifier.VerifyResponseRequest) (verifier.VerifyResponseRequest, error) {
+	var zero verifier.VerifyResponseRequest
+	if k == nil || k.point == nil || k.open == nil || v == nil || req.ExpectedNonce == "" || req.ResponseEncryptionKey != nil {
+		return zero, errRecipient
+	}
+	if req.Origin == "" {
+		if state == "" || len(req.ExpectedOrigins) != 0 {
+			return zero, errRecipient
+		}
+	} else if state != "" || !slices.Contains(req.ExpectedOrigins, req.Origin) {
+		return zero, errRecipient
+	}
+	point, err := k.point.ECDH()
+	if err != nil || (req.ResponseEncryptionPublicKey != nil && !point.Equal(req.ResponseEncryptionPublicKey)) {
+		return zero, errRecipient
+	}
+	req.ResponseEncryptionPublicKey = point
+	req.Response, err = k.Parse(ctx, v, req.Query, compact)
+	if err != nil || req.Response.State != state {
+		return zero, errRecipient
+	}
+	return req, nil
+}
 
 // Parse opens the response for the frozen query. The caller must still
 // verify state, nonce, trust, disclosure and holder binding before use.
