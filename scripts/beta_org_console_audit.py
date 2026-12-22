@@ -289,47 +289,6 @@ def mask_api_key_fields(page: Page) -> None:
         pass
 
 
-def write_redacted_screenshot_placeholder(path: Path, title: str, detail: str) -> bool:
-    """Replace a sensitive screenshot with a review-safe placeholder image."""
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-    except Exception:
-        try:
-            path.unlink(missing_ok=True)
-        except Exception:
-            pass
-        return False
-
-    image = Image.new("RGB", (1920, 1080), "#f8fafc")
-    draw = ImageDraw.Draw(image)
-    font = ImageFont.load_default()
-    heading = redact_sensitive(title)
-    lines = [heading, "", *wrap_text(redact_sensitive(detail), width=96)]
-    y = 80
-    for index, line in enumerate(lines):
-        fill = "#0f172a" if index == 0 else "#334155"
-        draw.text((80, y), line, fill=fill, font=font)
-        y += 26
-    image.save(path)
-    return True
-
-
-def wrap_text(value: str, width: int) -> list[str]:
-    words = value.split()
-    lines: list[str] = []
-    current: list[str] = []
-    for word in words:
-        candidate = " ".join([*current, word])
-        if len(candidate) > width and current:
-            lines.append(" ".join(current))
-            current = [word]
-        else:
-            current.append(word)
-    if current:
-        lines.append(" ".join(current))
-    return lines
-
-
 def wait_for_creating_to_settle(page: Page, timeout: int = 15000) -> bool:
     try:
         page.wait_for_function(
@@ -1166,14 +1125,9 @@ class Audit:
             self.page.evaluate("() => window.scrollTo(0, 0)")
             self.page.wait_for_timeout(100)
             if redact_screenshot:
-                redacted = write_redacted_screenshot_placeholder(
-                    screenshot,
-                    "Screenshot redacted",
-                    "This step can display a one-time API key secret. The report keeps the step metadata "
-                    "and redacted response details, but the screenshot is replaced to avoid storing live credentials.",
-                )
-                if not redacted:
-                    screenshot = None
+                # Keep redacted step metadata, never a potentially secret screenshot.
+                screenshot.unlink(missing_ok=True)
+                screenshot = None
             else:
                 self.page.screenshot(path=str(screenshot), full_page=True)
         except Exception:

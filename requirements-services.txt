@@ -36,7 +36,6 @@ passlib[bcrypt]~=1.7.4
 python-multipart>=0.0.33
 email-validator>=2.3.0
 python-dotenv>=1.2.4
-qrcode[pil]>=8.2  # QR code generation for OID4VCI
 tenacity>=9.2.1  # Retry logic for service proxying
 
 # gRPC (inter-service communication)
