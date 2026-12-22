@@ -79,15 +79,17 @@ the approved profile, another fresh process accepts the original proof and
 nonce. The controller obtains a new sign-only client for the pinned version.
 A replay must return the same credential and notification without signing again.
 
-The pilot reserves a public approval in PostgreSQL before releasing the offer.
-The first insert wins. Recovery joins the reservation to the unexpired transaction,
-organization and profile. It checks the current profile and Transit metadata again.
+Issuance now reserves the approved public key, verification method, key reference
+and Transit version in its owned transaction column before releasing the offer.
+Idempotent recovery retains the original binding. Both resolution and signing
+revalidate the active organization profile and the pinned version; the binding
+is not a second authorization authority.
 The controller passes the disposable database encryption key over stdin.
 A separate OpenBao client logs in with a one-use AppRole SecretID. The workload
 policy restricts signing to the document key and approved version. The test
 requires the token to stop working after one signature. Role setup and SecretID
-delivery still belong to the disposable controller. The approval table lives
-outside the production Issuance schema.
+delivery still belong to the disposable controller. There is no pilot approval
+table. The native signing service uses the existing payload-bound grants.
 
 In the first registered case per transport, both keys rotate while the
 offer is pending. That case retains version 1. Subsequent cases use version 2.
@@ -110,7 +112,7 @@ server on loopback. The plugin process requires local Unix sockets.
 The test uses synthetic requests and separate scoped policies.
 Latency numbers describe this loopback test only.
 
-The isolated module pins an [integration commit](https://github.com/ElevenID/OID4VCgo/commit/d911c53174dfcd343e9d08e462d81cfd7ba5ad03)
+The isolated module pins an [integration commit](https://github.com/ElevenID/OID4VCgo/commit/6ceb327481675bf6eb28ea197c750fce9ac574a8)
 combining fork PRs [#1](https://github.com/ElevenID/OID4VCgo/pull/1),
 [#2](https://github.com/ElevenID/OID4VCgo/pull/2),
 [#3](https://github.com/ElevenID/OID4VCgo/pull/3),

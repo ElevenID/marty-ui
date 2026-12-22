@@ -44,7 +44,7 @@ macro_rules! transaction_columns {
      zk_predicate_claims, credential_payload_format, wallet_configs, validity_days,
      renewable, renewal_window_days, delivery_mode, issuer_profile_id,
      issuer_mode, issuer_did_override, issuer_algorithm, signing_service_id,
-     reserved_credential_id, oid4vci_client_id, created_at, expires_at, jwt_vc_profile, jwt_vc_signing_timing, issuance_intent"
+     reserved_credential_id, oid4vci_client_id, created_at, expires_at, jwt_vc_profile, jwt_vc_signing_timing, issuance_intent, issuer_key_binding"
     };
 }
 
@@ -135,6 +135,11 @@ const REFRESH_PENDING_APPLICATION_OFFER: &str = concat!(
          issuer_algorithm = $8, signing_service_id = $9
      WHERE id = $1 AND organization_id = $2 AND application_id = $10
        AND status = 'pending'
+       AND (issuer_key_binding IS NULL OR (issuer_key_binding = $11
+            AND issuer_profile_id IS NOT DISTINCT FROM $5
+            AND issuer_did_override IS NOT DISTINCT FROM $7
+            AND issuer_algorithm IS NOT DISTINCT FROM $8
+            AND signing_service_id IS NOT DISTINCT FROM $9))
      RETURNING ",
     transaction_columns!()
 );
@@ -183,6 +188,11 @@ const CLAIM_FOR_DIDCOMM: &str = concat!(
          issuer_profile_id = $4, issuer_mode = $5, issuer_did_override = $6,
          issuer_algorithm = $7, signing_service_id = $8
      WHERE id = $1 AND organization_id = $9 AND status = $10
+       AND issuer_key_binding IS NOT DISTINCT FROM $11
+       AND (issuer_key_binding IS NULL OR (issuer_profile_id IS NOT DISTINCT FROM $4
+            AND issuer_did_override IS NOT DISTINCT FROM $6
+            AND issuer_algorithm IS NOT DISTINCT FROM $7
+            AND signing_service_id IS NOT DISTINCT FROM $8))
      RETURNING ",
     transaction_columns!()
 );
@@ -197,10 +207,10 @@ const RESERVE_INITIATION: &str = concat!(
           validity_days, renewable, renewal_window_days, delivery_mode,
           issuer_profile_id, issuer_mode, issuer_did_override, issuer_algorithm,
           signing_service_id, reserved_credential_id, oid4vci_client_id,
-          created_at, expires_at, jwt_vc_profile, jwt_vc_signing_timing, issuance_intent)
+          created_at, expires_at, jwt_vc_profile, jwt_vc_signing_timing, issuance_intent, issuer_key_binding)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
              $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25,
-             $26, $27, $28, $29, $30, $31, $32, $33, $34, $35)
+             $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36)
      ON CONFLICT (organization_id, idempotency_key_hash) DO NOTHING
      RETURNING ",
     transaction_columns!()
@@ -280,6 +290,12 @@ where
         .bind(
             transaction
                 .issuance_intent
+                .as_ref()
+                .map(|value| json!(value)),
+        )
+        .bind(
+            transaction
+                .issuer_key_binding
                 .as_ref()
                 .map(|value| json!(value)),
         )
@@ -368,7 +384,13 @@ where
         .bind(&prepared.issuer_did)
         .bind(&prepared.issuer_algorithm)
         .bind(&prepared.signing_service_id)
-        .bind(application_id);
+        .bind(application_id)
+        .bind(
+            prepared
+                .issuer_key_binding
+                .as_ref()
+                .map(|binding| json!(binding)),
+        );
     query
         .fetch_optional(executor)
         .await
@@ -1326,6 +1348,12 @@ impl InitiationDidcommRepository for PostgresCredentialRepository {
             .bind(&transaction.signing_service_id)
             .bind(&transaction.organization_id)
             .bind(transaction.status.as_str())
+            .bind(
+                transaction
+                    .issuer_key_binding
+                    .as_ref()
+                    .map(|binding| json!(binding)),
+            )
             .fetch_optional(&self.pool)
             .await
             .map_err(repository_error)?
@@ -1484,6 +1512,10 @@ pub(crate) fn transaction_row(
 ) -> Result<CredentialTransaction, CredentialIssuanceError> {
     let status = get::<String>(&row, "status")?;
     let transaction = CredentialTransaction {
+        issuer_key_binding: get::<Option<Value>>(&row, "issuer_key_binding")?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| CredentialIssuanceError::RepositoryUnavailable)?,
         id: get(&row, "id")?,
         organization_id: get(&row, "organization_id")?,
         credential_template_id: get(&row, "credential_template_id")?,

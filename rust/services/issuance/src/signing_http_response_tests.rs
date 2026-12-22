@@ -350,6 +350,7 @@ async fn fifteen_portable_frozen_lossless_diagnostics_cross_real_http() {
 
 fn sign_request() -> SignRequest {
     SignRequest {
+        expected_key_version: None,
         organization_id: "org-a".into(),
         operation_id: "synthetic-operation".into(),
         issuer_did: "did:web:issuer.example".into(),

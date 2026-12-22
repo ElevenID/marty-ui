@@ -1,7 +1,7 @@
 //! Provider-neutral application issuance primitives and required issuer validation.
 use crate::credential::{
-    remote_credential_format, CredentialIssuanceError, CredentialTransaction, IssuerContext,
-    IssuerContextResolver,
+    bind_issuer_context, remote_credential_format, CredentialIssuanceError, CredentialTransaction,
+    IssuerContext, IssuerContextResolver,
 };
 use crate::internal_application_diagnostics::InternalApplicationDiagnosticCategory;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -80,7 +80,8 @@ pub(crate) async fn resolve_and_attach_required_issuer(
     if !required_kms_issuer_context(&issuer) {
         return Err(ApplicationApprovalError::ReadinessDrift);
     }
-    attach_issuer_context(transaction, &issuer);
+    transaction.issuer_mode = "org_managed".to_owned();
+    bind_issuer_context(transaction, &issuer).map_err(approval_issuer_error)?;
     if transaction.issuer_profile_id.as_deref() != Some(issuer.issuer_profile_id.as_str())
         || transaction.issuer_did.as_deref() != Some(issuer.issuer_did.as_str())
         || transaction.issuer_algorithm.as_deref() != Some(issuer.algorithm.as_str())
@@ -148,17 +149,6 @@ pub(crate) fn first_text(values: &[Option<&Value>]) -> String {
         .map(|value| trimmed_json_text(*value))
         .find(|value| !value.is_empty())
         .unwrap_or_default()
-}
-
-pub(crate) fn attach_issuer_context(
-    transaction: &mut CredentialTransaction,
-    issuer: &IssuerContext,
-) {
-    transaction.issuer_profile_id = Some(issuer.issuer_profile_id.clone());
-    transaction.issuer_mode = "org_managed".to_owned();
-    transaction.issuer_did = Some(issuer.issuer_did.clone());
-    transaction.issuer_algorithm = Some(issuer.algorithm.clone());
-    transaction.signing_service_id = Some(issuer.signing_service_id.clone());
 }
 
 pub(crate) fn approval_issuer_error(error: CredentialIssuanceError) -> ApplicationApprovalError {

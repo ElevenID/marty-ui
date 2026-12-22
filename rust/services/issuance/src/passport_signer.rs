@@ -273,6 +273,7 @@ impl ManagedProfileSigner {
         let signature = self
             .signer
             .sign_did(SignRequest {
+                expected_key_version: None,
                 organization_id: organization_id.into(),
                 operation_id: operation_id.into(),
                 issuer_did: issuer_did.into(),

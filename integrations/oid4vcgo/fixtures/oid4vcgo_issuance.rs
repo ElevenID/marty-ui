@@ -106,7 +106,6 @@ impl InitiationDidcommDelivery for CatalogFixture {
 }
 
 struct Signer {
-    pool: PgPool,
     grant: Arc<ManagedGrant>,
     built: AtomicBool,
     socket: std::path::PathBuf,
@@ -122,7 +121,7 @@ impl IssuerContextResolver for Signer {
     ) -> Result<IssuerContext, CredentialIssuanceError> {
         let unavailable = || CredentialIssuanceError::IssuerUnavailable("inactive signing grant".into());
         let did = transaction.issuer_did.as_deref().ok_or_else(unavailable)?;
-        let mut context = self.grant.resolve(&transaction.organization_id, did, "mdoc_dsc", format)
+        let context = self.grant.resolve(&transaction.organization_id, did, "mdoc_dsc", format)
             .await.map_err(|_| unavailable())?;
         let profile = context["issuer_profile_id"].as_str().ok_or_else(unavailable)?;
         if transaction.issuer_profile_id.as_deref().is_some_and(|id| id != profile)
@@ -131,12 +130,6 @@ impl IssuerContextResolver for Signer {
             return Err(unavailable());
         }
         let profile = profile.to_owned();
-        if transaction.issuer_profile_id.is_some() && approval(&self.pool, &transaction.id,
-            &transaction.organization_id, &profile).await.map_err(|_| unavailable())? != Some(self.grant.binding())
-        {
-            return Err(unavailable());
-        }
-        context["approval_transaction"] = json!(transaction.id);
         Ok(IssuerContext {
             issuer_profile_id: profile,
             issuer_did: ISSUER.into(),
@@ -165,13 +158,6 @@ impl CredentialBuilder for Signer {
         assert_eq!(input.credential_type, MDL);
         assert_eq!(input.remote_credential_format, "mso_mdoc");
         assert_eq!(input.issuer.public_jwk.as_ref(), Some(&json!(self.grant.public)));
-        let unavailable = || CredentialIssuanceError::IssuerUnavailable("inactive signing grant".into());
-        let id = input.issuer.raw_context["approval_transaction"].as_str().ok_or_else(unavailable)?;
-        if approval(&self.pool, id, &input.organization_id, &input.issuer.issuer_profile_id)
-            .await.map_err(|_| unavailable())? != Some(self.grant.binding())
-        {
-            return Err(unavailable());
-        }
         let credential = exchange(
             &self.socket,
             json!({"ref":context["signing_key_reference"],"version":context["key_version"],
@@ -206,39 +192,6 @@ fn credentials(
     )
 }
 
-// Reserve before releasing the offer. A retry can only recover the original
-// binding, never replace it with the profile currently active in Redis.
-impl ManagedGrant {
-    fn binding(&self) -> Value {
-        json!({"profile":self.profile, "version":self.version, "public":self.public})
-    }
-
-    async fn reserve(&self, pool: &PgPool, tx: &CredentialTransaction) -> bool {
-        sqlx::query("INSERT INTO public.oid4vcgo_approvals
-            (transaction_id, organization_id, profile_id, binding, expires_at)
-            SELECT id, organization_id, issuer_profile_id, $4, expires_at
-            FROM issuance_service.issuance_transactions
-            WHERE id=$1 AND organization_id=$2 AND issuer_profile_id=$3
-              AND status='pending' AND expires_at > clock_timestamp()
-            ON CONFLICT (transaction_id) DO NOTHING")
-            .bind(&tx.id).bind(&tx.organization_id).bind(self.profile["id"].as_str().unwrap())
-            .bind(self.binding()).execute(pool).await.unwrap().rows_affected() == 1
-    }
-}
-
-async fn approval<'a>(
-    pool: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
-    id: &str, org: &str, profile: &str,
-) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar("SELECT a.binding FROM public.oid4vcgo_approvals a
-        JOIN issuance_service.issuance_transactions t ON t.id=a.transaction_id
-          AND t.organization_id=a.organization_id AND t.issuer_profile_id=a.profile_id
-        WHERE t.id=$1 AND t.organization_id=$2 AND t.issuer_profile_id=$3
-          AND t.status IN ('pending','authorized','signing')
-          AND LEAST(a.expires_at,t.expires_at) > clock_timestamp()")
-        .bind(id).bind(org).bind(profile).fetch_optional(pool).await
-}
-
 pub(super) async fn issue(
     pool: &PgPool,
     org: uuid::Uuid,
@@ -260,7 +213,6 @@ pub(super) async fn issue(
     let nonces = Arc::new(PostgresProofNonceRepository::new(pool.clone()));
     let repository = Arc::new(PostgresCredentialRepository::new(pool.clone(), &key));
     let signer = Arc::new(Signer {
-        pool: pool.clone(),
         grant,
         built: AtomicBool::new(false),
         socket: socket.into(),
@@ -294,24 +246,18 @@ pub(super) async fn issue(
     let reserve = || initiation.initiate(&request, Some(&idempotency));
     let created = reserve().await.unwrap();
     assert!(created.created);
-    assert!(signer.grant.reserve(pool, &created.transaction).await);
+    let binding = created.transaction.issuer_key_binding.clone().unwrap();
+    assert_eq!(binding.version.to_string(), signer.grant.version);
+    assert_eq!(binding.verification_method_id, signer.grant.profile["verification_method_id"].as_str().unwrap());
+    assert_eq!(binding.key_reference, signer.grant.profile["signing_key_reference"].as_str().unwrap());
     let recovered = reserve().await.unwrap();
     assert!(!recovered.created);
     assert_eq!(created.transaction.id, recovered.transaction.id);
     assert!(created.transaction.pre_authorized_code == recovered.transaction.pre_authorized_code);
     let profile_id = recovered.transaction.issuer_profile_id.clone().unwrap();
-    assert!(!signer.grant.reserve(pool, &recovered.transaction).await);
-    let org_id = org.to_string();
-    let tx = &recovered.transaction.id;
-    assert_eq!(approval(pool, tx, &org_id, &profile_id).await.unwrap(), Some(signer.grant.binding()));
-    assert!(approval(pool, tx, &uuid::Uuid::new_v4().to_string(), &profile_id).await.unwrap().is_none());
-    assert!(approval(pool, tx, &org_id, "another-profile").await.unwrap().is_none());
-    // Backdate only inside a rolled-back fixture transaction.
-    let mut expired = pool.begin().await.unwrap();
-    sqlx::query("UPDATE public.oid4vcgo_approvals SET expires_at=clock_timestamp() WHERE transaction_id=$1")
-        .bind(tx).execute(&mut *expired).await.unwrap();
-    assert!(approval(&mut *expired, tx, &org_id, &profile_id).await.unwrap().is_none());
-    expired.rollback().await.unwrap();
+    assert_eq!(recovered.transaction.issuer_key_binding.as_ref(), Some(&binding));
+    let stored = repository.transaction_by_id(&recovered.transaction.id).await.unwrap().unwrap();
+    assert_eq!(stored.issuer_key_binding.as_ref(), Some(&binding));
     let mut revoked = signer.grant.profile.clone();
     revoked["status"] = json!("revoked");
     signer.grant.store.put(&org.to_string(), &profile_id, revoked).await.unwrap();
@@ -369,7 +315,7 @@ pub(super) async fn issue(
     resume(input).await;
     let row = repository.transaction_by_id(&transaction).await.unwrap().unwrap();
     assert_eq!(row.status, CredentialTransactionStatus::Issued);
-    assert!(approval(pool, &transaction, &org_id, &profile_id).await.unwrap().is_none());
+    assert_eq!(row.issuer_key_binding.as_ref(), Some(&binding));
     assert_eq!(row.organization_id, org.to_string());
     assert_eq!(row.credential_template_id, template);
     let issued = repository.credential_by_transaction(&transaction).await.unwrap().unwrap();
@@ -403,16 +349,16 @@ async fn resume_credential() {
     let pending = repository.transaction_by_id(&transaction).await.unwrap().unwrap();
     assert_eq!(pending.status, CredentialTransactionStatus::Authorized);
     let id = pending.issuer_profile_id.as_deref().unwrap();
-    let approval = approval(&pool, &transaction, &pending.organization_id, id).await.unwrap().unwrap();
+    let binding = pending.issuer_key_binding.as_ref().unwrap();
     let (store, service) = signing_services().await;
+    let profile = store.get(&pending.organization_id, id).await.unwrap();
     let grant = Arc::new(ManagedGrant {
-        version: approval["version"].as_str().unwrap().into(),
-        profile: approval["profile"].clone(),
-        public: serde_json::from_value(approval["public"].clone()).unwrap(),
+        version: binding.version.to_string(),
+        profile,
+        public: serde_json::from_value(binding.public_jwk.clone()).unwrap(),
         store, service,
     });
     let signer = Arc::new(Signer {
-        pool: pool.clone(),
         grant, built: AtomicBool::new(false), socket: socket.clone(),
     });
     let nonces = Arc::new(PostgresProofNonceRepository::new(pool.clone()));

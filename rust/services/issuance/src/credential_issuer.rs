@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 
 use crate::credential::{
     CredentialIssuanceError, CredentialProofVerifier, CredentialTransaction, IssuerContext,
-    IssuerContextResolver, VerifiedCredentialProof,
+    IssuerContextResolver, IssuerKeyBinding, VerifiedCredentialProof,
 };
 use crate::network_policy::is_public_ip;
 
@@ -128,6 +128,31 @@ impl HttpIssuerContextResolver {
         key_purpose: &str,
         algorithm: &str,
     ) -> Result<Value, CredentialIssuanceError> {
+        self.resolve_raw_for_binding(
+            operation,
+            organization_id,
+            issuer_did,
+            issuer_mode,
+            credential_format,
+            key_purpose,
+            algorithm,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_raw_for_binding(
+        &self,
+        operation: crate::signing_error_detail::SigningOperation,
+        organization_id: &str,
+        issuer_did: &str,
+        issuer_mode: Option<&str>,
+        credential_format: &str,
+        key_purpose: &str,
+        algorithm: &str,
+        binding: Option<&IssuerKeyBinding>,
+    ) -> Result<Value, CredentialIssuanceError> {
         assert!(operation != crate::signing_error_detail::SigningOperation::Sign);
         let request = self.context_request(
             organization_id,
@@ -136,6 +161,7 @@ impl HttpIssuerContextResolver {
             credential_format,
             key_purpose,
             algorithm,
+            binding,
         )?;
         let response = request.send().await.map_err(|error| {
             issuer_error(format!("DID issuer context resolution failed: {error}"))
@@ -175,6 +201,7 @@ impl HttpIssuerContextResolver {
         credential_format: &str,
         key_purpose: &str,
         algorithm: &str,
+        binding: Option<&IssuerKeyBinding>,
     ) -> Result<reqwest::RequestBuilder, CredentialIssuanceError> {
         let mut query = vec![
             ("organization_id", organization_id),
@@ -187,13 +214,29 @@ impl HttpIssuerContextResolver {
             query.push(("issuer_mode", issuer_mode));
         }
         let mut request = if self.native_owner {
-            self.client.post(self.endpoint()?).json(&json!({
+            let mut body = json!({
                 "organization_id":organization_id,"issuer_did":issuer_did,
                 "credential_format":credential_format,"key_purpose":key_purpose,
                 "algorithm":algorithm,
-            }))
+            });
+            if let Some(binding) = binding {
+                body["key_version"] = json!(binding.version);
+                body["verification_method_id"] = json!(binding.verification_method_id);
+            }
+            self.client.post(self.endpoint()?).json(&body)
         } else {
-            self.client.get(self.endpoint()?).query(&query)
+            let request = self.client.get(self.endpoint()?).query(&query);
+            if let Some(binding) = binding {
+                request.query(&[
+                    ("key_version", binding.version.to_string()),
+                    (
+                        "verification_method_id",
+                        binding.verification_method_id.clone(),
+                    ),
+                ])
+            } else {
+                request
+            }
         };
         if let Some(api_key) = self.api_key.as_deref() {
             request = request.header("X-API-Key", api_key);
@@ -253,13 +296,15 @@ impl IssuerContextResolver for HttpIssuerContextResolver {
             issuer_error("The issuance transaction has no issuer signing algorithm")
         })?;
         let context = self
-            .resolve_raw(
+            .resolve_raw_for_binding(
+                crate::signing_error_detail::SigningOperation::Context,
                 &transaction.organization_id,
                 issuer_did,
                 Some(normalize_issuer_mode(&transaction.issuer_mode)),
                 credential_format,
                 key_purpose(credential_format),
                 algorithm,
+                transaction.issuer_key_binding.as_ref(),
             )
             .await?;
         parse_issuer_context(context, issuer_did, algorithm)

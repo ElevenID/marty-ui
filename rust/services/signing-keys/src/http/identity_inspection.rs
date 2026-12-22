@@ -108,6 +108,7 @@ async fn inspect_current(state: AppState, query: InspectionQuery) -> Response {
         }
     };
     let resolution_request = ResolveIssuerDidRequest {
+        key_version: None,
         organization_id: query.organization_id.clone(),
         issuer_did: query.issuer_did.clone(),
         verification_method_id: None,

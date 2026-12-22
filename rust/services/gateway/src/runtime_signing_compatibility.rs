@@ -157,7 +157,15 @@ pub(super) async fn forward_resolve_issuer_did(
     let Some(issuer_did) = first_query(query, "issuer_did") else {
         return detail_response(422, "issuer_did is required.");
     };
-    let body = json!({
+    let key_version = match query.get("key_version").map(Vec::as_slice) {
+        None => None,
+        Some([value]) => match value.parse::<u64>() {
+            Ok(version) if version > 0 => Some(version),
+            _ => return detail_response(422, "key_version must be a positive integer."),
+        },
+        Some(_) => return detail_response(422, "key_version must occur only once."),
+    };
+    let mut body = json!({
         "organization_id": organization_id,
         "issuer_did": issuer_did,
         "verification_method_id": first_query(query, "verification_method_id"),
@@ -165,6 +173,9 @@ pub(super) async fn forward_resolve_issuer_did(
         "key_purpose": first_query(query, "key_purpose"),
         "algorithm": first_query(query, "algorithm")
     });
+    if let Some(version) = key_version {
+        body["key_version"] = json!(version);
+    }
     forward_signing_compatibility_json(state, "/internal/compat/resolve-issuer-did", body).await
 }
 

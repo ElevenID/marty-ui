@@ -2622,6 +2622,7 @@ async fn resolve_public_issuer_identity(
         );
     };
     let request = ResolveIssuerDidRequest {
+        key_version: None,
         organization_id: scope.organization_id.clone(),
         issuer_did: input.issuer_did,
         verification_method_id: None,

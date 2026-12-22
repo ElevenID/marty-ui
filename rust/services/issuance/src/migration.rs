@@ -87,6 +87,10 @@ const NATIVE_MIGRATIONS: &[(&str, &str)] = &[
         crate::verification_prerequisite::TEMPLATE_LOCK_VERSION,
         crate::verification_prerequisite::TEMPLATE_LOCK_SQL,
     ),
+    (
+        "0021_issuer_key_binding",
+        include_str!("../migrations/0021_issuer_key_binding.sql"),
+    ),
 ];
 const BASE_TABLES: &[&str] = &[
     "application_templates",
@@ -221,6 +225,7 @@ pub async fn migrate_owned_schema(pool: &PgPool, organization_id: Uuid) -> Resul
             .await?;
     }
     validate_base_tables(&mut transaction).await?;
+    validate_issuer_key_binding_connection(&mut transaction).await?;
     validate_jwt_vc_profile_connection(&mut transaction).await?;
     crate::verification_prerequisite::validate_connection(&mut transaction).await?;
     crate::external_observation_schema::validate(&mut transaction).await?;
@@ -265,6 +270,7 @@ pub async fn verify_owned_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         )));
     }
     validate_base_tables(&mut transaction).await?;
+    validate_issuer_key_binding_connection(&mut transaction).await?;
     validate_jwt_vc_profile_connection(&mut transaction).await?;
     crate::verification_prerequisite::validate_connection(&mut transaction).await?;
     crate::external_observation_schema::validate(&mut transaction).await?;
@@ -274,6 +280,44 @@ pub async fn verify_owned_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     validate_oid4vci(&mut transaction).await?;
     validate_passport_connection(&mut transaction, PassportValidation::Application).await?;
     transaction.commit().await
+}
+
+/// Upgrade the legacy explicit migration mode as well as the owned ledger.
+pub async fn migrate_issuer_key_binding(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('issuance_oid4vci_public_v1', 0))")
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::raw_sql(include_str!("../migrations/0021_issuer_key_binding.sql"))
+        .execute(&mut *transaction)
+        .await?;
+    validate_issuer_key_binding_connection(&mut transaction).await?;
+    transaction.commit().await
+}
+
+pub async fn validate_issuer_key_binding(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    validate_issuer_key_binding_connection(&mut conn).await
+}
+
+async fn validate_issuer_key_binding_connection(
+    connection: &mut sqlx::PgConnection,
+) -> Result<(), sqlx::Error> {
+    let binding_column: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'issuance_service' AND table_name = 'issuance_transactions'
+            AND column_name = 'issuer_key_binding' AND udt_name = 'jsonb' AND is_nullable = 'YES')
+          AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'issuance_service.issuance_transactions'::regclass
+             AND conname = 'ck_issuance_transaction_issuer_key_binding' AND convalidated)",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !binding_column {
+        return Err(sqlx::Error::Protocol(
+            "missing issuance key binding column".into(),
+        ));
+    }
+    Ok(())
 }
 
 async fn validate_base_tables(connection: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
