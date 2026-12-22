@@ -421,6 +421,9 @@ pub struct IssuerKeyBinding {
 }
 
 pub(super) fn issuer_key_material(key: &Value) -> Value {
+    if key["kty"] == "RSA" {
+        return serde_json::json!({"kty": "RSA", "n": key["n"], "e": key["e"]});
+    }
     let mut public = serde_json::json!({
         "kty": key["kty"], "crv": key["crv"], "x": key["x"]
     });
@@ -430,16 +433,45 @@ pub(super) fn issuer_key_material(key: &Value) -> Value {
     public
 }
 
-/// Key type, curve and coordinate width for the worker's normalized formats.
-pub(crate) fn worker_key_profile(
-    algorithm: &str,
-    format: &str,
-) -> Option<(&'static str, &'static str, usize)> {
+/// Issuer keys accepted for each normalized worker format.
+pub(crate) enum WorkerKeyProfile {
+    Ec(&'static str, usize),
+    Ed25519,
+    Rsa,
+}
+
+pub(crate) fn worker_key_profile(algorithm: &str, format: &str) -> Option<WorkerKeyProfile> {
+    use WorkerKeyProfile::*;
     match (algorithm, format) {
-        ("ES256", "dc+sd-jwt" | "mso_mdoc") => Some(("EC", "P-256", 32)),
-        ("EdDSA", "dc+sd-jwt") => Some(("OKP", "Ed25519", 32)),
-        ("ES384", "dc+sd-jwt" | "mso_mdoc") => Some(("EC", "P-384", 48)),
+        ("ES256", "dc+sd-jwt" | "mso_mdoc") => Some(Ec("P-256", 32)),
+        ("ES384", "dc+sd-jwt" | "mso_mdoc") => Some(Ec("P-384", 48)),
+        ("EdDSA", "dc+sd-jwt") => Some(Ed25519),
+        ("RS256" | "RS384" | "RS512" | "PS256" | "PS384" | "PS512", "dc+sd-jwt") => Some(Rsa),
         _ => None,
+    }
+}
+
+impl WorkerKeyProfile {
+    /// Validate the stored public material and derive the wire signature size.
+    pub(super) fn signature_size(&self, key: &Value) -> Option<usize> {
+        let fields = key.as_object()?.len();
+        let decode = |name: &str| URL_SAFE_NO_PAD.decode(key[name].as_str()?).ok();
+        match *self {
+            Self::Ec(curve, width) if fields == 4 && key["kty"] == "EC" && key["crv"] == curve => {
+                (decode("x")?.len() == width && decode("y")?.len() == width).then_some(2 * width)
+            }
+            Self::Ed25519 if fields == 3 && key["kty"] == "OKP" && key["crv"] == "Ed25519" => {
+                (decode("x")?.len() == 32).then_some(64)
+            }
+            Self::Rsa if fields == 3 && key["kty"] == "RSA" => {
+                let n = decode("n")?;
+                let e = decode("e")?;
+                let bits = 8 * n.len() - n.first()?.leading_zeros() as usize;
+                (bits >= 2048 && n[0] != 0 && e.first()? != &0 && e.last()? & 1 == 1 && e != [1])
+                    .then_some(n.len())
+            }
+            _ => None,
+        }
     }
 }
 
@@ -477,30 +509,12 @@ impl IssuerKeyBinding {
     }
 
     fn valid_public_key(&self, algorithm: &str, format: &str) -> bool {
-        let Some((kind, curve, width)) = worker_key_profile(algorithm, format) else {
-            return false;
-        };
-        let coordinates = if kind == "EC" {
-            &["x", "y"][..]
-        } else {
-            &["x"][..]
-        };
         !self.key_reference.trim().is_empty()
             && !self.verification_method_id.trim().is_empty()
             && self.version > 0
-            && self
-                .public_jwk
-                .as_object()
-                .is_some_and(|key| key.len() == 2 + coordinates.len())
-            && self.public_jwk["kty"] == kind
-            && self.public_jwk["crv"] == curve
-            && coordinates.iter().all(|name| {
-                self.public_jwk[*name].as_str().is_some_and(|value| {
-                    URL_SAFE_NO_PAD
-                        .decode(value)
-                        .is_ok_and(|point| point.len() == width)
-                })
-            })
+            && worker_key_profile(algorithm, format)
+                .and_then(|profile| profile.signature_size(&self.public_jwk))
+                .is_some()
             && marty_crypto::jwk::PublicJwk::from_json(&self.public_jwk.to_string()).is_ok()
     }
 
@@ -570,7 +584,7 @@ impl IssuerContext {
 
     pub(crate) fn managed_key_version(&self) -> Option<u64> {
         if self.signing_service_id != "managed-openbao-transit"
-            || !matches!(self.algorithm.as_str(), "ES256" | "ES384" | "EdDSA")
+            || worker_key_profile(&self.algorithm, "dc+sd-jwt").is_none()
         {
             return None;
         }
@@ -1998,6 +2012,8 @@ mod tests {
             ("ES256", "w3c_vcdm_v2_sd_jwt"),
             ("ES384", "w3c_vcdm_v2_sd_jwt"),
             ("EdDSA", "w3c_vcdm_v2_sd_jwt"),
+            ("RS256", "w3c_vcdm_v2_sd_jwt"),
+            ("PS512", "w3c_vcdm_v2_sd_jwt"),
             ("ES256", "mso_mdoc"),
             ("ES384", "mso_mdoc"),
         ] {

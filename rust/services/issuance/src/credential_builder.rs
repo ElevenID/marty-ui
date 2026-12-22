@@ -4,14 +4,9 @@ use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use marty_key_material_policy::private_jwk_members;
 use marty_oid4vci::{
-    formats::{
-        jwt_vc::{assemble_jwt_vc, validate_open_badge_v3_criteria},
-        sd_jwt::assemble_sd_jwt,
-    },
+    formats::jwt_vc::{assemble_jwt_vc, validate_open_badge_v3_criteria},
     jose::normalize_ecdsa_signature,
-    remote_credential::{
-        prepare_remote_jwt_vc, prepare_remote_sd_jwt, RemoteJwtVcRequest, RemoteSdJwtRequest,
-    },
+    remote_credential::{prepare_remote_jwt_vc, RemoteJwtVcRequest},
     types::{CredentialClaims, CredentialPayloadFormat, SignedCredential},
     Oid4vciError,
 };
@@ -22,8 +17,8 @@ use serde_json::{json, Map, Value};
 use time::OffsetDateTime;
 
 use crate::credential::{
-    worker_key_profile, BuiltCredential, CredentialBuildRequest, CredentialBuilder,
-    CredentialBuilderKind, CredentialIssuanceError,
+    BuiltCredential, CredentialBuildRequest, CredentialBuilder, CredentialBuilderKind,
+    CredentialIssuanceError,
 };
 
 #[path = "oid4vcgo_issuer.rs"]
@@ -171,61 +166,22 @@ impl HttpCredentialBuilder {
         request: &CredentialBuildRequest,
         claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
-        if request.issuer_key_binding.is_some()
-            || worker_key_profile(&request.issuer.algorithm, "dc+sd-jwt").is_some()
+        if request
+            .holder_jwk
+            .as_ref()
+            .and_then(Value::as_object)
+            .is_some_and(|holder| private_jwk_members(holder).next().is_some())
         {
-            if request
-                .holder_jwk
-                .as_ref()
-                .and_then(Value::as_object)
-                .is_some_and(|holder| private_jwk_members(holder).next().is_some())
-            {
-                return Err(signing_error("holder JWK must not contain private members"));
-            }
-            if !matches!(request.response_format.as_str(), "dc+sd-jwt" | "vc+sd-jwt")
-                || request.remote_credential_format != "dc+sd-jwt"
-            {
-                return Err(CredentialIssuanceError::UnsupportedFormat(
-                    request.response_format.clone(),
-                ));
-            }
-            return self.build_oid4vcgo_credential(request, claims, None).await;
+            return Err(signing_error("holder JWK must not contain private members"));
         }
-        let prepared = prepare_remote_sd_jwt(RemoteSdJwtRequest {
-            issuer_id: request.issuer.issuer_did.clone(),
-            verification_method_id: verification_method(request)?.to_owned(),
-            algorithm: request.issuer.algorithm.clone(),
-            issuer_public_jwk: issuer_public_jwk_json(request)?,
-            subject_id: request.subject_did.clone(),
-            credential_type: request.credential_type.clone(),
-            claims,
-            expiration_seconds: Some(request.validity_seconds),
-            selective_disclosure_claims: request.selective_disclosure_claims.clone(),
-            credential_format: Some(request.response_format.clone()),
-            credential_id: Some(request.credential_id.clone()),
-            holder_jwk: request.holder_jwk.clone(),
-            issuer_certificate_chain: request.issuer.certificate_chain.clone(),
-        })
-        .map_err(native_error)?;
-        let signature = self
-            .sign(
-                request,
-                prepared.signing_input().as_bytes(),
-                &request.issuer.algorithm,
-            )
-            .await?;
-        match assemble_sd_jwt(prepared, &signature).map_err(native_error)? {
-            SignedCredential::SdJwt {
-                compact,
-                credential_id,
-            } => Ok(BuiltCredential {
-                credential_id,
-                credential: compact,
-            }),
-            _ => Err(signing_error(
-                "Native SD-JWT assembly returned a different format",
-            )),
+        if !matches!(request.response_format.as_str(), "dc+sd-jwt" | "vc+sd-jwt")
+            || request.remote_credential_format != "dc+sd-jwt"
+        {
+            return Err(CredentialIssuanceError::UnsupportedFormat(
+                request.response_format.clone(),
+            ));
         }
+        self.build_oid4vcgo_credential(request, claims, None).await
     }
 
     async fn build_jwt_vc(
@@ -1289,7 +1245,13 @@ mod tests {
                 ));
             let mut body = if request.algorithm == "EdDSA" {
                 json!({"input": STANDARD.encode(&request.payload), "prehashed": false})
-            } else if request.algorithm == "ES384" {
+            } else if request.algorithm.ends_with("512") {
+                json!({
+                    "input": STANDARD.encode(sha2::Sha512::digest(&request.payload)),
+                    "prehashed": true,
+                    "hash_algorithm": "sha2-512",
+                })
+            } else if request.algorithm.ends_with("384") {
                 json!({
                     "input": STANDARD.encode(sha2::Sha384::digest(&request.payload)),
                     "prehashed": true,
@@ -1303,6 +1265,12 @@ mod tests {
                     "hash_algorithm": "sha2-256",
                 })
             };
+            if request.algorithm.starts_with("RS") {
+                body["signature_algorithm"] = json!("pkcs1v15");
+            } else if request.algorithm.starts_with("PS") {
+                body["signature_algorithm"] = json!("pss");
+                body["salt_length"] = json!("hash");
+            }
             if let Some(version) = request.expected_key_version {
                 body["key_version"] = json!(version);
             }
@@ -1336,10 +1304,10 @@ mod tests {
             let signature = STANDARD
                 .decode(encoded)
                 .map_err(|error| signing_error(error.to_string()))?;
-            let signature = if request.algorithm == "EdDSA" {
-                signature
-            } else {
+            let signature = if request.algorithm.starts_with("ES") {
                 normalize_ecdsa_signature(&signature, &request.algorithm).map_err(native_error)?
+            } else {
+                signature
             };
             Ok(SignResponse {
                 signature_b64: URL_SAFE_NO_PAD.encode(signature),
@@ -1375,6 +1343,7 @@ mod tests {
             "ES256" => "ecdsa-p256",
             "ES384" => "ecdsa-p384",
             "EdDSA" => "ed25519",
+            "RS256" | "RS384" | "RS512" | "PS256" | "PS384" | "PS512" => "rsa-2048",
             _ => panic!("unsupported disposable key algorithm"),
         };
         let ca_file = std::env::var("BAO_CACERT").expect("disposable public OpenBao CA");
@@ -1576,7 +1545,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires disposable loopback OpenBao with scoped managed-signing token"]
     async fn sd_jwt_worker_signs_exact_input_with_live_openbao_key() {
-        for algorithm in ["ES256", "ES384", "EdDSA"] {
+        for algorithm in [
+            "ES256", "ES384", "EdDSA", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512",
+        ] {
             check_sd_jwt_worker(algorithm).await;
         }
     }

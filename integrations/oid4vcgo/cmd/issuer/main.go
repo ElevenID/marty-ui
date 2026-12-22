@@ -8,6 +8,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
+	jose "github.com/go-jose/go-jose/v4"
 
 	oid4vci "github.com/idfoundry/oid4vcgo"
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
@@ -34,6 +36,7 @@ const maxFrame = 4 << 20
 var denied = errors.New("credential worker rejected request")
 
 type operation struct {
+	Algorithm            string         `json:"algorithm,omitempty"`
 	Format               string         `json:"format,omitempty"`
 	Namespace            string         `json:"namespace,omitempty"`
 	IssuerID             string         `json:"issuer_id"`
@@ -136,6 +139,11 @@ func (s *messageSigner) requestSignature(message []byte) ([]byte, error) {
 }
 
 func (s *messageSigner) SignMessage(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	// The fork verifies the returned RSA signature against the exact
+	// message and requested padding before releasing the issuer JWT.
+	if _, ok := s.key.(*rsa.PublicKey); ok {
+		return s.requestSignature(message)
+	}
 	key, ok := s.key.(*ecdsa.PublicKey)
 	if !ok || opts == nil {
 		return nil, denied
@@ -402,17 +410,37 @@ func (op operation) issueMdoc(signer *messageSigner) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
+func (op operation) issuerKey() (crypto.PublicKey, error) {
+	if op.IssuerJWK["kty"] != "RSA" {
+		return publicOnly(op.IssuerJWK)
+	}
+	if len(op.IssuerJWK) != 3 || op.IssuerJWK["n"] == nil || op.IssuerJWK["e"] == nil {
+		return nil, denied
+	}
+	raw, err := json.Marshal(op.IssuerJWK)
+	var jwk jose.JSONWebKey
+	if err != nil || json.Unmarshal(raw, &jwk) != nil || !jwk.IsPublic() || !jwk.Valid() {
+		return nil, denied
+	}
+	return jwk.Key, nil
+}
+
 func run(in io.Reader, writer io.Writer) error {
 	var op operation
 	if readFrame(in, &op) != nil {
 		return denied
 	}
-	key, err := publicOnly(op.IssuerJWK)
+	key, err := op.issuerKey()
 	if err != nil {
 		return denied
 	}
 	var alg oid4vci.JOSEAlg
 	switch pub := key.(type) {
+	case *rsa.PublicKey:
+		if op.Format != "dc+sd-jwt" && op.Format != "vc+sd-jwt" {
+			return denied
+		}
+		alg = oid4vci.JOSEAlg(op.Algorithm)
 	case *ecdsa.PublicKey:
 		switch pub.Curve.Params().Name {
 		case "P-256":
@@ -428,6 +456,9 @@ func run(in io.Reader, writer io.Writer) error {
 		}
 		alg = oid4vci.EdDSA
 	default:
+		return denied
+	}
+	if op.Algorithm != "" && string(alg) != op.Algorithm {
 		return denied
 	}
 	out := bufio.NewWriter(writer)
