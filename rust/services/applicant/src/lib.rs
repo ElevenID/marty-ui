@@ -1,3 +1,5 @@
+//! Applicant service.
+
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use marty_service_contracts::utc_timestamp;
 use regex::Regex;
