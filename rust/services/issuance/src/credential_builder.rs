@@ -1624,7 +1624,10 @@ mod tests {
             "y":"ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE"
         }));
 
-        let built = builder.build(&request).await.expect("SD-JWT worker with live OpenBao key");
+        let built = builder
+            .build(&request)
+            .await
+            .expect("SD-JWT worker with live OpenBao key");
 
         assert_eq!(built.credential_id, request.credential_id);
         let signed_input = built
