@@ -314,7 +314,9 @@ CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o marty-oid4vcgo
 Managed ES256 and ES384 mdoc offers and managed SD-JWT offers without a persisted key binding must be reissued.
 Never attach the currently active key to an old offer. Missing certificates,
 device keys and empty mdoc element sets are rejected before signing. The issuer curve is independent of the P-256 device key. External providers
-use their resolved DID verification method and public key. RSA issuance requires at least 2048 bits. PSS uses a salt
+use their resolved DID verification method and public key. The worker's RSA capabilities do not expand template or provider policy.
+The existing managed issuer registry admits RS256 only among RSA algorithms.
+RSA issuance requires at least 2048 bits. PSS uses a salt
 the length of the selected digest. This change leaves the verifier and
 wallet algorithm lists unchanged. Unsupported algorithms fail before signing. Rollback is a deployment rollback to the previous qualified
 release, not a second assembly attempt. The native worker integration gate
