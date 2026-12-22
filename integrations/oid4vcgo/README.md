@@ -312,9 +312,11 @@ the separately compiled worker alongside Rust binaries:
 CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o marty-oid4vcgo-issuer ./cmd/issuer
 ```
 
-Pre-existing unbound offers, non-ES256 signing algorithms, and mdoc profiles
-without equivalent certificate/device-key support retain their existing native
-compatibility path. Unsupported legacy response formats are not silently rewritten. No runtime flag permits an eligible request
+Managed ES256 offers without a persisted key binding must be reissued.
+Never attach the currently active key to an old offer. Missing certificates,
+device keys and empty mdoc element sets are rejected before signing. Managed
+ES256 mdoc requires a P-256 device key. Only non-ES256 or other signing
+providers retain native assembly pending equivalent worker support. No runtime flag permits an eligible request
 to choose it. Rollback is a deployment rollback to the previous qualified
 release, not a second assembly attempt. The native worker integration gate
 checks the exact signed request, version-bound HTTP grant and independently

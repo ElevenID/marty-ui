@@ -500,7 +500,7 @@ impl IssuerKeyBinding {
 }
 
 /// Bind a newly prepared offer before its atomic reservation. Existing
-/// unbound transactions continue through the legacy native issuer path.
+/// unbound managed ES256 offers require replacement before signing.
 pub(crate) fn bind_issuer_context(
     transaction: &mut CredentialTransaction,
     issuer: &IssuerContext,

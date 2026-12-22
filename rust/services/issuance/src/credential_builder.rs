@@ -173,13 +173,14 @@ impl HttpCredentialBuilder {
         request: &CredentialBuildRequest,
         claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
-        // Bound managed ES256 offers use a single assembly implementation.
-        // An unavailable or rejecting worker must never retry native signing.
-        if request.issuer.algorithm == "ES256"
-            && matches!(request.response_format.as_str(), "dc+sd-jwt" | "vc+sd-jwt")
-            && request.remote_credential_format == "dc+sd-jwt"
-            && request.issuer_key_binding.is_some()
-        {
+        if requires_issuer_worker(request)? {
+            if !matches!(request.response_format.as_str(), "dc+sd-jwt" | "vc+sd-jwt")
+                || request.remote_credential_format != "dc+sd-jwt"
+            {
+                return Err(CredentialIssuanceError::UnsupportedFormat(
+                    request.response_format.clone(),
+                ));
+            }
             return self.build_oid4vcgo_credential(request, claims, None).await;
         }
         let prepared = prepare_remote_sd_jwt(RemoteSdJwtRequest {
@@ -358,43 +359,42 @@ impl HttpCredentialBuilder {
         mut claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
         claims.remove("_mdoc_x5c");
-        if request.issuer.algorithm == "ES256"
-            && request.response_format == "mso_mdoc"
-            && request.remote_credential_format == "mso_mdoc"
-            && request.issuer_key_binding.is_some()
-            && !request.issuer.certificate_chain.is_empty()
-            && !claims.is_empty()
-            && request
-                .holder_jwk
-                .as_ref()
-                .is_some_and(|jwk| jwk["kty"] == "EC" && jwk["crv"] == "P-256")
-        {
-            let namespace = marty_oid4vci::discovery::mdoc_namespace(&request.credential_type)
-                .ok_or_else(|| signing_error("Unsupported mdoc credential namespace"))?;
+        if request.issuer.certificate_chain.is_empty() || claims.is_empty() {
+            return Err(CredentialIssuanceError::InvalidCredentialRequest(
+                "mdoc requires an issuer certificate and namespace elements".into(),
+            ));
+        }
+        let holder = request
+            .holder_jwk
+            .as_ref()
+            .ok_or(CredentialIssuanceError::MdocHolderKeyRequired)?;
+        let namespace = marty_oid4vci::discovery::mdoc_namespace(&request.credential_type)
+            .ok_or_else(|| signing_error("Unsupported mdoc credential namespace"))?;
+        if requires_issuer_worker(request)? {
+            if request.response_format != "mso_mdoc"
+                || request.remote_credential_format != "mso_mdoc"
+                || holder["kty"] != "EC"
+                || holder["crv"] != "P-256"
+            {
+                return Err(CredentialIssuanceError::InvalidCredentialRequest(
+                    "mdoc requires mso_mdoc and a P-256 device key".into(),
+                ));
+            }
             return self
                 .build_oid4vcgo_credential(request, claims, Some(namespace))
                 .await;
         }
-        if !request.issuer.certificate_chain.is_empty() {
-            claims.insert(
-                "_mdoc_x5c".to_owned(),
-                json!(request.issuer.certificate_chain),
-            );
-        }
+        claims.insert(
+            "_mdoc_x5c".to_owned(),
+            json!(request.issuer.certificate_chain),
+        );
         let prepared = prepare_remote_mdoc(RemoteMdocRequest {
             issuer_id: request.issuer.issuer_did.clone(),
             verification_method_id: verification_method(request)?.to_owned(),
             algorithm: request.issuer.algorithm.clone(),
             issuer_public_jwk: issuer_public_jwk_json(request)?,
             credential_type: request.credential_type.clone(),
-            namespace: marty_oid4vci::discovery::mdoc_namespace(&request.credential_type)
-                .ok_or_else(|| {
-                    signing_error(format!(
-                        "Unsupported mdoc credential namespace for {}",
-                        request.credential_type
-                    ))
-                })?
-                .to_owned(),
+            namespace: namespace.to_owned(),
             claims,
             expiration_seconds: Some(request.validity_seconds),
             credential_id: Some(request.credential_id.clone()),
@@ -529,6 +529,18 @@ impl CredentialBuilder for HttpCredentialBuilder {
             }
         }
     }
+}
+
+// Never recover a missing offer-time binding from the current active key.
+fn requires_issuer_worker(
+    request: &CredentialBuildRequest,
+) -> Result<bool, CredentialIssuanceError> {
+    let managed = request.issuer.signing_service_id == "managed-openbao-transit"
+        && request.issuer.algorithm == "ES256";
+    if managed != request.issuer_key_binding.is_some() {
+        return Err(CredentialIssuanceError::InvalidTransactionState);
+    }
+    Ok(managed)
 }
 
 fn validate_machine_nested_selection(
@@ -1836,6 +1848,29 @@ mod tests {
         assert!(builder.build(&request).await.is_err());
         assert_eq!(owner.requests.lock().unwrap().len(), 2);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn retired_issuance_profiles_never_sign() {
+        let signer = RecordingSigner::fixed();
+        let builder = HttpCredentialBuilder::with_signer(signer.clone());
+        let mut sd = request(CredentialBuilderKind::SdJwt);
+        sd.issuer.signing_service_id = "managed-openbao-transit".into();
+        assert!(matches!(
+            builder.build(&sd).await,
+            Err(CredentialIssuanceError::InvalidTransactionState)
+        ));
+        let mut mdoc = request(CredentialBuilderKind::Mdoc);
+        assert!(matches!(
+            builder.build(&mdoc).await,
+            Err(CredentialIssuanceError::InvalidCredentialRequest(_))
+        ));
+        mdoc.issuer.certificate_chain.push("synthetic".into());
+        assert!(matches!(
+            builder.build(&mdoc).await,
+            Err(CredentialIssuanceError::MdocHolderKeyRequired)
+        ));
+        assert!(signer.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -190,13 +190,11 @@ impl HttpCredentialBuilder {
                     ]
                     .iter()
                     .any(|(name, expected)| {
-                        if request
+                        let selective = request
                             .selective_disclosure_claims
                             .iter()
-                            .any(|claim| claim.as_str() == *name)
-                        {
-                            claims.get(*name).is_some()
-                        } else if expected.is_null() {
+                            .any(|claim| claim.as_str() == *name);
+                        if selective || expected.is_null() {
                             claims.get(*name).is_some()
                         } else {
                             claims.get(*name) != Some(expected)
