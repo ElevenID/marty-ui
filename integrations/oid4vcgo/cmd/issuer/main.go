@@ -411,11 +411,15 @@ func run(in io.Reader, writer io.Writer) error {
 	if err != nil {
 		return denied
 	}
-	alg := oid4vci.JOSEAlg(oid4vci.ES256)
+	var alg oid4vci.JOSEAlg
 	switch pub := key.(type) {
 	case *ecdsa.PublicKey:
-		curve := pub.Curve.Params().Name
-		if curve != "P-256" && !(op.Format == "mso_mdoc" && curve == "P-384") {
+		switch pub.Curve.Params().Name {
+		case "P-256":
+			alg = oid4vci.ES256
+		case "P-384":
+			alg = "ES384"
+		default:
 			return denied
 		}
 	case ed25519.PublicKey:

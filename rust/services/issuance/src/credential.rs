@@ -431,7 +431,6 @@ pub(super) fn issuer_key_material(key: &Value) -> Value {
 }
 
 /// Key type, curve and coordinate width for the worker's normalized formats.
-/// SD-JWT issuance in the pinned OID4VCgo signer supports ES256 and EdDSA.
 pub(crate) fn worker_key_profile(
     algorithm: &str,
     format: &str,
@@ -439,7 +438,7 @@ pub(crate) fn worker_key_profile(
     match (algorithm, format) {
         ("ES256", "dc+sd-jwt" | "mso_mdoc") => Some(("EC", "P-256", 32)),
         ("EdDSA", "dc+sd-jwt") => Some(("OKP", "Ed25519", 32)),
-        ("ES384", "mso_mdoc") => Some(("EC", "P-384", 48)),
+        ("ES384", "dc+sd-jwt" | "mso_mdoc") => Some(("EC", "P-384", 48)),
         _ => None,
     }
 }
@@ -1997,6 +1996,7 @@ mod tests {
         };
         for (algorithm, format) in [
             ("ES256", "w3c_vcdm_v2_sd_jwt"),
+            ("ES384", "w3c_vcdm_v2_sd_jwt"),
             ("EdDSA", "w3c_vcdm_v2_sd_jwt"),
             ("ES256", "mso_mdoc"),
             ("ES384", "mso_mdoc"),
@@ -2008,7 +2008,7 @@ mod tests {
                 Err(super::CredentialIssuanceError::InvalidTransactionState)
             );
         }
-        assert!(super::worker_key_profile("ES384", "dc+sd-jwt").is_none());
+        assert!(super::worker_key_profile("ES512", "dc+sd-jwt").is_none());
         assert!(super::worker_key_profile("EdDSA", "mso_mdoc").is_none());
         offer.credential_payload_format = "jwt_vc_json".into();
         assert!(super::validate_profile_issuer(&offer, &issuer).is_ok());
