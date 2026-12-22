@@ -294,8 +294,9 @@ controls to 4 KiB.
 ### Managed SD-JWT and certificate-bearing mdoc issuance
 
 The installed `marty-oid4vcgo-issuer` worker is the sole assembly engine for
-newly version-bound ES256 `dc+sd-jwt` with subject and holder binding and
-certificate-bearing, holder-bound P-256 `mso_mdoc` with nonempty claims. Native
+newly version-bound ES256 `dc+sd-jwt` and transitional `vc+sd-jwt` with
+public JWK, subject-key ID or no confirmation, and certificate-bearing,
+holder-bound P-256 `mso_mdoc` with nonempty claims. Native
 Issuance owns the reserved credential ID, exact issuer key version, authorization,
 status, holder proof, payload-bound grant, and credential commit. OID4VCgo owns
 the credential encoding and verifies the returned signature. The child has no
@@ -311,9 +312,9 @@ the separately compiled worker alongside Rust binaries:
 CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o marty-oid4vcgo-issuer ./cmd/issuer
 ```
 
-Pre-existing unbound offers, non-holder-bound or legacy SD-JWT profiles and
-mdoc profiles without equivalent certificate/device-key support retain their
-existing native compatibility path. No runtime flag permits an eligible request
+Pre-existing unbound offers, non-ES256 signing algorithms, and mdoc profiles
+without equivalent certificate/device-key support retain their existing native
+compatibility path. Unsupported legacy response formats are not silently rewritten. No runtime flag permits an eligible request
 to choose it. Rollback is a deployment rollback to the previous qualified
 release, not a second assembly attempt. The native worker integration gate
 checks the exact signed request, version-bound HTTP grant and independently

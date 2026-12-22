@@ -159,17 +159,24 @@ func (op operation) prepare() (sdjwtvc.Claims, sdjwtvc.IssueOptions, error) {
 	var opts sdjwtvc.IssueOptions
 	if op.IssuerID == "" || op.VerificationMethodID == "" || op.CredentialID == "" ||
 		op.VCT == "" || op.IssuedAt <= 0 || op.ExpiresAt <= op.IssuedAt ||
-		op.Subject == nil || *op.Subject == "" || op.HolderJWK == nil {
-		return claims, opts, denied
-	}
-	if _, err := publicOnly(op.HolderJWK); err != nil {
+		(op.Subject != nil && *op.Subject == "") || (op.HolderJWK != nil && op.Subject == nil) {
 		return claims, opts, denied
 	}
 	claims = sdjwtvc.Claims{
 		VCT: op.VCT, Iss: op.IssuerID, Nbf: &op.IssuedAt, Exp: &op.ExpiresAt,
-		CNF:        map[string]any{"jwk": op.HolderJWK},
-		Additional: map[string]any{"jti": op.CredentialID, "iat": op.IssuedAt, "sub": *op.Subject},
+		Additional: map[string]any{"jti": op.CredentialID, "iat": op.IssuedAt},
 	}
+	if op.Subject != nil {
+		claims.Additional["sub"] = *op.Subject
+		claims.CNF = map[string]any{"kid": *op.Subject}
+	}
+	if op.HolderJWK != nil {
+		if _, err := publicOnly(op.HolderJWK); err != nil {
+			return claims, opts, denied
+		}
+		claims.CNF = map[string]any{"jwk": op.HolderJWK}
+	}
+	opts.EmitLegacyTyp = op.Format == "vc+sd-jwt"
 	for name, value := range op.Claims {
 		switch name {
 		case "iss", "iat", "jti", "vct", "sub", "exp", "nbf", "cnf":
@@ -368,7 +375,7 @@ func run(in io.Reader, writer io.Writer) error {
 	signer := &messageSigner{key: pub, in: in, out: out}
 	var credential string
 	switch op.Format {
-	case "", "dc+sd-jwt":
+	case "", "dc+sd-jwt", "vc+sd-jwt":
 		claims, opts, prepareErr := op.prepare()
 		if prepareErr != nil {
 			return denied

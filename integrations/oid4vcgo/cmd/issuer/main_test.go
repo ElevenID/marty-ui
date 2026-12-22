@@ -47,7 +47,19 @@ func TestWorkerBoundSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, format := range []string{"dc+sd-jwt", "mso_mdoc"} {
+	for _, profile := range []struct {
+		format string
+		holder string
+	}{
+		{"dc+sd-jwt", "jwk"},
+		{"vc+sd-jwt", "jwk"},
+		{"dc+sd-jwt", "kid"},
+		{"vc+sd-jwt", "kid"},
+		{"dc+sd-jwt", "none"},
+		{"vc+sd-jwt", "none"},
+		{"mso_mdoc", "jwk"},
+	} {
+		format := profile.format
 		for _, wrong := range []bool{false, true} {
 			in, clientIn := io.Pipe()
 			clientOut, out := io.Pipe()
@@ -66,6 +78,12 @@ func TestWorkerBoundSignature(t *testing.T) {
 				Format: format, Subject: &subject, IssuerJWK: publicJWK(&issuer.PublicKey), HolderJWK: publicJWK(&holder.PublicKey),
 				Claims:              map[string]any{"family_name": "Synthetic", "active": true},
 				SelectiveDisclosure: []string{"family_name"}, IssuedAt: issuedAt, ExpiresAt: issuedAt + 600,
+			}
+			if profile.holder != "jwk" {
+				op.HolderJWK = nil
+			}
+			if profile.holder == "none" {
+				op.Subject = nil
 			}
 			if format == "mso_mdoc" {
 				op.VCT = "org.iso.18013.5.1.mDL"
@@ -143,10 +161,35 @@ func TestWorkerBoundSignature(t *testing.T) {
 				t.Fatal("selective claim in plaintext")
 			}
 			claims, header, err := sdjwtvc.Verify(result.Credential, &issuer.PublicKey, oid4vci.ES256,
-				sdjwtvc.VerifyOptions{RequireKeyBinding: sdjwtvc.KeyBindingNotRequired})
+				sdjwtvc.VerifyOptions{RequireKeyBinding: sdjwtvc.KeyBindingNotRequired, AcceptLegacyTyp: format == "vc+sd-jwt"})
+			var expectedSubject any
+			if op.Subject != nil {
+				expectedSubject = subject
+			}
 			if err != nil || claims["family_name"] != "Synthetic" || claims["jti"] != op.CredentialID ||
-				claims["sub"] != subject || header["kid"] != op.VerificationMethodID {
+				claims["sub"] != expectedSubject || header["kid"] != op.VerificationMethodID || header["typ"] != format {
 				t.Fatal("credential claims or header changed", err)
+			}
+			switch profile.holder {
+			case "jwk":
+				cnf, ok := claims["cnf"].(map[string]any)
+				if !ok {
+					t.Fatal("missing confirmation JWK")
+				}
+				jwk, ok := cnf["jwk"].(map[string]any)
+				key, err := publicOnly(jwk)
+				if !ok || err != nil || !holder.PublicKey.Equal(key) {
+					t.Fatal("incorrect confirmation JWK", err)
+				}
+			case "kid":
+				cnf, ok := claims["cnf"].(map[string]any)
+				if !ok || cnf["kid"] != subject {
+					t.Fatal("incorrect confirmation key identifier")
+				}
+			case "none":
+				if _, ok := claims["cnf"]; ok {
+					t.Fatal("unexpected confirmation claim")
+				}
 			}
 		}
 	}

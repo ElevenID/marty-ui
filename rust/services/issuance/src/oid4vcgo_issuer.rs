@@ -172,8 +172,14 @@ impl HttpCredentialBuilder {
                 };
                 let header = decode_json(header)?;
                 let claims = decode_json(claims)?;
+                let expected_confirmation = match (&request.subject_did, &request.holder_jwk) {
+                    (Some(_), Some(holder)) => Some(json!({"jwk": holder})),
+                    (Some(subject), None) => Some(json!({"kid": subject})),
+                    (None, None) => None,
+                    (None, Some(_)) => return Err(worker_error()),
+                };
                 if header["alg"] != "ES256"
-                    || header["typ"] != "dc+sd-jwt"
+                    || header["typ"] != request.response_format
                     || header["kid"] != binding.verification_method_id
                     || claims["iss"] != request.issuer.issuer_did
                     || claims["vct"] != request.credential_type
@@ -190,13 +196,15 @@ impl HttpCredentialBuilder {
                             .any(|claim| claim.as_str() == *name)
                         {
                             claims.get(*name).is_some()
+                        } else if expected.is_null() {
+                            claims.get(*name).is_some()
                         } else {
                             claims.get(*name) != Some(expected)
                         }
                     })
                     || claims["nbf"] != issued_at
                     || claims["exp"] != expires_at
-                    || claims["cnf"]["jwk"] != json!(request.holder_jwk)
+                    || claims.get("cnf") != expected_confirmation.as_ref()
                 {
                     return Err(worker_error());
                 }

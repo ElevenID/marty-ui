@@ -176,11 +176,9 @@ impl HttpCredentialBuilder {
         // Bound managed ES256 offers use a single assembly implementation.
         // An unavailable or rejecting worker must never retry native signing.
         if request.issuer.algorithm == "ES256"
-            && request.response_format == "dc+sd-jwt"
+            && matches!(request.response_format.as_str(), "dc+sd-jwt" | "vc+sd-jwt")
             && request.remote_credential_format == "dc+sd-jwt"
             && request.issuer_key_binding.is_some()
-            && request.subject_did.is_some()
-            && request.holder_jwk.is_some()
         {
             return self.build_oid4vcgo_credential(request, claims, None).await;
         }
