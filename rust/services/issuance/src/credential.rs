@@ -420,6 +420,16 @@ pub struct IssuerKeyBinding {
     pub public_jwk: Value,
 }
 
+pub(super) fn issuer_key_material(key: &Value) -> Value {
+    let mut public = serde_json::json!({
+        "kty": key["kty"], "crv": key["crv"], "x": key["x"]
+    });
+    if let Some(y) = key.get("y") {
+        public["y"] = y.clone();
+    }
+    public
+}
+
 impl IssuerKeyBinding {
     fn capture(
         issuer: &IssuerContext,
@@ -440,9 +450,7 @@ impl IssuerKeyBinding {
         if marty_key_material_policy::contains_private_key(key) {
             return Err(invalid());
         }
-        let public_jwk = serde_json::json!({
-            "kty": key["kty"], "crv": key["crv"], "x": key["x"], "y": key["y"]
-        });
+        let public_jwk = issuer_key_material(key);
         let binding = Self {
             key_reference,
             verification_method_id,
@@ -456,9 +464,10 @@ impl IssuerKeyBinding {
     }
 
     fn valid_public_key(&self, algorithm: &str) -> bool {
-        let (curve, width) = match algorithm {
-            "ES256" => ("P-256", 32),
-            "ES384" => ("P-384", 48),
+        let (kind, curve, width, coordinates) = match algorithm {
+            "ES256" => ("EC", "P-256", 32, &["x", "y"][..]),
+            "ES384" => ("EC", "P-384", 48, &["x", "y"][..]),
+            "EdDSA" => ("OKP", "Ed25519", 32, &["x"][..]),
             _ => return false,
         };
         !self.key_reference.trim().is_empty()
@@ -467,10 +476,10 @@ impl IssuerKeyBinding {
             && self
                 .public_jwk
                 .as_object()
-                .is_some_and(|key| key.len() == 4)
-            && self.public_jwk["kty"] == "EC"
+                .is_some_and(|key| key.len() == 2 + coordinates.len())
+            && self.public_jwk["kty"] == kind
             && self.public_jwk["crv"] == curve
-            && ["x", "y"].iter().all(|name| {
+            && coordinates.iter().all(|name| {
                 self.public_jwk[*name].as_str().is_some_and(|value| {
                     URL_SAFE_NO_PAD
                         .decode(value)
@@ -493,7 +502,7 @@ impl IssuerKeyBinding {
             || transaction.signing_service_id.as_deref() != Some("managed-openbao-transit")
             || !matches!(
                 (algorithm, format.as_deref()),
-                ("ES256", Ok("dc+sd-jwt")) | ("ES256" | "ES384", Ok("mso_mdoc"))
+                ("ES256" | "EdDSA", Ok("dc+sd-jwt")) | ("ES256" | "ES384", Ok("mso_mdoc"))
             )
         {
             return Err(CredentialIssuanceError::InvalidTransactionState);
@@ -546,13 +555,13 @@ impl IssuerContext {
         self.signing_service_id == "managed-openbao-transit"
             && matches!(
                 (self.algorithm.as_str(), format),
-                ("ES256", "dc+sd-jwt") | ("ES256" | "ES384", "mso_mdoc")
+                ("ES256" | "EdDSA", "dc+sd-jwt") | ("ES256" | "ES384", "mso_mdoc")
             )
     }
 
     pub(crate) fn managed_key_version(&self) -> Option<u64> {
         if self.signing_service_id != "managed-openbao-transit"
-            || !matches!(self.algorithm.as_str(), "ES256" | "ES384")
+            || !matches!(self.algorithm.as_str(), "ES256" | "ES384" | "EdDSA")
         {
             return None;
         }
@@ -1976,18 +1985,19 @@ mod tests {
             certificate_chain: vec![],
             raw_context: json!({}),
         };
-        for format in ["w3c_vcdm_v2_sd_jwt", "mso_mdoc"] {
+        for (algorithm, format) in [
+            ("ES256", "w3c_vcdm_v2_sd_jwt"),
+            ("EdDSA", "w3c_vcdm_v2_sd_jwt"),
+            ("ES256", "mso_mdoc"),
+            ("ES384", "mso_mdoc"),
+        ] {
+            issuer.algorithm = algorithm.into();
             offer.credential_payload_format = format.into();
             assert_eq!(
                 super::validate_profile_issuer(&offer, &issuer),
                 Err(super::CredentialIssuanceError::InvalidTransactionState)
             );
         }
-        issuer.algorithm = "ES384".into();
-        assert_eq!(
-            super::validate_profile_issuer(&offer, &issuer),
-            Err(super::CredentialIssuanceError::InvalidTransactionState)
-        );
         offer.credential_payload_format = "jwt_vc_json".into();
         assert!(super::validate_profile_issuer(&offer, &issuer).is_ok());
     }

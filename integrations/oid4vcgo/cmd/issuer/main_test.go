@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -59,17 +61,24 @@ func checkWorker(t *testing.T, curve elliptic.Curve) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	edPublic, edPrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, profile := range []struct {
 		format string
 		holder string
+		ed     bool
 	}{
-		{"dc+sd-jwt", "jwk"},
-		{"vc+sd-jwt", "jwk"},
-		{"dc+sd-jwt", "kid"},
-		{"vc+sd-jwt", "kid"},
-		{"dc+sd-jwt", "none"},
-		{"vc+sd-jwt", "none"},
-		{"mso_mdoc", "jwk"},
+		{"dc+sd-jwt", "jwk", false},
+		{"vc+sd-jwt", "jwk", false},
+		{"dc+sd-jwt", "kid", false},
+		{"vc+sd-jwt", "kid", false},
+		{"dc+sd-jwt", "none", false},
+		{"vc+sd-jwt", "none", false},
+		{"dc+sd-jwt", "jwk", true},
+		{"vc+sd-jwt", "kid", true},
+		{"mso_mdoc", "jwk", false},
 	} {
 		format := profile.format
 		alg := oid4vci.COSEES256
@@ -98,6 +107,13 @@ func checkWorker(t *testing.T, curve elliptic.Curve) {
 				Claims:              map[string]any{"family_name": "Synthetic", "active": true},
 				SelectiveDisclosure: []string{"family_name"}, IssuedAt: issuedAt, ExpiresAt: issuedAt + 600,
 			}
+			var public crypto.PublicKey = &issuer.PublicKey
+			joseAlg := oid4vci.JOSEAlg(oid4vci.ES256)
+			if profile.ed {
+				public = edPublic
+				joseAlg = oid4vci.EdDSA
+				op.IssuerJWK = map[string]any{"kty": "OKP", "crv": "Ed25519", "x": base64.RawURLEncoding.EncodeToString(edPublic)}
+			}
 			if profile.holder != "jwk" {
 				op.HolderJWK = nil
 			}
@@ -121,22 +137,30 @@ func checkWorker(t *testing.T, curve elliptic.Curve) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sum := sha256.Sum256(payload)
-			digest := sum[:]
-			if curve == elliptic.P384() {
-				wide := sha512.Sum384(payload)
-				digest = wide[:]
+			var signature []byte
+			if profile.ed {
+				signature = ed25519.Sign(edPrivate, payload)
+				if wrong {
+					signature[0] ^= 1
+				}
+			} else {
+				sum := sha256.Sum256(payload)
+				digest := sum[:]
+				if curve == elliptic.P384() {
+					wide := sha512.Sum384(payload)
+					digest = wide[:]
+				}
+				key := issuer
+				if wrong {
+					key = other
+				}
+				r, s, err := ecdsa.Sign(rand.Reader, key, digest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				width := curve.Params().BitSize / 8
+				signature = append(r.FillBytes(make([]byte, width)), s.FillBytes(make([]byte, width))...)
 			}
-			key := issuer
-			if wrong {
-				key = other
-			}
-			r, s, err := ecdsa.Sign(rand.Reader, key, digest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			width := curve.Params().BitSize / 8
-			signature := append(r.FillBytes(make([]byte, width)), s.FillBytes(make([]byte, width))...)
 			encoded := base64.RawURLEncoding.EncodeToString(signature)
 			if err = writeFrame(w, exchange{Kind: "signature", Signature: encoded}); err != nil {
 				t.Fatal(err)
@@ -185,7 +209,7 @@ func checkWorker(t *testing.T, curve elliptic.Curve) {
 			if json.Unmarshal(raw, &plaintext) != nil || plaintext["family_name"] != nil {
 				t.Fatal("selective claim in plaintext")
 			}
-			claims, header, err := sdjwtvc.Verify(result.Credential, &issuer.PublicKey, oid4vci.ES256,
+			claims, header, err := sdjwtvc.Verify(result.Credential, public, joseAlg,
 				sdjwtvc.VerifyOptions{RequireKeyBinding: sdjwtvc.KeyBindingNotRequired, AcceptLegacyTyp: format == "vc+sd-jwt"})
 			var expectedSubject any
 			if op.Subject != nil {

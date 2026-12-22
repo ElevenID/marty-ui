@@ -171,7 +171,9 @@ impl HttpCredentialBuilder {
         request: &CredentialBuildRequest,
         claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
-        if request.issuer_key_binding.is_some() || request.issuer.algorithm == "ES256" {
+        if request.issuer_key_binding.is_some()
+            || matches!(request.issuer.algorithm.as_str(), "ES256" | "EdDSA")
+        {
             if request
                 .holder_jwk
                 .as_ref()
@@ -1584,9 +1586,16 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires disposable loopback OpenBao with scoped managed-signing token"]
     async fn sd_jwt_worker_signs_exact_input_with_live_openbao_key() {
-        let (signer, public_jwk) = disposable_transit_signer("vc_jwt_issuer", "ES256").await;
+        for algorithm in ["ES256", "EdDSA"] {
+            check_sd_jwt_worker(algorithm).await;
+        }
+    }
+
+    async fn check_sd_jwt_worker(algorithm: &str) {
+        let (signer, public_jwk) = disposable_transit_signer("vc_jwt_issuer", algorithm).await;
         let builder = HttpCredentialBuilder::with_signer(signer.clone());
         let mut request = request(CredentialBuilderKind::SdJwt);
+        request.issuer.algorithm = algorithm.into();
         bind_disposable_issuer(&mut request, &signer, public_jwk);
         request.holder_jwk = Some(json!({
             "kty":"EC", "crv":"P-256",

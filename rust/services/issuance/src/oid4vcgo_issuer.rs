@@ -67,9 +67,10 @@ impl HttpCredentialBuilder {
         namespace: Option<&str>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
         let algorithm = request.issuer.algorithm.as_str();
-        let (curve, width) = match (algorithm, namespace.is_some()) {
-            ("ES256", _) => ("P-256", 32),
-            ("ES384", true) => ("P-384", 48),
+        let (kind, curve, width) = match (algorithm, namespace.is_some()) {
+            ("ES256", _) => ("EC", "P-256", 32),
+            ("EdDSA", false) => ("OKP", "Ed25519", 32),
+            ("ES384", true) => ("EC", "P-384", 48),
             _ => return Err(worker_error()),
         };
         let managed = request.issuer.signing_service_id == "managed-openbao-transit";
@@ -78,7 +79,11 @@ impl HttpCredentialBuilder {
         }
         let method = verification_method(request)?;
         let issuer_key = public_issuer_jwk(request.issuer.public_jwk.clone(), method)?;
-        if issuer_key["kty"] != "EC" || issuer_key["crv"] != curve {
+        let issuer_key = crate::credential::issuer_key_material(&issuer_key);
+        if issuer_key["kty"] != kind
+            || issuer_key["crv"] != curve
+            || issuer_key.get("y").is_some() != (kind == "EC")
+        {
             return Err(worker_error());
         }
         if request.issuer_key_binding.as_ref().is_some_and(|binding| {
@@ -105,9 +110,7 @@ impl HttpCredentialBuilder {
             "credential_id": request.credential_id,
             "vct": request.credential_type,
             "subject": request.subject_did,
-            "issuer_jwk": {
-                "kty": "EC", "crv": curve, "x": issuer_key["x"], "y": issuer_key["y"]
-            },
+            "issuer_jwk": issuer_key,
             "holder_jwk": request.holder_jwk,
             "claims": claims,
             "selective_disclosure": request.selective_disclosure_claims,
@@ -188,7 +191,7 @@ impl HttpCredentialBuilder {
                     (None, None) => None,
                     (None, Some(_)) => return Err(worker_error()),
                 };
-                if header["alg"] != "ES256"
+                if header["alg"] != algorithm
                     || header["typ"] != request.response_format
                     || header["kid"] != method
                     || claims["iss"] != request.issuer.issuer_did
@@ -218,7 +221,11 @@ impl HttpCredentialBuilder {
                 }
             }
             let signature = self.sign(request, &payload, algorithm).await?;
-            let raw = normalize_ecdsa_signature(&signature, algorithm).map_err(native_error)?;
+            let raw = if algorithm == "EdDSA" {
+                signature
+            } else {
+                normalize_ecdsa_signature(&signature, algorithm).map_err(native_error)?
+            };
             if raw.len() != 2 * width {
                 return Err(worker_error());
             }

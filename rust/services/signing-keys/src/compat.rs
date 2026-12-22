@@ -444,7 +444,7 @@ impl SigningCompatibilityService {
                     request.key_purpose.as_deref()
                 ),
                 (Some("ES256" | "ES384"), Some("mso_mdoc"), Some("mdoc_dsc"))
-                    | (Some("ES256"), Some("dc+sd-jwt"), Some("vc_jwt_issuer"))
+                    | (Some("ES256" | "EdDSA"), Some("dc+sd-jwt"), Some("vc_jwt_issuer"))
             )
         {
             if request.key_version.is_some()
