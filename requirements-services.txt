@@ -3,49 +3,49 @@
 # Shared dependencies across all services
 
 # Web Framework
-fastapi>=0.162.4,<1.0
-uvicorn[standard]>=0.54.0
-pydantic>=2.14.3,<3.0
-pydantic-settings>=2.16.2
+fastapi>=0.168.1,<1.0
+uvicorn[standard]>=0.57.0
+pydantic>=2.14.4,<3.0
+pydantic-settings>=2.16.4
 
 # Database
-sqlalchemy[asyncio]>=2.1.8
+sqlalchemy[asyncio]>=2.1.10
 asyncpg>=0.32.0
 alembic>=1.20.1
 
 # Redis
-redis>=8.1.0
+redis>=8.2.1
 
 # HTTP Client
-httpx>=0.28.1
+httpx>=0.29.0
 
 # Observability
-opentelemetry-api>=1.45.2
-opentelemetry-sdk>=1.45.2
-opentelemetry-instrumentation-fastapi>=0.66b2
-opentelemetry-instrumentation-grpc>=0.66b2
-opentelemetry-exporter-otlp>=1.45.2
+opentelemetry-api>=1.46.1
+opentelemetry-sdk>=1.46.1
+opentelemetry-instrumentation-fastapi>=0.67b1
+opentelemetry-instrumentation-grpc>=0.67b1
+opentelemetry-exporter-otlp>=1.46.1
 prometheus-client>=0.26.0
 
 # Security
-jwcrypto>=1.6.1,<2.0
-cryptography>=50.0.2
-passlib[bcrypt]~=1.7.4
+jwcrypto>=1.6.3,<2.0
+cryptography>=51.0.1
+passlib[bcrypt]~=1.9.6
 
 # Utilities
-python-multipart>=0.0.33
-email-validator>=2.3.0
+python-multipart>=0.0.34
+email-validator>=2.4.0
 python-dotenv>=1.2.4
 tenacity>=9.2.1  # Retry logic for service proxying
 
 # gRPC (inter-service communication)
-grpcio>=1.85.1
-grpcio-tools>=1.85.1
-grpcio-health-checking>=1.85.1
-grpcio-reflection>=1.85.1
+grpcio>=1.86.1
+grpcio-tools>=1.86.1
+grpcio-health-checking>=1.86.1
+grpcio-reflection>=1.86.1
 googleapis-common-protos>=1.76.0
 
 # Testing
 pytest>=9.2.0
-pytest-asyncio>=1.4.1.post1
+pytest-asyncio>=1.5.0
 pytest-cov>=7.1.0
