@@ -1351,6 +1351,7 @@ jobs:
             exit 1
           fi
           grep -Fq 'self-signed passport signing is forbidden' <<<"$default_output"
+          node scripts/ci/check-packaged-issuer.mjs "$MARTY_SELFHOST_TEST_IMAGE"
       - name: Prove native migration and profile KMS custody on fresh databases
         if: matrix.lane == 'contracts'
         working-directory: rust
@@ -3363,6 +3364,8 @@ jobs:
           done
           docker logs "$container"
           exit 1
+      - name: Check the dedicated issuer offline
+        run: node scripts/ci/check-packaged-issuer.mjs marty-issuance:ci
       - name: Smoke-test issuance image
         run: bash scripts/smoke-issuance-image.sh marty-issuance:ci
       - name: Smoke-test organization image with PostgreSQL and Redis
