@@ -294,7 +294,7 @@ controls to 4 KiB.
 ### Managed SD-JWT and certificate-bearing mdoc issuance
 
 The installed `marty-oid4vcgo-issuer` worker is the sole assembly engine for
-ES256, ES384 and EdDSA SD-JWT (both wire types) and certificate-bearing ES256/ES384 mdoc
+ES256, ES384, EdDSA, RS256/384/512 and PS256/384/512 SD-JWT (both wire types) and certificate-bearing ES256/ES384 mdoc
 with P-256 device keys and nonempty claims. Native
 Issuance owns the reserved credential ID, exact issuer key version, authorization,
 status, holder proof, payload-bound grant, and credential commit. OID4VCgo owns
@@ -311,12 +311,12 @@ the separately compiled worker alongside Rust binaries:
 CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o marty-oid4vcgo-issuer ./cmd/issuer
 ```
 
-Managed ES256 and ES384 mdoc offers and managed ES256, ES384 and EdDSA SD-JWT offers without a persisted key binding must be reissued.
+Managed ES256 and ES384 mdoc offers and managed SD-JWT offers without a persisted key binding must be reissued.
 Never attach the currently active key to an old offer. Missing certificates,
 device keys and empty mdoc element sets are rejected before signing. The issuer curve is independent of the P-256 device key. External providers
-use their resolved DID verification method and public key. SD-JWT profiles outside this set
-retain native assembly. No runtime flag permits an eligible request
-to choose it. Rollback is a deployment rollback to the previous qualified
+use their resolved DID verification method and public key. RSA issuance requires at least 2048 bits. PSS uses a salt
+the length of the selected digest. This change leaves the verifier and
+wallet algorithm lists unchanged. Unsupported algorithms fail before signing. Rollback is a deployment rollback to the previous qualified
 release, not a second assembly attempt. The native worker integration gate
 checks the exact signed request, version-bound HTTP grant and independently
 verified output for both formats. The live wallet/transaction gate separately

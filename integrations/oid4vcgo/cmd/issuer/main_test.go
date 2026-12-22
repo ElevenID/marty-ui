@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	jose "github.com/go-jose/go-jose/v4"
 	oid4vci "github.com/idfoundry/oid4vcgo"
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
 	"github.com/idfoundry/oid4vcgo/credential/sdjwtvc"
@@ -243,6 +245,84 @@ func checkWorker(t *testing.T, curve elliptic.Curve) {
 					t.Fatal("unexpected confirmation claim")
 				}
 			}
+		}
+	}
+}
+
+func TestRSAIssuer(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := json.Marshal(jose.JSONWebKey{Key: &key.PublicKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jwk map[string]any
+	if err := json.Unmarshal(pub, &jwk); err != nil {
+		t.Fatal(err)
+	}
+	for alg, hash := range map[string]crypto.Hash{
+		"RS256": crypto.SHA256, "RS384": crypto.SHA384, "RS512": crypto.SHA512,
+		"PS256": crypto.SHA256, "PS384": crypto.SHA384, "PS512": crypto.SHA512,
+	} {
+		for _, format := range []string{"dc+sd-jwt", "vc+sd-jwt"} {
+			t.Run(alg+"/"+format, func(t *testing.T) {
+				in, client := io.Pipe()
+				reader, out := io.Pipe()
+				defer client.Close()
+				defer reader.Close()
+				go func() {
+					defer in.Close()
+					out.CloseWithError(run(in, out))
+				}()
+				now := time.Now().Unix()
+				op := operation{
+					Algorithm: alg, Format: format, IssuerJWK: jwk, IssuerID: "did:example:issuer",
+					VerificationMethodID: "did:example:issuer#key", CredentialID: "urn:example:credential",
+					VCT: "urn:example:employee", IssuedAt: now, ExpiresAt: now + 600,
+					Claims: map[string]any{"name": "Synthetic"}, SelectiveDisclosure: []string{"name"},
+				}
+				w := bufio.NewWriter(client)
+				if err := writeFrame(w, op); err != nil {
+					t.Fatal(err)
+				}
+				var request exchange
+				if err := readFrame(reader, &request); err != nil || request.Kind != "sign" {
+					t.Fatal("missing signing request", err)
+				}
+				input, err := base64.RawURLEncoding.DecodeString(request.Payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var opts crypto.SignerOpts = hash
+				if alg[0] == 'P' {
+					opts = &rsa.PSSOptions{Hash: hash, SaltLength: rsa.PSSSaltLengthEqualsHash}
+				}
+				sig, err := crypto.SignMessage(key, rand.Reader, input, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				encoded := base64.RawURLEncoding.EncodeToString(sig)
+				if err := writeFrame(w, exchange{Kind: "signature", Signature: encoded}); err != nil {
+					t.Fatal(err)
+				}
+				var result exchange
+				if err := readFrame(reader, &result); err != nil || result.Kind != "credential" {
+					t.Fatal("missing credential", err)
+				}
+				compact, _, _ := strings.Cut(result.Credential, "~")
+				if compact != string(input)+"."+encoded {
+					t.Fatal("credential differs from signed input")
+				}
+				token, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.SignatureAlgorithm(alg)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := token.Verify(&key.PublicKey); err != nil {
+					t.Fatal(err)
+				}
+			})
 		}
 	}
 }

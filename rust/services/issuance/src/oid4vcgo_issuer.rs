@@ -72,7 +72,7 @@ impl HttpCredentialBuilder {
         } else {
             "dc+sd-jwt"
         };
-        let (kind, curve, width) =
+        let profile =
             crate::credential::worker_key_profile(algorithm, format).ok_or_else(worker_error)?;
         let managed = request.issuer.signing_service_id == "managed-openbao-transit";
         if managed != request.issuer_key_binding.is_some() {
@@ -81,12 +81,9 @@ impl HttpCredentialBuilder {
         let method = verification_method(request)?;
         let issuer_key = public_issuer_jwk(request.issuer.public_jwk.clone(), method)?;
         let issuer_key = crate::credential::issuer_key_material(&issuer_key);
-        if issuer_key["kty"] != kind
-            || issuer_key["crv"] != curve
-            || issuer_key.get("y").is_some() != (kind == "EC")
-        {
-            return Err(worker_error());
-        }
+        let signature_size = profile
+            .signature_size(&issuer_key)
+            .ok_or_else(worker_error)?;
         let binding = crate::credential::IssuerKeyBinding::capture(
             &request.issuer,
             &request.remote_credential_format,
@@ -102,6 +99,7 @@ impl HttpCredentialBuilder {
         let element_count = claims.len();
         let operation = json!({
             "format": request.response_format,
+            "algorithm": algorithm,
             "namespace": namespace.unwrap_or(""),
             "issuer_id": request.issuer.issuer_did,
             "verification_method_id": method,
@@ -219,12 +217,12 @@ impl HttpCredentialBuilder {
                 }
             }
             let signature = self.sign(request, &payload, algorithm).await?;
-            let raw = if algorithm == "EdDSA" {
-                signature
-            } else {
+            let raw = if matches!(algorithm, "ES256" | "ES384") {
                 normalize_ecdsa_signature(&signature, algorithm).map_err(native_error)?
+            } else {
+                signature
             };
-            if raw.len() != 2 * width {
+            if raw.len() != signature_size {
                 return Err(worker_error());
             }
             let encoded = URL_SAFE_NO_PAD.encode(&raw);
