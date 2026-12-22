@@ -612,7 +612,7 @@ func signedExchange(t *testing.T, signers pilotSigners, key *ResponseKey, dc boo
 		}
 		source.open = gatewayOpener(t, executable, ref, scoped, caFile, dc, decision)
 	}
-	verify.Response, err = source.Parse(ctx, v, query, compact)
+	verify, err = source.boundRequest(ctx, v, compact, state, verify)
 	check(t, err)
 	other := query
 	other.Credentials = slices.Clone(query.Credentials)
@@ -620,8 +620,13 @@ func signedExchange(t *testing.T, signers pilotSigners, key *ResponseKey, dc boo
 	if _, err := key.Parse(ctx, v, other, compact); err == nil {
 		t.Fatal("accepted an unrequested presentation")
 	}
-	if verify.Response.State != state {
-		t.Fatal("response state mismatch")
+	if _, err := key.Verify(ctx, v, compact, rand.Text(), verify); err == nil {
+		t.Fatal("accepted a different request state")
+	}
+	missing := verify
+	missing.ExpectedNonce = ""
+	if _, err := key.Verify(ctx, v, compact, state, missing); err == nil {
+		t.Fatal("accepted a missing expected nonce")
 	}
 	result, err := v.VerifyResponse(ctx, verify)
 	check(t, err)

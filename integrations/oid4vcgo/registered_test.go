@@ -453,9 +453,7 @@ path "transit/keys/`+requestRef+`" { capabilities=["read"] }`)
 		check(t, <-done)
 		return
 	}
-	point, err := key.point.ECDH()
-	check(t, err)
-	verify := verifier.VerifyResponseRequest{Query: frozen.Query, ExpectedNonce: frozen.Nonce, MdocIssuerKeys: issuer, ResponseEncryptionPublicKey: point}
+	verify := verifier.VerifyResponseRequest{Query: frozen.Query, ExpectedNonce: frozen.Nonce, MdocIssuerKeys: issuer}
 	if dc {
 		verify.Origin = origin
 		verify.ExpectedOrigins = []string{origin}

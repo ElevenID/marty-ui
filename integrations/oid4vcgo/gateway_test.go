@@ -91,15 +91,10 @@ func (p *decisionProbe) verify(ctx context.Context, m verifier.EncryptedResponse
 		return bytes.Clone(plain), nil
 	}
 	req := p.request
-	var err error
-	req.Response, err = source.Parse(ctx, p.verifier, p.Query, m.Compact())
-	if err != nil || req.Response.State != p.state {
-		return nil, errRecipient
-	}
 	if reject {
 		req.MdocIssuerKeys = p.revoked
 	}
-	result, err := p.verifier.VerifyResponse(ctx, req)
+	result, err := source.Verify(ctx, p.verifier, m.Compact(), p.state, req)
 	if reject && errors.Is(err, certrevocation.ErrRevoked) {
 		return nil, nil
 	}
