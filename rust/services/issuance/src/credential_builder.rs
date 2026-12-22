@@ -22,8 +22,8 @@ use serde_json::{json, Map, Value};
 use time::OffsetDateTime;
 
 use crate::credential::{
-    BuiltCredential, CredentialBuildRequest, CredentialBuilder, CredentialBuilderKind,
-    CredentialIssuanceError,
+    worker_key_profile, BuiltCredential, CredentialBuildRequest, CredentialBuilder,
+    CredentialBuilderKind, CredentialIssuanceError,
 };
 
 #[path = "oid4vcgo_issuer.rs"]
@@ -172,7 +172,7 @@ impl HttpCredentialBuilder {
         claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
         if request.issuer_key_binding.is_some()
-            || matches!(request.issuer.algorithm.as_str(), "ES256" | "EdDSA")
+            || worker_key_profile(&request.issuer.algorithm, "dc+sd-jwt").is_some()
         {
             if request
                 .holder_jwk
