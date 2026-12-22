@@ -128,6 +128,22 @@ COPY --from=rust-service-ci-primary-builder \
     /build/rust/target/release/marty-verification-service \
     /usr/local/bin/
 
+# Build the private issuer worker independently of the Rust compiler/cache.
+FROM --platform=$BUILDPLATFORM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS oid4vcgo_issuer_builder
+ARG BUILDARCH
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/install-oid4vcgo-go-toolchain.sh /usr/local/bin/install-oid4vcgo-go-toolchain
+RUN sh /usr/local/bin/install-oid4vcgo-go-toolchain "$BUILDARCH"
+ENV GOPATH=/go GOTOOLCHAIN=local
+ENV PATH="/usr/local/go/bin:$PATH"
+WORKDIR /src/integrations/oid4vcgo
+COPY integrations/oid4vcgo/go.mod integrations/oid4vcgo/go.sum ./
+RUN go mod download && go mod verify
+COPY integrations/oid4vcgo/cmd/issuer/main.go ./cmd/issuer/main.go
+RUN mkdir -p /out && GOOS=linux GOARCH="$TARGETARCH" CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o /out/marty-oid4vcgo-issuer ./cmd/issuer
+
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS rust-service-runtime
 
 ARG MARTY_RELEASE_VERSION=development
@@ -159,6 +175,7 @@ CMD ["/app/services/entrypoint.sh"]
 # same runtime and compiler configuration as the default service image.
 FROM rust-service-runtime AS selfhost-issuance-acceptance
 COPY --from=rust-service-acceptance-builder /build/rust/target/release/marty-issuance-service /usr/local/bin/marty-issuance-service
+COPY --from=oid4vcgo_issuer_builder --chmod=0555 /out/marty-oid4vcgo-issuer /usr/local/bin/marty-oid4vcgo-issuer
 ENV SERVICE_NAME=issuance_native
 
 FROM rust-service-runtime AS rust-service-runtime-full
@@ -185,6 +202,7 @@ COPY --from=rust-service-builder /build/rust/target/release/marty-applicant /usr
 COPY --from=rust-service-builder /build/rust/target/release/marty-device-registration /usr/local/bin/marty-device-registration
 COPY --from=rust-service-builder /build/rust/target/release/marty-verification-service /usr/local/bin/marty-verification-service
 COPY --from=rust-service-builder /build/rust/target/release/marty-issuance-service /usr/local/bin/marty-issuance-service
+COPY --from=oid4vcgo_issuer_builder --chmod=0555 /out/marty-oid4vcgo-issuer /usr/local/bin/marty-oid4vcgo-issuer
 COPY --from=rust-service-builder /build/rust/target/release/marty-passport-beta-bureau /usr/local/bin/marty-passport-beta-bureau
 COPY --from=rust-service-builder /build/rust/target/release/marty-passport-provider-ingress /usr/local/bin/marty-passport-provider-ingress
 COPY --from=rust-service-builder /build/rust/target/release/marty-passport-keyless-edge /usr/local/bin/marty-passport-keyless-edge

@@ -450,7 +450,13 @@ def test_workflow_retains_tiny_failure_evidence_without_weakening_recovery():
     names = list(steps)
     restore = "Restore the attested public compiler seed for OpenBao recovery"
     assert names.index("Qualify packaged plugin storage and self-host Raft behavior") < names.index(restore)
-    assert names[names.index(restore) + 1] == (
+    worker = "Install the pinned public credential worker for live Issuance signing"
+    assert names[names.index(restore) + 1] == worker
+    assert steps[worker]["working-directory"] == "integrations/oid4vcgo"
+    assert "go mod verify" in steps[worker]["run"]
+    assert "go build -mod=readonly" in steps[worker]["run"]
+    assert not steps[worker].get("continue-on-error")
+    assert names[names.index(worker) + 1] == (
         "Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore"
     )
     assert "vars.PRIVATE_FORKS_ENABLED == 'true'" in steps[restore]["if"]
@@ -563,7 +569,8 @@ def test_live_issuance_dispatches_only_retained_credential_builder_owner(probe, 
     module.live_issuance_signing_phase("https://kms.example.invalid", "synthetic-token", ca)
     assert [command for command, _ in calls] == [
         ["cargo", "+1.95.0", "test", "--locked", "-p", "marty-issuance-service",
-         "--lib", "-j", "1", "credential_builder::tests", "--", "--ignored"],
+         "--lib", "-j", "1", "credential_builder::tests", "--", "--ignored", "--skip",
+         "credential_builder::tests::oid4vcgo_worker_preserves_native_builder_and_signing_authority"],
         ["cargo", "+1.95.0", "test", "--locked", "-p", "marty-signing-keys",
          "--test", "vc_api_holder_proof_live_kms", "-j", "1", "--", "--ignored"],
     ]

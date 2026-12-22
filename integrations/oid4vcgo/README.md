@@ -289,3 +289,36 @@ OID4VCgo opener. Local and default limits remain 1 MiB. Flow allows
 base64url and JSON overhead only on the signing service HAIP decrypt
 response. Decoded plaintext is still limited to 1 MiB and visitor session
 controls to 4 KiB.
+
+
+### Managed SD-JWT and certificate-bearing mdoc issuance
+
+The installed `marty-oid4vcgo-issuer` worker is the sole assembly engine for
+newly version-bound ES256 `dc+sd-jwt` and transitional `vc+sd-jwt` with
+public JWK, subject-key ID or no confirmation, and certificate-bearing,
+holder-bound P-256 `mso_mdoc` with nonempty claims. Native
+Issuance owns the reserved credential ID, exact issuer key version, authorization,
+status, holder proof, payload-bound grant, and credential commit. OID4VCgo owns
+the credential encoding and verifies the returned signature. The child has no
+network listener, database, private key, token or grant minter. It uses one
+bounded request, one raw signing input, one signature and one credential.
+The native caller never retries a selected operation with another engine.
+
+The same checksum-pinned worker is packaged into full, dedicated Issuance and
+acceptance images, including shared cold builds. Local prepared images require
+the separately compiled worker alongside Rust binaries:
+
+```sh
+CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o marty-oid4vcgo-issuer ./cmd/issuer
+```
+
+Managed ES256 offers without a persisted key binding must be reissued.
+Never attach the currently active key to an old offer. Missing certificates,
+device keys and empty mdoc element sets are rejected before signing. Managed
+ES256 mdoc requires a P-256 device key. Only non-ES256 or other signing
+providers retain native assembly pending equivalent worker support. No runtime flag permits an eligible request
+to choose it. Rollback is a deployment rollback to the previous qualified
+release, not a second assembly attempt. The native worker integration gate
+checks the exact signed request, version-bound HTTP grant and independently
+verified output for both formats. The live wallet/transaction gate separately
+checks real OpenBao custody and commit. The existing scoped OpenBao recovery tests now exercise both workers with version-pinned, non-exportable Transit keys instead of their superseded native assembly tests; the mdoc DSC is issued over the real remote public key.

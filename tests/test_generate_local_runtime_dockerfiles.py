@@ -25,7 +25,12 @@ def test_prepared_recipe_uses_current_application_target():
     assert "selfhost-issuance-acceptance" not in services
     assert "--from=rust-service-acceptance-builder" not in services
     assert "${SERVICE_NAME}" in services
-    assert len(binaries["services"]) == len(set(binaries["services"])) == 33
+    assert len(binaries["services"]) == len(set(binaries["services"])) == 34
+    assert "marty-oid4vcgo-issuer" in binaries["services"]
+    assert (
+        "COPY --chmod=555 --from=local_binaries /marty-oid4vcgo-issuer "
+        "/usr/local/bin/marty-oid4vcgo-issuer"
+    ) in services
     assert {
         "marty-delegated-use",
         "marty-delegation-approval",

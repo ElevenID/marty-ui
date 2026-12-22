@@ -58,9 +58,9 @@ LIBRARY_UNIT_IGNORED_OWNERS = {
         "credential_builder::tests::"
         + name: "scripts/probe_integration_secret_coordinated_restore.py"
         for name in (
-            "sd_jwt_signs_exact_native_input_with_public_holder_key",
+            "sd_jwt_worker_signs_exact_input_with_live_openbao_key",
             "jwt_vc_preserves_open_badge_profile_and_reserved_id",
-            "mdoc_ignores_request_controlled_certificate_chain",
+            "mdoc_worker_ignores_request_controlled_certificate_chain",
             "data_integrity_uses_native_canonicalization_and_verifies_completion",
         )
     },
@@ -75,6 +75,7 @@ LIBRARY_UNIT_IGNORED_OWNERS = {
             "beta_batch_http_never_creates_a_missing_batch_row_through_single_submit",
         )
     },
+    "credential_builder::tests::oid4vcgo_worker_preserves_native_builder_and_signing_authority": ".github/workflows/oid4vcgo-interop.yml",
     "outbound_http::tests::native_socket_case": "scripts/run_outbound_http_timeout_oracle.py",
     "internal_application_diagnostics::tests::actual_tracing_event_child": (
         "internal_application_diagnostics::tests::actual_tracing_event_fields_are_stable_in_isolated_process"

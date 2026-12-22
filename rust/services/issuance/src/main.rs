@@ -287,12 +287,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         token_hmac_key,
     ));
     let credential_grants = managed_grant_minter(SigningOrigin::IssuanceCredential)?;
-    let credential_builder = Arc::new(HttpCredentialBuilder::new_with_grant(
+    let credential_builder = HttpCredentialBuilder::new_with_grant(
         config.signing_keys_internal_url.clone(),
         config.issuer_sign_key.as_deref(),
         config.dependency_timeout,
         credential_grants.clone(),
-    )?);
+    )?;
+    let credential_builder = Arc::new(credential_builder);
     let credential_lifecycle = Arc::new(PostgresCredentialLifecycle::new(
         pool.clone(),
         config.revocation_profile_service_url.clone(),
