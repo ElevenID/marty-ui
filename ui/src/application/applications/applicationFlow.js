@@ -1,5 +1,5 @@
 /**
- * Pure helpers for applicant application flows.
+ * Pure helpers for applicant application flows, covered by applicationFlow.test.ts.
  */
 
 const PERSONAL_FIELDS = ['first_name', 'last_name', 'family_name', 'surname', 'given_name', 'date_of_birth', 'birth_date', 'email', 'phone', 'nationality', 'sex', 'gender'];
