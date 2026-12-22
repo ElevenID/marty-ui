@@ -602,7 +602,7 @@ def test_workflow_closes_the_same_roster_and_qualifies_current_application_and_c
     assert jobs["test-website"]["name"] == "Website Surface"
     assert jobs["ci-gate"]["env"]["REPOSITORY_PRIVATE"] == "${{ github.event.repository.private }}"
     assert jobs["test-website"]["needs"] == ["changes"]
-    assert jobs["test-website"]["if"] == "needs.changes.outputs.website == 'true'"
+    assert jobs["test-website"]["if"] == "needs.changes.outputs.website == 'true' && needs.changes.outputs.ui_source_only == 'false'"
     commands = "\n".join(step.get("run", "") for step in jobs["test-website"]["steps"])
     for retired in ("test:website", "build:website", "assert-website-dist.mjs", "test_crawler_artifacts.py", "test_nginx_crawler_routes.py"):
         assert retired not in commands
@@ -899,4 +899,55 @@ def test_auth_preview_scope_exact_regular_entries(tmp_path, path, event, change,
         ["changes", "public-protocol-contract", "security", "test-release-contracts"]
         if scoped else sorted(CI.JOB_FLAGS)
     )
+    CI.check_results(value, results(value), env)
+
+
+@pytest.mark.parametrize("case", [
+    "module", "test", "mixed", "unpaired", "symlink", "delete", "add", "mode", "wrong-head", "merge_group",
+])
+def test_paired_ui_edits_require_exact_pr_and_keep_browser_and_security(tmp_path, case):
+    repo, git, _ = fixture_repo(tmp_path)
+    module = repo / "ui/src/flow.js"
+    test = repo / "ui/src/flow.test.ts"
+    module.write_text("initial")
+    if case != "unpaired":
+        test.write_text("initial")
+    git("add", ".")
+    git("commit", "-qm", "UI base")
+    base = git("rev-parse", "HEAD")
+    if case == "test":
+        test.write_text("changed")
+    elif case == "delete":
+        module.unlink()
+    elif case == "symlink":
+        module.unlink()
+        module.symlink_to("App.jsx")
+    elif case == "mode":
+        module.chmod(0o755)
+    else:
+        module.write_text("changed")
+        if case == "mixed":
+            (repo / "ui/src/App.jsx").write_text("also changed")
+        if case == "add":
+            (repo / "ui/src/added.test.ts").write_text("added")
+    git("add", "-A")
+    git("commit", "-qm", "candidate")
+    head = git("rev-parse", "HEAD")
+    sha = git("commit-tree", "HEAD^{tree}", "-p", base, "-p", head, "-m", "merge")
+    git("reset", "--hard", sha)
+    output = tmp_path / "outputs"
+    output.touch()
+    event = "merge_group" if case == "merge_group" else "pull_request"
+    env = {**os.environ, **environment(event), "SOURCE_SHA": sha, "BASE_SHA": base,
+           "HEAD_SHA": sha if case in {"wrong-head", "merge_group"} else head,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
+                   check=True, capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    scoped = case in {"module", "test"}
+    assert value["flags"]["ui_source_only"] is scoped
+    selected = set(value["selected_jobs"])
+    assert {"fast-feedback", "security", "test-credential-lifecycle-browser", "public-protocol-contract"} <= selected
+    for job in ("test-ui", "test-website"):
+        assert (job in selected) != scoped
     CI.check_results(value, results(value), env)

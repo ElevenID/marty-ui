@@ -111,7 +111,7 @@ def test_draft_sources_have_preflight_without_satisfying_the_required_ci_gate() 
     assert feedback["if"] == "needs.changes.outputs.development_ui == 'true'"
     assert "secrets." not in yaml.safe_dump(feedback)
     assert not feedback.get("environment")
-    assert jobs["test-ui"]["if"] == "needs.changes.outputs.ui == 'true'"
+    assert jobs["test-ui"]["if"] == "needs.changes.outputs.ui == 'true' && needs.changes.outputs.ui_source_only == 'false'"
     assert jobs["test-credential-lifecycle-browser"]["if"] == "needs.changes.outputs.ui == 'true'"
 
     gate = jobs["ci-gate"]
@@ -891,7 +891,7 @@ done < "$SYNTHETIC_PATHS_FILE"
                 line.split("=", 1) for line in output.read_text().splitlines()
             )
             if (
-                key not in {"website", "website_only", "entrypoint_docs_only", "plan", "helm_chart"}
+                key not in {"ui_source_only", "website", "website_only", "entrypoint_docs_only", "plan", "helm_chart"}
                 and (include_rust_plan or key not in {"rust_runtime", "rust_matrix"})
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
@@ -1545,6 +1545,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "all",
         "ui",
         "development_ui",
+        "ui_source_only",
         "website",
         "website_only",
         "entrypoint_docs_only",
@@ -1664,6 +1665,8 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             expected = f"needs.changes.outputs.{selector} == 'true'"
             if name in {"test-rust-services", "test-native-operator"}:
                 expected += " && needs.changes.outputs.acme_fixture_only != 'true'"
+            if name in {"test-ui", "test-website"}:
+                expected += " && needs.changes.outputs.ui_source_only == 'false'"
             assert jobs[name]["if"] == expected
     assert set(gate["needs"]) == {
         "changes",
@@ -1736,6 +1739,8 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         for flag, names in groups.items():
             if flag in selected:
                 active.update(names)
+        if "ui_source_only" in selected:
+            active.difference_update({"test-ui", "test-website"})
         if "acme_fixture_only" in selected:
             active.difference_update({"test-rust-services", "test-native-operator"})
         if selected & {"ui", "python", "rust", "release"}:
@@ -1761,6 +1766,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         environment.setdefault("SHARED_SELFHOST_SELECTED", "false")
         environment.setdefault("SHARED_SELFHOST_RESULT", "skipped")
         environment["REPOSITORY_PRIVATE"] = str(repository_private).lower()
+        environment["UI_SOURCE_ONLY"] = str("ui_source_only" in selected).lower()
         environment["ENTRYPOINT_DOCS_ONLY"] = str(entrypoint_docs_only).lower()
         environment.setdefault("ROLLBACK_TEST_ONLY", "false")
         environment.setdefault("DIDCOMM_RELEASE_TEST_ONLY", "false")
@@ -1799,6 +1805,13 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     ):
         result = exercise(flags)
         assert result.returncode == 0, (flags, result.stdout, result.stderr)
+    paired = ("ui", "security", "ui_source_only")
+    assert exercise(paired).returncode == 0
+    assert exercise(paired, event="merge_group").returncode != 0
+    for name in ("fast-feedback", "test-credential-lifecycle-browser", "security", "public-protocol-contract"):
+        assert exercise(paired, {name: "skipped"}).returncode != 0
+    for name in ("test-ui", "test-website"):
+        assert exercise(("ui", "security"), {name: "skipped"}).returncode != 0
     assert exercise(("rust",), {"test-rust-services": "skipped"}).returncode != 0
     assert exercise(("rust",), leaf_only=True).returncode == 0
     acme_flags = ("rust", "acme_fixture_only")
