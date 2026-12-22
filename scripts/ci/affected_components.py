@@ -13,7 +13,7 @@ import sys
 
 
 FLAGS = (
-    "all", "ui", "website", "website_only", "entrypoint_docs_only", "python", "rust", "rust_runtime",
+    "all", "ui", "ui_source_only", "website", "website_only", "entrypoint_docs_only", "python", "rust", "rust_runtime",
     "acme_fixture_only", "openbao", "helm_chart", "rollback_test_only", "didcomm_release_test_only", "k8s_policy_test_only",
     "release_policy_test_only", "release", "verification", "security",
 )
@@ -215,6 +215,12 @@ def validate_flags(flags, matrix, event):
         raise ValueError("invalid entry-point documentation plan")
     if flags["all"] and (not all(flags[f] for f in broad) or flags["website_only"]):
         raise ValueError("incomplete full plan")
+    if flags["ui_source_only"] and (
+        event != "pull_request" or {f for f in flags if flags[f]} != {
+            "ui", "ui_source_only", "website", "security"
+        }
+    ):
+        raise ValueError("invalid UI source-only plan")
     if flags["ui"] and not flags["website"]:
         raise ValueError("shared UI must validate the application/customer boundary")
     if flags["rust_runtime"] and not flags["rust"]:
@@ -248,6 +254,8 @@ def validate_flags(flags, matrix, event):
 def job_selection(flags):
     selected = []
     for job, flag in JOB_FLAGS.items():
+        if flags["ui_source_only"] and job in {"test-ui", "test-website"}:
+            continue
         if flags["acme_fixture_only"] and job in {
             "test-release-contracts", "test-rust-services", "test-native-operator"
         }:

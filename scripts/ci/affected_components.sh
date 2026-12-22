@@ -4,6 +4,7 @@ set -euo pipefail
 
 all=false
 ui=false
+ui_source_only=false
 website=false
 # Reserved false-only field in the v1 plan; marketing has a separate repository.
 website_only=false
@@ -61,6 +62,37 @@ fi
 if [[ "$EVENT_NAME" != pull_request ]]; then
   all=true
 else
+  # Only narrow a proven merge of ordinary edits with directly runnable tests.
+  # Additions, removals, mode changes and unpaired modules retain full UI coverage.
+  if (( ${#changed_files[@]} > 0 )) &&
+     [[ "$(git rev-list --parents -n 1 HEAD)" == "$SOURCE_SHA $BASE_SHA $HEAD_SHA" ]]; then
+    ui_source_only=true
+    for path in "${changed_files[@]}"; do
+      if [[ ! "$path" =~ ^ui/src/([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.[jt]sx?$ ||
+            "$path" == *.d.ts ||
+            "$(git ls-tree "$BASE_SHA" -- "$path")" != '100644 blob '* ||
+            "$(git ls-tree HEAD -- "$path")" != '100644 blob '* ]]; then
+        ui_source_only=false
+        break
+      fi
+      if [[ "$path" =~ \.(test|spec)\.tsx?$ ]]; then
+        continue
+      fi
+      paired=false
+      for suffix in test.ts test.tsx spec.ts spec.tsx; do
+        candidate="${path%.*}.$suffix"
+        if [[ -f "$candidate" && ! -L "$candidate" ]]; then
+          paired=true
+          break
+        fi
+      done
+      if [[ "$paired" != true ]]; then
+        ui_source_only=false
+        break
+      fi
+    done
+  fi
+
   # Both root entry points are outside the Windows owner source package.
   # Require regular Markdown files on both sides of the exact PR comparison.
   if (( ${#changed_files[@]} > 0 )); then
@@ -572,6 +604,7 @@ fi
 
 {
   printf 'all=%s\n' "$all"
+  printf 'ui_source_only=%s\n' "$ui_source_only"
   printf 'ui=%s\n' "$ui"
   printf 'website=%s\n' "$website"
   printf 'website_only=%s\n' "$website_only"

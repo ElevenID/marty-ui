@@ -52,6 +52,7 @@ jobs:
       early_workflow_contracts: ${{ steps.early-contracts.outputs.passed || 'false' }}
       all: ${{ steps.classify.outputs.all }}
       ui: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.ui || 'false' }}
+      ui_source_only: ${{ steps.classify.outputs.ui_source_only }}
       development_ui: ${{ steps.classify.outputs.ui }}
       website: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.website || 'false' }}
       website_only: ${{ steps.classify.outputs.website_only }}
@@ -202,7 +203,7 @@ jobs:
     # Preserve the existing required check identity for application/customer boundaries.
     name: Website Surface
     needs: [changes]
-    if: needs.changes.outputs.website == 'true'
+    if: needs.changes.outputs.website == 'true' && needs.changes.outputs.ui_source_only == 'false'
     runs-on: ubuntu-26.04
     timeout-minutes: 35
     defaults:
@@ -409,14 +410,22 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+          UI_SOURCE_ONLY: ${{ needs.changes.outputs.ui_source_only }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SOURCE_SHA: ${{ github.sha }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           node scripts/run-vitest-shard.mjs --plan 4 >/dev/null
 
           changed_tests=()
           if [[ -n "$BASE_SHA" ]]; then
-            git fetch --no-tags --depth=1 origin "$BASE_SHA"
-            mapfile -t changed_files < <(git diff --name-only --relative "$BASE_SHA" HEAD -- src)
+            if [[ "$UI_SOURCE_ONLY" == true ]]; then
+              [[ "$(git rev-list --parents -n 1 HEAD)" == "$SOURCE_SHA $BASE_SHA $HEAD_SHA" ]]
+            elif ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            fi
+            git diff --name-only -z --no-renames --relative "$BASE_SHA" HEAD -- src > "$RUNNER_TEMP/ui-paths"
+            mapfile -d '' -t changed_files < "$RUNNER_TEMP/ui-paths"
             for changed_file in "${changed_files[@]}"; do
               if [[ "$changed_file" =~ \.(test|spec)\.(ts|tsx)$ ]] && [[ -f "$changed_file" ]]; then
                 changed_tests+=("$changed_file")
@@ -430,6 +439,10 @@ jobs:
             done
           fi
 
+          if [[ "$UI_SOURCE_ONLY" == true && ${#changed_tests[@]} -eq 0 ]]; then
+            echo "::error::Scoped UI qualification requires a runnable test."
+            exit 1
+          fi
           bun x tsc -p tsconfig.build.json --noEmit &
           typecheck_pid=$!
           tests_pid=""
@@ -454,7 +467,7 @@ jobs:
   test-ui:
     name: UI Tests
     needs: [changes]
-    if: needs.changes.outputs.ui == 'true'
+    if: needs.changes.outputs.ui == 'true' && needs.changes.outputs.ui_source_only == 'false'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     defaults:
@@ -4172,6 +4185,7 @@ jobs:
       WEBSITE_SELECTED: ${{ needs.changes.outputs.website }}
       WEBSITE_ONLY: ${{ needs.changes.outputs.website_only }}
       WEBSITE_RESULT: ${{ needs.test-website.result }}
+      UI_SOURCE_ONLY: ${{ needs.changes.outputs.ui_source_only }}
       UI_SELECTED: ${{ needs.changes.outputs.ui }}
       PYTHON_SELECTED: ${{ needs.changes.outputs.python }}
       RUST_SELECTED: ${{ needs.changes.outputs.rust }}
@@ -4288,9 +4302,17 @@ jobs:
             [[ "$private_skips" -eq "$expected_private_skips" ]]
           else
             require_result changes "$CHANGES_RESULT" success
-            require_selected test-website "$WEBSITE_RESULT" "$WEBSITE_SELECTED"
+            if [[ "$UI_SOURCE_ONLY" == true ]]; then
+              [[ "${{ github.event_name }}" == pull_request && "$UI_SELECTED" == true &&
+                 "$WEBSITE_SELECTED" == true && "$SECURITY_SELECTED" == true ]]
+              require_result test-website "$WEBSITE_RESULT" skipped
+              require_result test-ui "$UI_RESULT" skipped
+            else
+              [[ "$UI_SOURCE_ONLY" == false ]]
+              require_selected test-website "$WEBSITE_RESULT" "$WEBSITE_SELECTED"
+              require_selected test-ui "$UI_RESULT" "$UI_SELECTED"
+            fi
             require_selected fast-feedback "$FAST_FEEDBACK_RESULT" "$UI_SELECTED"
-            require_selected test-ui "$UI_RESULT" "$UI_SELECTED"
             require_selected test-credential-lifecycle-browser "$LIFECYCLE_BROWSER_RESULT" "$UI_SELECTED"
             require_selected test-services "$SERVICES_RESULT" "$PYTHON_SELECTED"
             require_selected test-rust-feature-probe "$RUST_FEATURE_RESULT" "$RUST_RUNTIME_SELECTED"

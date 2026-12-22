@@ -111,7 +111,7 @@ def test_draft_sources_have_preflight_without_satisfying_the_required_ci_gate() 
     assert feedback["if"] == "needs.changes.outputs.development_ui == 'true'"
     assert "secrets." not in yaml.safe_dump(feedback)
     assert not feedback.get("environment")
-    assert jobs["test-ui"]["if"] == "needs.changes.outputs.ui == 'true'"
+    assert jobs["test-ui"]["if"] == "needs.changes.outputs.ui == 'true' && needs.changes.outputs.ui_source_only == 'false'"
     assert jobs["test-credential-lifecycle-browser"]["if"] == "needs.changes.outputs.ui == 'true'"
 
     gate = jobs["ci-gate"]
@@ -891,7 +891,7 @@ done < "$SYNTHETIC_PATHS_FILE"
                 line.split("=", 1) for line in output.read_text().splitlines()
             )
             if (
-                key not in {"website", "website_only", "entrypoint_docs_only", "plan", "helm_chart"}
+                key not in {"ui_source_only", "website", "website_only", "entrypoint_docs_only", "plan", "helm_chart"}
                 and (include_rust_plan or key not in {"rust_runtime", "rust_matrix"})
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
@@ -1545,6 +1545,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "all",
         "ui",
         "development_ui",
+        "ui_source_only",
         "website",
         "website_only",
         "entrypoint_docs_only",
@@ -1664,6 +1665,8 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             expected = f"needs.changes.outputs.{selector} == 'true'"
             if name in {"test-rust-services", "test-native-operator"}:
                 expected += " && needs.changes.outputs.acme_fixture_only != 'true'"
+            if name in {"test-ui", "test-website"}:
+                expected += " && needs.changes.outputs.ui_source_only == 'false'"
             assert jobs[name]["if"] == expected
     assert set(gate["needs"]) == {
         "changes",
@@ -1736,6 +1739,8 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         for flag, names in groups.items():
             if flag in selected:
                 active.update(names)
+        if "ui_source_only" in selected:
+            active.difference_update({"test-ui", "test-website"})
         if "acme_fixture_only" in selected:
             active.difference_update({"test-rust-services", "test-native-operator"})
         if selected & {"ui", "python", "rust", "release"}:
@@ -1761,6 +1766,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         environment.setdefault("SHARED_SELFHOST_SELECTED", "false")
         environment.setdefault("SHARED_SELFHOST_RESULT", "skipped")
         environment["REPOSITORY_PRIVATE"] = str(repository_private).lower()
+        environment["UI_SOURCE_ONLY"] = str("ui_source_only" in selected).lower()
         environment["ENTRYPOINT_DOCS_ONLY"] = str(entrypoint_docs_only).lower()
         environment.setdefault("ROLLBACK_TEST_ONLY", "false")
         environment.setdefault("DIDCOMM_RELEASE_TEST_ONLY", "false")
@@ -1799,6 +1805,13 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     ):
         result = exercise(flags)
         assert result.returncode == 0, (flags, result.stdout, result.stderr)
+    paired = ("ui", "security", "ui_source_only")
+    assert exercise(paired).returncode == 0
+    assert exercise(paired, event="merge_group").returncode != 0
+    for name in ("fast-feedback", "test-credential-lifecycle-browser", "security", "public-protocol-contract"):
+        assert exercise(paired, {name: "skipped"}).returncode != 0
+    for name in ("test-ui", "test-website"):
+        assert exercise(("ui", "security"), {name: "skipped"}).returncode != 0
     assert exercise(("rust",), {"test-rust-services": "skipped"}).returncode != 0
     assert exercise(("rust",), leaf_only=True).returncode == 0
     acme_flags = ("rust", "acme_fixture_only")
@@ -5682,3 +5695,44 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
         "tests/test_selfhost_release_preparation.py",
     ):
         assert f"|{contract_input}|" in selector["run"]
+
+
+def test_fast_feedback_executes_paired_tests_from_the_exact_merge(tmp_path):
+    jobs = _workflow(CI_PATH)[1]["jobs"]
+    step = next(s for s in jobs["fast-feedback"]["steps"]
+                if s.get("name") == "Validate shard completeness and run fast checks")
+    assert step["env"]["UI_SOURCE_ONLY"] == "${{ needs.changes.outputs.ui_source_only }}"
+    assert step["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+    assert step["env"]["SOURCE_SHA"] == "${{ github.sha }}"
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "CI fixture")
+    git("config", "user.email", "ci@example.invalid")
+    src = tmp_path / "ui/src"
+    src.mkdir(parents=True)
+    module = src / "example.js"
+    module.write_text("before")
+    (src / "example.test.ts").write_text("test")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    module.write_text("after")
+    git("commit", "-qam", "source")
+    head = git("rev-parse", "HEAD")
+    merge = git("commit-tree", "HEAD^{tree}", "-p", base, "-p", head, "-m", "merge")
+    git("reset", "--hard", merge)
+    env = dict(os.environ, BASE_SHA=base, HEAD_SHA=head, SOURCE_SHA=merge,
+               UI_SOURCE_ONLY="true", RUNNER_TEMP=str(tmp_path))
+    script = 'node() { echo "node $*"; }\nbun() { echo "bun $*"; }\n' + step["run"]
+    def run():
+        return subprocess.run(["bash", "-c", script], cwd=src.parent, env=env,
+                              capture_output=True, text=True)
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert "run --bail=1 src/example.test.ts" in result.stdout
+    assert "tsc -p tsconfig.build.json --noEmit" in result.stdout
+    env["HEAD_SHA"] = base
+    assert run().returncode != 0
