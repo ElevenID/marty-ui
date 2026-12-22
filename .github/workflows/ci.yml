@@ -124,7 +124,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@0e1b01b02158e9dc0feda7d858cdc56d636137e2
+        uses: ElevenID/.github/.github/actions/open-source-audit@0e2dfc745e84b5a0abdf7013778237bdd4ca7a7e
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -766,6 +766,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Install the pinned public credential worker for live Issuance signing
+        working-directory: integrations/oid4vcgo
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          go mod download
+          go mod verify
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$RUNNER_TEMP/marty-oid4vcgo-issuer" ./cmd/issuer
+          sudo install -m 0755 "$RUNNER_TEMP/marty-oid4vcgo-issuer" /usr/local/bin/marty-oid4vcgo-issuer
       - name: Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore
         env:
           MARTY_OPENBAO_PROBE_IMAGE: marty-openbao-didcomm:ci

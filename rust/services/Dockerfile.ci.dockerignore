@@ -53,3 +53,7 @@ rust/services/delegated-authority/src/commands/delegated_authority_command_tests
 !integrations/oid4vcgo/cmd/issuer/
 !integrations/oid4vcgo/cmd/issuer/main.go
 !scripts/install-oid4vcgo-go-toolchain.sh
+# Never admit the Rust wallet harness or Go tests to a release build context.
+integrations/oid4vcgo/fixtures/
+integrations/oid4vcgo/*_test.go
+integrations/oid4vcgo/**/*_test.go

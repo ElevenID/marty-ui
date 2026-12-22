@@ -107,7 +107,7 @@ pub fn worker_mdoc_validity(
     element_count: usize,
 ) -> Result<[String; 3], InvalidBinding> {
     use coset::cbor::value::Value;
-    fn field<'a>(value: &'a Value, key: Value) -> Result<&'a Value, InvalidBinding> {
+    fn field(value: &Value, key: Value) -> Result<&Value, InvalidBinding> {
         let Value::Map(entries) = value else {
             return Err(InvalidBinding);
         };

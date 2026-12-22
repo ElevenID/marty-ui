@@ -57,8 +57,6 @@ const VCDM_PROTECTED_TERMS: &[&str] = &[
 pub struct HttpCredentialBuilder {
     signer: Arc<dyn DidSigner>,
     machine_nested_vc2: bool,
-    oid4vcgo_sd_jwt: bool,
-    oid4vcgo_mdoc: bool,
 }
 
 impl std::fmt::Debug for HttpCredentialBuilder {
@@ -78,8 +76,6 @@ impl HttpCredentialBuilder {
         Ok(Self {
             signer: Arc::new(HttpDidSigner::new(base_url, api_key, timeout)?),
             machine_nested_vc2: false,
-            oid4vcgo_sd_jwt: false,
-            oid4vcgo_mdoc: false,
         })
     }
 
@@ -95,8 +91,6 @@ impl HttpCredentialBuilder {
                     .with_grant_minter(SigningOrigin::IssuanceCredential, minter),
             ),
             machine_nested_vc2: false,
-            oid4vcgo_sd_jwt: false,
-            oid4vcgo_mdoc: false,
         })
     }
 
@@ -114,8 +108,6 @@ impl HttpCredentialBuilder {
                     .with_grant_minter(SigningOrigin::IssuanceCredential, minter),
             ),
             machine_nested_vc2: false,
-            oid4vcgo_sd_jwt: false,
-            oid4vcgo_mdoc: false,
         })
     }
 
@@ -130,28 +122,11 @@ impl HttpCredentialBuilder {
         self
     }
 
-    /// Only enable with an installed, qualified issuer worker. Selected
-    /// requests fail closed; there is no native retry after worker failure.
-    pub fn with_oid4vcgo_sd_jwt(mut self) -> Result<Self, CredentialIssuanceError> {
-        oid4vcgo_issuer::require_worker()?;
-        self.oid4vcgo_sd_jwt = true;
-        Ok(self)
-    }
-
-    /// Select the qualified, certificate-bearing P-256 mdoc worker profile.
-    pub fn with_oid4vcgo_mdoc(mut self) -> Result<Self, CredentialIssuanceError> {
-        oid4vcgo_issuer::require_worker()?;
-        self.oid4vcgo_mdoc = true;
-        Ok(self)
-    }
-
     #[cfg(test)]
     fn with_signer(signer: Arc<dyn DidSigner>) -> Self {
         Self {
             signer,
             machine_nested_vc2: false,
-            oid4vcgo_sd_jwt: false,
-            oid4vcgo_mdoc: false,
         }
     }
 
@@ -198,9 +173,9 @@ impl HttpCredentialBuilder {
         request: &CredentialBuildRequest,
         claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
-        // Pre-existing, unbound offers and other formats retain the native
-        // implementation. The managed IETF profile has a single chosen engine.
-        if self.oid4vcgo_sd_jwt
+        // Bound managed ES256 offers use a single assembly implementation.
+        // An unavailable or rejecting worker must never retry native signing.
+        if request.issuer.algorithm == "ES256"
             && request.response_format == "dc+sd-jwt"
             && request.remote_credential_format == "dc+sd-jwt"
             && request.issuer_key_binding.is_some()
@@ -385,7 +360,7 @@ impl HttpCredentialBuilder {
         mut claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
         claims.remove("_mdoc_x5c");
-        if self.oid4vcgo_mdoc
+        if request.issuer.algorithm == "ES256"
             && request.response_format == "mso_mdoc"
             && request.remote_credential_format == "mso_mdoc"
             && request.issuer_key_binding.is_some()
@@ -1347,7 +1322,7 @@ mod tests {
                     request.key_purpose.clone(),
                     request.payload.clone(),
                 ));
-            let body = if request.algorithm == "EdDSA" {
+            let mut body = if request.algorithm == "EdDSA" {
                 json!({"input": STANDARD.encode(&request.payload), "prehashed": false})
             } else {
                 let digest = Sha256::digest(&request.payload);
@@ -1357,6 +1332,9 @@ mod tests {
                     "hash_algorithm": "sha2-256",
                 })
             };
+            if let Some(version) = request.expected_key_version {
+                body["key_version"] = json!(version);
+            }
             let response = self
                 .client
                 .post(
@@ -1374,9 +1352,15 @@ mod tests {
                 .json::<Value>()
                 .await
                 .map_err(|error| signing_error(error.to_string()))?;
-            let encoded = response["data"]["signature"]
+            let tagged = response["data"]["signature"]
                 .as_str()
-                .and_then(|value| value.split(':').nth(2))
+                .ok_or_else(|| signing_error("OpenBao returned no signature"))?;
+            if let Some(version) = request.expected_key_version {
+                assert!(tagged.starts_with(&format!("vault:v{version}:")));
+            }
+            let encoded = tagged
+                .split(':')
+                .nth(2)
                 .ok_or_else(|| signing_error("OpenBao returned no signature"))?;
             let signature = STANDARD
                 .decode(encoded)
@@ -1479,6 +1463,26 @@ mod tests {
             requests: Mutex::new(Vec::new()),
         });
         (signer, public_jwk)
+    }
+
+    fn bind_disposable_issuer(
+        request: &mut CredentialBuildRequest,
+        signer: &DisposableTransitSigner,
+        public_jwk: Value,
+    ) {
+        request.issuer.public_jwk = Some(public_jwk.clone());
+        request.issuer.signing_service_id = "managed-openbao-transit".into();
+        let key_reference = format!("transit/keys/{}", signer.key_name);
+        request.issuer.raw_context = json!({
+            "key_version": 1,
+            "signing_key_reference": key_reference
+        });
+        request.issuer_key_binding = Some(crate::credential::IssuerKeyBinding {
+            key_reference,
+            version: 1,
+            verification_method_id: "did:web:issuer.example#key-1".into(),
+            public_jwk,
+        });
     }
 
     #[test]
@@ -1609,18 +1613,18 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires disposable loopback OpenBao with scoped managed-signing token"]
-    async fn sd_jwt_signs_exact_native_input_with_public_holder_key() {
+    async fn sd_jwt_worker_signs_exact_input_with_live_openbao_key() {
         let (signer, public_jwk) = disposable_transit_signer("vc_jwt_issuer", "ES256").await;
         let builder = HttpCredentialBuilder::with_signer(signer.clone());
         let mut request = request(CredentialBuilderKind::SdJwt);
-        request.issuer.public_jwk = Some(public_jwk);
+        bind_disposable_issuer(&mut request, &signer, public_jwk);
         request.holder_jwk = Some(json!({
             "kty":"EC", "crv":"P-256",
             "x":"UadYCDOJjqGxg8vXNQpAmQeMbvHB4Y6XDNdoMDXyXn0",
             "y":"ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE"
         }));
 
-        let built = builder.build(&request).await.expect("SD-JWT build");
+        let built = builder.build(&request).await.expect("SD-JWT worker with live OpenBao key");
 
         assert_eq!(built.credential_id, request.credential_id);
         let signed_input = built
@@ -1742,11 +1746,7 @@ mod tests {
             crate::signing_grant_config::ContractGrantMinter(SigningOrigin::IssuanceCredential),
         );
         signer.native_owner = true;
-        let builder = HttpCredentialBuilder::with_signer(Arc::new(signer))
-            .with_oid4vcgo_sd_jwt()
-            .unwrap()
-            .with_oid4vcgo_mdoc()
-            .unwrap();
+        let builder = HttpCredentialBuilder::with_signer(Arc::new(signer));
         let mut mdoc_request = request(CredentialBuilderKind::Mdoc);
         let mut request = request(CredentialBuilderKind::SdJwt);
         request.issuer.public_jwk = Some(public_jwk.clone());
@@ -2146,11 +2146,43 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires disposable loopback OpenBao with scoped managed-signing token"]
-    async fn mdoc_ignores_request_controlled_certificate_chain() {
+    async fn mdoc_worker_ignores_request_controlled_certificate_chain() {
         let (signer, public_jwk) = disposable_transit_signer("mdoc_dsc", "ES256").await;
         let builder = HttpCredentialBuilder::with_signer(signer.clone());
         let mut request = request(CredentialBuilderKind::Mdoc);
-        request.issuer.public_jwk = Some(public_jwk);
+        // The DSC contains only the disposable Transit key's public point.
+        // Its private key remains non-exportable in OpenBao.
+        struct RemotePublicPoint(Vec<u8>);
+        impl rcgen::PublicKeyData for RemotePublicPoint {
+            fn der_bytes(&self) -> &[u8] {
+                &self.0
+            }
+
+            fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+                &rcgen::PKCS_ECDSA_P256_SHA256
+            }
+        }
+        let mut point = vec![4];
+        for coordinate in ["x", "y"] {
+            let bytes = URL_SAFE_NO_PAD
+                .decode(public_jwk[coordinate].as_str().unwrap())
+                .unwrap();
+            assert_eq!(bytes.len(), 32);
+            point.extend(bytes);
+        }
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = rcgen::CertifiedIssuer::self_signed(
+            ca_params,
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap(),
+        )
+        .unwrap();
+        let certificate = rcgen::CertificateParams::new(Vec::<String>::new())
+            .unwrap()
+            .signed_by(&RemotePublicPoint(point), &ca)
+            .unwrap();
+        request.issuer.certificate_chain = vec![STANDARD.encode(certificate.der().as_ref())];
+        bind_disposable_issuer(&mut request, &signer, public_jwk);
         request.claims.insert(
             "_mdoc_x5c".to_owned(),
             json!(["attacker-selected-certificate"]),
@@ -2164,7 +2196,12 @@ mod tests {
         let built = builder.build(&request).await.expect("mdoc build");
 
         assert_eq!(built.credential_id, request.credential_id);
-        assert!(!built.credential.is_empty());
+        assert!(
+            marty_mdoc_status_binding::MdocStatusReference::from_issuer_signed_base64(
+                &built.credential
+            )
+            .is_ok()
+        );
         assert_eq!(
             signer.requests.lock().expect("remote signer request lock")[0].1,
             "mdoc_dsc"

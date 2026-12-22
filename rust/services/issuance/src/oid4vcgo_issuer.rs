@@ -28,13 +28,6 @@ fn worker_error() -> CredentialIssuanceError {
     signing_error("OID4VCgo credential worker rejected operation")
 }
 
-pub(super) fn require_worker() -> Result<(), CredentialIssuanceError> {
-    if !std::path::Path::new(WORKER_PATH).is_file() {
-        return Err(signing_error("OID4VCgo issuer worker is not installed"));
-    }
-    Ok(())
-}
-
 async fn write_frame(
     writer: &mut (impl AsyncWriteExt + Unpin),
     value: Value,
@@ -184,6 +177,23 @@ impl HttpCredentialBuilder {
                     || header["kid"] != binding.verification_method_id
                     || claims["iss"] != request.issuer.issuer_did
                     || claims["vct"] != request.credential_type
+                    || [
+                        ("jti", json!(request.credential_id)),
+                        ("sub", json!(request.subject_did)),
+                        ("iat", json!(issued_at)),
+                    ]
+                    .iter()
+                    .any(|(name, expected)| {
+                        if request
+                            .selective_disclosure_claims
+                            .iter()
+                            .any(|claim| claim.as_str() == *name)
+                        {
+                            claims.get(*name).is_some()
+                        } else {
+                            claims.get(*name) != Some(expected)
+                        }
+                    })
                     || claims["nbf"] != issued_at
                     || claims["exp"] != expires_at
                     || claims["cnf"]["jwk"] != json!(request.holder_jwk)

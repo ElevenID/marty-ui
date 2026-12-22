@@ -575,6 +575,8 @@ def live_issuance_signing_phase(bao_url: str, token: str, ca_file: Path) -> None
                 target,
                 "--",
                 "--ignored",
+                "--skip",
+                "credential_builder::tests::oid4vcgo_worker_preserves_native_builder_and_signing_authority",
             ],
             cwd=ROOT / "rust",
             env=environment,

@@ -123,7 +123,11 @@ def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
     assert dependencies.count("--mount=type=secret,id=sccache_token") == 1
     acceptance = stages["selfhost-issuance-acceptance"]
     assert "ENV SERVICE_NAME=issuance_native" in acceptance
-    assert acceptance.count("COPY --from=") == 1
+    assert acceptance.count("COPY --from=") == 2
+    assert (
+        "COPY --from=oid4vcgo_issuer_builder --chmod=0555 "
+        "/out/marty-oid4vcgo-issuer /usr/local/bin/marty-oid4vcgo-issuer"
+    ) in acceptance
     assert acceptance.count("/usr/local/bin/marty-issuance-service") == 1
     assert dockerfile.rstrip().endswith("ENV SERVICE_NAME=${SERVICE_NAME}")
     assert (

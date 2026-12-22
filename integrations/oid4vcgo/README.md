@@ -291,46 +291,31 @@ response. Decoded plaintext is still limited to 1 MiB and visitor session
 controls to 4 KiB.
 
 
-### Managed SD-JWT worker candidate
+### Managed SD-JWT and certificate-bearing mdoc issuance
 
-`cmd/issuer` delegates flat, holder-bound `dc+sd-jwt` assembly to OID4VCgo's
-`sdjwtvc.Issue`. The one-operation process has no listener, credential,
-database, signing key, token or grant minter. It uses a bounded, four-byte
-big-endian length-prefixed JSON conversation with Issuance: request, one raw
-signing input, the ES256 signature, and the credential. Issuance retains
-the exact transaction-owned issuer binding, native authorization, status,
-proof, signing grant and commit. It checks the signing envelope and resulting
-JWT; the worker independently verifies the signature with the pinned public
-key. The caller never falls back to Rust for an operation selected for Go.
+The installed `marty-oid4vcgo-issuer` worker is the sole assembly engine for
+newly version-bound ES256 `dc+sd-jwt` with subject and holder binding and
+certificate-bearing, holder-bound P-256 `mso_mdoc` with nonempty claims. Native
+Issuance owns the reserved credential ID, exact issuer key version, authorization,
+status, holder proof, payload-bound grant, and credential commit. OID4VCgo owns
+the credential encoding and verifies the returned signature. The child has no
+network listener, database, private key, token or grant minter. It uses one
+bounded request, one raw signing input, one signature and one credential.
+The native caller never retries a selected operation with another engine.
 
-Build with `CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o marty-oid4vcgo-issuer ./cmd/issuer`.
-The explicit server-side `ISSUANCE_OID4VCGO_SD_JWT=true` selection
-requires the binary installed at `/usr/local/bin/marty-oid4vcgo-issuer`.
-The candidate packages the worker in the per-service Issuance, full services, and Issuance acceptance images using the same pinned Go toolchain as OpenBao. It is off by default; no deployment manifest or image activation is changed.
-Legacy/unbound offers, non-holder-bound credentials and other formats retain
-their existing native behavior. Do not set this flag for live deployments
-until the production images and native grant/transaction end-to-end path are
-qualified. The process-protocol and actual native builder-to-worker tests have passed, including the reserved credential identity and exact version-bound signing request. The live native grant/transaction path and deployment still require qualification.
+The same checksum-pinned worker is packaged into full, dedicated Issuance and
+acceptance images, including shared cold builds. Local prepared images require
+the separately compiled worker alongside Rust binaries:
 
-### Certificate-bearing mdoc worker candidate
+```sh
+CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o marty-oid4vcgo-issuer ./cmd/issuer
+```
 
-The same executable and the same owned signing grant also support
-`mso_mdoc`: OID4VCgo owns the IssuerSignedItem salts, digest table, MSO,
-and COSE_Sign1 construction. The existing native mdoc status-binding parser
-checks the exact returned signing input, signature and certificate chain.
-Before signing, Issuance checks the selected document type, namespace, digest
-count, P-256 holder coordinates, key ID and validity interval against the
-transaction. The worker independently verifies the marshalled mdoc and
-element digests before returning it. No separate authorization or signing
-transport is introduced.
-
-The explicit `ISSUANCE_OID4VCGO_MDOC=true` flag selects the new path only for
-newly bound ES256, P-256 holder-bound and certificate-bearing mdoc offers with
-nonempty claims. Unbound and unsupported profiles stay native; operations
-selected for Go fail closed. JSON date tags and numeric domains have explicit
-conversion, with the OID4VCgo decoder's stricter container bounds. The flag
-remains off until the integrated live owner and transaction path is qualified. The actual native builder-to-worker test passed for both SD-JWT and mdoc ([qualification run 50916275600](https://github.com/ElevenID/marty-ui/actions/runs/50916275600)); this does not establish full production parity.
-
-### Deployment selections
-
-Both self-host Compose Issuance aliases and the native beta overlay pass through the same two explicit environment selections (default `false`). Helm already permits the equivalent string-valued `config` overrides. For a disposable qualified pilot, enable one format at a time; verify successful issuance, independent wallet validation, status/revocation, and exact owner grant audit records. Existing unbound/unsupported transactions remain native. For rollback, reset the selection to `false` and recreate the Issuance services; this changes assembly only, not transaction ownership, the persisted issuer binding or remote custody. Do not enable live production merely because the isolated worker checks passed.
+Pre-existing unbound offers, non-holder-bound or legacy SD-JWT profiles and
+mdoc profiles without equivalent certificate/device-key support retain their
+existing native compatibility path. No runtime flag permits an eligible request
+to choose it. Rollback is a deployment rollback to the previous qualified
+release, not a second assembly attempt. The native worker integration gate
+checks the exact signed request, version-bound HTTP grant and independently
+verified output for both formats. The live wallet/transaction gate separately
+checks real OpenBao custody and commit. The existing scoped OpenBao recovery tests now exercise both workers with version-pinned, non-exportable Transit keys instead of their superseded native assembly tests; the mdoc DSC is issued over the real remote public key.
