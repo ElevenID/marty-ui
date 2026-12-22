@@ -13,16 +13,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ElevenID/OID4VCgo
-          ref: 117f212db666c904f8b658c37c6d849e860b0e19
+          ref: e401603f1ff612f5dfa673617e8b9632ecf2f2cc
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: '1.27.5'
           cache: false
       - name: Resolve pinned module identity
-        run: go mod download -json github.com/ElevenID/OID4VCgo@117f212db666c904f8b658c37c6d849e860b0e19
+        run: go mod download -json github.com/ElevenID/OID4VCgo@e401603f1ff612f5dfa673617e8b9632ecf2f2cc
       - name: Qualify the exact fork commit
         run: |
-          test -z "$(gofmt -l internal/jose/jose.go internal/jose/jose_test.go)"
+          test -z "$(gofmt -l internal/jose/jose.go internal/jose/jose_test.go internal/jose/es384_es512_test.go)"
           go test -race ./internal/jose ./credential/sdjwtvc ./issuer
           go vet ./internal/jose ./credential/sdjwtvc ./issuer
