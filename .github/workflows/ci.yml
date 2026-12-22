@@ -410,10 +410,10 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
-        run: |
           UI_SOURCE_ONLY: ${{ needs.changes.outputs.ui_source_only }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SOURCE_SHA: ${{ github.sha }}
+        run: |
           set -euo pipefail
           node scripts/run-vitest-shard.mjs --plan 4 >/dev/null
 
