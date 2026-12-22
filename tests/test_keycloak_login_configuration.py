@@ -387,6 +387,7 @@ def test_production_compose_propagates_configuration_failure_through_real_wrappe
 
 MANAGED_SETUP = """
 managed_flow_id() { if [ "$1" = browser ]; then echo native-browser; else echo "$1-id"; fi; }
+managed_native_flow_id() { echo "$1-id"; }
 get_client_uuid() { echo managed-client; }
 # Model the Java collection helper at its process boundary. The shell still has
 # to snapshot, compare, write and read back both collections before activation.
@@ -471,6 +472,33 @@ def test_managed_gate_priority_must_be_effective_before_browser_mutation(tmp_pat
     assert result.returncode != 0
     assert "required-action gate is unavailable" in result.stderr
     assert not any("authentication/flows/" in arg or "browserFlow=" in arg for call in calls for arg in call["args"])
+
+
+@pytest.mark.parametrize("parent_matches", [True, False])
+def test_managed_native_flow_is_resolved_through_its_method_execution(tmp_path, parent_matches):
+    method_id = "9107860c-a55f-451e-83f1-dedbe841be2f"
+    parent_id = "086fc1c2-644f-42d0-92e8-22ff01e25d56"
+    alias = "marty-managed-native"
+    readbacks = [
+        f"{method_id},marty-flow-native-method,0\n"
+        "9efd61e2-12f8-4d50-b3ae-c4ab24b22a3c,marty-flow-native-method,1",
+        parent_id,
+        f"{parent_id},{alias},basic-flow,false,false" if parent_matches else
+        f"{parent_id},another-flow,basic-flow,false,false",
+    ]
+    result, calls = run_setup(tmp_path, f"ensure_managed_flow {alias} false", readbacks=readbacks)
+    assert [call["args"][1] for call in calls] == [
+        f"authentication/flows/{alias}/executions",
+        f"authentication/executions/{method_id}",
+        f"authentication/flows/{parent_id}",
+    ]
+    assert all(call["args"][0] == "get" for call in calls)
+    if parent_matches:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == parent_id
+    else:
+        assert result.returncode != 0
+        assert "parent does not match" in result.stderr
 
 
 def test_managed_execution_readback_works_without_awk(tmp_path):

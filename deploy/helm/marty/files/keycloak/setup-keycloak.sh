@@ -577,9 +577,49 @@ managed_flow_id() {
     done <<< "$rows"
 }
 
+# Keycloak lists top-level flows only. Resolve the managed subflow through
+# the parent ID of its own top-level method execution.
+managed_native_flow_id() {
+    local alias="$1" rows execution_id provider level extra method_id= native flow
+    local uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    if ! rows=$("$KCADM" get "authentication/flows/$alias/executions" -r "$REALM" \
+            --fields id,providerId,level --format csv --noquotes 2>/dev/null); then
+        return 0
+    fi
+    while IFS=, read -r execution_id provider level extra; do
+        [[ "$level" == 0 && "$provider" == marty-flow-native-method ]] || continue
+        if [[ -n "$method_id" || ! "$execution_id" =~ $uuid ]]; then
+            log_error "Managed native flow method identity is ambiguous"
+            return 1
+        fi
+        method_id="$execution_id"
+    done <<< "$rows"
+    if [ -z "$method_id" ]; then
+        log_error "Managed native subflow has no identifiable method execution"
+        return 1
+    fi
+    native=$(kcadm_safe get "authentication/executions/$method_id" -r "$REALM" \
+        --fields parentFlow --format csv --noquotes) || return 1
+    if [[ ! "$native" =~ $uuid ]]; then
+        log_error "Managed native method parent identity is invalid"
+        return 1
+    fi
+    flow=$(kcadm_safe get "authentication/flows/$native" -r "$REALM" \
+        --fields id,alias,providerId,topLevel,builtIn --format csv --noquotes) || return 1
+    if [ "$flow" != "$native,$alias,basic-flow,false,false" ]; then
+        log_error "Managed native method parent does not match the expected subflow"
+        return 1
+    fi
+    printf '%s\n' "$native"
+}
+
 ensure_managed_flow() {
     local alias="$1" top_level="${2:-true}" id
-    id=$(managed_flow_id "$alias") || return 1
+    if [ "$top_level" = true ]; then
+        id=$(managed_flow_id "$alias") || return 1
+    else
+        id=$(managed_native_flow_id "$alias") || return 1
+    fi
     if [ -z "$id" ]; then
         id=$(kcadm_safe create authentication/flows -r "$REALM" -i \
             -s "alias=$alias" -s providerId=basic-flow -s "topLevel=$top_level" -s builtIn=false) || return 1
