@@ -1235,7 +1235,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::*;
-    use crate::credential::IssuerContext;
+    use crate::credential::{IssuerContext, IssuerKeyBinding};
 
     #[derive(Debug)]
     struct RecordingSigner {
@@ -1442,19 +1442,15 @@ mod tests {
         signer: &DisposableTransitSigner,
         public_jwk: Value,
     ) {
-        request.issuer.public_jwk = Some(public_jwk.clone());
+        request.issuer.public_jwk = Some(public_jwk);
         request.issuer.signing_service_id = "managed-openbao-transit".into();
         let key_reference = format!("transit/keys/{}", signer.key_name);
         request.issuer.raw_context = json!({
             "key_version": 1,
             "signing_key_reference": key_reference
         });
-        request.issuer_key_binding = Some(crate::credential::IssuerKeyBinding {
-            key_reference,
-            version: 1,
-            verification_method_id: "did:web:issuer.example#key-1".into(),
-            public_jwk,
-        });
+        request.issuer_key_binding =
+            IssuerKeyBinding::capture(&request.issuer, &request.remote_credential_format).unwrap();
     }
 
     #[test]
@@ -1489,26 +1485,20 @@ mod tests {
     }
 
     fn request(kind: CredentialBuilderKind) -> CredentialBuildRequest {
+        let format = match kind {
+            CredentialBuilderKind::SdJwt => "dc+sd-jwt",
+            CredentialBuilderKind::JwtVcJson => "jwt_vc_json",
+            CredentialBuilderKind::DataIntegrity => "ldp_vc",
+            CredentialBuilderKind::Mdoc => "mso_mdoc",
+        };
         CredentialBuildRequest {
             issuer_key_binding: None,
             jwt_vc_signing_timing: None,
 
             organization_id: "org-a".to_owned(),
             kind,
-            response_format: match kind {
-                CredentialBuilderKind::SdJwt => "dc+sd-jwt",
-                CredentialBuilderKind::JwtVcJson => "jwt_vc_json",
-                CredentialBuilderKind::DataIntegrity => "ldp_vc",
-                CredentialBuilderKind::Mdoc => "mso_mdoc",
-            }
-            .to_owned(),
-            remote_credential_format: match kind {
-                CredentialBuilderKind::SdJwt => "dc+sd-jwt",
-                CredentialBuilderKind::JwtVcJson => "jwt_vc_json",
-                CredentialBuilderKind::DataIntegrity => "ldp_vc",
-                CredentialBuilderKind::Mdoc => "mso_mdoc",
-            }
-            .to_owned(),
+            response_format: format.to_owned(),
+            remote_credential_format: format.to_owned(),
             credential_id: "urn:uuid:00000000-0000-0000-0000-000000000123".to_owned(),
             credential_type: if kind == CredentialBuilderKind::Mdoc {
                 "org.iso.18013.5.1.mDL"
@@ -1734,12 +1724,8 @@ mod tests {
         request.issuer.public_jwk = Some(public_jwk.clone());
         request.issuer.signing_service_id = "managed-openbao-transit".into();
         request.issuer.raw_context["key_version"] = json!(3);
-        request.issuer_key_binding = Some(crate::credential::IssuerKeyBinding {
-            key_reference: "transit/keys/issuer-1".into(),
-            version: 3,
-            verification_method_id: "did:web:issuer.example#key-1".into(),
-            public_jwk: public_jwk.clone(),
-        });
+        request.issuer_key_binding =
+            IssuerKeyBinding::capture(&request.issuer, &request.remote_credential_format).unwrap();
         request.holder_jwk = Some(json!({
             "kty":"EC", "crv":"P-256",
             "x":"UadYCDOJjqGxg8vXNQpAmQeMbvHB4Y6XDNdoMDXyXn0",

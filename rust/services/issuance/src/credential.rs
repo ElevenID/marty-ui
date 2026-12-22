@@ -431,7 +431,7 @@ pub(super) fn issuer_key_material(key: &Value) -> Value {
 }
 
 impl IssuerKeyBinding {
-    fn capture(
+    pub(super) fn capture(
         issuer: &IssuerContext,
         format: &str,
     ) -> Result<Option<Self>, CredentialIssuanceError> {

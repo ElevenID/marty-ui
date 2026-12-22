@@ -86,14 +86,11 @@ impl HttpCredentialBuilder {
         {
             return Err(worker_error());
         }
-        if request.issuer_key_binding.as_ref().is_some_and(|binding| {
-            request.issuer.managed_key_version() != Some(binding.version)
-                || request.issuer.signing_key_reference() != Some(binding.key_reference.as_str())
-                || method != binding.verification_method_id.as_str()
-                || !["kty", "crv", "x", "y"]
-                    .iter()
-                    .all(|field| issuer_key.get(*field) == binding.public_jwk.get(*field))
-        }) {
+        let binding = crate::credential::IssuerKeyBinding::capture(
+            &request.issuer,
+            &request.remote_credential_format,
+        )?;
+        if binding != request.issuer_key_binding {
             return Err(worker_error());
         }
         let issued_at = OffsetDateTime::now_utc().unix_timestamp();
