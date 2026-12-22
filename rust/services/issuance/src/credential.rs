@@ -425,10 +425,7 @@ impl IssuerKeyBinding {
         issuer: &IssuerContext,
         format: &str,
     ) -> Result<Option<Self>, CredentialIssuanceError> {
-        if issuer.signing_service_id != "managed-openbao-transit"
-            || issuer.algorithm != "ES256"
-            || !matches!(format, "mso_mdoc" | "dc+sd-jwt")
-        {
+        if !issuer.requires_issuance_binding(format) {
             return Ok(None);
         }
         let invalid =
@@ -519,8 +516,11 @@ pub(crate) fn validate_bound_issuer(
     transaction: &CredentialTransaction,
     issuer: &IssuerContext,
 ) -> Result<(), CredentialIssuanceError> {
+    let format = remote_credential_format(&transaction.credential_payload_format)?;
+    if transaction.issuer_key_binding.is_none() && issuer.requires_issuance_binding(&format) {
+        return Err(CredentialIssuanceError::InvalidTransactionState);
+    }
     if let Some(expected) = &transaction.issuer_key_binding {
-        let format = remote_credential_format(&transaction.credential_payload_format)?;
         if IssuerKeyBinding::capture(issuer, &format)?.as_ref() != Some(expected)
             || transaction.issuer_profile_id.as_deref() != Some(issuer.issuer_profile_id.as_str())
             || transaction.issuer_did.as_deref() != Some(issuer.issuer_did.as_str())
@@ -536,6 +536,12 @@ pub(crate) fn validate_bound_issuer(
 }
 
 impl IssuerContext {
+    pub(crate) fn requires_issuance_binding(&self, format: &str) -> bool {
+        self.signing_service_id == "managed-openbao-transit"
+            && self.algorithm == "ES256"
+            && matches!(format, "mso_mdoc" | "dc+sd-jwt")
+    }
+
     pub(crate) fn managed_key_version(&self) -> Option<u64> {
         if self.signing_service_id != "managed-openbao-transit" || self.algorithm != "ES256" {
             return None;
@@ -1945,6 +1951,30 @@ mod tests {
             created_at: time::OffsetDateTime::now_utc(),
             expires_at: time::OffsetDateTime::now_utc() + time::Duration::days(7),
         }
+    }
+
+    #[test]
+    fn unbound_managed_offers_require_reissue_before_proof_consumption() {
+        let mut offer = transaction();
+        let issuer = IssuerContext {
+            issuer_profile_id: "profile".into(),
+            issuer_did: "did:web:issuer.example".into(),
+            signing_service_id: "managed-openbao-transit".into(),
+            algorithm: "ES256".into(),
+            verification_method_id: None,
+            public_jwk: None,
+            certificate_chain: vec![],
+            raw_context: json!({}),
+        };
+        for format in ["w3c_vcdm_v2_sd_jwt", "mso_mdoc"] {
+            offer.credential_payload_format = format.into();
+            assert_eq!(
+                super::validate_profile_issuer(&offer, &issuer),
+                Err(super::CredentialIssuanceError::InvalidTransactionState)
+            );
+        }
+        offer.credential_payload_format = "jwt_vc_json".into();
+        assert!(super::validate_profile_issuer(&offer, &issuer).is_ok());
     }
 
     #[test]
