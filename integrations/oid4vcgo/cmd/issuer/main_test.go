@@ -83,7 +83,7 @@ func checkWorker(t *testing.T, curve elliptic.Curve) {
 		format := profile.format
 		alg := oid4vci.COSEES256
 		if curve == elliptic.P384() {
-			if format != "mso_mdoc" {
+			if profile.ed {
 				continue
 			}
 			alg = oid4vci.COSEES384
@@ -109,6 +109,9 @@ func checkWorker(t *testing.T, curve elliptic.Curve) {
 			}
 			var public crypto.PublicKey = &issuer.PublicKey
 			joseAlg := oid4vci.JOSEAlg(oid4vci.ES256)
+			if curve == elliptic.P384() {
+				joseAlg = "ES384"
+			}
 			if profile.ed {
 				public = edPublic
 				joseAlg = oid4vci.EdDSA

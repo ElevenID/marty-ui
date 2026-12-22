@@ -22,8 +22,8 @@ use serde_json::{json, Map, Value};
 use time::OffsetDateTime;
 
 use crate::credential::{
-    BuiltCredential, CredentialBuildRequest, CredentialBuilder, CredentialBuilderKind,
-    CredentialIssuanceError,
+    worker_key_profile, BuiltCredential, CredentialBuildRequest, CredentialBuilder,
+    CredentialBuilderKind, CredentialIssuanceError,
 };
 
 #[path = "oid4vcgo_issuer.rs"]
@@ -172,7 +172,7 @@ impl HttpCredentialBuilder {
         claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
         if request.issuer_key_binding.is_some()
-            || matches!(request.issuer.algorithm.as_str(), "ES256" | "EdDSA")
+            || worker_key_profile(&request.issuer.algorithm, "dc+sd-jwt").is_some()
         {
             if request
                 .holder_jwk
@@ -1576,7 +1576,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires disposable loopback OpenBao with scoped managed-signing token"]
     async fn sd_jwt_worker_signs_exact_input_with_live_openbao_key() {
-        for algorithm in ["ES256", "EdDSA"] {
+        for algorithm in ["ES256", "ES384", "EdDSA"] {
             check_sd_jwt_worker(algorithm).await;
         }
     }
@@ -1612,7 +1612,14 @@ mod tests {
         assert_eq!(recorded[0].2, signed_input.as_bytes());
         assert_eq!(recorded[0].0, "org-a");
         assert_eq!(recorded[0].1, "vc_jwt_issuer");
-        let payload_segment = signed_input.split('.').nth(1).expect("payload segment");
+        let (header_segment, payload_segment) = signed_input.split_once('.').expect("issuer JWT");
+        let header: Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(header_segment)
+                .expect("base64 header"),
+        )
+        .expect("JWT header");
+        assert_eq!(header["alg"], algorithm);
         let payload: Value = serde_json::from_slice(
             &URL_SAFE_NO_PAD
                 .decode(payload_segment)

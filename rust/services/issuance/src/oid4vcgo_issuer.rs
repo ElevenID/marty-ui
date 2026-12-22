@@ -67,12 +67,13 @@ impl HttpCredentialBuilder {
         namespace: Option<&str>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
         let algorithm = request.issuer.algorithm.as_str();
-        let (kind, curve, width) = match (algorithm, namespace.is_some()) {
-            ("ES256", _) => ("EC", "P-256", 32),
-            ("EdDSA", false) => ("OKP", "Ed25519", 32),
-            ("ES384", true) => ("EC", "P-384", 48),
-            _ => return Err(worker_error()),
+        let format = if namespace.is_some() {
+            "mso_mdoc"
+        } else {
+            "dc+sd-jwt"
         };
+        let (kind, curve, width) =
+            crate::credential::worker_key_profile(algorithm, format).ok_or_else(worker_error)?;
         let managed = request.issuer.signing_service_id == "managed-openbao-transit";
         if managed != request.issuer_key_binding.is_some() {
             return Err(CredentialIssuanceError::InvalidTransactionState);

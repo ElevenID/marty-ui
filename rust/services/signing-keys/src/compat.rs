@@ -445,7 +445,7 @@ impl SigningCompatibilityService {
                 ),
                 (Some("ES256" | "ES384"), Some("mso_mdoc"), Some("mdoc_dsc"))
                     | (
-                        Some("ES256" | "EdDSA"),
+                        Some("ES256" | "ES384" | "EdDSA"),
                         Some("dc+sd-jwt"),
                         Some("vc_jwt_issuer")
                     )

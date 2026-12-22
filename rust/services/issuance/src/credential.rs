@@ -430,6 +430,19 @@ pub(super) fn issuer_key_material(key: &Value) -> Value {
     public
 }
 
+/// Key type, curve and coordinate width for the worker's normalized formats.
+pub(crate) fn worker_key_profile(
+    algorithm: &str,
+    format: &str,
+) -> Option<(&'static str, &'static str, usize)> {
+    match (algorithm, format) {
+        ("ES256", "dc+sd-jwt" | "mso_mdoc") => Some(("EC", "P-256", 32)),
+        ("EdDSA", "dc+sd-jwt") => Some(("OKP", "Ed25519", 32)),
+        ("ES384", "dc+sd-jwt" | "mso_mdoc") => Some(("EC", "P-384", 48)),
+        _ => None,
+    }
+}
+
 impl IssuerKeyBinding {
     pub(super) fn capture(
         issuer: &IssuerContext,
@@ -457,18 +470,20 @@ impl IssuerKeyBinding {
             version,
             public_jwk,
         };
-        if !binding.valid_public_key(&issuer.algorithm) {
+        if !binding.valid_public_key(&issuer.algorithm, format) {
             return Err(invalid());
         }
         Ok(Some(binding))
     }
 
-    fn valid_public_key(&self, algorithm: &str) -> bool {
-        let (kind, curve, width, coordinates) = match algorithm {
-            "ES256" => ("EC", "P-256", 32, &["x", "y"][..]),
-            "ES384" => ("EC", "P-384", 48, &["x", "y"][..]),
-            "EdDSA" => ("OKP", "Ed25519", 32, &["x"][..]),
-            _ => return false,
+    fn valid_public_key(&self, algorithm: &str, format: &str) -> bool {
+        let Some((kind, curve, width)) = worker_key_profile(algorithm, format) else {
+            return false;
+        };
+        let coordinates = if kind == "EC" {
+            &["x", "y"][..]
+        } else {
+            &["x"][..]
         };
         !self.key_reference.trim().is_empty()
             && !self.verification_method_id.trim().is_empty()
@@ -491,8 +506,9 @@ impl IssuerKeyBinding {
 
     fn validate(&self, transaction: &CredentialTransaction) -> Result<(), CredentialIssuanceError> {
         let algorithm = transaction.issuer_algorithm.as_deref().unwrap_or_default();
-        let format = remote_credential_format(&transaction.credential_payload_format);
-        if !self.valid_public_key(algorithm)
+        let format = remote_credential_format(&transaction.credential_payload_format)
+            .map_err(|_| CredentialIssuanceError::InvalidTransactionState)?;
+        if !self.valid_public_key(algorithm, &format)
             || transaction
                 .issuer_profile_id
                 .as_deref()
@@ -500,10 +516,6 @@ impl IssuerKeyBinding {
             || transaction.issuer_did.as_deref().is_none_or(str::is_empty)
             || transaction.issuer_mode != "org_managed"
             || transaction.signing_service_id.as_deref() != Some("managed-openbao-transit")
-            || !matches!(
-                (algorithm, format.as_deref()),
-                ("ES256" | "EdDSA", Ok("dc+sd-jwt")) | ("ES256" | "ES384", Ok("mso_mdoc"))
-            )
         {
             return Err(CredentialIssuanceError::InvalidTransactionState);
         }
@@ -553,10 +565,7 @@ pub(crate) fn validate_bound_issuer(
 impl IssuerContext {
     pub(crate) fn requires_issuance_binding(&self, format: &str) -> bool {
         self.signing_service_id == "managed-openbao-transit"
-            && matches!(
-                (self.algorithm.as_str(), format),
-                ("ES256" | "EdDSA", "dc+sd-jwt") | ("ES256" | "ES384", "mso_mdoc")
-            )
+            && worker_key_profile(&self.algorithm, format).is_some()
     }
 
     pub(crate) fn managed_key_version(&self) -> Option<u64> {
@@ -1987,6 +1996,7 @@ mod tests {
         };
         for (algorithm, format) in [
             ("ES256", "w3c_vcdm_v2_sd_jwt"),
+            ("ES384", "w3c_vcdm_v2_sd_jwt"),
             ("EdDSA", "w3c_vcdm_v2_sd_jwt"),
             ("ES256", "mso_mdoc"),
             ("ES384", "mso_mdoc"),
@@ -1998,6 +2008,8 @@ mod tests {
                 Err(super::CredentialIssuanceError::InvalidTransactionState)
             );
         }
+        assert!(super::worker_key_profile("ES512", "dc+sd-jwt").is_none());
+        assert!(super::worker_key_profile("EdDSA", "mso_mdoc").is_none());
         offer.credential_payload_format = "jwt_vc_json".into();
         assert!(super::validate_profile_issuer(&offer, &issuer).is_ok());
     }
