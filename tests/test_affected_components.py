@@ -951,3 +951,66 @@ def test_paired_ui_edits_require_exact_pr_and_keep_browser_and_security(tmp_path
     for job in ("test-ui", "test-website"):
         assert (job in selected) != scoped
     CI.check_results(value, results(value), env)
+
+
+@pytest.mark.parametrize("case", [
+    "applicant", "stream", "both", "tests", "manifest", "mixed", "new", "deleted",
+    "symlink", "wrong-head", "merge_group",
+])
+def test_applicant_and_stream_package_scope(tmp_path, case):
+    repo, git, _ = fixture_repo(tmp_path)
+    applicant = repo / "rust/services/applicant/src/service.rs"
+    stream = repo / "rust/services/event-stream/src/grpc.rs"
+    test = repo / "rust/services/applicant/tests/http_behavior.rs"
+    for path in (applicant, stream, test):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("before")
+    git("add", ".")
+    git("commit", "-qm", "service inputs")
+    base = git("rev-parse", "HEAD")
+    if case == "deleted":
+        applicant.unlink()
+    elif case == "symlink":
+        applicant.unlink()
+        applicant.symlink_to("other.rs")
+    elif case == "tests":
+        test.write_text("after")
+    elif case == "stream":
+        stream.write_text("after")
+    else:
+        applicant.write_text("after")
+        if case == "both":
+            stream.write_text("also changed")
+        if case == "mixed":
+            (repo / "README.md").write_text("also changed")
+        if case == "manifest":
+            (repo / "rust/Cargo.toml").write_text("changed")
+        if case == "new":
+            applicant.with_name("extra.rs").write_text("new")
+    git("add", "-A")
+    git("commit", "-qm", "candidate")
+    head = git("rev-parse", "HEAD")
+    sha = git("commit-tree", "HEAD^{tree}", "-p", base, "-p", head, "-m", "merge")
+    git("reset", "--hard", sha)
+    output = tmp_path / "outputs"
+    output.touch()
+    event = "merge_group" if case == "merge_group" else "pull_request"
+    env = {**os.environ, **environment(event), "SOURCE_SHA": sha, "BASE_SHA": base,
+           "HEAD_SHA": sha if case in {"wrong-head", "merge_group"} else head,
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
+                   check=True, capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    scoped = case in {"applicant", "stream", "both", "tests"}
+    assert value["flags"]["applicant_stream_only"] is scoped
+    assert value["rust_matrix"] == (["applicant-stream"] if scoped else CI.FULL_MATRIX)
+    selected = set(value["selected_jobs"])
+    assert {"rust-lint-policy", "rust-supply-chain", "public-protocol-contract"} <= selected
+    for job in ("test-rust-services", "test-rust-feature-probe", "test-rust-service-images",
+                "test-native-operator", "test-release-contracts"):
+        assert (job in selected) != scoped
+    CI.check_results(value, results(value), env)
+    if scoped:
+        wrong = {**value, "rust_matrix": ["contracts"]}
+        with pytest.raises(ValueError):
+            CI.validate_plan(wrong, env)
