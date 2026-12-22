@@ -1,0 +1,31 @@
+name: Prepare application lock updates
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.head_ref == 'maintenance/application-lock-refresh'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ElevenID/marty-ui
+          ref: 0f51b6b6e3b4be31fac50529d3b7c783ac101622
+          persist-credentials: false
+      - name: Prepare compatible dependency repairs without executing package scripts
+        working-directory: ui/profiles/application
+        run: |
+          cp package-lock.json /tmp/baseline-lock.json
+          npm audit fix --package-lock-only --ignore-scripts --no-fund --loglevel silent > /dev/null || status=$?
+          node <<'NODE'
+          const before = require('/tmp/baseline-lock.json').packages
+          const after = require('./package-lock.json').packages
+          for (const [path, row] of Object.entries(after)) {
+            if (!path || row.version === before[path]?.version) continue
+            console.log("UPDATE", JSON.stringify([path,before[path]?.version,row.version,row.integrity]))
+          }
+          NODE
+          exit "${status:-0}"
