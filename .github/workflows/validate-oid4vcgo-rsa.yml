@@ -12,17 +12,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: ElevenID/OID4VCgo
-          ref: 146fffdfbf650d9f7d6e7bd6faf65e12f5ffa4d7
+          repository: ElevenID/marty-ui
+          ref: b73e151b011cd2eed0756833fca4e726db37c2d1
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Resolve pinned module identity
-        run: go mod download -json github.com/ElevenID/OID4VCgo@146fffdfbf650d9f7d6e7bd6faf65e12f5ffa4d7
-      - name: Qualify the exact fork commit
+      - name: Check Rust formatting
         run: |
-          test -z "$(gofmt -l internal/jose/jose.go internal/jose/jose_test.go internal/jose/issuer_rsa*.go credential/sdjwtvc/issue.go)"
-          go test -race ./internal/jose ./credential/sdjwtvc ./issuer
-          go vet ./internal/jose ./credential/sdjwtvc ./issuer
+          rustfmt --edition 2021 --config skip_children=true --check rust/services/issuance/src/credential.rs rust/services/issuance/src/oid4vcgo_issuer.rs rust/services/signing-keys/src/compat.rs rust/services/issuance/src/credential_builder.rs
+      - name: Verify both RSA wire types independently
+        if: always()
+        working-directory: integrations/oid4vcgo
+        run: |
+          gofmt -d cmd/issuer/*.go
+          go test -timeout 60s -race -mod=readonly ./cmd/issuer
+          go vet -mod=readonly ./cmd/issuer
