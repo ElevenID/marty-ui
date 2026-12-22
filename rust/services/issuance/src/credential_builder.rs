@@ -1803,6 +1803,14 @@ mod tests {
             assert_eq!(grant.claims.key_purpose, "mdoc_dsc");
             assert_eq!(body["credential_format"], "mso_mdoc");
         }
+        // A P-256 key must never sign an ES384 request, even with a matching version.
+        mdoc_request.issuer.algorithm = "ES384".into();
+        assert!(builder.build(&mdoc_request).await.is_err());
+        mdoc_request.issuer_key_binding = None;
+        assert!(matches!(
+            builder.build(&mdoc_request).await,
+            Err(CredentialIssuanceError::InvalidTransactionState)
+        ));
         // Retargeting the transaction's frozen key cannot trigger another sign.
         request.issuer_key_binding.as_mut().unwrap().version = 4;
         assert!(builder.build(&request).await.is_err());
