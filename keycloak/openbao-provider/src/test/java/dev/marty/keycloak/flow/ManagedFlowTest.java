@@ -83,6 +83,35 @@ class ManagedFlowTest {
         assertTrue(s.failed);
     }
 
+    @Test void successfulRequiredActionDoesNotRequeueItselfInTheSameRequest() {
+        var s = new Scenario();
+        new ManagedFlowAuthenticator(false, s.bridge).authenticate(s.context);
+        new ManagedFlowAuthenticator(true, s.bridge).authenticate(s.context);
+        var gate = new ManagedFlowRequiredAction(s.bridge);
+        gate.evaluateTriggers(s.required);
+        assertTrue(s.triggered);
+        gate.requiredActionChallenge(s.required);
+        assertTrue(s.success);
+        assertEquals(2, s.bridge.completions);
+
+        s.triggered = false;
+        gate.evaluateTriggers(s.required);
+        assertFalse(s.triggered);
+        assertEquals(2, s.bridge.completions);
+
+        s.subject = "other-member";
+        gate.evaluateTriggers(s.required);
+        assertTrue(s.triggered);
+        s.subject = "member-a";
+
+        s.triggered = false;
+        s.requestAttributes.clear();
+        gate.evaluateTriggers(s.required);
+        assertTrue(s.triggered);
+        gate.requiredActionChallenge(s.required);
+        assertEquals(3, s.bridge.completions);
+    }
+
     @Test void browserSubmissionUsesOnlyTheOwnedCopyOfTheBuiltInBrowser() {
         var healthy = new Scenario();
         assertDoesNotThrow(() -> ManagedIssuerPolicy.requireManagedClient(healthy.realm, healthy.client));
@@ -280,6 +309,7 @@ class ManagedFlowTest {
 
     static final class Scenario {
         final Map<String, String> notes = new HashMap<>();
+        final Map<String, Object> requestAttributes = new HashMap<>();
         final Map<String, String> clientNotes = new HashMap<>(Map.of(
                 "nonce", "nonce-0123456789abcdef", "response_type", "code",
                 "code_challenge_method", "S256", "code_challenge", "A".repeat(43)));
@@ -344,6 +374,9 @@ class ManagedFlowTest {
             case "getRealm" -> realm;
             case "getUser" -> user;
             case "getSession" -> proxy(KeycloakSession.class, (x, method, args) -> switch (method.getName()) {
+                case "getAttribute" -> requestAttributes.get(args[0]);
+                case "setAttribute" -> { requestAttributes.put((String) args[0], args[1]); yield null; }
+                case "removeAttribute" -> requestAttributes.remove(args[0]);
                 case "clientPolicy" -> proxy(ClientPolicyManager.class, (y, operation, values) ->
                         switch (operation.getName()) {
                             case "getClientProfiles" -> issuerProfiles();
