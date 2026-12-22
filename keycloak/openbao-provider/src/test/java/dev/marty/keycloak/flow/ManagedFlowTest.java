@@ -30,6 +30,8 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.RequiredActionProviderModel;
 import org.keycloak.models.UserModel;
+import org.keycloak.representations.AccessToken;
+import org.keycloak.representations.RefreshToken;
 import org.keycloak.representations.idm.ClientPoliciesRepresentation;
 import org.keycloak.representations.idm.ClientPolicyConditionRepresentation;
 import org.keycloak.representations.idm.ClientPolicyExecutorRepresentation;
@@ -110,6 +112,22 @@ class ManagedFlowTest {
         assertTrue(s.triggered);
         gate.requiredActionChallenge(s.required);
         assertEquals(3, s.bridge.completions);
+    }
+
+    @Test void managedRefreshSuccessorsCarryTheServerFlowInstance() {
+        var access = new AccessToken();
+        access.setNonce("repeatable-client-nonce");
+        var initial = new RefreshToken(access, null, "default");
+        var rotated = new RefreshToken(access, null, "default");
+        String instance = "1c2777dd-dddb-4386-a08b-15e128596e2d";
+
+        ManagedIssuerExecutor.bindRefreshInstance(initial, instance);
+        ManagedIssuerExecutor.bindRefreshInstance(rotated, initial.getNonce());
+        assertEquals(instance, rotated.getNonce());
+        assertEquals("repeatable-client-nonce", access.getNonce());
+        assertThrows(IllegalStateException.class, () ->
+                ManagedIssuerExecutor.bindRefreshInstance(rotated, "repeatable-client-nonce"));
+        assertEquals(instance, rotated.getNonce());
     }
 
     @Test void browserSubmissionUsesOnlyTheOwnedCopyOfTheBuiltInBrowser() {

@@ -51,6 +51,16 @@ final class ManagedIssuerSession {
 
     static Admission admitted(KeycloakSession session, AuthenticatedClientSessionModel clientSession,
             String verifiedNonce) throws Exception {
+        return admitted(session, clientSession, verifiedNonce, false);
+    }
+
+    static Admission admittedForRefresh(KeycloakSession session, AuthenticatedClientSessionModel clientSession,
+            String verifiedInstance) throws Exception {
+        return admitted(session, clientSession, verifiedInstance, true);
+    }
+
+    private static Admission admitted(KeycloakSession session, AuthenticatedClientSessionModel clientSession,
+            String verifiedBinding, boolean refresh) throws Exception {
         RealmModel realm = session.getContext().getRealm();
         ManagedIssuerPolicy.requireInstalled(session, realm);
         if (clientSession == null || clientSession.getUserSession() == null) {
@@ -81,7 +91,8 @@ final class ManagedIssuerSession {
                 || !client.getClientId().equals(admission.selection().client_id())
                 || !client.getAttribute("marty.organization_id").equals(admission.selection().organization_id())
                 || !client.getAttribute("marty.application_id").equals(admission.selection().application_id())
-                || verifiedNonce == null || !verifiedNonce.equals(admission.selection().nonce())) {
+                || verifiedBinding == null
+                || !verifiedBinding.equals(refresh ? admission.instance_id() : admission.selection().nonce())) {
             throw new IllegalStateException("Managed issuer evidence changed");
         }
         ManagedIssuerPolicy.canonicalUuid(admission.instance_id());

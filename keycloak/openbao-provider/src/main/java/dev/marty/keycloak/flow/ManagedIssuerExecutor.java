@@ -4,6 +4,7 @@ import org.keycloak.OAuthErrorException;
 import org.keycloak.models.AuthenticatedClientSessionModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.protocol.oidc.OIDCLoginProtocol;
+import org.keycloak.representations.RefreshToken;
 import org.keycloak.representations.idm.ClientPolicyExecutorConfigurationRepresentation;
 import org.keycloak.services.clientpolicy.ClientPolicyContext;
 import org.keycloak.services.clientpolicy.ClientPolicyException;
@@ -82,6 +83,7 @@ final class ManagedIssuerExecutor implements ClientPolicyExecutorProvider<Client
                 ManagedIssuerSession.admitted(session, clientSession, nonce), clientSession))) {
             throw new IllegalStateException("Issuer admission changed");
         }
+        bindRefreshInstance(context.getAccessTokenResponseBuilder().getRefreshToken(), request.instance_id());
         clientSession.setNote(ManagedIssuerSession.GRANT_SCOPE, FlowBridge.JSON.writeValueAsString(request));
         clientSession.setNote(ManagedIssuerSession.GRANT, result.grant_id());
     }
@@ -92,11 +94,10 @@ final class ManagedIssuerExecutor implements ClientPolicyExecutorProvider<Client
         if (responseContext.isOfflineTokenRequested()) {
             throw new IllegalStateException("Offline human grants are not supported");
         }
-        // Pinned Keycloak's AbstractRefreshTokenProvider sets this attribute from
-        // the already-verified old refresh token before TOKEN_REFRESH_RESPONSE.
-        // No token parser, signature implementation or token material is added here.
-        String nonce = responseContext.getAttribute(OIDCLoginProtocol.NONCE_PARAM, String.class);
-        var admission = ManagedIssuerSession.admitted(session, clientSession, nonce);
+        // Keycloak restores this attribute from the already-verified old
+        // refresh token. For managed refresh tokens it carries the Flow instance.
+        String instance = responseContext.getAttribute(OIDCLoginProtocol.NONCE_PARAM, String.class);
+        var admission = ManagedIssuerSession.admittedForRefresh(session, clientSession, instance);
         var scope = ManagedIssuerSession.request(admission, clientSession);
         String grant = ManagedIssuerPolicy.canonicalUuid(clientSession.getNote(ManagedIssuerSession.GRANT));
         requireGrantScope(clientSession, scope);
@@ -106,11 +107,29 @@ final class ManagedIssuerExecutor implements ClientPolicyExecutorProvider<Client
         var result = owner().refresh(request);
         requireResponse(result, scope.instance_id(), grant);
         if (!scope.equals(ManagedIssuerSession.request(
-                ManagedIssuerSession.admitted(session, clientSession, nonce), clientSession))
+                ManagedIssuerSession.admittedForRefresh(session, clientSession, instance), clientSession))
                 || !grant.equals(clientSession.getNote(ManagedIssuerSession.GRANT))) {
             throw new IllegalStateException("Issuer grant changed");
         }
         requireGrantScope(clientSession, scope);
+        var builder = context.getAccessTokenResponseBuilder();
+        bindRefreshInstance(builder.getRefreshToken(), instance);
+        // Keycloak may propagate the internal refresh binding while constructing
+        // new tokens. Preserve the original OIDC nonce in any client-visible claim.
+        if (builder.getIdToken() != null) {
+            builder.getIdToken().setNonce(admission.selection().nonce());
+        }
+        if (builder.getAccessToken() != null && instance.equals(builder.getAccessToken().getNonce())) {
+            builder.getAccessToken().setNonce(admission.selection().nonce());
+        }
+        responseContext.setAttribute(OIDCLoginProtocol.NONCE_PARAM, admission.selection().nonce());
+    }
+
+    static void bindRefreshInstance(RefreshToken successor, String instance) {
+        if (successor == null) return;
+        // A client can repeat its OIDC nonce. The server-owned Flow instance
+        // distinguishes later sign-ins even when Keycloak reuses the client session.
+        successor.setNonce(ManagedIssuerPolicy.canonicalUuid(instance));
     }
 
     private IssuerClient owner() throws Exception {
