@@ -102,8 +102,8 @@ pub fn worker_mdoc_validity(
     doc_type: &str,
     namespace: &str,
     key_id: &str,
-    holder_x: &[u8],
-    holder_y: &[u8],
+    algorithm: &str,
+    (holder_x, holder_y): (&[u8], &[u8]),
     element_count: usize,
 ) -> Result<[String; 3], InvalidBinding> {
     use coset::cbor::value::Value;
@@ -146,7 +146,12 @@ pub fn worker_mdoc_validity(
         return Err(InvalidBinding);
     }
     let protected: Value = isomdl::cbor::from_slice(protected).map_err(|_| InvalidBinding)?;
-    if field(&protected, int_key(1))? != &int_key(-7)
+    let cose_alg = match algorithm {
+        "ES256" => -7,
+        "ES384" => -35,
+        _ => return Err(InvalidBinding),
+    };
+    if field(&protected, int_key(1))? != &int_key(cose_alg)
         || field(&protected, int_key(4))? != &Value::Bytes(key_id.as_bytes().to_vec())
     {
         return Err(InvalidBinding);

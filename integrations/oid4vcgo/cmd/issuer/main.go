@@ -8,6 +8,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
@@ -111,7 +112,11 @@ func (*messageSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error)
 }
 
 func (s *messageSigner) SignMessage(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if s.used || opts.HashFunc() != crypto.SHA256 || len(message) == 0 {
+	hash := crypto.SHA256
+	if s.key.Curve.Params().Name == "P-384" {
+		hash = crypto.SHA384
+	}
+	if s.used || opts.HashFunc() != hash || len(message) == 0 {
 		return nil, denied
 	}
 	s.used = true
@@ -123,13 +128,21 @@ func (s *messageSigner) SignMessage(_ io.Reader, message []byte, opts crypto.Sig
 		return nil, denied
 	}
 	sig, err := base64.RawURLEncoding.Strict().DecodeString(response.Signature)
-	if err != nil || len(sig) != 64 {
+	size := s.key.Curve.Params().BitSize / 8
+	if err != nil || len(sig) != 2*size {
 		return nil, denied
 	}
-	r := new(big.Int).SetBytes(sig[:32])
-	v := new(big.Int).SetBytes(sig[32:])
-	digest := sha256.Sum256(message)
-	if !ecdsa.Verify(s.key, digest[:], r, v) {
+	r := new(big.Int).SetBytes(sig[:size])
+	v := new(big.Int).SetBytes(sig[size:])
+	var digest []byte
+	if hash == crypto.SHA384 {
+		sum := sha512.Sum384(message)
+		digest = sum[:]
+	} else {
+		sum := sha256.Sum256(message)
+		digest = sum[:]
+	}
+	if !ecdsa.Verify(s.key, digest, r, v) {
 		return nil, denied
 	}
 	return asn1.Marshal(struct{ R, S *big.Int }{r, v})
@@ -337,7 +350,11 @@ func (op operation) issueMdoc(signer *messageSigner) (string, error) {
 		chain = append(chain, der)
 	}
 	now := time.Unix(op.IssuedAt, 0).UTC()
-	signed, err := mdoc.Issue(signer, oid4vci.COSEES256, mdoc.Claims{
+	alg := oid4vci.COSEES256
+	if signer.key.Curve.Params().Name == "P-384" {
+		alg = oid4vci.COSEES384
+	}
+	signed, err := mdoc.Issue(signer, alg, mdoc.Claims{
 		DocType: op.VCT, NameSpaces: map[string]map[string]any{op.Namespace: values},
 		DeviceKey: holder, Signed: now, ValidFrom: now, ValidUntil: time.Unix(op.ExpiresAt, 0).UTC(),
 	}, mdoc.IssueOptions{X5Chain: chain, KeyID: []byte(op.VerificationMethodID)})
@@ -354,7 +371,7 @@ func (op operation) issueMdoc(signer *messageSigner) (string, error) {
 	if err != nil {
 		return "", denied
 	}
-	if _, err := mdoc.Verify(decoded, op.VCT, signer.key, oid4vci.COSEES256,
+	if _, err := mdoc.Verify(decoded, op.VCT, signer.key, alg,
 		mdoc.VerifyOptions{Now: func() time.Time { return now }}); err != nil {
 		return "", denied
 	}
@@ -368,7 +385,11 @@ func run(in io.Reader, writer io.Writer) error {
 	}
 	key, err := publicOnly(op.IssuerJWK)
 	pub, ok := key.(*ecdsa.PublicKey)
-	if err != nil || !ok || pub.Curve.Params().Name != "P-256" {
+	if err != nil || !ok {
+		return denied
+	}
+	curve := pub.Curve.Params().Name
+	if curve != "P-256" && !(op.Format == "mso_mdoc" && curve == "P-384") {
 		return denied
 	}
 	out := bufio.NewWriter(writer)

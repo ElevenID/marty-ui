@@ -6,13 +6,11 @@ use marty_key_material_policy::private_jwk_members;
 use marty_oid4vci::{
     formats::{
         jwt_vc::{assemble_jwt_vc, validate_open_badge_v3_criteria},
-        mdoc::assemble_mdoc,
         sd_jwt::assemble_sd_jwt,
     },
     jose::normalize_ecdsa_signature,
     remote_credential::{
-        prepare_remote_jwt_vc, prepare_remote_mdoc, prepare_remote_sd_jwt, RemoteJwtVcRequest,
-        RemoteMdocRequest, RemoteSdJwtRequest,
+        prepare_remote_jwt_vc, prepare_remote_sd_jwt, RemoteJwtVcRequest, RemoteSdJwtRequest,
     },
     types::{CredentialClaims, CredentialPayloadFormat, SignedCredential},
     Oid4vciError,
@@ -139,7 +137,7 @@ impl HttpCredentialBuilder {
         let response = self
             .signer
             .sign(SignRequest {
-                expected_key_version: request.issuer.managed_key_version(),
+                expected_key_version: request.issuer_key_binding.as_ref().map(|key| key.version),
                 organization_id: request.organization_id.clone(),
                 operation_id: request.credential_id.clone(),
                 issuer_did: request.issuer.issuer_did.clone(),
@@ -173,7 +171,15 @@ impl HttpCredentialBuilder {
         request: &CredentialBuildRequest,
         claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
-        if requires_issuer_worker(request)? {
+        if request.issuer_key_binding.is_some() || request.issuer.algorithm == "ES256" {
+            if request
+                .holder_jwk
+                .as_ref()
+                .and_then(Value::as_object)
+                .is_some_and(|holder| private_jwk_members(holder).next().is_some())
+            {
+                return Err(signing_error("holder JWK must not contain private members"));
+            }
             if !matches!(request.response_format.as_str(), "dc+sd-jwt" | "vc+sd-jwt")
                 || request.remote_credential_format != "dc+sd-jwt"
             {
@@ -370,58 +376,17 @@ impl HttpCredentialBuilder {
             .ok_or(CredentialIssuanceError::MdocHolderKeyRequired)?;
         let namespace = marty_oid4vci::discovery::mdoc_namespace(&request.credential_type)
             .ok_or_else(|| signing_error("Unsupported mdoc credential namespace"))?;
-        if requires_issuer_worker(request)? {
-            if request.response_format != "mso_mdoc"
-                || request.remote_credential_format != "mso_mdoc"
-                || holder["kty"] != "EC"
-                || holder["crv"] != "P-256"
-            {
-                return Err(CredentialIssuanceError::InvalidCredentialRequest(
-                    "mdoc requires mso_mdoc and a P-256 device key".into(),
-                ));
-            }
-            return self
-                .build_oid4vcgo_credential(request, claims, Some(namespace))
-                .await;
+        if request.response_format != "mso_mdoc"
+            || request.remote_credential_format != "mso_mdoc"
+            || holder["kty"] != "EC"
+            || holder["crv"] != "P-256"
+        {
+            return Err(CredentialIssuanceError::InvalidCredentialRequest(
+                "mdoc requires mso_mdoc and a P-256 device key".into(),
+            ));
         }
-        claims.insert(
-            "_mdoc_x5c".to_owned(),
-            json!(request.issuer.certificate_chain),
-        );
-        let prepared = prepare_remote_mdoc(RemoteMdocRequest {
-            issuer_id: request.issuer.issuer_did.clone(),
-            verification_method_id: verification_method(request)?.to_owned(),
-            algorithm: request.issuer.algorithm.clone(),
-            issuer_public_jwk: issuer_public_jwk_json(request)?,
-            credential_type: request.credential_type.clone(),
-            namespace: namespace.to_owned(),
-            claims,
-            expiration_seconds: Some(request.validity_seconds),
-            credential_id: Some(request.credential_id.clone()),
-            holder_jwk: request.holder_jwk.clone(),
-        })
-        .map_err(native_error)?;
-        let signature = self
-            .sign(
-                request,
-                prepared.signing_payload(),
-                &request.issuer.algorithm,
-            )
-            .await?;
-        let signature = normalize_ecdsa_signature(&signature, &request.issuer.algorithm)
-            .map_err(native_error)?;
-        match assemble_mdoc(prepared, &signature).map_err(native_error)? {
-            SignedCredential::MsoMdoc {
-                issuer_signed_b64,
-                credential_id,
-            } => Ok(BuiltCredential {
-                credential_id,
-                credential: issuer_signed_b64,
-            }),
-            _ => Err(signing_error(
-                "Native mdoc assembly returned a different format",
-            )),
-        }
+        self.build_oid4vcgo_credential(request, claims, Some(namespace))
+            .await
     }
 
     async fn build_data_integrity(
@@ -529,18 +494,6 @@ impl CredentialBuilder for HttpCredentialBuilder {
             }
         }
     }
-}
-
-// Never recover a missing offer-time binding from the current active key.
-fn requires_issuer_worker(
-    request: &CredentialBuildRequest,
-) -> Result<bool, CredentialIssuanceError> {
-    let managed = request.issuer.signing_service_id == "managed-openbao-transit"
-        && request.issuer.algorithm == "ES256";
-    if managed != request.issuer_key_binding.is_some() {
-        return Err(CredentialIssuanceError::InvalidTransactionState);
-    }
-    Ok(managed)
 }
 
 fn validate_machine_nested_selection(
@@ -1334,6 +1287,12 @@ mod tests {
                 ));
             let mut body = if request.algorithm == "EdDSA" {
                 json!({"input": STANDARD.encode(&request.payload), "prehashed": false})
+            } else if request.algorithm == "ES384" {
+                json!({
+                    "input": STANDARD.encode(sha2::Sha384::digest(&request.payload)),
+                    "prehashed": true,
+                    "hash_algorithm": "sha2-384",
+                })
             } else {
                 let digest = Sha256::digest(&request.payload);
                 json!({
@@ -1378,7 +1337,7 @@ mod tests {
             let signature = if request.algorithm == "EdDSA" {
                 signature
             } else {
-                normalize_ecdsa_signature(&signature, "ES256").map_err(native_error)?
+                normalize_ecdsa_signature(&signature, &request.algorithm).map_err(native_error)?
             };
             Ok(SignResponse {
                 signature_b64: URL_SAFE_NO_PAD.encode(signature),
@@ -1412,6 +1371,7 @@ mod tests {
         let key_name = format!("{key_prefix}-test-{}", uuid::Uuid::new_v4().simple());
         let key_type = match algorithm {
             "ES256" => "ecdsa-p256",
+            "ES384" => "ecdsa-p384",
             "EdDSA" => "ed25519",
             _ => panic!("unsupported disposable key algorithm"),
         };
@@ -2183,9 +2143,16 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires disposable loopback OpenBao with scoped managed-signing token"]
     async fn mdoc_worker_ignores_request_controlled_certificate_chain() {
-        let (signer, public_jwk) = disposable_transit_signer("mdoc_dsc", "ES256").await;
+        for algorithm in ["ES256", "ES384"] {
+            check_mdoc_worker(algorithm).await;
+        }
+    }
+
+    async fn check_mdoc_worker(algorithm: &str) {
+        let (signer, public_jwk) = disposable_transit_signer("mdoc_dsc", algorithm).await;
         let builder = HttpCredentialBuilder::with_signer(signer.clone());
         let mut request = request(CredentialBuilderKind::Mdoc);
+        request.issuer.algorithm = algorithm.into();
         // The DSC contains only the disposable Transit key's public point.
         // Its private key remains non-exportable in OpenBao.
         struct RemotePublicPoint(Vec<u8>);
@@ -2195,7 +2162,11 @@ mod tests {
             }
 
             fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
-                &rcgen::PKCS_ECDSA_P256_SHA256
+                if self.0.len() == 97 {
+                    &rcgen::PKCS_ECDSA_P384_SHA384
+                } else {
+                    &rcgen::PKCS_ECDSA_P256_SHA256
+                }
             }
         }
         let mut point = vec![4];
@@ -2203,7 +2174,7 @@ mod tests {
             let bytes = URL_SAFE_NO_PAD
                 .decode(public_jwk[coordinate].as_str().unwrap())
                 .unwrap();
-            assert_eq!(bytes.len(), 32);
+            assert_eq!(bytes.len(), if algorithm == "ES384" { 48 } else { 32 });
             point.extend(bytes);
         }
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();

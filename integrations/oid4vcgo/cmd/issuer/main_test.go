@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -22,9 +23,9 @@ import (
 
 func publicJWK(key *ecdsa.PublicKey) map[string]any {
 	return map[string]any{
-		"kty": "EC", "crv": "P-256",
-		"x": base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 32))),
-		"y": base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 32))),
+		"kty": "EC", "crv": key.Curve.Params().Name,
+		"x": base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, key.Curve.Params().BitSize/8))),
+		"y": base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, key.Curve.Params().BitSize/8))),
 	}
 }
 
@@ -32,7 +33,18 @@ func publicJWK(key *ecdsa.PublicKey) map[string]any {
 // It observes exactly one message and returns the credential built with
 // the authorized signature; an incorrect signature never releases one.
 func TestWorkerBoundSignature(t *testing.T) {
-	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384()} {
+		t.Run(curve.Params().Name, func(t *testing.T) { checkWorker(t, curve) })
+	}
+}
+
+func checkWorker(t *testing.T, curve elliptic.Curve) {
+	t.Helper()
+	issuer, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +72,13 @@ func TestWorkerBoundSignature(t *testing.T) {
 		{"mso_mdoc", "jwk"},
 	} {
 		format := profile.format
+		alg := oid4vci.COSEES256
+		if curve == elliptic.P384() {
+			if format != "mso_mdoc" {
+				continue
+			}
+			alg = oid4vci.COSEES384
+		}
 		for _, wrong := range []bool{false, true} {
 			in, clientIn := io.Pipe()
 			clientOut, out := io.Pipe()
@@ -102,16 +121,22 @@ func TestWorkerBoundSignature(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			digest := sha256.Sum256(payload)
+			sum := sha256.Sum256(payload)
+			digest := sum[:]
+			if curve == elliptic.P384() {
+				wide := sha512.Sum384(payload)
+				digest = wide[:]
+			}
 			key := issuer
 			if wrong {
-				key = holder
+				key = other
 			}
-			r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+			r, s, err := ecdsa.Sign(rand.Reader, key, digest)
 			if err != nil {
 				t.Fatal(err)
 			}
-			signature := append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...)
+			width := curve.Params().BitSize / 8
+			signature := append(r.FillBytes(make([]byte, width)), s.FillBytes(make([]byte, width))...)
 			encoded := base64.RawURLEncoding.EncodeToString(signature)
 			if err = writeFrame(w, exchange{Kind: "signature", Signature: encoded}); err != nil {
 				t.Fatal(err)
@@ -139,7 +164,7 @@ func TestWorkerBoundSignature(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				verified, err := mdoc.Verify(signed, op.VCT, &issuer.PublicKey, oid4vci.COSEES256,
+				verified, err := mdoc.Verify(signed, op.VCT, &issuer.PublicKey, alg,
 					mdoc.VerifyOptions{Now: func() time.Time { return now }})
 				if err != nil || verified.NameSpaces[op.Namespace]["family_name"] != "Synthetic" ||
 					!holder.PublicKey.Equal(verified.DeviceKey) || verified.ValidityInfo.ValidUntil.Unix() != op.ExpiresAt {

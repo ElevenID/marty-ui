@@ -437,13 +437,14 @@ impl SigningCompatibilityService {
         .await?;
         let profile = &identity["issuer_profile"];
         if profile["signing_service_id"] == "managed-openbao-transit"
-            && identity["algorithm"] == "ES256"
             && matches!(
                 (
+                    identity["algorithm"].as_str(),
                     request.credential_format.as_deref(),
                     request.key_purpose.as_deref()
                 ),
-                (Some("mso_mdoc"), Some("mdoc_dsc")) | (Some("dc+sd-jwt"), Some("vc_jwt_issuer"))
+                (Some("ES256" | "ES384"), Some("mso_mdoc"), Some("mdoc_dsc"))
+                    | (Some("ES256"), Some("dc+sd-jwt"), Some("vc_jwt_issuer"))
             )
         {
             if request.key_version.is_some()

@@ -66,21 +66,29 @@ impl HttpCredentialBuilder {
         claims: HashMap<String, Value>,
         namespace: Option<&str>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
-        let binding = request
-            .issuer_key_binding
-            .as_ref()
-            .ok_or_else(worker_error)?;
-        let issuer_key = public_issuer_jwk(
-            request.issuer.public_jwk.clone(),
-            verification_method(request)?,
-        )?;
-        if request.issuer.managed_key_version() != Some(binding.version)
-            || request.issuer.signing_key_reference() != Some(binding.key_reference.as_str())
-            || verification_method(request)? != binding.verification_method_id.as_str()
-            || !["kty", "crv", "x", "y"]
-                .iter()
-                .all(|field| issuer_key.get(*field) == binding.public_jwk.get(*field))
-        {
+        let algorithm = request.issuer.algorithm.as_str();
+        let (curve, width) = match (algorithm, namespace.is_some()) {
+            ("ES256", _) => ("P-256", 32),
+            ("ES384", true) => ("P-384", 48),
+            _ => return Err(worker_error()),
+        };
+        let managed = request.issuer.signing_service_id == "managed-openbao-transit";
+        if managed != request.issuer_key_binding.is_some() {
+            return Err(CredentialIssuanceError::InvalidTransactionState);
+        }
+        let method = verification_method(request)?;
+        let issuer_key = public_issuer_jwk(request.issuer.public_jwk.clone(), method)?;
+        if issuer_key["kty"] != "EC" || issuer_key["crv"] != curve {
+            return Err(worker_error());
+        }
+        if request.issuer_key_binding.as_ref().is_some_and(|binding| {
+            request.issuer.managed_key_version() != Some(binding.version)
+                || request.issuer.signing_key_reference() != Some(binding.key_reference.as_str())
+                || method != binding.verification_method_id.as_str()
+                || !["kty", "crv", "x", "y"]
+                    .iter()
+                    .all(|field| issuer_key.get(*field) == binding.public_jwk.get(*field))
+        }) {
             return Err(worker_error());
         }
         let issued_at = OffsetDateTime::now_utc().unix_timestamp();
@@ -93,11 +101,13 @@ impl HttpCredentialBuilder {
             "format": request.response_format,
             "namespace": namespace.unwrap_or(""),
             "issuer_id": request.issuer.issuer_did,
-            "verification_method_id": binding.verification_method_id,
+            "verification_method_id": method,
             "credential_id": request.credential_id,
             "vct": request.credential_type,
             "subject": request.subject_did,
-            "issuer_jwk": binding.public_jwk,
+            "issuer_jwk": {
+                "kty": "EC", "crv": curve, "x": issuer_key["x"], "y": issuer_key["y"]
+            },
             "holder_jwk": request.holder_jwk,
             "claims": claims,
             "selective_disclosure": request.selective_disclosure_claims,
@@ -145,9 +155,9 @@ impl HttpCredentialBuilder {
                     &payload,
                     &request.credential_type,
                     namespace,
-                    &binding.verification_method_id,
-                    &x,
-                    &y,
+                    method,
+                    algorithm,
+                    (&x, &y),
                     element_count,
                 )
                 .map_err(|_| worker_error())?;
@@ -180,7 +190,7 @@ impl HttpCredentialBuilder {
                 };
                 if header["alg"] != "ES256"
                     || header["typ"] != request.response_format
-                    || header["kid"] != binding.verification_method_id
+                    || header["kid"] != method
                     || claims["iss"] != request.issuer.issuer_did
                     || claims["vct"] != request.credential_type
                     || [
@@ -207,9 +217,9 @@ impl HttpCredentialBuilder {
                     return Err(worker_error());
                 }
             }
-            let signature = self.sign(request, &payload, "ES256").await?;
-            let raw = normalize_ecdsa_signature(&signature, "ES256").map_err(native_error)?;
-            if raw.len() != 64 {
+            let signature = self.sign(request, &payload, algorithm).await?;
+            let raw = normalize_ecdsa_signature(&signature, algorithm).map_err(native_error)?;
+            if raw.len() != 2 * width {
                 return Err(worker_error());
             }
             let encoded = URL_SAFE_NO_PAD.encode(&raw);
