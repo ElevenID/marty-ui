@@ -440,9 +440,8 @@ def test_optional_cache_stops_after_first_phase_failure(probe, monkeypatch):
 
 
 def test_workflow_retains_tiny_failure_evidence_without_weakening_recovery():
-    job = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
-        "test-openbao-didcomm-plugin"
-    ]
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    job = jobs["test-openbao-didcomm-plugin"]
     steps = {step.get("name"): step for step in job["steps"]}
     assert job["permissions"] == {
         "actions": "read", "attestations": "read", "contents": "read"
@@ -452,9 +451,21 @@ def test_workflow_retains_tiny_failure_evidence_without_weakening_recovery():
     assert names.index("Qualify packaged plugin storage and self-host Raft behavior") < names.index(restore)
     worker = "Install the pinned public credential worker for live Issuance signing"
     assert names[names.index(restore) + 1] == worker
-    assert steps[worker]["working-directory"] == "integrations/oid4vcgo"
-    assert "go mod verify" in steps[worker]["run"]
-    assert "go build -mod=readonly" in steps[worker]["run"]
+    installer = "scripts/ci/install-oid4vcgo-issuer.sh"
+    assert steps[worker]["run"] == f"bash {installer}"
+    script = (ROOT / installer).read_text()
+    assert "integrations/oid4vcgo" in script
+    assert script.index("go mod verify") < script.index("go build -mod=readonly")
+    assert "/usr/local/bin/marty-oid4vcgo-issuer" in script
+    contracts = jobs["test-rust-services"]["steps"]
+    handoff = next(
+        i for i, step in enumerate(contracts)
+        if step.get("name") == "Exercise managed Policy evidence through Flow PostgreSQL commit"
+    )
+    install = contracts[handoff - 1]
+    assert install["run"] == steps[worker]["run"]
+    assert install["if"] == contracts[handoff]["if"] == "matrix.lane == 'contracts'"
+    assert not install.get("continue-on-error")
     assert not steps[worker].get("continue-on-error")
     assert names[names.index(worker) + 1] == (
         "Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore"

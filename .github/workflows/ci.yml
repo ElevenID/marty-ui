@@ -771,15 +771,7 @@ jobs:
           go-version: '1.27.5'
           cache: false
       - name: Install the pinned public credential worker for live Issuance signing
-        working-directory: integrations/oid4vcgo
-        env:
-          GOTOOLCHAIN: local
-        run: |
-          set -euo pipefail
-          go mod download
-          go mod verify
-          CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$RUNNER_TEMP/marty-oid4vcgo-issuer" ./cmd/issuer
-          sudo install -m 0755 "$RUNNER_TEMP/marty-oid4vcgo-issuer" /usr/local/bin/marty-oid4vcgo-issuer
+        run: bash scripts/ci/install-oid4vcgo-issuer.sh
       - name: Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore
         env:
           MARTY_OPENBAO_PROBE_IMAGE: marty-openbao-didcomm:ci
@@ -2128,6 +2120,14 @@ jobs:
           issuance_test=verification_prerequisite::tests::prerequisite_postgres_fences_omission_retargeting_unsupported_writers_and_replay
           "${executables[0]}" "$issuance_test" --ignored --exact --list | grep -Fx "$issuance_test: test"
           run_timed issuance_prerequisite_fences "${executables[0]}" "$issuance_test" --ignored --exact --nocapture
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        if: matrix.lane == 'contracts'
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Install the pinned public credential worker for managed Policy evidence
+        if: matrix.lane == 'contracts'
+        run: bash scripts/ci/install-oid4vcgo-issuer.sh
       - name: Exercise managed Policy evidence through Flow PostgreSQL commit
         if: matrix.lane == 'contracts'
         working-directory: rust

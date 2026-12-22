@@ -420,8 +420,18 @@ pub struct IssuerKeyBinding {
     pub public_jwk: Value,
 }
 
+pub(super) fn issuer_key_material(key: &Value) -> Value {
+    let mut public = serde_json::json!({
+        "kty": key["kty"], "crv": key["crv"], "x": key["x"]
+    });
+    if let Some(y) = key.get("y") {
+        public["y"] = y.clone();
+    }
+    public
+}
+
 impl IssuerKeyBinding {
-    fn capture(
+    pub(super) fn capture(
         issuer: &IssuerContext,
         format: &str,
     ) -> Result<Option<Self>, CredentialIssuanceError> {
@@ -440,54 +450,59 @@ impl IssuerKeyBinding {
         if marty_key_material_policy::contains_private_key(key) {
             return Err(invalid());
         }
-        let public_jwk = serde_json::json!({
-            "kty": key["kty"], "crv": key["crv"], "x": key["x"], "y": key["y"]
-        });
+        let public_jwk = issuer_key_material(key);
         let binding = Self {
             key_reference,
             verification_method_id,
             version,
             public_jwk,
         };
-        if !binding.valid_public_key() {
+        if !binding.valid_public_key(&issuer.algorithm) {
             return Err(invalid());
         }
         Ok(Some(binding))
     }
 
-    fn valid_public_key(&self) -> bool {
+    fn valid_public_key(&self, algorithm: &str) -> bool {
+        let (kind, curve, width, coordinates) = match algorithm {
+            "ES256" => ("EC", "P-256", 32, &["x", "y"][..]),
+            "ES384" => ("EC", "P-384", 48, &["x", "y"][..]),
+            "EdDSA" => ("OKP", "Ed25519", 32, &["x"][..]),
+            _ => return false,
+        };
         !self.key_reference.trim().is_empty()
             && !self.verification_method_id.trim().is_empty()
             && self.version > 0
             && self
                 .public_jwk
                 .as_object()
-                .is_some_and(|key| key.len() == 4)
-            && self.public_jwk["kty"] == "EC"
-            && self.public_jwk["crv"] == "P-256"
-            && ["x", "y"].iter().all(|name| {
+                .is_some_and(|key| key.len() == 2 + coordinates.len())
+            && self.public_jwk["kty"] == kind
+            && self.public_jwk["crv"] == curve
+            && coordinates.iter().all(|name| {
                 self.public_jwk[*name].as_str().is_some_and(|value| {
                     URL_SAFE_NO_PAD
                         .decode(value)
-                        .is_ok_and(|point| point.len() == 32)
+                        .is_ok_and(|point| point.len() == width)
                 })
             })
             && marty_crypto::jwk::PublicJwk::from_json(&self.public_jwk.to_string()).is_ok()
     }
 
     fn validate(&self, transaction: &CredentialTransaction) -> Result<(), CredentialIssuanceError> {
-        if !self.valid_public_key()
+        let algorithm = transaction.issuer_algorithm.as_deref().unwrap_or_default();
+        let format = remote_credential_format(&transaction.credential_payload_format);
+        if !self.valid_public_key(algorithm)
             || transaction
                 .issuer_profile_id
                 .as_deref()
                 .is_none_or(str::is_empty)
             || transaction.issuer_did.as_deref().is_none_or(str::is_empty)
             || transaction.issuer_mode != "org_managed"
-            || transaction.issuer_algorithm.as_deref() != Some("ES256")
             || transaction.signing_service_id.as_deref() != Some("managed-openbao-transit")
             || !matches!(
-                remote_credential_format(&transaction.credential_payload_format).as_deref(),
-                Ok("mso_mdoc" | "dc+sd-jwt")
+                (algorithm, format.as_deref()),
+                ("ES256" | "EdDSA", Ok("dc+sd-jwt")) | ("ES256" | "ES384", Ok("mso_mdoc"))
             )
         {
             return Err(CredentialIssuanceError::InvalidTransactionState);
@@ -497,7 +512,7 @@ impl IssuerKeyBinding {
 }
 
 /// Bind a newly prepared offer before its atomic reservation. Existing
-/// unbound managed ES256 offers require replacement before signing.
+/// unbound managed worker offers require replacement before signing.
 pub(crate) fn bind_issuer_context(
     transaction: &mut CredentialTransaction,
     issuer: &IssuerContext,
@@ -538,12 +553,16 @@ pub(crate) fn validate_bound_issuer(
 impl IssuerContext {
     pub(crate) fn requires_issuance_binding(&self, format: &str) -> bool {
         self.signing_service_id == "managed-openbao-transit"
-            && self.algorithm == "ES256"
-            && matches!(format, "mso_mdoc" | "dc+sd-jwt")
+            && matches!(
+                (self.algorithm.as_str(), format),
+                ("ES256" | "EdDSA", "dc+sd-jwt") | ("ES256" | "ES384", "mso_mdoc")
+            )
     }
 
     pub(crate) fn managed_key_version(&self) -> Option<u64> {
-        if self.signing_service_id != "managed-openbao-transit" || self.algorithm != "ES256" {
+        if self.signing_service_id != "managed-openbao-transit"
+            || !matches!(self.algorithm.as_str(), "ES256" | "ES384" | "EdDSA")
+        {
             return None;
         }
         self.raw_context
@@ -1956,7 +1975,7 @@ mod tests {
     #[test]
     fn unbound_managed_offers_require_reissue_before_proof_consumption() {
         let mut offer = transaction();
-        let issuer = IssuerContext {
+        let mut issuer = IssuerContext {
             issuer_profile_id: "profile".into(),
             issuer_did: "did:web:issuer.example".into(),
             signing_service_id: "managed-openbao-transit".into(),
@@ -1966,7 +1985,13 @@ mod tests {
             certificate_chain: vec![],
             raw_context: json!({}),
         };
-        for format in ["w3c_vcdm_v2_sd_jwt", "mso_mdoc"] {
+        for (algorithm, format) in [
+            ("ES256", "w3c_vcdm_v2_sd_jwt"),
+            ("EdDSA", "w3c_vcdm_v2_sd_jwt"),
+            ("ES256", "mso_mdoc"),
+            ("ES384", "mso_mdoc"),
+        ] {
+            issuer.algorithm = algorithm.into();
             offer.credential_payload_format = format.into();
             assert_eq!(
                 super::validate_profile_issuer(&offer, &issuer),

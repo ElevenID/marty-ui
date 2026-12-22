@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
@@ -95,7 +97,7 @@ func writeFrame(w *bufio.Writer, value any) error {
 }
 
 type messageSigner struct {
-	key  *ecdsa.PublicKey
+	key  crypto.PublicKey
 	in   io.Reader
 	out  *bufio.Writer
 	used bool
@@ -105,13 +107,21 @@ var _ crypto.MessageSigner = (*messageSigner)(nil)
 
 func (s *messageSigner) Public() crypto.PublicKey { return s.key }
 
-// No digest-only signing, and no second signature, even on failure.
-func (*messageSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
-	return nil, denied
+// Ed25519 signs the original message without prehashing.
+func (s *messageSigner) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	key, ok := s.key.(ed25519.PublicKey)
+	if !ok || len(key) != ed25519.PublicKeySize || opts != crypto.Hash(0) {
+		return nil, denied
+	}
+	sig, err := s.requestSignature(message)
+	if err != nil || !ed25519.Verify(key, message, sig) {
+		return nil, denied
+	}
+	return sig, nil
 }
 
-func (s *messageSigner) SignMessage(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if s.used || opts.HashFunc() != crypto.SHA256 || len(message) == 0 {
+func (s *messageSigner) requestSignature(message []byte) ([]byte, error) {
+	if s.used || len(message) == 0 {
 		return nil, denied
 	}
 	s.used = true
@@ -122,14 +132,37 @@ func (s *messageSigner) SignMessage(_ io.Reader, message []byte, opts crypto.Sig
 	if readFrame(s.in, &response) != nil || response.Kind != "signature" || response.Payload != "" || response.Credential != "" {
 		return nil, denied
 	}
-	sig, err := base64.RawURLEncoding.Strict().DecodeString(response.Signature)
-	if err != nil || len(sig) != 64 {
+	return base64.RawURLEncoding.Strict().DecodeString(response.Signature)
+}
+
+func (s *messageSigner) SignMessage(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	key, ok := s.key.(*ecdsa.PublicKey)
+	if !ok || opts == nil {
 		return nil, denied
 	}
-	r := new(big.Int).SetBytes(sig[:32])
-	v := new(big.Int).SetBytes(sig[32:])
-	digest := sha256.Sum256(message)
-	if !ecdsa.Verify(s.key, digest[:], r, v) {
+	hash := crypto.SHA256
+	if key.Curve.Params().Name == "P-384" {
+		hash = crypto.SHA384
+	}
+	if opts.HashFunc() != hash {
+		return nil, denied
+	}
+	sig, err := s.requestSignature(message)
+	size := key.Curve.Params().BitSize / 8
+	if err != nil || len(sig) != 2*size {
+		return nil, denied
+	}
+	r := new(big.Int).SetBytes(sig[:size])
+	v := new(big.Int).SetBytes(sig[size:])
+	var digest []byte
+	if hash == crypto.SHA384 {
+		sum := sha512.Sum384(message)
+		digest = sum[:]
+	} else {
+		sum := sha256.Sum256(message)
+		digest = sum[:]
+	}
+	if !ecdsa.Verify(key, digest, r, v) {
 		return nil, denied
 	}
 	return asn1.Marshal(struct{ R, S *big.Int }{r, v})
@@ -337,7 +370,15 @@ func (op operation) issueMdoc(signer *messageSigner) (string, error) {
 		chain = append(chain, der)
 	}
 	now := time.Unix(op.IssuedAt, 0).UTC()
-	signed, err := mdoc.Issue(signer, oid4vci.COSEES256, mdoc.Claims{
+	alg := oid4vci.COSEES256
+	issuer, ok := signer.key.(*ecdsa.PublicKey)
+	if !ok {
+		return "", denied
+	}
+	if issuer.Curve.Params().Name == "P-384" {
+		alg = oid4vci.COSEES384
+	}
+	signed, err := mdoc.Issue(signer, alg, mdoc.Claims{
 		DocType: op.VCT, NameSpaces: map[string]map[string]any{op.Namespace: values},
 		DeviceKey: holder, Signed: now, ValidFrom: now, ValidUntil: time.Unix(op.ExpiresAt, 0).UTC(),
 	}, mdoc.IssueOptions{X5Chain: chain, KeyID: []byte(op.VerificationMethodID)})
@@ -354,7 +395,7 @@ func (op operation) issueMdoc(signer *messageSigner) (string, error) {
 	if err != nil {
 		return "", denied
 	}
-	if _, err := mdoc.Verify(decoded, op.VCT, signer.key, oid4vci.COSEES256,
+	if _, err := mdoc.Verify(decoded, op.VCT, issuer, alg,
 		mdoc.VerifyOptions{Now: func() time.Time { return now }}); err != nil {
 		return "", denied
 	}
@@ -367,12 +408,26 @@ func run(in io.Reader, writer io.Writer) error {
 		return denied
 	}
 	key, err := publicOnly(op.IssuerJWK)
-	pub, ok := key.(*ecdsa.PublicKey)
-	if err != nil || !ok || pub.Curve.Params().Name != "P-256" {
+	if err != nil {
+		return denied
+	}
+	alg := oid4vci.JOSEAlg(oid4vci.ES256)
+	switch pub := key.(type) {
+	case *ecdsa.PublicKey:
+		curve := pub.Curve.Params().Name
+		if curve != "P-256" && !(op.Format == "mso_mdoc" && curve == "P-384") {
+			return denied
+		}
+	case ed25519.PublicKey:
+		if op.Format == "mso_mdoc" {
+			return denied
+		}
+		alg = oid4vci.EdDSA
+	default:
 		return denied
 	}
 	out := bufio.NewWriter(writer)
-	signer := &messageSigner{key: pub, in: in, out: out}
+	signer := &messageSigner{key: key, in: in, out: out}
 	var credential string
 	switch op.Format {
 	case "", "dc+sd-jwt", "vc+sd-jwt":
@@ -380,7 +435,7 @@ func run(in io.Reader, writer io.Writer) error {
 		if prepareErr != nil {
 			return denied
 		}
-		credential, _, err = sdjwtvc.Issue(signer, oid4vci.ES256, claims, opts)
+		credential, _, err = sdjwtvc.Issue(signer, alg, claims, opts)
 	case "mso_mdoc":
 		credential, err = op.issueMdoc(signer)
 	default:

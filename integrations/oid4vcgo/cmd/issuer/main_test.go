@@ -2,10 +2,13 @@ package main
 
 import (
 	"bufio"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -22,9 +25,9 @@ import (
 
 func publicJWK(key *ecdsa.PublicKey) map[string]any {
 	return map[string]any{
-		"kty": "EC", "crv": "P-256",
-		"x": base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 32))),
-		"y": base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 32))),
+		"kty": "EC", "crv": key.Curve.Params().Name,
+		"x": base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, key.Curve.Params().BitSize/8))),
+		"y": base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, key.Curve.Params().BitSize/8))),
 	}
 }
 
@@ -32,7 +35,18 @@ func publicJWK(key *ecdsa.PublicKey) map[string]any {
 // It observes exactly one message and returns the credential built with
 // the authorized signature; an incorrect signature never releases one.
 func TestWorkerBoundSignature(t *testing.T) {
-	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384()} {
+		t.Run(curve.Params().Name, func(t *testing.T) { checkWorker(t, curve) })
+	}
+}
+
+func checkWorker(t *testing.T, curve elliptic.Curve) {
+	t.Helper()
+	issuer, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,19 +61,33 @@ func TestWorkerBoundSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	edPublic, edPrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, profile := range []struct {
 		format string
 		holder string
+		ed     bool
 	}{
-		{"dc+sd-jwt", "jwk"},
-		{"vc+sd-jwt", "jwk"},
-		{"dc+sd-jwt", "kid"},
-		{"vc+sd-jwt", "kid"},
-		{"dc+sd-jwt", "none"},
-		{"vc+sd-jwt", "none"},
-		{"mso_mdoc", "jwk"},
+		{"dc+sd-jwt", "jwk", false},
+		{"vc+sd-jwt", "jwk", false},
+		{"dc+sd-jwt", "kid", false},
+		{"vc+sd-jwt", "kid", false},
+		{"dc+sd-jwt", "none", false},
+		{"vc+sd-jwt", "none", false},
+		{"dc+sd-jwt", "jwk", true},
+		{"vc+sd-jwt", "kid", true},
+		{"mso_mdoc", "jwk", false},
 	} {
 		format := profile.format
+		alg := oid4vci.COSEES256
+		if curve == elliptic.P384() {
+			if format != "mso_mdoc" {
+				continue
+			}
+			alg = oid4vci.COSEES384
+		}
 		for _, wrong := range []bool{false, true} {
 			in, clientIn := io.Pipe()
 			clientOut, out := io.Pipe()
@@ -78,6 +106,13 @@ func TestWorkerBoundSignature(t *testing.T) {
 				Format: format, Subject: &subject, IssuerJWK: publicJWK(&issuer.PublicKey), HolderJWK: publicJWK(&holder.PublicKey),
 				Claims:              map[string]any{"family_name": "Synthetic", "active": true},
 				SelectiveDisclosure: []string{"family_name"}, IssuedAt: issuedAt, ExpiresAt: issuedAt + 600,
+			}
+			var public crypto.PublicKey = &issuer.PublicKey
+			joseAlg := oid4vci.JOSEAlg(oid4vci.ES256)
+			if profile.ed {
+				public = edPublic
+				joseAlg = oid4vci.EdDSA
+				op.IssuerJWK = map[string]any{"kty": "OKP", "crv": "Ed25519", "x": base64.RawURLEncoding.EncodeToString(edPublic)}
 			}
 			if profile.holder != "jwk" {
 				op.HolderJWK = nil
@@ -102,16 +137,30 @@ func TestWorkerBoundSignature(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			digest := sha256.Sum256(payload)
-			key := issuer
-			if wrong {
-				key = holder
+			var signature []byte
+			if profile.ed {
+				signature = ed25519.Sign(edPrivate, payload)
+				if wrong {
+					signature[0] ^= 1
+				}
+			} else {
+				sum := sha256.Sum256(payload)
+				digest := sum[:]
+				if curve == elliptic.P384() {
+					wide := sha512.Sum384(payload)
+					digest = wide[:]
+				}
+				key := issuer
+				if wrong {
+					key = other
+				}
+				r, s, err := ecdsa.Sign(rand.Reader, key, digest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				width := curve.Params().BitSize / 8
+				signature = append(r.FillBytes(make([]byte, width)), s.FillBytes(make([]byte, width))...)
 			}
-			r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
-			if err != nil {
-				t.Fatal(err)
-			}
-			signature := append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...)
 			encoded := base64.RawURLEncoding.EncodeToString(signature)
 			if err = writeFrame(w, exchange{Kind: "signature", Signature: encoded}); err != nil {
 				t.Fatal(err)
@@ -139,7 +188,7 @@ func TestWorkerBoundSignature(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				verified, err := mdoc.Verify(signed, op.VCT, &issuer.PublicKey, oid4vci.COSEES256,
+				verified, err := mdoc.Verify(signed, op.VCT, &issuer.PublicKey, alg,
 					mdoc.VerifyOptions{Now: func() time.Time { return now }})
 				if err != nil || verified.NameSpaces[op.Namespace]["family_name"] != "Synthetic" ||
 					!holder.PublicKey.Equal(verified.DeviceKey) || verified.ValidityInfo.ValidUntil.Unix() != op.ExpiresAt {
@@ -160,7 +209,7 @@ func TestWorkerBoundSignature(t *testing.T) {
 			if json.Unmarshal(raw, &plaintext) != nil || plaintext["family_name"] != nil {
 				t.Fatal("selective claim in plaintext")
 			}
-			claims, header, err := sdjwtvc.Verify(result.Credential, &issuer.PublicKey, oid4vci.ES256,
+			claims, header, err := sdjwtvc.Verify(result.Credential, public, joseAlg,
 				sdjwtvc.VerifyOptions{RequireKeyBinding: sdjwtvc.KeyBindingNotRequired, AcceptLegacyTyp: format == "vc+sd-jwt"})
 			var expectedSubject any
 			if op.Subject != nil {
