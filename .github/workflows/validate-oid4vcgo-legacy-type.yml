@@ -1,11 +1,12 @@
 name: Validate OID4VCgo transitional type
 on:
-  push:
-    branches: [validation/oid4vcgo-legacy-type]
+  pull_request:
+    branches: [main]
 permissions:
   contents: read
 jobs:
   validate:
+    if: github.head_ref == 'validation/oid4vcgo-legacy-type'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
