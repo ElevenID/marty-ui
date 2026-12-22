@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ElevenID/OID4VCgo
-          ref: 84a75f5eeae47a31ea46edaa8a48db8611f12134
+          ref: 029bca373853592f90ba9bd82938fb0a0bc7281a
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
@@ -25,4 +25,4 @@ jobs:
           go test -race ./credential/sdjwtvc
           go vet ./credential/sdjwtvc
       - name: Resolve pinned module identity
-        run: go mod download -json github.com/ElevenID/OID4VCgo@84a75f5eeae47a31ea46edaa8a48db8611f12134
+        run: go mod download -json github.com/ElevenID/OID4VCgo@029bca373853592f90ba9bd82938fb0a0bc7281a
