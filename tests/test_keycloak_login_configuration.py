@@ -416,9 +416,11 @@ def managed_readbacks(wrapper=MANAGED_WRAPPER, *, priority=2000000000):
             "marty-flow-completion,,REQUIRED,,0", NATIVE, wrapper]
 
 
+@pytest.mark.parametrize("version", ["26.8.0", "26.8.3"])
 @pytest.mark.parametrize("create", [False, True])
-def test_managed_wrapper_preserves_native_browser_and_gates_every_login(tmp_path, create):
+def test_managed_wrapper_preserves_native_browser_and_gates_every_login(tmp_path, create, version):
     readbacks = managed_readbacks("" if create else MANAGED_WRAPPER)
+    readbacks[0] = json.dumps({"systemInfo": {"version": version}})
     if create:
         readbacks.extend([ADMISSION, METHOD, MANAGED_WRAPPER])
     org = "00000000-0000-0000-0000-000000000123"
@@ -469,6 +471,31 @@ def test_managed_gate_priority_must_be_effective_before_browser_mutation(tmp_pat
     assert result.returncode != 0
     assert "required-action gate is unavailable" in result.stderr
     assert not any("authentication/flows/" in arg or "browserFlow=" in arg for call in calls for arg in call["args"])
+
+
+def test_managed_execution_readback_works_without_awk(tmp_path):
+    result, calls = run_setup(
+        tmp_path,
+        "awk() { return 127; }; managed_execution_rows fixture",
+        readback=("marty-flow-admission,null,REQUIRED,null,0\n"
+                  "native-form,,REQUIRED,null,1\n"
+                  "null,true,CONDITIONAL,native-flow,0"),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "marty-flow-admission,false,REQUIRED,",
+        ",true,CONDITIONAL,native-flow",
+    ]
+    assert calls[0]["args"][:2] == ["get", "authentication/flows/fixture/executions"]
+
+
+def test_unqualified_keycloak_cannot_mutate_managed_issuer_policy(tmp_path):
+    result, calls = run_setup(
+        tmp_path, MANAGED_SETUP, readback=json.dumps({"systemInfo": {"version": "26.8.4"}}),
+    )
+    assert result.returncode != 0
+    assert "Managed issuer policy requires qualified Keycloak" in result.stderr
+    assert [call["args"] for call in calls] == [["get", "serverinfo"]]
 
 
 def test_changed_issuer_policy_prevents_browser_configuration(tmp_path):

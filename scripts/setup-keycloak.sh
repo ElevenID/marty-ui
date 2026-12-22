@@ -588,16 +588,18 @@ ensure_managed_flow() {
 }
 
 managed_execution_rows() {
-    local rows
+    local rows provider_id authentication_flow requirement flow_id level extra
     rows=$(kcadm_safe get "authentication/flows/$1/executions" -r "$REALM" \
         --fields providerId,authenticationFlow,requirement,flowId,level --format csv --noquotes) || return 1
     # The admin API includes descendants. Compare the complete outer graph only.
-    printf '%s\n' "$rows" | awk -F, '$5 == "0" {
-        if ($1 == "null") $1 = "";
-        if ($2 == "" || $2 == "null") $2 = "false";
-        if ($4 == "null") $4 = "";
-        print $1 "," $2 "," $3 "," $4
-    }'
+    # Use Bash builtins to match the tools in the packaged Keycloak image.
+    while IFS=, read -r provider_id authentication_flow requirement flow_id level extra; do
+        [[ "$level" == 0 ]] || continue
+        if [[ "$provider_id" == null ]]; then provider_id=; fi
+        if [[ -z "$authentication_flow" || "$authentication_flow" == null ]]; then authentication_flow=false; fi
+        if [[ "$flow_id" == null ]]; then flow_id=; fi
+        printf '%s,%s,%s,%s\n' "$provider_id" "$authentication_flow" "$requirement" "$flow_id"
+    done <<< "$rows"
 }
 
 ensure_managed_leaf_flow() {
@@ -695,8 +697,8 @@ configure_managed_issuer_policy() {
     server_info=$("$KCADM" get serverinfo 2>/dev/null) || return 1
     server_info=$(printf '%s' "$server_info" | tr -d '\n\r\t ')
     version=$(printf '%s' "$server_info" | sed -n 's/.*"systemInfo":{[^}]*"version":"\([^"]*\)".*/\1/p')
-    if [ "$version" != 26.8.0 ]; then
-        log_error "Managed issuer policy requires pinned Keycloak 26.8.0"
+    if [ "$version" != "26.8.0" ] && [ "$version" != "26.8.3" ]; then
+        log_error "Managed issuer policy requires qualified Keycloak 26.8.0 or 26.8.3"
         return 1
     fi
     managed_java=java
