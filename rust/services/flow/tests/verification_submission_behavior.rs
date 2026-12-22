@@ -603,6 +603,13 @@ fn input(token: &str) -> VerificationSubmissionInput {
 }
 
 async fn receipt_preparation(allow: bool) -> marty_flow::PreparedVerificationFinalization {
+    receipt_preparation_at(allow, now()).await
+}
+
+async fn receipt_preparation_at(
+    allow: bool,
+    submitted_at: time::OffsetDateTime,
+) -> marty_flow::PreparedVerificationFinalization {
     let mut evaluation = allowed();
     evaluation.evaluation_timestamp = Some(
         marty_service_contracts::utc_timestamp::format_with_offset(now() + Duration::seconds(2)),
@@ -618,7 +625,7 @@ async fn receipt_preparation(allow: bool) -> marty_flow::PreparedVerificationFin
         instance(true),
         input("header.payload.signature"),
         &options(Some("0123456789abcdef0123456789abcdef")),
-        now(),
+        submitted_at,
     )
     .await
     .unwrap()
@@ -633,7 +640,7 @@ async fn receipt_records_separate_owner_and_consumption_clocks_only_after_commit
     use marty_oid4vp_contract::{
         digest_domain_json, FLOW_REQUEST_BINDING_DIGEST_DOMAIN, VERIFICATION_RECEIPT,
     };
-    let prepared = receipt_preparation(true).await;
+    let prepared = receipt_preparation_at(true, now() + Duration::nanoseconds(321)).await;
     assert!(prepared
         .instance
         .result
@@ -692,6 +699,9 @@ async fn receipt_records_separate_owner_and_consumption_clocks_only_after_commit
     let callback = repository.callback(&prepared.instance.id).unwrap().unwrap();
     assert_eq!(callback.payload[VERIFICATION_RECEIPT], serialized);
     receipt.validate_callback(&callback.payload).unwrap();
+    assert_eq!(committed.instance().completed_at, Some(now()));
+    let stored_completion = marty_service_contracts::utc_timestamp::format_with_offset(now());
+    assert_eq!(callback.payload["completed_at"], json!(stored_completion));
     let projected = committed.instance().verification_projection().unwrap();
     assert_eq!(projected.verification_receipt.as_ref(), Some(receipt));
     assert_eq!(
