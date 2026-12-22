@@ -26,9 +26,9 @@ server {
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     }
-    # This exact browser callback is shared by both HTML entrypoints. Other
-    # /auth/ routes and /v1/auth/callback remain owned by the API upstream.
-    location = /auth/callback {
+    # These two browser routes share both HTML entrypoints. Keep this match
+    # ahead of the API route for the rest of /auth/.
+    location ~ ^/auth/(callback|continue)$ {
         if (-f $document_root/.marty-ui-disabled) { return 404; }
         try_files /index.html /console/index.html =404;
         add_header Cache-Control "no-store" always;
