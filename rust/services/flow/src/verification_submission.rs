@@ -112,7 +112,12 @@ pub async fn decrypt_verification_response(
     let (_, version, _) = crate::request_object::stored_haip_key(instance)
         .ok_or(FlowVerificationSubmissionError::InvalidEncryptedResponse)?;
     provider
-        .open_haip_response(&instance.organization_id, &instance.id, version, compact_jwe)
+        .open_haip_response(
+            &instance.organization_id,
+            &instance.id,
+            version,
+            compact_jwe,
+        )
         .await
 }
 
