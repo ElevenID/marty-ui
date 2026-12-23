@@ -1844,7 +1844,10 @@ mod bounded_sd_jwt_query_evidence {
         assert_eq!(material.policy_facts()["presentation_count"], 2);
         assert_eq!(material.policy_facts()["holder_binding_verified"], true);
         assert_eq!(
-            material.policy_facts()["credentials"].as_array().unwrap().len(),
+            material.policy_facts()["credentials"]
+                .as_array()
+                .unwrap()
+                .len(),
             2
         );
         assert!(material.authenticated_sd_jwt_query().is_none());
@@ -1861,8 +1864,10 @@ mod bounded_sd_jwt_query_evidence {
 
         // Individually valid signatures cannot clear a wrong redirect state.
         let mut wrong_state = request.clone();
-        wrong_state.context.get_mut("oid4vp_frozen_haip_binding").unwrap()
-            ["response_state"] = json!("wrong");
+        wrong_state
+            .context
+            .get_mut("oid4vp_frozen_haip_binding")
+            .unwrap()["response_state"] = json!("wrong");
         assert!(fixture
             .orchestrator
             .verify_material(&policy, &wrong_state)

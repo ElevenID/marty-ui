@@ -650,9 +650,10 @@ impl SdJwtDcqlRequest {
                     .query_document
                     .get("credential_sets")
                     .is_some_and(|sets| sets.as_array().is_none_or(|sets| !sets.is_empty()))
-                || associated.tokens.iter().any(|token| {
-                    !matches!(token.format.as_str(), "dc+sd-jwt" | "mso_mdoc")
-                })
+                || associated
+                    .tokens
+                    .iter()
+                    .any(|token| !matches!(token.format.as_str(), "dc+sd-jwt" | "mso_mdoc"))
             {
                 return Err(invalid());
             }
@@ -935,9 +936,7 @@ impl SdJwtDcqlRequest {
         else {
             return Ok(Err("SD-JWT signature or holder binding rejected"));
         };
-        Ok(self.project_verified(
-            key, token, issuer_algorithm, &holder_algorithms, &claims,
-        ))
+        Ok(self.project_verified(key, token, issuer_algorithm, &holder_algorithms, &claims))
     }
 
     fn project_verified(

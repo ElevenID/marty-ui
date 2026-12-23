@@ -548,10 +548,15 @@ impl VerifiedFactsOrchestrator {
         }
         let aggregate_sd_jwt = associated.as_ref().is_some_and(|response| {
             response.tokens.len() > 1
-                && response.tokens.iter().any(|token| token.format == "dc+sd-jwt")
+                && response
+                    .tokens
+                    .iter()
+                    .any(|token| token.format == "dc+sd-jwt")
         });
         if aggregate_sd_jwt {
-            let response = associated.as_ref().ok_or(PresentationVerificationError::Unavailable)?;
+            let response = associated
+                .as_ref()
+                .ok_or(PresentationVerificationError::Unavailable)?;
             let expected: BTreeSet<_> = policy
                 .credential_requirements
                 .iter()
@@ -563,7 +568,9 @@ impl VerifiedFactsOrchestrator {
                 .map(|token| token.query_id.clone())
                 .collect();
             if expected != answered || policy.prerequisite_evidence_profile.is_some() {
-                return Err(failed("Aggregate SD-JWT response does not match the saved requirements"));
+                return Err(failed(
+                    "Aggregate SD-JWT response does not match the saved requirements",
+                ));
             }
         }
         let items: Vec<_> = match &associated {
@@ -619,15 +626,16 @@ impl VerifiedFactsOrchestrator {
             .transpose()?
             .flatten();
         if aggregate_sd_jwt && frozen_set.is_none() {
-            return Err(failed("Aggregate SD-JWT requires a complete frozen HAIP proof"));
+            return Err(failed(
+                "Aggregate SD-JWT requires a complete frozen HAIP proof",
+            ));
         }
         if let Some(proof) = frozen_set {
             if !crate::oid4vcgo_proof::verify_frozen_credential_set(proof).await? {
                 return Err(failed("Full frozen HAIP credential response rejected"));
             }
         }
-        self.finalize_combined_items(policy, &mut groups)
-            .await?;
+        self.finalize_combined_items(policy, &mut groups).await?;
         Ok(combine_verified_material(
             groups
                 .into_iter()
@@ -2238,13 +2246,17 @@ fn frozen_credential_set_request(
             .get("credential_sets")
             .is_some_and(|sets| sets.as_array().is_none_or(|sets| !sets.is_empty()))
         || groups.len() != associated.tokens.len()
-        || associated.tokens.iter().any(|token| {
-            !matches!(token.format.as_str(), "mso_mdoc" | "dc+sd-jwt")
-        })
+        || associated
+            .tokens
+            .iter()
+            .any(|token| !matches!(token.format.as_str(), "mso_mdoc" | "dc+sd-jwt"))
     {
         return Ok(None);
     }
-    let has_sd_jwt = associated.tokens.iter().any(|token| token.format == "dc+sd-jwt");
+    let has_sd_jwt = associated
+        .tokens
+        .iter()
+        .any(|token| token.format == "dc+sd-jwt");
     if !has_sd_jwt && !groups.iter().flatten().any(|item| item.mdoc.is_some()) {
         return Ok(None);
     }
@@ -2307,9 +2319,7 @@ fn frozen_credential_set_request(
         || binding.get("client_certificate_b64")
             != request.context.get("oid4vp_client_certificate_b64")
     {
-        return Err(failed(
-            "Invalid frozen HAIP binding for complete response",
-        ));
+        return Err(failed("Invalid frozen HAIP binding for complete response"));
     }
     Ok(Some(json!({
         "binding": binding,
