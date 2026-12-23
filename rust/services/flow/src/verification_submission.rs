@@ -369,6 +369,17 @@ pub async fn prepare_verification_submission(
             "mdoc_session_transcript_b64url".into(),
             json!(URL_SAFE_NO_PAD.encode(transcript)),
         );
+    } else if is_dc_api_sd_jwt(&instance.context) {
+        // Policy authenticates the signed verifier; the full SD-JWT verifier
+        // binds the holder's KB-JWT to the observed browser origin instead.
+        bound_dc_api_origin(context, input.audience_override.as_deref())?;
+        if !evaluation_context.contains_key("oid4vp_frozen_haip_binding") {
+            return Err(FlowVerificationSubmissionError::InvalidContext(
+                "frozen_haip_binding",
+            ));
+        }
+        policy_audience.clone_from(&oid4vp_transport.verifier_client_id);
+        evaluation_context.insert("oid4vp_client_id".into(), json!(policy_audience));
     } else if let (Some(client_id), Some(response_uri)) = (
         context.get("oid4vp_client_id").and_then(Value::as_str),
         context.get("oid4vp_response_uri").and_then(Value::as_str),
@@ -780,6 +791,18 @@ pub(crate) fn is_dc_api_mdl(context: &Value) -> bool {
             payload["dcql_query"]["credentials"].as_array().map(Vec::as_slice),
             Some([item]) if item["format"] == "mso_mdoc"
                 && item["meta"]["doctype_value"] == "org.iso.18013.5.1.mDL"
+        )
+}
+
+pub(crate) fn is_dc_api_sd_jwt(context: &Value) -> bool {
+    let payload = &context["mip_messages"]["presentation_request"]["payload"];
+    payload["response_mode"] == "dc_api.jwt"
+        && payload["client_id"]
+            .as_str()
+            .is_some_and(|client_id| client_id.starts_with("x509_hash:"))
+        && matches!(
+            payload["dcql_query"]["credentials"].as_array().map(Vec::as_slice),
+            Some([item]) if item["format"] == "dc+sd-jwt"
         )
 }
 
@@ -1394,6 +1417,29 @@ mod tests {
             changed.insert(name.into(), value);
             assert!(dc_api_transcript(&changed, audience, &nonce).is_err());
         }
+    }
+
+    #[test]
+    fn signed_dc_api_sd_jwt_requires_a_single_frozen_x509_query() {
+        let mut context = json!({
+            "mip_messages": {"presentation_request": {"payload": {
+                "response_mode": "dc_api.jwt",
+                "client_id": "x509_hash:fixture",
+                "dcql_query": {"credentials": [{"id":"email","format":"dc+sd-jwt"}]},
+            }}},
+        });
+        assert!(is_dc_api_sd_jwt(&context));
+        assert!(!is_dc_api_mdl(&context));
+        let payload = &mut context["mip_messages"]["presentation_request"]["payload"];
+        payload["client_id"] = json!("did:web:verifier.example");
+        assert!(!is_dc_api_sd_jwt(&context));
+        let payload = &mut context["mip_messages"]["presentation_request"]["payload"];
+        payload["client_id"] = json!("x509_hash:fixture");
+        payload["dcql_query"]["credentials"] = json!([
+            {"id":"email","format":"dc+sd-jwt"},
+            {"id":"mdl","format":"mso_mdoc"}
+        ]);
+        assert!(!is_dc_api_sd_jwt(&context));
     }
 
     #[test]

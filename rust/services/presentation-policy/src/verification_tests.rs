@@ -1775,6 +1775,79 @@ mod bounded_sd_jwt_query_evidence {
     }
 
     #[tokio::test]
+    async fn frozen_dc_api_sd_jwt_proof_binds_origin_without_changing_policy_client() {
+        use base64::engine::general_purpose::STANDARD;
+
+        let fixture = Fixture::new();
+        let leaf = include_str!("../tests/fixtures/frozen_haip_verifier_leaf.b64").trim();
+        let client_id = format!(
+            "x509_hash:{}",
+            URL_SAFE_NO_PAD.encode(Sha256::digest(STANDARD.decode(leaf).unwrap()))
+        );
+        let origin = "https://verifier.example";
+        let audience = format!("origin:{origin}");
+        let token = presentation(&fixture.claims, &fixture.nonce, &audience, fixture.now);
+        let mut request = fixture.request_for_token(token);
+        request.audience = Some(client_id.clone());
+        request
+            .oid4vp_transport
+            .as_mut()
+            .unwrap()
+            .verifier_client_id = client_id.clone();
+        let key = P256SigningKey::from_bytes(&[83u8; 32].into()).unwrap();
+        let point = key.verifying_key().to_sec1_point(false);
+        request
+            .context
+            .insert("oid4vp_client_certificate_b64".into(), json!(leaf));
+        request.context.insert(
+            "oid4vp_frozen_haip_binding".into(),
+            json!({
+                "client_certificate_b64": leaf,
+                "client_id": client_id,
+                "response_mode": "dc_api.jwt",
+                "origin": origin,
+                "expected_origins": [origin],
+                "response_encryption_public_jwk": {
+                    "kty":"EC", "crv":"P-256", "alg":"ECDH-ES", "use":"enc",
+                    "kid":"oid4vp-haip-0123456789abcdef0123456789abcdef",
+                    "x":URL_SAFE_NO_PAD.encode(point.x().unwrap()),
+                    "y":URL_SAFE_NO_PAD.encode(point.y().unwrap()),
+                },
+            }),
+        );
+        let material = fixture.verify(&request).await;
+        let evidence = material
+            .authenticated_sd_jwt_query()
+            .expect("origin-bound frozen HAIP proof is authenticated");
+        assert!(evidence.matches_request(&fixture.policy, &request));
+
+        for (field, value) in [
+            ("origin", json!("https://other.example")),
+            ("expected_origins", json!(["https://other.example"])),
+            ("response_state", json!("redirect-state")),
+            ("response_uri", json!("https://verifier.example/submit")),
+        ] {
+            let mut changed = request.clone();
+            changed
+                .context
+                .get_mut("oid4vp_frozen_haip_binding")
+                .unwrap()[field] = value;
+            assert!(!evidence.matches_request(&fixture.policy, &changed));
+            fixture.assert_no_evidence(field, &changed).await;
+        }
+        // The same verifier client ID cannot substitute for the browser
+        // origin in the holder's KB-JWT.
+        let mut wrong = request.clone();
+        let wrong_token = presentation(&fixture.claims, &fixture.nonce, &client_id, fixture.now);
+        wrong.vp_token = json!(wrong_token);
+        wrong.oid4vp_transport.as_mut().unwrap().vp_token_raw =
+            json!({(fixture.query_id.clone()): [wrong.vp_token.clone()]}).to_string();
+        fixture
+            .assert_no_evidence("signed client ID is not browser audience", &wrong)
+            .await;
+    }
+
+    #[tokio::test]
     async fn ordinary_oid4vp_dcql_accepts_holder_bound_sd_jwt_without_subject() {
         let fixture = Fixture::new();
         assert!(fixture.policy.prerequisite_evidence_profile.is_none());

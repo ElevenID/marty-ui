@@ -710,39 +710,68 @@ func (b frozenHAIPBinding) publicResponseKey() (*ecdh.PublicKey, error) {
 	return public, nil
 }
 
-func (op sdJWTProofOperation) verifyFrozenHAIP(issuer crypto.PublicKey, alg oid4vci.JOSEAlg) (map[string]any, error) {
-	frozen := op.FrozenHAIP
-	b := frozen.Binding
-	if b.ClientID != op.Audience || b.ResponseMode != "direct_post.jwt" ||
-		frozen.QueryID == "" || frozen.VCT == "" ||
-		len(frozen.Query.Credentials) != 1 || frozen.Query.Credentials[0].ID != frozen.QueryID {
-		return nil, denied
-	}
+// The two credential formats consume exactly the same frozen public request
+// inputs. DC API has no redirect state or URI, and uses an observed origin.
+func (b frozenHAIPBinding) productionInputs() (verifier.FrozenHAIPRequest, *ecdh.PublicKey, error) {
+	var binding verifier.FrozenHAIPRequest
 	der, err := base64.StdEncoding.Strict().DecodeString(b.ClientCertificate)
-	if err != nil || len(der) == 0 || len(der) > 64*1024 || base64.StdEncoding.EncodeToString(der) != b.ClientCertificate {
-		return nil, denied
+	if err != nil || len(der) == 0 || len(der) > 64*1024 ||
+		base64.StdEncoding.EncodeToString(der) != b.ClientCertificate {
+		return binding, nil, denied
 	}
 	certificate, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, denied
-	}
-	uri, err := fapi.ParseEndpointURL(b.ResponseURI)
-	if err != nil || uri.String() != b.ResponseURI {
-		return nil, denied
-	}
-	if b.Origin != "" || len(b.ExpectedOrigins) != 0 {
-		return nil, denied
+		return binding, nil, denied
 	}
 	public, err := b.publicResponseKey()
 	if err != nil {
+		return binding, nil, denied
+	}
+	binding = verifier.FrozenHAIPRequest{ClientCertificate: certificate, ClientID: b.ClientID, State: b.State}
+	switch b.ResponseMode {
+	case "direct_post.jwt":
+		if b.Origin != "" || len(b.ExpectedOrigins) != 0 {
+			return binding, nil, denied
+		}
+		uri, err := fapi.ParseEndpointURL(b.ResponseURI)
+		if err != nil || uri.String() != b.ResponseURI {
+			return binding, nil, denied
+		}
+		binding.ResponseURI = uri
+	case "dc_api.jwt":
+		if b.Origin == "" || len(b.ExpectedOrigins) == 0 || b.ResponseURI != "" ||
+			b.State != "" || b.ResponseState != "" {
+			return binding, nil, denied
+		}
+	default:
+		return binding, nil, denied
+	}
+	return binding, public, nil
+}
+
+func (op sdJWTProofOperation) verifyFrozenHAIP(issuer crypto.PublicKey, alg oid4vci.JOSEAlg) (map[string]any, error) {
+	frozen := op.FrozenHAIP
+	b := frozen.Binding
+	if frozen.QueryID == "" || frozen.VCT == "" ||
+		len(frozen.Query.Credentials) != 1 || frozen.Query.Credentials[0].ID != frozen.QueryID {
 		return nil, denied
 	}
-	result, err := verifier.VerifyFrozenHAIPResponse(context.Background(), verifier.FrozenHAIPRequest{
-		ClientCertificate: certificate, ClientID: b.ClientID, ResponseURI: uri, State: b.State,
-	}, verifier.VerifyResponseRequest{
+	binding, public, err := b.productionInputs()
+	if err != nil {
+		return nil, denied
+	}
+	expectedAudience := b.ClientID
+	if b.ResponseMode == "dc_api.jwt" {
+		expectedAudience = "origin:" + b.Origin
+	}
+	if op.Audience != expectedAudience {
+		return nil, denied
+	}
+	result, err := verifier.VerifyFrozenHAIPResponse(context.Background(), binding, verifier.VerifyResponseRequest{
 		Query: frozen.Query,
 		Response: verifier.ParsedResponse{State: b.ResponseState, VPToken: map[string][]string{frozen.QueryID: {op.Token}}},
 		ExpectedNonce: op.Nonce,
+		Origin: b.Origin, ExpectedOrigins: b.ExpectedOrigins,
 		IssuerKeys: governedSDJWTIssuer{id: op.IssuerID, key: issuer, alg: alg},
 		// The trust owner resolves DID/pinned keys, not wallet x5c chains.
 		AllowUnanchoredSDJWTVCIssuers: true,
@@ -902,36 +931,8 @@ func (op frozenMdocOperation) verify() error {
 		len(op.RootsPEM) == 0 || len(op.RootsPEM) > 64 {
 		return denied
 	}
-	der, err := base64.StdEncoding.Strict().DecodeString(b.ClientCertificate)
-	if err != nil || len(der) == 0 || len(der) > 64*1024 ||
-		base64.StdEncoding.EncodeToString(der) != b.ClientCertificate {
-		return denied
-	}
-	cert, err := x509.ParseCertificate(der)
+	binding, public, err := b.productionInputs()
 	if err != nil {
-		return denied
-	}
-	public, err := b.publicResponseKey()
-	if err != nil {
-		return denied
-	}
-	binding := verifier.FrozenHAIPRequest{ClientCertificate: cert, ClientID: b.ClientID, State: b.State}
-	switch b.ResponseMode {
-	case "direct_post.jwt":
-		if b.Origin != "" || len(b.ExpectedOrigins) != 0 {
-			return denied
-		}
-		uri, err := fapi.ParseEndpointURL(b.ResponseURI)
-		if err != nil || uri.String() != b.ResponseURI {
-			return denied
-		}
-		binding.ResponseURI = uri
-	case "dc_api.jwt":
-		if b.Origin == "" || len(b.ExpectedOrigins) == 0 || b.ResponseURI != "" ||
-			b.State != "" || b.ResponseState != "" {
-			return denied
-		}
-	default:
 		return denied
 	}
 	// Never use the host root store or promote a wallet-supplied certificate

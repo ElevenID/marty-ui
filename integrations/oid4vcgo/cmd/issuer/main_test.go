@@ -499,15 +499,21 @@ func TestFrozenHAIPSDJWTProofWorker(t *testing.T) {
 	if _, _, err := proofKeyAlgorithm(rsaJWK); err == nil {
 		t.Fatal("RSA was admitted as a holder key")
 	}
-	t.Run("ES256", func(t *testing.T) {
-		testFrozenHAIPSDJWTProof(t, ec, oid4vci.ES256, publicJWK(&ec.PublicKey))
-	})
-	t.Run("RS256", func(t *testing.T) {
-		testFrozenHAIPSDJWTProof(t, rsaKey, oid4vci.JOSEAlg("RS256"), rsaJWK)
-	})
+	for _, dcapi := range []bool{false, true} {
+		mode := "redirect"
+		if dcapi {
+			mode = "dcapi"
+		}
+		t.Run("ES256/"+mode, func(t *testing.T) {
+			testFrozenHAIPSDJWTProof(t, ec, oid4vci.ES256, publicJWK(&ec.PublicKey), dcapi)
+		})
+		t.Run("RS256/"+mode, func(t *testing.T) {
+			testFrozenHAIPSDJWTProof(t, rsaKey, oid4vci.JOSEAlg("RS256"), rsaJWK, dcapi)
+		})
+	}
 }
 
-func testFrozenHAIPSDJWTProof(t *testing.T, issuer crypto.Signer, issuerAlg oid4vci.JOSEAlg, issuerJWK map[string]any) {
+func testFrozenHAIPSDJWTProof(t *testing.T, issuer crypto.Signer, issuerAlg oid4vci.JOSEAlg, issuerJWK map[string]any, dcapi bool) {
 	t.Helper()
 	newKey := func() *ecdsa.PrivateKey {
 		t.Helper()
@@ -545,6 +551,11 @@ func testFrozenHAIPSDJWTProof(t *testing.T, issuer crypto.Signer, issuerAlg oid4
 		t.Fatal(err)
 	}
 	clientID := verifier.ClientIDForCertificate(leaf)
+	proofAudience := clientID
+	const origin = "https://verifier.example"
+	if dcapi {
+		proofAudience = "origin:" + origin
+	}
 	const nonce, issuerID, vct, queryID = "frozen-nonce", "did:example:issuer", "urn:example:employee", "employee"
 	issuedAt, expiresAt := now.Unix(), now.Add(time.Minute*10).Unix()
 	credential, _, err := sdjwtvc.Issue(issuer, issuerAlg, sdjwtvc.Claims{
@@ -559,7 +570,7 @@ func testFrozenHAIPSDJWTProof(t *testing.T, issuer crypto.Signer, issuerAlg oid4
 	if err != nil {
 		t.Fatal(err)
 	}
-	kb, err := sdjwtvc.NewKeyBindingJWT(holder, oid4vci.ES256, presentation, sdjwtvc.DefaultHashAlg, sdjwtvc.KeyBindingClaims{Audience: clientID, Nonce: nonce})
+	kb, err := sdjwtvc.NewKeyBindingJWT(holder, oid4vci.ES256, presentation, sdjwtvc.DefaultHashAlg, sdjwtvc.KeyBindingClaims{Audience: proofAudience, Nonce: nonce})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,9 +596,14 @@ func testFrozenHAIPSDJWTProof(t *testing.T, issuer crypto.Signer, issuerAlg oid4
 		},
 		Query: query, QueryID: queryID, VCT: vct,
 	}
+	if dcapi {
+		frozen.Binding.ResponseMode = "dc_api.jwt"
+		frozen.Binding.ResponseURI, frozen.Binding.State, frozen.Binding.ResponseState = "", "", ""
+		frozen.Binding.Origin, frozen.Binding.ExpectedOrigins = origin, []string{origin}
+	}
 	valid := sdJWTProofOperation{
 		Token: bare + kb, IssuerID: issuerID, IssuerJWK: issuerJWK,
-		IssuerAlgorithm: string(issuerAlg), HolderAlgorithms: []string{"ES256"}, Audience: clientID, Nonce: nonce,
+		IssuerAlgorithm: string(issuerAlg), HolderAlgorithms: []string{"ES256"}, Audience: proofAudience, Nonce: nonce,
 		FrozenHAIP: &frozen,
 	}
 	// Both the legacy governed proof path and the full frozen verifier
@@ -621,7 +637,26 @@ func testFrozenHAIPSDJWTProof(t *testing.T, issuer crypto.Signer, issuerAlg oid4
 			op.FrozenHAIP.Query.Credentials[0].Claims = []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey("missing")}}}
 		}},
 		{"non-https", func(op *sdJWTProofOperation) { op.FrozenHAIP.Binding.ResponseURI = "http://verifier.example/submit" }},
-		{"dcapi", func(op *sdJWTProofOperation) { op.FrozenHAIP.Binding.ResponseMode = "dc_api.jwt" }},
+		{"wrong-mode", func(op *sdJWTProofOperation) {
+			if dcapi {
+				op.FrozenHAIP.Binding.ResponseMode = "direct_post.jwt"
+			} else {
+				op.FrozenHAIP.Binding.ResponseMode = "dc_api.jwt"
+			}
+		}},
+		{"unexpected-origin", func(op *sdJWTProofOperation) {
+			op.FrozenHAIP.Binding.Origin = "https://other.example"
+		}},
+		{"unexpected-origin-list", func(op *sdJWTProofOperation) {
+			op.FrozenHAIP.Binding.ExpectedOrigins = []string{"https://other.example"}
+		}},
+		{"wrong-audience", func(op *sdJWTProofOperation) {
+			if dcapi {
+				op.Audience = clientID
+			} else {
+				op.Audience = "origin:" + origin
+			}
+		}},
 		{"private-key", func(op *sdJWTProofOperation) { op.FrozenHAIP.Binding.ResponsePublicJWK["d"] = "private" }},
 	} {
 		t.Run(variant.name, func(t *testing.T) {

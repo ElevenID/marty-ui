@@ -572,8 +572,8 @@ impl SdJwtDcqlRequest {
             (None, None) => None,
             _ => return Err(invalid()),
         };
-        // The first profile is the normal client-ID OID4VP binding. DC API has
-        // a different origin-based audience and requires its own typed adapter.
+        // The Policy request retains the signed verifier identifier. A frozen
+        // DC API binding can separately select the browser-origin proof audience.
         if format != DetectedCredentialFormat::SdJwt
             || !request.trusted_internal_context
             || request.nonce.as_deref() != Some(transport.request_nonce.as_str())
@@ -673,12 +673,12 @@ impl SdJwtDcqlRequest {
         }
         // Only trusted Flow can attach the frozen HAIP binding; a present
         // but invalid binding must never select the older proof mode.
+        let mut proof_audience = transport.verifier_client_id.clone();
         let frozen_haip = request
             .context
             .get("oid4vp_frozen_haip_binding")
             .map(|binding| {
                 if !binding.is_object()
-                    || binding["response_mode"] != "direct_post.jwt"
                     || binding["client_id"].as_str() != Some(transport.verifier_client_id.as_str())
                     || binding["client_certificate_b64"]
                         .as_str()
@@ -687,6 +687,35 @@ impl SdJwtDcqlRequest {
                         != request.context.get("oid4vp_client_certificate_b64")
                 {
                     return Err(invalid());
+                }
+                match binding["response_mode"].as_str() {
+                    Some("direct_post.jwt") => {}
+                    Some("dc_api.jwt") => {
+                        // Prerequisite receipts currently bind the signed
+                        // verifier client ID as their audience. Do not mint
+                        // those receipts from an origin-bound proof.
+                        if expected_trust_profile.is_some() {
+                            return Err(invalid());
+                        }
+                        let origin = binding["origin"].as_str().ok_or_else(invalid)?;
+                        let url = url::Url::parse(origin).map_err(|_| invalid())?;
+                        if url.scheme() != "https"
+                            || url.origin().ascii_serialization() != origin
+                            || !binding["expected_origins"]
+                                .as_array()
+                                .is_some_and(|origins| {
+                                    origins.iter().all(Value::is_string)
+                                        && origins.iter().any(|value| value == origin)
+                                })
+                            || !binding["response_uri"].is_null()
+                            || !binding["state"].is_null()
+                            || !binding["response_state"].is_null()
+                        {
+                            return Err(invalid());
+                        }
+                        proof_audience = format!("origin:{origin}");
+                    }
+                    _ => return Err(invalid()),
                 }
                 Ok(json!({
                     "binding": binding,
@@ -721,7 +750,7 @@ impl SdJwtDcqlRequest {
             response_token_digest: digest_response_item(token, &credential.id, "0")
                 .map_err(|_| invalid())?,
             nonce: transport.request_nonce.clone(),
-            audience: transport.verifier_client_id.clone(),
+            audience: proof_audience,
             vct,
             frozen_haip,
             claims: names.into_iter().collect(),
