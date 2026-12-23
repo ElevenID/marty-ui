@@ -25,6 +25,15 @@ FROM scratch AS marty-release-compiler-seed
 
 FROM rust-service-cache AS rust-service-dependencies
 
+# Populate only the two reviewed public Git databases without the reader secret.
+# Keep this separately cacheable on the lock and exact helper code.
+COPY scripts/ci/ci_seed_public_pki.py /usr/local/lib/marty-public-pki-seed.py
+COPY scripts/ci/seed-container-public-pki.py /usr/local/bin/seed-container-public-pki.py
+COPY rust/Cargo.lock /tmp/marty-public-pki-Cargo.lock
+RUN if [ "$PRIVATE_FORKS_ENABLED" = true ]; then \
+      python3 -I /usr/local/bin/seed-container-public-pki.py; \
+    fi \
+    && rm /tmp/marty-public-pki-Cargo.lock
 COPY --from=rust-service-planner /build/rust/recipe.json recipe.json
 # Excluded vendored path dependencies are not reconstructed by the chef recipe.
 COPY rust/vendor /build/rust/vendor
@@ -68,8 +77,9 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=tmpfs,target=/run/marty-release-sccache \
     run-public-rust-build build-rust-service-binaries primary-libraries
 
-# The three isolated compiler stages inherit the same exact primary library target.
-# Their existing Cargo feature selections remain independent.
+# Acceptance and approval inherit the same primary library target. Delegated-use
+# can reuse compatible approval objects; Cargo still selects and fingerprints each
+# build independently. The final image takes approval binaries from its own stage.
 FROM rust-service-primary-libraries AS rust-service-acceptance-builder
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
@@ -86,7 +96,7 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=secret,id=sccache_mode \
     run-public-rust-build build-rust-service-binaries approval
 
-FROM rust-service-primary-libraries AS rust-service-delegated-use-builder
+FROM rust-service-approval-builder AS rust-service-delegated-use-builder
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
     --mount=type=secret,id=sccache_token \
