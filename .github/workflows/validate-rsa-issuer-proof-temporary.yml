@@ -1,0 +1,26 @@
+name: Qualify RSA issuer proof (temporary)
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/validate-rsa-issuer-proof-temporary.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ElevenID/OID4VCgo
+          ref: 'ddede0cf6e41f356781a814c4b3c3bbdcb71d2c3'
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - run: |
+          set -euo pipefail
+          go test -mod=readonly -race ./internal/jose ./credential/sdjwtvc ./verifier
+          go vet -mod=readonly ./internal/jose ./credential/sdjwtvc ./verifier
+          go mod download -json github.com/ElevenID/OID4VCgo@ddede0cf6e41f356781a814c4b3c3bbdcb71d2c3
