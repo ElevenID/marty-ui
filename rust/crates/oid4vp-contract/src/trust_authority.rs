@@ -754,7 +754,10 @@ mod tests {
         ] {
             let mut invalid_key = key.clone();
             invalid_key[field] = value;
-            assert!(issuer_public_key_thumbprint(&invalid_key).is_err(), "{field}");
+            assert!(
+                issuer_public_key_thumbprint(&invalid_key).is_err(),
+                "{field}"
+            );
         }
 
         let mut request = CredentialTrustEvaluationRequestV1 {

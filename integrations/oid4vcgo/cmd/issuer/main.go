@@ -424,10 +424,15 @@ func (op operation) issuerKey() (crypto.PublicKey, error) {
 	if op.IssuerJWK["kty"] != "RSA" {
 		return publicOnly(op.IssuerJWK)
 	}
-	if len(op.IssuerJWK) != 3 || op.IssuerJWK["n"] == nil || op.IssuerJWK["e"] == nil {
+	return rsaIssuerPublicKey(op.IssuerJWK)
+}
+
+// Reuse the JOSE library's RSA JWK decoder for issuance and verification.
+func rsaIssuerPublicKey(fields map[string]any) (crypto.PublicKey, error) {
+	if len(fields) != 3 || fields["kty"] != "RSA" || fields["n"] == nil || fields["e"] == nil {
 		return nil, denied
 	}
-	raw, err := json.Marshal(op.IssuerJWK)
+	raw, err := json.Marshal(fields)
 	var jwk jose.JSONWebKey
 	if err != nil || json.Unmarshal(raw, &jwk) != nil || !jwk.IsPublic() || !jwk.Valid() {
 		return nil, denied
@@ -566,6 +571,20 @@ func proofIssuerKey(fields map[string]any) (crypto.PublicKey, oid4vci.JOSEAlg, e
 	if declared, present := fields["alg"]; present && declared != "RS256" {
 		return nil, "", denied
 	}
+	for _, member := range []string{"d", "rsa_d", "p", "q", "dp", "dq", "qi", "oth", "k", "crv"} {
+		if _, present := fields[member]; present {
+			return nil, "", denied
+		}
+	}
+	if use, present := fields["use"]; present && use != "sig" {
+		return nil, "", denied
+	}
+	if operations, present := fields["key_ops"]; present {
+		ops, ok := operations.([]any)
+		if _, use := fields["use"]; use || !ok || len(ops) != 1 || ops[0] != "verify" {
+			return nil, "", denied
+		}
+	}
 	for _, member := range []string{"n", "e"} {
 		encoded, ok := fields[member].(string)
 		if !ok || len(encoded) == 0 || len(encoded) > 1400 {
@@ -578,7 +597,9 @@ func proofIssuerKey(fields map[string]any) (crypto.PublicKey, oid4vci.JOSEAlg, e
 			return nil, "", denied
 		}
 	}
-	key, err := publicOnly(fields)
+	// The general OID4VC possession-key decoder accepts EC/OKP only.
+	// Strip permitted metadata after rejecting secret and conflicting roles.
+	key, err := rsaIssuerPublicKey(map[string]any{"kty": "RSA", "n": fields["n"], "e": fields["e"]})
 	pub, ok := key.(*rsa.PublicKey)
 	if err != nil || !ok || pub == nil || pub.N == nil || pub.N.BitLen() < 2048 || pub.N.BitLen() > 8192 ||
 		pub.N.Bit(0) == 0 || pub.E < 3 || pub.E%2 == 0 || pub.E > 2147483647 {
