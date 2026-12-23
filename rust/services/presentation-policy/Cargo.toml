@@ -64,6 +64,7 @@ marty-flow = { path = "../flow" }
 mmf-push.workspace = true
 marty-service-runtime = { path = "../../crates/service-runtime", features = ["https"] }
 ed25519-dalek.workspace = true
+rsa = { workspace = true, features = ["sha2", "getrandom"] }
 p256 = { workspace = true, features = ["ecdsa"] }
 serde_json.workspace = true
 tower.workspace = true

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
@@ -16,7 +17,9 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
@@ -30,6 +33,7 @@ import (
 	fapi "github.com/idfoundry/fapigo"
 
 	oid4vci "github.com/idfoundry/oid4vcgo"
+	"github.com/idfoundry/oid4vcgo/certrevocation"
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
 	"github.com/idfoundry/oid4vcgo/credential/sdjwtvc"
 	"github.com/idfoundry/oid4vcgo/dcql"
@@ -420,10 +424,15 @@ func (op operation) issuerKey() (crypto.PublicKey, error) {
 	if op.IssuerJWK["kty"] != "RSA" {
 		return publicOnly(op.IssuerJWK)
 	}
-	if len(op.IssuerJWK) != 3 || op.IssuerJWK["n"] == nil || op.IssuerJWK["e"] == nil {
+	return rsaIssuerPublicKey(op.IssuerJWK)
+}
+
+// Reuse the JOSE library's RSA JWK decoder for issuance and verification.
+func rsaIssuerPublicKey(fields map[string]any) (crypto.PublicKey, error) {
+	if len(fields) != 3 || fields["kty"] != "RSA" || fields["n"] == nil || fields["e"] == nil {
 		return nil, denied
 	}
-	raw, err := json.Marshal(op.IssuerJWK)
+	raw, err := json.Marshal(fields)
 	var jwk jose.JSONWebKey
 	if err != nil || json.Unmarshal(raw, &jwk) != nil || !jwk.IsPublic() || !jwk.Valid() {
 		return nil, denied
@@ -553,11 +562,57 @@ func proofKeyAlgorithm(fields map[string]any) (crypto.PublicKey, oid4vci.JOSEAlg
 	return key, alg, nil
 }
 
+// RSA is admitted only as an issuer key for the governed RS256 profile.
+// Holder key selection stays in proofKeyAlgorithm, which never accepts RSA.
+func proofIssuerKey(fields map[string]any) (crypto.PublicKey, oid4vci.JOSEAlg, error) {
+	if fields["kty"] != "RSA" {
+		return proofKeyAlgorithm(fields)
+	}
+	if declared, present := fields["alg"]; present && declared != "RS256" {
+		return nil, "", denied
+	}
+	for _, member := range []string{"d", "rsa_d", "p", "q", "dp", "dq", "qi", "oth", "k", "crv"} {
+		if _, present := fields[member]; present {
+			return nil, "", denied
+		}
+	}
+	if use, present := fields["use"]; present && use != "sig" {
+		return nil, "", denied
+	}
+	if operations, present := fields["key_ops"]; present {
+		ops, ok := operations.([]any)
+		if _, use := fields["use"]; use || !ok || len(ops) != 1 || ops[0] != "verify" {
+			return nil, "", denied
+		}
+	}
+	for _, member := range []string{"n", "e"} {
+		encoded, ok := fields[member].(string)
+		if !ok || len(encoded) == 0 || len(encoded) > 1400 {
+			return nil, "", denied
+		}
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+		if err != nil || len(raw) == 0 || raw[0] == 0 || base64.RawURLEncoding.EncodeToString(raw) != encoded ||
+			(member == "n" && (len(raw) < 256 || len(raw) > 1024)) ||
+			(member == "e" && len(raw) > 4) {
+			return nil, "", denied
+		}
+	}
+	// The general OID4VC possession-key decoder accepts EC/OKP only.
+	// Strip permitted metadata after rejecting secret and conflicting roles.
+	key, err := rsaIssuerPublicKey(map[string]any{"kty": "RSA", "n": fields["n"], "e": fields["e"]})
+	pub, ok := key.(*rsa.PublicKey)
+	if err != nil || !ok || pub == nil || pub.N == nil || pub.N.BitLen() < 2048 || pub.N.BitLen() > 8192 ||
+		pub.N.Bit(0) == 0 || pub.E < 3 || pub.E%2 == 0 || pub.E > 2147483647 {
+		return nil, "", denied
+	}
+	return pub, oid4vci.JOSEAlg("RS256"), nil
+}
+
 func (op sdJWTProofOperation) verify() (map[string]any, error) {
 	if op.IssuerID == "" || op.Audience == "" || op.Nonce == "" || len(op.Token) > sdjwtvc.MaxBytes {
 		return nil, denied
 	}
-	issuer, issuerAlg, err := proofKeyAlgorithm(op.IssuerJWK)
+	issuer, issuerAlg, err := proofIssuerKey(op.IssuerJWK)
 	if err != nil || string(issuerAlg) != op.IssuerAlgorithm {
 		return nil, denied
 	}
@@ -623,6 +678,8 @@ type frozenHAIPBinding struct {
 	State             string         `json:"state"`
 	ResponseState     string         `json:"response_state"`
 	ResponsePublicJWK map[string]any `json:"response_encryption_public_jwk"`
+	Origin            string         `json:"origin,omitempty"`
+	ExpectedOrigins   []string       `json:"expected_origins,omitempty"`
 }
 
 // A single already-resolved public key, not a network resolver. The Rust
@@ -647,26 +704,8 @@ func (g governedSDJWTIssuer) Capabilities() verifier.KeySourceCapabilities {
 	return verifier.KeySourceCapabilities{LiveFetchHardened: true}
 }
 
-func (op sdJWTProofOperation) verifyFrozenHAIP(issuer crypto.PublicKey, alg oid4vci.JOSEAlg) (map[string]any, error) {
-	frozen := op.FrozenHAIP
-	b := frozen.Binding
-	if b.ClientID != op.Audience || b.ResponseMode != "direct_post.jwt" ||
-		frozen.QueryID == "" || frozen.VCT == "" ||
-		len(frozen.Query.Credentials) != 1 || frozen.Query.Credentials[0].ID != frozen.QueryID {
-		return nil, denied
-	}
-	der, err := base64.StdEncoding.Strict().DecodeString(b.ClientCertificate)
-	if err != nil || len(der) == 0 || len(der) > 64*1024 || base64.StdEncoding.EncodeToString(der) != b.ClientCertificate {
-		return nil, denied
-	}
-	certificate, err := x509.ParseCertificate(der)
-	if err != nil {
-		return nil, denied
-	}
-	uri, err := fapi.ParseEndpointURL(b.ResponseURI)
-	if err != nil || uri.String() != b.ResponseURI {
-		return nil, denied
-	}
+// Parse the strictly public HAIP response key shared by both proof formats.
+func (b frozenHAIPBinding) publicResponseKey() (*ecdh.PublicKey, error) {
 	// The response key is strictly public and has the admitted HAIP key
 	// metadata. Pass only the public point to the library.
 	jwk := b.ResponsePublicJWK
@@ -689,12 +728,71 @@ func (op sdJWTProofOperation) verifyFrozenHAIP(issuer crypto.PublicKey, alg oid4
 	if err != nil {
 		return nil, denied
 	}
-	result, err := verifier.VerifyFrozenHAIPResponse(context.Background(), verifier.FrozenHAIPRequest{
-		ClientCertificate: certificate, ClientID: b.ClientID, ResponseURI: uri, State: b.State,
-	}, verifier.VerifyResponseRequest{
+	return public, nil
+}
+
+// The two credential formats consume exactly the same frozen public request
+// inputs. DC API has no redirect state or URI, and uses an observed origin.
+func (b frozenHAIPBinding) productionInputs() (verifier.FrozenHAIPRequest, *ecdh.PublicKey, error) {
+	var binding verifier.FrozenHAIPRequest
+	der, err := base64.StdEncoding.Strict().DecodeString(b.ClientCertificate)
+	if err != nil || len(der) == 0 || len(der) > 64*1024 ||
+		base64.StdEncoding.EncodeToString(der) != b.ClientCertificate {
+		return binding, nil, denied
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		return binding, nil, denied
+	}
+	public, err := b.publicResponseKey()
+	if err != nil {
+		return binding, nil, denied
+	}
+	binding = verifier.FrozenHAIPRequest{ClientCertificate: certificate, ClientID: b.ClientID, State: b.State}
+	switch b.ResponseMode {
+	case "direct_post.jwt":
+		if b.Origin != "" || len(b.ExpectedOrigins) != 0 {
+			return binding, nil, denied
+		}
+		uri, err := fapi.ParseEndpointURL(b.ResponseURI)
+		if err != nil || uri.String() != b.ResponseURI {
+			return binding, nil, denied
+		}
+		binding.ResponseURI = uri
+	case "dc_api.jwt":
+		if b.Origin == "" || len(b.ExpectedOrigins) == 0 || b.ResponseURI != "" ||
+			b.State != "" || b.ResponseState != "" {
+			return binding, nil, denied
+		}
+	default:
+		return binding, nil, denied
+	}
+	return binding, public, nil
+}
+
+func (op sdJWTProofOperation) verifyFrozenHAIP(issuer crypto.PublicKey, alg oid4vci.JOSEAlg) (map[string]any, error) {
+	frozen := op.FrozenHAIP
+	b := frozen.Binding
+	if frozen.QueryID == "" || frozen.VCT == "" ||
+		len(frozen.Query.Credentials) != 1 || frozen.Query.Credentials[0].ID != frozen.QueryID {
+		return nil, denied
+	}
+	binding, public, err := b.productionInputs()
+	if err != nil {
+		return nil, denied
+	}
+	expectedAudience := b.ClientID
+	if b.ResponseMode == "dc_api.jwt" {
+		expectedAudience = "origin:" + b.Origin
+	}
+	if op.Audience != expectedAudience {
+		return nil, denied
+	}
+	result, err := verifier.VerifyFrozenHAIPResponse(context.Background(), binding, verifier.VerifyResponseRequest{
 		Query: frozen.Query,
 		Response: verifier.ParsedResponse{State: b.ResponseState, VPToken: map[string][]string{frozen.QueryID: {op.Token}}},
 		ExpectedNonce: op.Nonce,
+		Origin: b.Origin, ExpectedOrigins: b.ExpectedOrigins,
 		IssuerKeys: governedSDJWTIssuer{id: op.IssuerID, key: issuer, alg: alg},
 		// The trust owner resolves DID/pinned keys, not wallet x5c chains.
 		AllowUnanchoredSDJWTVCIssuers: true,
@@ -829,6 +927,167 @@ func runMdocProof(in io.Reader, writer io.Writer) error {
 	return writeFrame(out, map[string]string{"kind": "accepted"})
 }
 
+// Only the CA-root-only singleton profile is admitted here. Policy already
+// verified issuer/device proof and resolved the exact governed TrustProfile.
+// The full verifier independently reconstructs the handover and verifies the
+// original query, certificate binding and issuer path. No authorization or
+// revocation verdict is returned from this credential-free operation.
+type frozenMdocOperation struct {
+	Binding      frozenHAIPBinding `json:"binding"`
+	Query        dcql.Query        `json:"query"`
+	QueryID      string            `json:"query_id"`
+	Token        string            `json:"token"`
+	Nonce        string            `json:"nonce"`
+	IssuerID     string            `json:"issuer_id"`
+	DocType      string            `json:"doctype"`
+	RootsPEM     []string          `json:"roots_pem"`
+	PinsPEM      []string          `json:"pins_pem"`
+	MaxClockSkew uint32            `json:"max_clock_skew_seconds"`
+}
+
+func (op frozenMdocOperation) verify() error {
+	b := op.Binding
+	if op.QueryID == "" || op.DocType == "" || op.Nonce == "" ||
+		len(op.Token) > 3*1024*1024 || len(op.Query.Credentials) != 1 ||
+		op.Query.Credentials[0].ID != op.QueryID || op.Query.Credentials[0].Format != "mso_mdoc" ||
+		(len(op.RootsPEM) == 0) == (len(op.PinsPEM) == 0) || len(op.RootsPEM) > 64 || len(op.PinsPEM) > 64 {
+		return denied
+	}
+	binding, public, err := b.productionInputs()
+	if err != nil {
+		return denied
+	}
+	// Trust material comes only from the governed Core policy. A CA root
+	// and an exact signer pin are separate modes and never interchangeable.
+	var resolver verifier.MdocIssuerKeyResolver
+	var pin []byte
+	if len(op.RootsPEM) != 0 {
+		roots := x509.NewCertPool()
+		certs, err := frozenMdocCertificates(op.RootsPEM)
+		if err != nil {
+			return denied
+		}
+		for _, root := range certs {
+			if !root.BasicConstraintsValid || !root.IsCA ||
+				(root.KeyUsage != 0 && root.KeyUsage&x509.KeyUsageCertSign == 0) {
+				return denied
+			}
+			roots.AddCert(root)
+		}
+		resolver = verifier.X5ChainIssuerKeyResolver{
+			Roots: roots,
+			// Core's governed certificate revocation and owner status
+			// checks cannot be replaced by worker-local network calls.
+			Revocation: certrevocation.NoCheck{},
+		}
+	} else {
+		certs, err := frozenMdocCertificates(op.PinsPEM)
+		if err != nil {
+			return denied
+		}
+		for _, leaf := range certs {
+			if leaf.IsCA {
+				return denied
+			}
+			fingerprint := sha256.Sum256(leaf.Raw)
+			if "x509-sha256:"+hex.EncodeToString(fingerprint[:]) == op.IssuerID {
+				if pin != nil && !bytes.Equal(pin, leaf.Raw) {
+					return denied
+				}
+				pin = leaf.Raw
+			}
+		}
+		if pin == nil {
+			return denied
+		}
+		binding.MdocIssuerPinDER = pin
+	}
+	result, err := verifier.VerifyFrozenHAIPResponse(context.Background(), binding, verifier.VerifyResponseRequest{
+		Query: op.Query,
+		Response: verifier.ParsedResponse{State: b.ResponseState, VPToken: map[string][]string{op.QueryID: {op.Token}}},
+		ExpectedNonce: op.Nonce,
+		Origin: b.Origin, ExpectedOrigins: b.ExpectedOrigins,
+		ResponseEncryptionPublicKey: public,
+		MdocIssuerKeys:              resolver,
+		IssuerAuthorized: func(_ context.Context, a verifier.IssuerAuthorization) error {
+			if a.Format != "mso_mdoc" || a.Type != op.DocType || a.CredentialQueryID != op.QueryID ||
+				!slices.Equal(a.MatchedTypes, []string{op.DocType}) {
+				return denied
+			}
+			if pin != nil {
+				if !bytes.Equal(a.IssuerPin, pin) || len(a.IssuerChain) != 0 || len(a.IssuerAnchor) != 0 {
+					return denied
+				}
+				return nil
+			}
+			if len(a.IssuerPin) != 0 || len(a.IssuerChain) == 0 ||
+				len(a.IssuerAnchor) == 0 || bytes.Equal(a.IssuerChain[0], a.IssuerAnchor) {
+				return denied
+			}
+			fingerprint := sha256.Sum256(a.IssuerChain[0])
+			if "x509-sha256:"+hex.EncodeToString(fingerprint[:]) != op.IssuerID {
+				return denied
+			}
+			return nil
+		},
+		MaxClockSkew: time.Duration(op.MaxClockSkew) * time.Second,
+		NoStatusCheck: true,
+	})
+	if err != nil || len(result.Credentials) != 1 || len(result.Discarded) != 0 ||
+		result.Credentials[0].CredentialQueryID != op.QueryID || result.Credentials[0].Format != "mso_mdoc" {
+		return denied
+	}
+	credential := result.Credentials[0]
+	if pin != nil && (!bytes.Equal(credential.IssuerPin, pin) || len(credential.IssuerChain) != 0 || len(credential.IssuerAnchor) != 0) {
+		return denied
+	}
+	return nil
+}
+
+func frozenMdocCertificates(bundles []string) ([]*x509.Certificate, error) {
+	var certs []*x509.Certificate
+	for _, bundle := range bundles {
+		if len(bundle) == 0 || len(bundle) > 64*1024 {
+			return nil, denied
+		}
+		rest := bytes.TrimSpace([]byte(bundle))
+		if len(rest) == 0 {
+			return nil, denied
+		}
+		for len(rest) > 0 {
+			if !bytes.HasPrefix(rest, []byte("-----BEGIN CERTIFICATE-----")) {
+				return nil, denied
+			}
+			block, remaining := pem.Decode(rest)
+			if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+				return nil, denied
+			}
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return nil, denied
+			}
+			certs = append(certs, cert)
+			rest = bytes.TrimSpace(remaining)
+		}
+	}
+	if len(certs) == 0 {
+		return nil, denied
+	}
+	return certs, nil
+}
+
+func runFrozenMdocProof(in io.Reader, writer io.Writer) error {
+	var op frozenMdocOperation
+	if readFrame(in, &op) != nil {
+		return denied
+	}
+	out := bufio.NewWriter(writer)
+	if op.verify() != nil {
+		return writeFrame(out, map[string]string{"kind": "rejected"})
+	}
+	return writeFrame(out, map[string]string{"kind": "frozen_mdoc_accepted"})
+}
+
 func main() {
 	var err error
 	switch {
@@ -838,6 +1097,8 @@ func main() {
 		err = runHAIP(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--verify-sd-jwt-dcql":
 		err = runSDJWTProof(os.Stdin, os.Stdout)
+	case len(os.Args) == 2 && os.Args[1] == "--verify-frozen-mdoc":
+		err = runFrozenMdocProof(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--verify-mdoc-proof":
 		err = runMdocProof(os.Stdin, os.Stdout)
 	default:

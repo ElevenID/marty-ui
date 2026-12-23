@@ -20,6 +20,7 @@ enum Reply {
     Verified { claims: Map<String, Value> },
     FrozenVerified { claims: Map<String, Value> },
     Accepted,
+    FrozenMdocAccepted,
     Rejected,
 }
 
@@ -85,7 +86,21 @@ pub(crate) async fn verify_mdoc(
     {
         Reply::Accepted => Ok(true),
         Reply::Rejected => Ok(false),
-        Reply::Verified { .. } | Reply::FrozenVerified { .. } => Err(unavailable()),
+        Reply::Verified { .. } | Reply::FrozenVerified { .. } | Reply::FrozenMdocAccepted => {
+            Err(unavailable())
+        }
+    }
+}
+
+/// Require the distinct full-verifier result; the primitive proof cannot
+/// satisfy this operation.
+pub(crate) async fn verify_frozen_mdoc(
+    request: Value,
+) -> Result<bool, PresentationVerificationError> {
+    match request_worker("--verify-frozen-mdoc", request).await? {
+        Reply::FrozenMdocAccepted => Ok(true),
+        Reply::Rejected => Ok(false),
+        _ => Err(unavailable()),
     }
 }
 
