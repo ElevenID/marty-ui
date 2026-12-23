@@ -111,8 +111,9 @@ def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
         assert acceptance_builder.count(mount) == 0
         assert stages["rust-service-ci-primary-builder"].count(mount) == 1
         assert dockerfile.count(mount) == 2
+    assert "FROM rust-service-primary-libraries AS rust-service-approval-builder" in dockerfile
+    assert "FROM rust-service-approval-builder AS rust-service-delegated-use-builder" in dockerfile
     for role in ("approval", "delegated-use"):
-        assert f"FROM rust-service-primary-libraries AS rust-service-{role}-builder" in dockerfile
         role_builder = stages[f"rust-service-{role}-builder"]
         command = role_builder[role_builder.index("RUN "):]
         assert command.replace(f" {role}\n", " primary\n").strip() == acceptance_builder
