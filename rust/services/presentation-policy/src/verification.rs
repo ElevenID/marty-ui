@@ -551,13 +551,14 @@ impl VerifiedFactsOrchestrator {
         let is_dcql = request.oid4vp_transport.as_ref().is_some_and(|transport| {
             transport.query_kind == marty_oid4vp_contract::QueryKind::Dcql
         });
-        let aggregate_sd_jwt = is_dcql && associated.as_ref().is_some_and(|response| {
-            response.tokens.len() > 1
-                && response
-                    .tokens
-                    .iter()
-                    .any(|token| token.format == "dc+sd-jwt")
-        });
+        let aggregate_sd_jwt = is_dcql
+            && associated.as_ref().is_some_and(|response| {
+                response.tokens.len() > 1
+                    && response
+                        .tokens
+                        .iter()
+                        .any(|token| token.format == "dc+sd-jwt")
+            });
         if aggregate_sd_jwt {
             let response = associated
                 .as_ref()
