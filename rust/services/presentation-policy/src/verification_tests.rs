@@ -1391,6 +1391,9 @@ mod bounded_sd_jwt_query_evidence {
                             "issuer_id": ISSUER,
                             "relationship_status": "TRUSTED",
                             "compliance_status": "COMPLIANT",
+                            "valid_from": "2020-01-01T00:00:00Z",
+                            "trust_level": 90,
+                            "accreditations": [],
                             "verification_keys": [issuer_jwk],
                         }],
                     })),
@@ -1772,6 +1775,108 @@ mod bounded_sd_jwt_query_evidence {
         fixture
             .assert_no_evidence("malformed binding", &malformed)
             .await;
+    }
+
+    #[tokio::test]
+    async fn complete_frozen_sd_jwt_aggregate_never_mints_single_subject_evidence() {
+        use base64::engine::general_purpose::STANDARD;
+
+        let fixture = Fixture::new();
+        let leaf = include_str!("../tests/fixtures/frozen_haip_verifier_leaf.b64").trim();
+        let client_id = format!(
+            "x509_hash:{}",
+            URL_SAFE_NO_PAD.encode(Sha256::digest(STANDARD.decode(leaf).unwrap()))
+        );
+        let mut policy = fixture.policy.clone();
+        let mut second = policy.credential_requirements[0].clone();
+        second.id = Uuid::new_v4();
+        second.credential_template_id = "template-email-second".into();
+        let second_id = second.id.to_string();
+        policy.credential_requirements.push(second);
+        let key = P256SigningKey::from_bytes(&[83u8; 32].into()).unwrap();
+        let point = key.verifying_key().to_sec1_point(false);
+        let mut second_claims = fixture.claims.clone();
+        second_claims["jti"] = json!("different-synthetic-credential");
+        let first_token = presentation(&fixture.claims, &fixture.nonce, &client_id, fixture.now);
+        let second_token = presentation(&second_claims, &fixture.nonce, &client_id, fixture.now);
+        let mut request = fixture.request_for_token(first_token.clone());
+        request.audience = Some(client_id.clone());
+        request
+            .context
+            .insert("oid4vp_client_certificate_b64".into(), json!(leaf));
+        request.context.insert(
+            "oid4vp_frozen_haip_binding".into(),
+            json!({
+                "client_certificate_b64": leaf,
+                "client_id": client_id,
+                "response_mode": "direct_post.jwt",
+                "response_uri": "https://verifier.example/submit",
+                "state": "frozen-state",
+                "response_state": "frozen-state",
+                "response_encryption_public_jwk": {
+                    "kty":"EC", "crv":"P-256", "alg":"ECDH-ES", "use":"enc",
+                    "kid":"oid4vp-haip-0123456789abcdef0123456789abcdef",
+                    "x":URL_SAFE_NO_PAD.encode(point.x().unwrap()),
+                    "y":URL_SAFE_NO_PAD.encode(point.y().unwrap()),
+                },
+            }),
+        );
+        let transport = request.oid4vp_transport.as_mut().unwrap();
+        transport.verifier_client_id = client_id;
+        let mut second_query = transport.query_document["credentials"][0].clone();
+        second_query["id"] = json!(second_id);
+        transport.query_document["credentials"]
+            .as_array_mut()
+            .unwrap()
+            .push(second_query);
+        transport.query_digest = digest_query_document(&transport.query_document).unwrap();
+        transport.vp_token_raw = json!({
+            (fixture.query_id.clone()): [first_token.clone()],
+            (second_id.clone()): [second_token.clone()],
+        })
+        .to_string();
+        request.vp_token = json!(transport.vp_token_raw);
+        let material = fixture
+            .orchestrator
+            .verify_material(&policy, &request)
+            .await
+            .expect("complete frozen aggregate authenticates both tokens");
+        assert_eq!(material.policy_facts()["presentation_count"], 2);
+        assert_eq!(material.policy_facts()["holder_binding_verified"], true);
+        assert_eq!(
+            material.policy_facts()["credentials"].as_array().unwrap().len(),
+            2
+        );
+        assert!(material.authenticated_sd_jwt_query().is_none());
+
+        // Selecting a token instead of the complete raw response is never
+        // sufficient at the orchestrator boundary.
+        let mut selected_only = request.clone();
+        selected_only.vp_token = json!(first_token);
+        assert!(fixture
+            .orchestrator
+            .verify_material(&policy, &selected_only)
+            .await
+            .is_err());
+
+        // Individually valid signatures cannot clear a wrong redirect state.
+        let mut wrong_state = request.clone();
+        wrong_state.context.get_mut("oid4vp_frozen_haip_binding").unwrap()
+            ["response_state"] = json!("wrong");
+        assert!(fixture
+            .orchestrator
+            .verify_material(&policy, &wrong_state)
+            .await
+            .is_err());
+
+        // Missing aggregate binding must not silently use the primitive path.
+        let mut missing_binding = request.clone();
+        missing_binding.context.remove("oid4vp_frozen_haip_binding");
+        assert!(fixture
+            .orchestrator
+            .verify_material(&policy, &missing_binding)
+            .await
+            .is_err());
     }
 
     #[tokio::test]

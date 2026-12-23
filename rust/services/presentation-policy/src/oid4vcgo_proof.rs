@@ -21,7 +21,7 @@ enum Reply {
     FrozenVerified { claims: Map<String, Value> },
     Accepted,
     FrozenMdocAccepted,
-    FrozenMdocSetAccepted,
+    FrozenCredentialSetAccepted,
     Rejected,
 }
 
@@ -90,7 +90,7 @@ pub(crate) async fn verify_mdoc(
         Reply::Verified { .. }
         | Reply::FrozenVerified { .. }
         | Reply::FrozenMdocAccepted
-        | Reply::FrozenMdocSetAccepted => Err(unavailable()),
+        | Reply::FrozenCredentialSetAccepted => Err(unavailable()),
     }
 }
 
@@ -106,12 +106,12 @@ pub(crate) async fn verify_frozen_mdoc(
     }
 }
 
-/// The aggregate reply is distinct from a single mdoc proof.
-pub(crate) async fn verify_frozen_mdoc_set(
+/// The aggregate reply is distinct from a single credential proof.
+pub(crate) async fn verify_frozen_credential_set(
     request: Value,
 ) -> Result<bool, PresentationVerificationError> {
-    match request_worker("--verify-frozen-mdoc-set", request).await? {
-        Reply::FrozenMdocSetAccepted => Ok(true),
+    match request_worker("--verify-frozen-credential-set", request).await? {
+        Reply::FrozenCredentialSetAccepted => Ok(true),
         Reply::Rejected => Ok(false),
         _ => Err(unavailable()),
     }
