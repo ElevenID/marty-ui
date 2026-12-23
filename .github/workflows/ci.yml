@@ -562,6 +562,7 @@ jobs:
             release/stack-lock.json
           cache-suffix: python-services-ubuntu26.04
       - name: Install dependencies
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
