@@ -1827,7 +1827,7 @@ mod bounded_sd_jwt_query_evidence {
             }),
         );
         let transport = request.oid4vp_transport.as_mut().unwrap();
-        transport.verifier_client_id = client_id;
+        transport.verifier_client_id = client_id.clone();
         let mut second_query = transport.query_document["credentials"][0].clone();
         second_query["id"] = json!(second_id);
         transport.query_document["credentials"]
