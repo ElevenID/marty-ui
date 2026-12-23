@@ -109,6 +109,28 @@ else
     done
   fi
 
+  # The interop workflow exercises these files against OpenBao and Gateway.
+  # Neither image recipe copies the Go pilot or the worker's test source.
+  interop_only=false
+  if [[ "${OID4VCGO_INTEROP:-}" == true && ${#changed_files[@]} -gt 0 &&
+        "$(git rev-list --parents -n 1 HEAD)" == "$SOURCE_SHA $BASE_SHA $HEAD_SHA" ]]; then
+    interop_only=true
+    for path in "${changed_files[@]}"; do
+      case "$path" in
+        integrations/oid4vcgo/recipient.go|integrations/oid4vcgo/gateway_test.go|\
+        integrations/oid4vcgo/live_test.go|integrations/oid4vcgo/registered_test.go|\
+        integrations/oid4vcgo/cmd/issuer/main_test.go)
+          if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
+                "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]; then
+            continue
+          fi
+          ;;
+      esac
+      interop_only=false
+      break
+    done
+  fi
+
   # Both root entry points are outside the Windows owner source package.
   # Require regular Markdown files on both sides of the exact PR comparison.
   if (( ${#changed_files[@]} > 0 )); then
@@ -302,6 +324,14 @@ else
         rust=true
         ;;
       *.md|docs/*|.github/ISSUE_TEMPLATE/*)
+        ;;
+      integrations/oid4vcgo/*)
+        if [[ "$interop_only" == true ]]; then
+          release=true
+          security=true
+        else
+          all=true
+        fi
         ;;
       ui/index.html)
         # The native installer validation embeds the entry document.
