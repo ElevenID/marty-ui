@@ -650,6 +650,10 @@ impl SdJwtDcqlRequest {
                     .query_document
                     .get("credential_sets")
                     .is_some_and(|sets| sets.as_array().is_none_or(|sets| !sets.is_empty()))
+                || !associated
+                    .tokens
+                    .iter()
+                    .any(|token| token.format == "dc+sd-jwt")
                 || associated
                     .tokens
                     .iter()

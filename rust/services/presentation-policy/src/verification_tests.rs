@@ -1790,7 +1790,6 @@ mod bounded_sd_jwt_query_evidence {
         let mut policy = fixture.policy.clone();
         let mut second = policy.credential_requirements[0].clone();
         second.id = Uuid::new_v4();
-        second.credential_template_id = "template-email-second".into();
         let second_id = second.id.to_string();
         policy.credential_requirements.push(second);
         let key = P256SigningKey::from_bytes(&[83u8; 32].into()).unwrap();

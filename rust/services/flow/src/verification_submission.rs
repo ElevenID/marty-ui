@@ -805,9 +805,9 @@ fn is_dc_api_frozen_aggregate(context: &Value) -> bool {
         && query["credentials"].as_array().is_some_and(|credentials| {
             credentials.len() > 1
                 && credentials.len() <= marty_oid4vp_contract::MAX_QUERY_REQUIREMENTS
-                && credentials.iter().all(|item| {
-                    matches!(item["format"].as_str(), Some("mso_mdoc" | "dc+sd-jwt"))
-                })
+                && credentials
+                    .iter()
+                    .all(|item| matches!(item["format"].as_str(), Some("mso_mdoc" | "dc+sd-jwt")))
         })
 }
 
@@ -1479,14 +1479,14 @@ mod tests {
         assert!(is_dc_api_mdoc(&context));
 
         let mut sd_only = context.clone();
-        sd_only["mip_messages"]["presentation_request"]["payload"]["dcql_query"]["credentials"][1]
-            ["format"] = json!("dc+sd-jwt");
+        sd_only["mip_messages"]["presentation_request"]["payload"]["dcql_query"]["credentials"]
+            [1]["format"] = json!("dc+sd-jwt");
         assert!(is_dc_api_sd_jwt(&sd_only));
         assert!(!is_dc_api_mdoc(&sd_only));
 
         let mut unsupported = context.clone();
-        unsupported["mip_messages"]["presentation_request"]["payload"]["dcql_query"]["credentials"]
-            [1]["format"] = json!("jwt_vc_json");
+        unsupported["mip_messages"]["presentation_request"]["payload"]["dcql_query"]
+            ["credentials"][1]["format"] = json!("jwt_vc_json");
         assert!(!is_dc_api_frozen_aggregate(&unsupported));
         assert!(!is_dc_api_sd_jwt(&unsupported));
         assert!(!is_dc_api_mdoc(&unsupported));
