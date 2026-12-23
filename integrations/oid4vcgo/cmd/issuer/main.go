@@ -557,11 +557,41 @@ func proofKeyAlgorithm(fields map[string]any) (crypto.PublicKey, oid4vci.JOSEAlg
 	return key, alg, nil
 }
 
+// RSA is admitted only as an issuer key for the governed RS256 profile.
+// Holder key selection stays in proofKeyAlgorithm, which never accepts RSA.
+func proofIssuerKey(fields map[string]any) (crypto.PublicKey, oid4vci.JOSEAlg, error) {
+	if fields["kty"] != "RSA" {
+		return proofKeyAlgorithm(fields)
+	}
+	if declared, present := fields["alg"]; present && declared != "RS256" {
+		return nil, "", denied
+	}
+	for _, member := range []string{"n", "e"} {
+		encoded, ok := fields[member].(string)
+		if !ok || len(encoded) == 0 || len(encoded) > 1400 {
+			return nil, "", denied
+		}
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+		if err != nil || len(raw) == 0 || raw[0] == 0 || base64.RawURLEncoding.EncodeToString(raw) != encoded ||
+			(member == "n" && (len(raw) < 256 || len(raw) > 1024)) ||
+			(member == "e" && len(raw) > 4) {
+			return nil, "", denied
+		}
+	}
+	key, err := publicOnly(fields)
+	pub, ok := key.(*rsa.PublicKey)
+	if err != nil || !ok || pub == nil || pub.N == nil || pub.N.BitLen() < 2048 || pub.N.BitLen() > 8192 ||
+		pub.N.Bit(0) == 0 || pub.E < 3 || pub.E%2 == 0 || pub.E > 2147483647 {
+		return nil, "", denied
+	}
+	return pub, oid4vci.JOSEAlg("RS256"), nil
+}
+
 func (op sdJWTProofOperation) verify() (map[string]any, error) {
 	if op.IssuerID == "" || op.Audience == "" || op.Nonce == "" || len(op.Token) > sdjwtvc.MaxBytes {
 		return nil, denied
 	}
-	issuer, issuerAlg, err := proofKeyAlgorithm(op.IssuerJWK)
+	issuer, issuerAlg, err := proofIssuerKey(op.IssuerJWK)
 	if err != nil || string(issuerAlg) != op.IssuerAlgorithm {
 		return nil, denied
 	}

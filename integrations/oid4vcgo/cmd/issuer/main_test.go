@@ -483,6 +483,32 @@ func TestSDJWTProofWorker(t *testing.T) {
 // or network resolver in the worker. The holder signs the exact client ID
 // and nonce and the issuer selectively discloses the requested claim.
 func TestFrozenHAIPSDJWTProofWorker(t *testing.T) {
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaJWK := map[string]any{
+		"kty": "RSA", "alg": "RS256",
+		"n": base64.RawURLEncoding.EncodeToString(rsaKey.N.Bytes()),
+		"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaKey.E)).Bytes()),
+	}
+	if _, _, err := proofKeyAlgorithm(rsaJWK); err == nil {
+		t.Fatal("RSA was admitted as a holder key")
+	}
+	t.Run("ES256", func(t *testing.T) {
+		testFrozenHAIPSDJWTProof(t, ec, oid4vci.ES256, publicJWK(&ec.PublicKey))
+	})
+	t.Run("RS256", func(t *testing.T) {
+		testFrozenHAIPSDJWTProof(t, rsaKey, oid4vci.JOSEAlg("RS256"), rsaJWK)
+	})
+}
+
+func testFrozenHAIPSDJWTProof(t *testing.T, issuer crypto.Signer, issuerAlg oid4vci.JOSEAlg, issuerJWK map[string]any) {
+	t.Helper()
 	newKey := func() *ecdsa.PrivateKey {
 		t.Helper()
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -491,7 +517,7 @@ func TestFrozenHAIPSDJWTProofWorker(t *testing.T) {
 		}
 		return key
 	}
-	issuer, holder, ca, signer, responseKey := newKey(), newKey(), newKey(), newKey(), newKey()
+	holder, ca, signer, responseKey := newKey(), newKey(), newKey(), newKey()
 	now := time.Now().UTC().Truncate(time.Second)
 	rootTemplate := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Test CA"},
@@ -521,7 +547,7 @@ func TestFrozenHAIPSDJWTProofWorker(t *testing.T) {
 	clientID := verifier.ClientIDForCertificate(leaf)
 	const nonce, issuerID, vct, queryID = "frozen-nonce", "did:example:issuer", "urn:example:employee", "employee"
 	issuedAt, expiresAt := now.Unix(), now.Add(time.Minute*10).Unix()
-	credential, _, err := sdjwtvc.Issue(issuer, oid4vci.ES256, sdjwtvc.Claims{
+	credential, _, err := sdjwtvc.Issue(issuer, issuerAlg, sdjwtvc.Claims{
 		VCT: vct, Iss: issuerID, Nbf: &issuedAt, Exp: &expiresAt,
 		CNF: map[string]any{"jwk": publicJWK(&holder.PublicKey)},
 		Additional: map[string]any{"iat": issuedAt, "family_name": sdjwtvc.SD("Synthetic")},
@@ -560,9 +586,17 @@ func TestFrozenHAIPSDJWTProofWorker(t *testing.T) {
 		Query: query, QueryID: queryID, VCT: vct,
 	}
 	valid := sdJWTProofOperation{
-		Token: bare + kb, IssuerID: issuerID, IssuerJWK: publicJWK(&issuer.PublicKey),
-		IssuerAlgorithm: "ES256", HolderAlgorithms: []string{"ES256"}, Audience: clientID, Nonce: nonce,
+		Token: bare + kb, IssuerID: issuerID, IssuerJWK: issuerJWK,
+		IssuerAlgorithm: string(issuerAlg), HolderAlgorithms: []string{"ES256"}, Audience: clientID, Nonce: nonce,
 		FrozenHAIP: &frozen,
+	}
+	// Both the legacy governed proof path and the full frozen verifier
+	// must verify an RSA issuer without admitting RSA for the holder.
+	primitive := valid
+	primitive.FrozenHAIP = nil
+	claims, err := primitive.verify()
+	if err != nil || claims["family_name"] != "Synthetic" {
+		t.Fatalf("primitive issuer proof rejected: %v", err)
 	}
 	for _, variant := range []struct {
 		name   string
@@ -575,6 +609,9 @@ func TestFrozenHAIPSDJWTProofWorker(t *testing.T) {
 		{"nonce", func(op *sdJWTProofOperation) { op.Nonce = "wrong" }},
 		{"issuer", func(op *sdJWTProofOperation) { op.IssuerID = "did:example:other" }},
 		{"issuer-key", func(op *sdJWTProofOperation) { op.IssuerJWK = publicJWK(&holder.PublicKey) }},
+		{"issuer-alg", func(op *sdJWTProofOperation) { op.IssuerAlgorithm = "RS512" }},
+		{"issuer-key-alg", func(op *sdJWTProofOperation) { op.IssuerJWK["alg"] = "PS256" }},
+		{"private-issuer-key", func(op *sdJWTProofOperation) { op.IssuerJWK["d"] = "private" }},
 		{"holder-policy", func(op *sdJWTProofOperation) { op.HolderAlgorithms = nil }},
 		{"type", func(op *sdJWTProofOperation) { op.FrozenHAIP.VCT = "urn:example:other" }},
 		{"unrequested-disclosure", func(op *sdJWTProofOperation) {

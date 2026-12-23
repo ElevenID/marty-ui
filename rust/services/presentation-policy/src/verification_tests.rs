@@ -1312,6 +1312,20 @@ mod bounded_sd_jwt_query_evidence {
             kernel: Arc<dyn CredentialVerificationKernel>,
             final_clock_advance: u64,
         ) -> Self {
+            Self::with_issuer(
+                kernel,
+                final_clock_advance,
+                public_key(&issuer_key()),
+                json!(["EdDSA", "ES256"]),
+            )
+        }
+
+        fn with_issuer(
+            kernel: Arc<dyn CredentialVerificationKernel>,
+            final_clock_advance: u64,
+            mut issuer_jwk: Value,
+            algorithms: Value,
+        ) -> Self {
             let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).unwrap();
             let nonce = Uuid::new_v4().to_string();
             let mut policy = policy();
@@ -1357,7 +1371,6 @@ mod bounded_sd_jwt_query_evidence {
                 oid4vp_transport: Some(transport),
                 trusted_internal_context: true,
             };
-            let mut issuer_jwk = public_key(&issuer_key());
             issuer_jwk["kid"] = json!(ISSUER_KEY_ID);
             let first_clock_read = AtomicBool::new(true);
             let orchestrator = VerifiedFactsOrchestrator::with_clock(
@@ -1373,7 +1386,7 @@ mod bounded_sd_jwt_query_evidence {
                     profile_organization_id: None,
                     profile_document: Some(json!({
                         "status": "ACTIVE",
-                        "allowed_algorithms": ["EdDSA", "ES256"],
+                        "allowed_algorithms": algorithms,
                         "issuer_relationships": [{
                             "issuer_id": ISSUER,
                             "relationship_status": "TRUSTED",
@@ -1634,6 +1647,54 @@ mod bounded_sd_jwt_query_evidence {
             material.policy_facts()["credentials"][0]["signature_verified"],
             true
         );
+    }
+
+    #[tokio::test]
+    async fn governed_rs256_issuer_proof_requires_explicit_profile_and_ed25519_holder() {
+        use rsa::{signature::SignatureEncoding, traits::PublicKeyParts};
+
+        let private = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let public = private.to_public_key();
+        let issuer_jwk = json!({
+            "kty": "RSA",
+            "alg": "RS256",
+            "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
+            "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
+        });
+        let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(private);
+        let make_token = |fixture: &Fixture| {
+            let disclosed = disclosed_sd_jwt(&fixture.claims, &["email"]);
+            let (issuer, disclosures) = disclosed.split_once('~').unwrap();
+            let payload = issuer.split('.').nth(1).unwrap();
+            let header = json!({"alg": "RS256", "typ": "dc+sd-jwt", "kid": ISSUER_KEY_ID});
+            let input = format!("{}.{payload}", URL_SAFE_NO_PAD.encode(header.to_string()));
+            let signature = rsa::signature::Signer::sign(&signer, input.as_bytes());
+            let signed = format!(
+                "{input}.{}~{disclosures}",
+                URL_SAFE_NO_PAD.encode(signature.to_bytes())
+            );
+            bind_disclosed_sd_jwt(&signed, &fixture.nonce, AUDIENCE, fixture.now)
+        };
+        let allowed = Fixture::with_issuer(
+            Arc::new(RustCredentialKernel),
+            0,
+            issuer_jwk.clone(),
+            json!(["RS256", "EdDSA"]),
+        );
+        let request = allowed.request_for_token(make_token(&allowed));
+        let material = allowed.verify(&request).await;
+        assert!(material.authenticated_sd_jwt_query().is_some());
+
+        let forbidden = Fixture::with_issuer(
+            Arc::new(RustCredentialKernel),
+            0,
+            issuer_jwk,
+            json!(["EdDSA"]),
+        );
+        let request = forbidden.request_for_token(make_token(&forbidden));
+        forbidden
+            .assert_no_evidence("RS256 not allowed", &request)
+            .await;
     }
 
     #[tokio::test]

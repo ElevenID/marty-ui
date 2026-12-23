@@ -795,7 +795,7 @@ impl SdJwtDcqlRequest {
         token: &str,
         allowed_algorithms: &[SigningAlgorithm],
     ) -> Result<DcqlProofResult, PresentationVerificationError> {
-        let issuer_algorithm = match selected_algorithm(&key.public_jwk) {
+        let issuer_algorithm = match selected_algorithm(&key.public_jwk, true) {
             Ok(algorithm) if allowed_algorithms.contains(&algorithm) => algorithm,
             _ => return Ok(Err("SD-JWT algorithm is not allowed by the Trust Profile")),
         };
@@ -947,8 +947,8 @@ impl SdJwtDcqlRequest {
             return Err("SD-JWT holder confirmation is ambiguous");
         }
         let holder = confirmation.get("jwk").ok_or(PROFILE_ERROR)?;
-        let holder_key_thumbprint = public_key_thumbprint(holder)?;
-        let issuer_key_thumbprint = public_key_thumbprint(&key.public_jwk)?;
+        let holder_key_thumbprint = public_key_thumbprint(holder, false)?;
+        let issuer_key_thumbprint = public_key_thumbprint(&key.public_jwk, true)?;
         let issuer_jwt_digest =
             marty_oid4vp_contract::managed_status::digest_sd_jwt_issuer_jws(token)
                 .map_err(|_| PROFILE_ERROR)?;
@@ -1100,7 +1100,7 @@ fn bounded_text(value: &str, maximum: usize) -> bool {
 }
 
 /// Select the role algorithm from the governed key, never the wallet header.
-fn selected_algorithm(jwk: &Value) -> Result<SigningAlgorithm, &'static str> {
+fn selected_algorithm(jwk: &Value, issuer: bool) -> Result<SigningAlgorithm, &'static str> {
     let object = jwk.as_object().ok_or(PROFILE_ERROR)?;
     if marty_key_material_policy::private_jwk_members(object)
         .next()
@@ -1111,6 +1111,7 @@ fn selected_algorithm(jwk: &Value) -> Result<SigningAlgorithm, &'static str> {
     let algorithm = match (jwk["kty"].as_str(), jwk["crv"].as_str()) {
         (Some("EC"), Some("P-256")) => SigningAlgorithm::ES256,
         (Some("OKP"), Some("Ed25519")) => SigningAlgorithm::EdDSA,
+        (Some("RSA"), None) if issuer && jwk.get("crv").is_none() => SigningAlgorithm::RS256,
         _ => return Err("SD-JWT key is outside the supported algorithm profile"),
     };
     if object
@@ -1124,11 +1125,12 @@ fn selected_algorithm(jwk: &Value) -> Result<SigningAlgorithm, &'static str> {
 
 /// RFC 7638 uses only the required public members in lexicographic order. The
 /// credential worker has already verified the KB-JWT with this issuer-signed key.
-fn public_key_thumbprint(jwk: &Value) -> Result<String, &'static str> {
-    let algorithm = selected_algorithm(jwk)?;
+fn public_key_thumbprint(jwk: &Value, issuer: bool) -> Result<String, &'static str> {
+    let algorithm = selected_algorithm(jwk, issuer)?;
     let members: &[&str] = match algorithm {
         SigningAlgorithm::ES256 => &["crv", "kty", "x", "y"],
         SigningAlgorithm::EdDSA => &["crv", "kty", "x"],
+        SigningAlgorithm::RS256 if issuer => &["e", "kty", "n"],
         _ => return Err(PROFILE_ERROR),
     };
     let mut canonical = BTreeMap::new();
@@ -1137,6 +1139,17 @@ fn public_key_thumbprint(jwk: &Value) -> Result<String, &'static str> {
         if matches!(*member, "x" | "y") {
             let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| PROFILE_ERROR)?;
             if bytes.len() != 32 || URL_SAFE_NO_PAD.encode(&bytes) != value {
+                return Err(PROFILE_ERROR);
+            }
+        }
+        if matches!(*member, "e" | "n") {
+            let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| PROFILE_ERROR)?;
+            if bytes.is_empty()
+                || bytes[0] == 0
+                || URL_SAFE_NO_PAD.encode(&bytes) != value
+                || (*member == "e" && bytes.len() > 4)
+                || (*member == "n" && !(256..=1024).contains(&bytes.len()))
+            {
                 return Err(PROFILE_ERROR);
             }
         }
