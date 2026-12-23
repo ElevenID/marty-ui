@@ -425,6 +425,172 @@ struct VerifiedItem {
     external_status_valid_until_epoch_seconds: Option<u64>,
 }
 
+/// Only the full frozen worker and final owner refresh can construct this
+/// capability. Scope the canonical Core evaluator to the exact query member
+/// rather than allowing a matching template to satisfy a different requirement.
+pub(crate) struct AuthenticatedFrozenPolicyAggregate {
+    binding_digest: String,
+    scoped_credentials: Vec<Value>,
+    template_ids: BTreeMap<String, String>,
+}
+
+impl AuthenticatedFrozenPolicyAggregate {
+    fn candidate(
+        policy: &PresentationPolicy,
+        request: &EvaluatePresentationRequest,
+        associated: &marty_oid4vp_contract::AssociatedOid4vpResponse,
+    ) -> bool {
+        let Some(transport) = request.oid4vp_transport.as_ref() else {
+            return false;
+        };
+        transport.query_kind == marty_oid4vp_contract::QueryKind::Dcql
+            && request.trusted_internal_context
+            && request.context.contains_key("oid4vp_frozen_haip_binding")
+            && policy.prerequisite_evidence_profile.is_none()
+            && policy.alternative_requirements.is_empty()
+            && policy.credential_requirements.len() > 1
+            && policy.credential_requirements.len() == associated.tokens.len()
+            && policy.credential_requirements.iter().all(|requirement| {
+                requirement.required
+                    && !crate::policy_contract::is_inline_requirement(policy, requirement)
+                    && associated.tokens.iter().filter(|token| {
+                        token.query_id == requirement.id.to_string()
+                            && matches!(token.format.as_str(), "mso_mdoc" | "dc+sd-jwt")
+                    }).count() == 1
+            })
+    }
+
+    fn digest(
+        policy: &PresentationPolicy,
+        request: &EvaluatePresentationRequest,
+    ) -> Result<String, PresentationVerificationError> {
+        let policy_revision = crate::policy_revision(policy)
+            .map_err(|_| PresentationVerificationError::Unavailable)?;
+        marty_oid4vp_contract::digest_domain_json(
+            "marty.oid4vp/frozen-policy-aggregate/v1",
+            &json!({
+                "policy_revision": policy_revision,
+                "transport": request.oid4vp_transport,
+                "vp_token": request.vp_token,
+                "nonce": request.nonce,
+                "audience": request.audience,
+                "trust_profile_id": request.trust_profile_id,
+                "trusted_internal_context": request.trusted_internal_context,
+                "context": request.context,
+            }),
+        )
+        .map_err(|_| PresentationVerificationError::Unavailable)
+    }
+
+    fn from_verified(
+        policy: &PresentationPolicy,
+        request: &EvaluatePresentationRequest,
+        associated: &marty_oid4vp_contract::AssociatedOid4vpResponse,
+        groups: &[Vec<VerifiedItem>],
+    ) -> Result<Self, PresentationVerificationError> {
+        if !Self::candidate(policy, request, associated)
+            || groups.len() != associated.tokens.len()
+        {
+            return Err(failed("Frozen aggregate policy binding mismatch"));
+        }
+        let mut scoped_credentials = Vec::with_capacity(groups.len());
+        let mut template_ids = BTreeMap::new();
+        for (token, group) in associated.tokens.iter().zip(groups) {
+            let [item] = group.as_slice() else {
+                return Err(failed("Ambiguous frozen aggregate policy authority"));
+            };
+            let requirement = policy
+                .credential_requirements
+                .iter()
+                .find(|requirement| requirement.id.to_string() == token.query_id)
+                .ok_or_else(|| failed("Frozen aggregate requirement missing"))?;
+            let [credential] = item.material.policy_facts["credentials"]
+                .as_array()
+                .map(Vec::as_slice)
+                .ok_or_else(|| failed("Frozen aggregate credential facts missing"))?
+            else {
+                return Err(failed("Ambiguous frozen aggregate credential facts"));
+            };
+            if credential["signature_verified"] != true {
+                return Err(failed("Frozen aggregate credential not authenticated"));
+            }
+            let selector = format!("oid4vp-requirement:{}", requirement.id);
+            let matches_template = credential["credential_template_ids"]
+                .as_array()
+                .is_some_and(|ids| {
+                    ids.iter().any(|id| id.as_str() == Some(requirement.credential_template_id.as_str()))
+                });
+            let mut scoped = credential.clone();
+            scoped["credential_template_ids"] = if matches_template {
+                json!([selector])
+            } else {
+                json!([])
+            };
+            template_ids.insert(selector, requirement.credential_template_id.clone());
+            scoped_credentials.push(scoped);
+        }
+        Ok(Self {
+            binding_digest: Self::digest(policy, request)?,
+            scoped_credentials,
+            template_ids,
+        })
+    }
+
+    pub(crate) fn scope_for_core(
+        &self,
+        policy: &PresentationPolicy,
+        request: &EvaluatePresentationRequest,
+        facts: &mut Value,
+    ) -> Result<(), PresentationVerificationError> {
+        if Self::digest(policy, request)? != self.binding_digest
+            || facts["presentation_count"].as_u64() != Some(self.scoped_credentials.len() as u64)
+        {
+            return Err(failed("Frozen aggregate policy binding mismatch"));
+        }
+        let mut core_policy = crate::policy_contract::service_policy(policy);
+        let requirements = core_policy["credential_requirements"]
+            .as_array_mut()
+            .ok_or(PresentationVerificationError::Unavailable)?;
+        for requirement in requirements {
+            let id = requirement["id"].as_str().ok_or(PresentationVerificationError::Unavailable)?;
+            let selector = format!("oid4vp-requirement:{id}");
+            if !self.template_ids.contains_key(&selector) {
+                return Err(failed("Frozen aggregate requirement missing"));
+            }
+            requirement["credential_template_id"] = json!(selector);
+        }
+        // Do not relax this for raw facts, PE, managed prerequisites or a
+        // partially authenticated DCQL response.
+        core_policy["single_presentation"] = json!(false);
+        facts["policy"] = core_policy;
+        facts["credentials"] = json!(self.scoped_credentials);
+        Ok(())
+    }
+
+    pub(crate) fn restore_projection(
+        &self,
+        result: &mut Value,
+    ) -> Result<(), PresentationVerificationError> {
+        let results = result["credential_results"]
+            .as_array_mut()
+            .ok_or(PresentationVerificationError::Unavailable)?;
+        if results.len() != self.template_ids.len() {
+            return Err(failed("Frozen aggregate result binding mismatch"));
+        }
+        let mut remaining = self.template_ids.clone();
+        for credential in results {
+            let selector = credential["credential_template_id"]
+                .as_str()
+                .ok_or(PresentationVerificationError::Unavailable)?;
+            let template = remaining
+                .remove(selector)
+                .ok_or_else(|| failed("Frozen aggregate result binding mismatch"))?;
+            credential["credential_template_id"] = json!(template);
+        }
+        Ok(())
+    }
+}
+
 struct RetainedMdocEvaluation {
     proof: crate::AuthenticatedMdocPresentationEvidence,
     profile: ResolvedTrustProfile,
@@ -559,6 +725,9 @@ impl VerifiedFactsOrchestrator {
                         .iter()
                         .any(|token| token.format == "dc+sd-jwt")
             });
+        let policy_aggregate = associated.as_ref().is_some_and(|response| {
+            AuthenticatedFrozenPolicyAggregate::candidate(policy, request, response)
+        });
         if aggregate_sd_jwt {
             let response = associated
                 .as_ref()
@@ -598,7 +767,7 @@ impl VerifiedFactsOrchestrator {
             let mut item_request = request.clone();
             item_request.vp_token = token;
             let mut group = Vec::new();
-            let item_profiles = if aggregate_sd_jwt {
+            let item_profiles = if aggregate_sd_jwt || policy_aggregate {
                 let selection = selection.ok_or(PresentationVerificationError::Unavailable)?;
                 let requirement = policy
                     .credential_requirements
@@ -636,19 +805,32 @@ impl VerifiedFactsOrchestrator {
                 "Aggregate SD-JWT requires a complete frozen HAIP proof",
             ));
         }
+        let full_frozen_proof = frozen_set.is_some();
         if let Some(proof) = frozen_set {
             if !crate::oid4vcgo_proof::verify_frozen_credential_set(proof).await? {
                 return Err(failed("Full frozen HAIP credential response rejected"));
             }
         }
         self.finalize_combined_items(policy, &mut groups).await?;
-        Ok(combine_verified_material(
+        let authenticated_frozen_aggregate = if policy_aggregate && full_frozen_proof {
+            Some(AuthenticatedFrozenPolicyAggregate::from_verified(
+                policy,
+                request,
+                associated.as_ref().ok_or(PresentationVerificationError::Unavailable)?,
+                &groups,
+            )?)
+        } else {
+            None
+        };
+        let mut material = combine_verified_material(
             groups
                 .into_iter()
                 .map(|group| group.into_iter().map(|item| item.material).collect())
                 .collect(),
             presentation_count,
-        ))
+        );
+        material.authenticated_frozen_aggregate = authenticated_frozen_aggregate;
+        Ok(material)
     }
 
     async fn finalize_combined_items(
@@ -1566,6 +1748,7 @@ impl VerifiedFactsOrchestrator {
                 authenticated_issuer,
                 authenticated_sd_jwt_query,
                 authenticated_sd_jwt_presentation,
+                authenticated_frozen_aggregate: None,
                 managed_credential_authority,
                 external_status_valid_until_epoch_micros,
             },

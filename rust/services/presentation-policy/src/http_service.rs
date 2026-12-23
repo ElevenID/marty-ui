@@ -101,6 +101,8 @@ pub struct VerifiedPolicyMaterial {
     pub(crate) authenticated_sd_jwt_query: Option<crate::AuthenticatedSdJwtQueryEvidence>,
     pub(crate) authenticated_sd_jwt_presentation:
         Option<crate::AuthenticatedSdJwtPresentationEvidence>,
+    pub(crate) authenticated_frozen_aggregate:
+        Option<crate::verification::AuthenticatedFrozenPolicyAggregate>,
     pub(crate) managed_credential_authority: Option<crate::VerifiedManagedCredentialAuthority>,
     /// Retained only from a live native external-status proof. It is neither a
     /// caller fact nor a serialized authority constructor.
@@ -116,6 +118,7 @@ impl VerifiedPolicyMaterial {
             authenticated_issuer: None,
             authenticated_sd_jwt_query: None,
             authenticated_sd_jwt_presentation: None,
+            authenticated_frozen_aggregate: None,
             managed_credential_authority: None,
             external_status_valid_until_epoch_micros: None,
         }
@@ -639,6 +642,7 @@ pub fn evaluate_verified_material_for_policy(
         authenticated_issuer,
         authenticated_sd_jwt_query,
         authenticated_sd_jwt_presentation,
+        authenticated_frozen_aggregate,
         managed_credential_authority,
         external_status_valid_until_epoch_micros,
     } = material;
@@ -715,6 +719,11 @@ pub fn evaluate_verified_material_for_policy(
     let authentication_diagnostic =
         object.remove(crate::verification::MDOC_AUTHENTICATION_DIAGNOSTIC);
     object.insert("policy".into(), service_policy(policy));
+    if let Some(aggregate) = authenticated_frozen_aggregate.as_ref() {
+        aggregate
+            .scope_for_core(policy, request, &mut policy_facts)
+            .map_err(verification_error)?;
+    }
     let output = evaluate_verified_facts_json(&policy_facts.to_string()).map_err(domain_error)?;
     let native: Value = serde_json::from_str(&output)
         .map_err(|_| service_unavailable("PRESENTATION_POLICY.INVALID_NATIVE_RESULT"))?;
@@ -738,6 +747,11 @@ pub fn evaluate_verified_material_for_policy(
         authenticated_outer_jti.as_deref(),
         authenticated_issuer.as_ref(),
     );
+    if let Some(aggregate) = authenticated_frozen_aggregate.as_ref() {
+        aggregate
+            .restore_projection(&mut result)
+            .map_err(verification_error)?;
+    }
     if let Some(query) = authenticated_sd_jwt_query.as_ref() {
         // Keep the precise observation from the sealed native query. The
         // adjacent facts/result JSON cannot supply or relabel this clock.
