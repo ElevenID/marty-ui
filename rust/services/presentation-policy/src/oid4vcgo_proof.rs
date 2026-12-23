@@ -21,7 +21,9 @@ enum Reply {
 }
 
 fn unavailable() -> PresentationVerificationError {
-    PresentationVerificationError::Failed("PRESENTATION_POLICY.OID4VCGO_PROOF_UNAVAILABLE".into())
+    // Keep infrastructure failures retryable; an invalid credential is a
+    // distinct successful worker exchange returning Reply::Rejected.
+    PresentationVerificationError::Unavailable
 }
 
 pub(crate) async fn verify_sd_jwt(
