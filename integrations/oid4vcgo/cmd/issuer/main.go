@@ -1161,9 +1161,15 @@ func frozenMdocIssuerID(der []byte) string {
 
 func (op frozenCredentialSetOperation) verify() error {
 	const maxCredentials = 64
-	if op.Nonce == "" || len(op.Items) < 2 || len(op.Items) > maxCredentials ||
+	// A credential-set query may select only one presentation. Preserve the
+	// aggregate-only operation for queries without credential sets.
+	minItems := 2
+	if len(op.Query.CredentialSets) != 0 {
+		minItems = 1
+	}
+	if op.Nonce == "" || len(op.Items) < minItems || len(op.Items) > maxCredentials ||
 		len(op.Query.Credentials) == 0 || len(op.Query.Credentials) > maxCredentials ||
-		len(op.Query.CredentialSets) != 0 {
+		op.Query.Validate() != nil {
 		return denied
 	}
 	queries := make(map[string]dcql.CredentialQuery)
@@ -1265,11 +1271,10 @@ func (op frozenCredentialSetOperation) verify() error {
 		tokens[item.QueryID] = append(tokens[item.QueryID], item.Token)
 		expected[item.QueryID] = append(expected[item.QueryID], authority)
 	}
-	// Every query must be answered in this admitted profile. Leave the
-	// credential-set/alternative semantics to a later governed migration.
-	if len(tokens) != len(queries) {
-		return denied
-	}
+	// VerifyFrozenHAIPResponse checks exact DCQL coverage (including
+	// required and optional sets) using the original query, not a narrowed
+	// copy of the answered option. The all-items check below additionally
+	// forbids recovery by discarding a presented but invalid credential.
 	var resolver verifier.MdocIssuerKeyResolver
 	if len(allRoots) != 0 {
 		resolver = verifier.X5ChainIssuerKeyResolver{Roots: roots, Revocation: certrevocation.NoCheck{}}
