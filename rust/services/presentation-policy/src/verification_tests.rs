@@ -1637,6 +1637,83 @@ mod bounded_sd_jwt_query_evidence {
     }
 
     #[tokio::test]
+    async fn frozen_haip_sd_jwt_requires_the_full_verifier_before_policy_evidence() {
+        use base64::engine::general_purpose::STANDARD;
+
+        let fixture = Fixture::new();
+        // Public-only test certificate, issued by a separate synthetic CA.
+        // The private signing and CA keys are intentionally not retained.
+        let leaf = include_str!("../tests/fixtures/frozen_haip_verifier_leaf.b64").trim();
+        let certificate = STANDARD.decode(leaf).unwrap();
+        let audience = format!(
+            "x509_hash:{}",
+            URL_SAFE_NO_PAD.encode(Sha256::digest(certificate))
+        );
+        let token = presentation(&fixture.claims, &fixture.nonce, &audience, fixture.now);
+        let mut request = fixture.request_for_token(token);
+        request.audience = Some(audience.clone());
+        request
+            .oid4vp_transport
+            .as_mut()
+            .unwrap()
+            .verifier_client_id = audience.clone();
+        let key = P256SigningKey::from_bytes(&[83u8; 32].into()).unwrap();
+        let point = key.verifying_key().to_sec1_point(false);
+        request
+            .context
+            .insert("oid4vp_client_certificate_b64".into(), json!(leaf));
+        request.context.insert(
+            "oid4vp_frozen_haip_binding".into(),
+            json!({
+                "client_certificate_b64": leaf,
+                "client_id": audience,
+                "response_mode": "direct_post.jwt",
+                "response_uri": "https://verifier.example/submit",
+                "state": "frozen-state",
+                "response_state": "frozen-state",
+                "response_encryption_public_jwk": {
+                    "kty":"EC", "crv":"P-256", "alg":"ECDH-ES", "use":"enc",
+                    "kid":"oid4vp-haip-0123456789abcdef0123456789abcdef",
+                    "x":URL_SAFE_NO_PAD.encode(point.x().unwrap()),
+                    "y":URL_SAFE_NO_PAD.encode(point.y().unwrap()),
+                },
+            }),
+        );
+        let material = fixture.verify(&request).await;
+        let evidence = material
+            .authenticated_sd_jwt_query()
+            .expect("frozen HAIP must produce governed SD-JWT proof evidence");
+        assert!(evidence.matches_request(&fixture.policy, &request));
+        assert_eq!(
+            material.policy_facts()["credentials"][0]["signature_verified"],
+            true
+        );
+
+        // The old primitive would accept these same issuer and holder
+        // signatures; only full frozen verification knows the state or URI.
+        for (field, value) in [
+            ("response_state", json!("wrong")),
+            ("response_uri", json!("http://verifier.example/submit")),
+            ("client_certificate_b64", json!("wrong-certificate")),
+        ] {
+            let mut changed = request.clone();
+            changed
+                .context
+                .get_mut("oid4vp_frozen_haip_binding")
+                .unwrap()[field] = value;
+            assert!(!evidence.matches_request(&fixture.policy, &changed));
+            fixture.assert_no_evidence(field, &changed).await;
+        }
+        let mut malformed = request.clone();
+        malformed
+            .context
+            .insert("oid4vp_frozen_haip_binding".into(), Value::Null);
+        fixture
+            .assert_no_evidence("malformed binding", &malformed)
+            .await;
+    }
+
+    #[tokio::test]
     async fn ordinary_oid4vp_dcql_accepts_holder_bound_sd_jwt_without_subject() {
         let fixture = Fixture::new();
         assert!(fixture.policy.prerequisite_evidence_profile.is_none());

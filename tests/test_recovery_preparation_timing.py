@@ -462,9 +462,19 @@ def test_workflow_retains_tiny_failure_evidence_without_weakening_recovery():
         i for i, step in enumerate(contracts)
         if step.get("name") == "Exercise managed Policy evidence through Flow PostgreSQL commit"
     )
-    install = contracts[handoff - 1]
+    install_index = next(
+        i for i, step in enumerate(contracts)
+        if step.get("name") == "Install the pinned public credential worker for Policy and Flow proof verification"
+    )
+    install = contracts[install_index]
+    compile_index = next(
+        i for i, step in enumerate(contracts)
+        if step.get("name") == "Compile reusable Rust test executables"
+    )
+    assert install_index < compile_index < handoff
     assert install["run"] == steps[worker]["run"]
-    assert install["if"] == contracts[handoff]["if"] == "matrix.lane == 'contracts'"
+    assert install["if"] == "matrix.lane != 'renewal-unit'"
+    assert contracts[handoff]["if"] == "matrix.lane == 'contracts'"
     assert not install.get("continue-on-error")
     assert not steps[worker].get("continue-on-error")
     assert names[names.index(worker) + 1] == (
