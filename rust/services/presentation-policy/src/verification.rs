@@ -546,7 +546,12 @@ impl VerifiedFactsOrchestrator {
                 "OID4VP verification requires the complete frozen query and response",
             ));
         }
-        let aggregate_sd_jwt = associated.as_ref().is_some_and(|response| {
+        // Preserve the general Presentation Exchange association path. The
+        // sealed frozen aggregate proof is specific to DCQL.
+        let is_dcql = request.oid4vp_transport.as_ref().is_some_and(|transport| {
+            transport.query_kind == marty_oid4vp_contract::QueryKind::Dcql
+        });
+        let aggregate_sd_jwt = is_dcql && associated.as_ref().is_some_and(|response| {
             response.tokens.len() > 1
                 && response
                     .tokens

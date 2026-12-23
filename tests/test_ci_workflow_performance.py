@@ -4227,6 +4227,15 @@ def test_advanced_codeql_keeps_full_merge_and_scheduled_coverage() -> None:
             assert proof["if"] == "steps.scope.outputs.test_only_candidate == 'true'"
             assert "--emit-verified-flow-tests" in proof["with"]["script"]
             assert "--emit-verified-selfhost-tests" in proof["with"]["script"]
+            assert "--emit-reviewed-service-tests" in proof["with"]["script"]
+            assert "--emit-verified-leaves" in proof["with"]["script"]
+            assert proof["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+            assert proof["env"]["SOURCE_SHA"] == "${{ github.sha }}"
+            assert proof["env"]["BASE_SHA"] == "${{ github.event.pull_request.base.sha || '' }}"
+            assert proof["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha || github.sha }}"
+            reader = next(step for step in job["steps"] if step.get("name") == "Fetch locked private fork dependencies")
+            assert job["steps"].index(proof) < job["steps"].index(reader)
+            assert "steps.test_only.outputs.skip != 'true'" in reader["if"]
             init = next(
                 step for step in job["steps"]
                 if step.get("name") == "Initialize production-focused analysis"
@@ -4284,6 +4293,9 @@ def test_rust_codeql_test_only_scope_fails_closed() -> None:
     selfhost = "rust/crates/selfhost-acceptance/tests/support/selfhost_runtime_sidecar.rs"
     service_acceptance = "rust/crates/service-acceptance/tests/gateway_signing_acceptance.rs"
     signing_csca = "rust/services/signing-keys/tests/csca_lifecycle_behavior.rs"
+    device_test = "rust/services/device-registration/tests/behavior.rs"
+    compliance_test = "rust/services/compliance-profile/tests/service_behavior.rs"
+    oid4vp = "rust/crates/oid4vp-contract/tests/contract_vectors.rs"
     proofs = {
         "--emit-verified-flow-tests": {
             "status": 0,
@@ -4294,6 +4306,8 @@ def test_rust_codeql_test_only_scope_fails_closed() -> None:
             "status": 0,
             "stdout": service_acceptance + "\0" + signing_csca + "\0",
         },
+        "--emit-reviewed-service-tests": {"status": 0, "stdout": device_test + "\0" + compliance_test + "\0"},
+        "--emit-verified-leaves": {"status": 0, "stdout": oid4vp + "\0"},
     }
     harness = r"""
       const fs = require('node:fs');
@@ -4358,6 +4372,34 @@ def test_rust_codeql_test_only_scope_fails_closed() -> None:
     assert classify(exact)["skip"] == "true"
     assert classify([{"filename": service_acceptance, "status": "modified"}])["skip"] == "true"
     assert classify([{"filename": signing_csca, "status": "modified"}])["skip"] == "true"
+    for path in (device_test, compliance_test, oid4vp):
+        new_test = [{"filename": path, "status": "modified"}]
+        assert classify(new_test)["skip"] == "true"
+        assert "skip" not in classify(new_test, event="merge_group")
+        assert "skip" not in classify(new_test, codeql_config=config + "# changed\n")
+        assert "skip" not in classify(new_test + exact)
+        for status in ("added", "changed", "renamed"):
+            assert "skip" not in classify([{"filename": path, "status": status}])
+    failed_service_target = {**proofs, "--emit-reviewed-service-tests": {
+        "status": 1, "stdout": "", "stderr": "unreviewed target",
+    }}
+    assert "skip" not in classify([{"filename": device_test, "status": "modified"}],
+                                  proof_results=failed_service_target)
+    failed_oid4vp = {**proofs, "--emit-verified-leaves": {
+        "status": 1, "stdout": "", "stderr": "ownership changed",
+    }}
+    assert "skip" not in classify([{"filename": oid4vp, "status": "modified"}],
+                                  proof_results=failed_oid4vp)
+    assert "skip" not in classify([{
+        "filename": "rust/services/device-registration/tests/unreviewed.rs", "status": "modified",
+    }])
+    # Unrelated acceptance proofs no longer block a complete selected proof.
+    irrelevant_failure = {**proofs, "--emit-verified-flow-tests": {
+        "status": 1, "stdout": "", "stderr": "unrelated proof failed",
+    }}
+    assert classify([{"filename": device_test, "status": "modified"}],
+                    proof_results=irrelevant_failure)["skip"] == "true"
+    assert classify(exact, proof_results=irrelevant_failure)["skip"] == "true"
     assert classify([
         {"filename": service_acceptance, "status": "modified"},
         {"filename": selfhost, "status": "modified"},
