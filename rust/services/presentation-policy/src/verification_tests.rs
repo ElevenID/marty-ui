@@ -2988,7 +2988,11 @@ mod bounded_sd_jwt_query_evidence {
             ("/credentials/0/claims/0", "values", json!(["other"])),
             ("/credentials/0/claims/0", "id", json!(42)),
             ("/credentials/0/claims/0", "path", json!([42])),
-            ("/credentials/0/claims/0", "path", json!(["email", "nested"])),
+            (
+                "/credentials/0/claims/0",
+                "path",
+                json!(["email", "nested"]),
+            ),
         ] {
             let mut changed = fixture.request.clone();
             let query = &mut changed.oid4vp_transport.as_mut().unwrap().query_document;
