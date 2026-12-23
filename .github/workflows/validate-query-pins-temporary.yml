@@ -1,0 +1,25 @@
+name: Qualify query-scoped mdoc issuer pins (temporary)
+on:
+  push:
+    branches: ['validation/oid4vcgo-query-pins']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ElevenID/OID4VCgo
+          ref: '616e7be50c933d70e750c889141d8ed338c5df3d'
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - run: |
+          set -euo pipefail
+          go test -mod=readonly -race ./credential/mdoc ./verifier
+          go vet -mod=readonly ./credential/mdoc ./verifier
+          go mod download -json github.com/ElevenID/OID4VCgo@616e7be50c933d70e750c889141d8ed338c5df3d
