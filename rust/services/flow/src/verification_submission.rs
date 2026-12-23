@@ -326,8 +326,9 @@ pub async fn prepare_verification_submission(
             payload["response_mode"].as_str(),
             Some("direct_post.jwt" | "dc_api.jwt")
         ) {
-            let (_, _, public_key) = crate::request_object::stored_haip_key(&instance)
-                .ok_or(FlowVerificationSubmissionError::InvalidContext("haip_public_key"))?;
+            let (_, _, public_key) = crate::request_object::stored_haip_key(&instance).ok_or(
+                FlowVerificationSubmissionError::InvalidContext("haip_public_key"),
+            )?;
             evaluation_context.insert(
                 "oid4vp_frozen_haip_binding".into(),
                 frozen_haip_binding(
@@ -867,7 +868,10 @@ fn frozen_haip_binding(
     match payload["response_mode"].as_str() {
         Some("direct_post.jwt") => {
             let response_uri = required_context_string(context, "oid4vp_response_uri")?;
-            if url::Url::parse(response_uri).map_err(|_| invalid())?.scheme() != "https"
+            if url::Url::parse(response_uri)
+                .map_err(|_| invalid())?
+                .scheme()
+                != "https"
                 || payload["response_uri"].as_str() != Some(response_uri)
                 || context.get("haip_response_mode").and_then(Value::as_str)
                     != Some("direct_post.jwt")
@@ -1413,18 +1417,19 @@ mod tests {
             "response_mode": "direct_post.jwt",
             "response_uri": response_uri,
         });
-        let make = |context: &Value, payload: &Value, state: Option<&str>, audience: Option<&str>| {
-            frozen_haip_binding(
-                context.as_object().unwrap(),
-                payload,
-                instance_id,
-                client_id,
-                certificate,
-                &key,
-                state,
-                audience,
-            )
-        };
+        let make =
+            |context: &Value, payload: &Value, state: Option<&str>, audience: Option<&str>| {
+                frozen_haip_binding(
+                    context.as_object().unwrap(),
+                    payload,
+                    instance_id,
+                    client_id,
+                    certificate,
+                    &key,
+                    state,
+                    audience,
+                )
+            };
         let bound = make(&redirect, &redirect_payload, Some(instance_id), None).unwrap();
         assert_eq!(bound["client_certificate_b64"], certificate);
         assert_eq!(bound["response_encryption_public_jwk"], key);
