@@ -61,10 +61,7 @@ pub(crate) async fn verify_sd_jwt(
             .write_all(&(request.len() as u32).to_be_bytes())
             .await
             .map_err(|_| unavailable())?;
-        input
-            .write_all(&request)
-            .await
-            .map_err(|_| unavailable())?;
+        input.write_all(&request).await.map_err(|_| unavailable())?;
         input.shutdown().await.map_err(|_| unavailable())?;
         drop(input);
         let size = output.read_u32().await.map_err(|_| unavailable())? as usize;

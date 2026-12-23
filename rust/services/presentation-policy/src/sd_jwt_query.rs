@@ -757,7 +757,9 @@ impl SdJwtDcqlRequest {
             Ok(algorithm) if allowed_algorithms.contains(&algorithm) => algorithm,
             _ => return Ok(Err("SD-JWT algorithm is not allowed by the Trust Profile")),
         };
-        if digest_response_item(token, &self.query_id, "0").ok().as_ref()
+        if digest_response_item(token, &self.query_id, "0")
+            .ok()
+            .as_ref()
             != Some(&self.response_token_digest)
         {
             return Ok(Err(PROFILE_ERROR));
@@ -878,11 +880,9 @@ impl SdJwtDcqlRequest {
             || expires_at <= now
             || expires_at <= issued_at
             || claims.get("nbf").is_some_and(|value| {
-                value
-                    .as_u64()
-                    .is_none_or(|not_before| {
-                        not_before > self.observed_at.epoch_seconds() || not_before > now
-                    })
+                value.as_u64().is_none_or(|not_before| {
+                    not_before > self.observed_at.epoch_seconds() || not_before > now
+                })
             })
         {
             return Err("SD-JWT credential lifetime rejected");

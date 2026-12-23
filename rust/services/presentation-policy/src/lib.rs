@@ -12,6 +12,7 @@ pub mod grpc_security;
 pub mod grpc_service;
 pub mod http_service;
 pub mod native_kernel;
+mod oid4vcgo_proof;
 mod owner_channel;
 pub mod persistence;
 mod policy_contract;
@@ -23,7 +24,6 @@ mod profiled_jwt_vc;
 mod profiled_jwt_vc_tests;
 mod response_association;
 pub mod runtime;
-mod oid4vcgo_proof;
 mod sd_jwt_query;
 pub mod verification;
 
