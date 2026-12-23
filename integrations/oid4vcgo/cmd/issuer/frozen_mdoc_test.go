@@ -78,6 +78,14 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	signedSecond, err := mdoc.Issue(issuer, oid4vci.COSEES256, mdoc.Claims{
+		DocType: docType,
+		NameSpaces: map[string]map[string]any{namespace: {"given_name": "Second"}},
+		DeviceKey: &holder.PublicKey, Signed: now, ValidFrom: now, ValidUntil: now.Add(10 * time.Minute),
+	}, mdoc.IssueOptions{X5Chain: [][]byte{leaf.Raw}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	meta, err := dcql.NewMdocMeta(dcql.MdocMeta{DoctypeValue: docType})
 	if err != nil {
 		t.Fatal(err)
@@ -128,6 +136,76 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 			Binding: binding, Query: query, QueryID: queryID, Token: base64.RawURLEncoding.EncodeToString(raw),
 			Nonce: nonce, DocType: docType, IssuerID: "x509-sha256:" + hex.EncodeToString(fingerprint[:]),
 			RootsPEM: []string{string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))},
+		}
+		const secondQueryID = "mdl_second"
+		secondRaw, err := oid4vpmdoc.MarshalDeviceResponse(oid4vpmdoc.Document{
+			DocType: docType, IssuerSigned: signedSecond, DeviceSigned: device,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setQuery := dcql.Query{Credentials: append([]dcql.CredentialQuery{}, query.Credentials...)}
+		setQuery.Credentials = append(setQuery.Credentials, dcql.CredentialQuery{
+			ID: secondQueryID, Format: "mso_mdoc", Meta: meta,
+			Claims: []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey(namespace), dcql.PathKey("given_name")}}},
+		})
+		set := frozenMdocSetOperation{
+			Binding: binding, Query: setQuery, Nonce: nonce, RootsPEM: valid.RootsPEM,
+			Items: []frozenMdocSetItem{
+				{QueryID: queryID, Token: valid.Token, IssuerID: valid.IssuerID, DocType: docType},
+				{QueryID: secondQueryID, Token: base64.RawURLEncoding.EncodeToString(secondRaw), IssuerID: valid.IssuerID, DocType: docType},
+			},
+		}
+		for _, tc := range []struct {
+			name   string
+			mutate func(*frozenMdocSetOperation)
+		}{
+			{"valid", nil},
+			{"missing-document", func(op *frozenMdocSetOperation) { op.Items = op.Items[:1] }},
+			{"extra-document", func(op *frozenMdocSetOperation) { op.Items = append(op.Items, op.Items[0]) }},
+			{"unrequested-query", func(op *frozenMdocSetOperation) { op.Items[1].QueryID = "other" }},
+			{"swapped-documents", func(op *frozenMdocSetOperation) {
+				op.Items[0].Token, op.Items[1].Token = op.Items[1].Token, op.Items[0].Token
+			}},
+			{"wrong-second-issuer", func(op *frozenMdocSetOperation) { op.Items[1].IssuerID = "x509-sha256:wrong" }},
+			{"wrong-second-doctype", func(op *frozenMdocSetOperation) { op.Items[1].DocType = "other" }},
+			{"wrong-nonce", func(op *frozenMdocSetOperation) { op.Nonce = "other" }},
+			{"leaf-as-root", func(op *frozenMdocSetOperation) {
+				op.RootsPEM = []string{string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))}
+			}},
+		} {
+			t.Run(binding.ResponseMode+"/set/"+tc.name, func(t *testing.T) {
+				var clone, input, output bytes.Buffer
+				if err := writeFrame(bufio.NewWriter(&clone), set); err != nil {
+					t.Fatal(err)
+				}
+				var op frozenMdocSetOperation
+				if err := readFrame(&clone, &op); err != nil {
+					t.Fatal(err)
+				}
+				if tc.mutate != nil {
+					tc.mutate(&op)
+				}
+				if err := writeFrame(bufio.NewWriter(&input), op); err != nil {
+					t.Fatal(err)
+				}
+				if err := runFrozenMdocSetProof(&input, &output); err != nil {
+					t.Fatal(err)
+				}
+				var reply struct {
+					Kind string `json:"kind"`
+				}
+				if err := readFrame(&output, &reply); err != nil {
+					t.Fatal(err)
+				}
+				want := "rejected"
+				if tc.mutate == nil {
+					want = "frozen_mdoc_set_accepted"
+				}
+				if reply.Kind != want {
+					t.Fatalf("aggregate proof response = %q, want %q", reply.Kind, want)
+				}
+			})
 		}
 		pinPEM := func(cert *x509.Certificate) string {
 			return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))

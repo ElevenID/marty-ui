@@ -962,17 +962,9 @@ func (op frozenMdocOperation) verify() error {
 	var resolver verifier.MdocIssuerKeyResolver
 	var pin []byte
 	if len(op.RootsPEM) != 0 {
-		roots := x509.NewCertPool()
-		certs, err := frozenMdocCertificates(op.RootsPEM)
+		roots, err := frozenMdocRoots(op.RootsPEM)
 		if err != nil {
 			return denied
-		}
-		for _, root := range certs {
-			if !root.BasicConstraintsValid || !root.IsCA ||
-				(root.KeyUsage != 0 && root.KeyUsage&x509.KeyUsageCertSign == 0) {
-				return denied
-			}
-			roots.AddCert(root)
 		}
 		resolver = verifier.X5ChainIssuerKeyResolver{
 			Roots: roots,
@@ -1044,6 +1036,25 @@ func (op frozenMdocOperation) verify() error {
 	return nil
 }
 
+func frozenMdocRoots(bundles []string) (*x509.CertPool, error) {
+	if len(bundles) == 0 || len(bundles) > 64 {
+		return nil, denied
+	}
+	certs, err := frozenMdocCertificates(bundles)
+	if err != nil {
+		return nil, denied
+	}
+	roots := x509.NewCertPool()
+	for _, root := range certs {
+		if !root.BasicConstraintsValid || !root.IsCA ||
+			(root.KeyUsage != 0 && root.KeyUsage&x509.KeyUsageCertSign == 0) {
+			return nil, denied
+		}
+		roots.AddCert(root)
+	}
+	return roots, nil
+}
+
 func frozenMdocCertificates(bundles []string) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
 	for _, bundle := range bundles {
@@ -1088,6 +1099,121 @@ func runFrozenMdocProof(in io.Reader, writer io.Writer) error {
 	return writeFrame(out, map[string]string{"kind": "frozen_mdoc_accepted"})
 }
 
+// A bounded aggregate admits only one frozen CA-rooted trust profile and
+// authenticates the complete original DCQL response, not per-item queries.
+type frozenMdocSetItem struct {
+	QueryID  string `json:"query_id"`
+	Token    string `json:"token"`
+	IssuerID string `json:"issuer_id"`
+	DocType  string `json:"doctype"`
+}
+
+type frozenMdocSetOperation struct {
+	Binding      frozenHAIPBinding   `json:"binding"`
+	Query        dcql.Query          `json:"query"`
+	Items        []frozenMdocSetItem `json:"items"`
+	Nonce        string              `json:"nonce"`
+	RootsPEM     []string            `json:"roots_pem"`
+	MaxClockSkew uint32              `json:"max_clock_skew_seconds"`
+}
+
+type frozenMdocSetIdentity struct {
+	queryID  string
+	issuerID string
+	docType  string
+}
+
+func (op frozenMdocSetOperation) verify() error {
+	const maxCredentials = 64
+	if op.Nonce == "" || len(op.Items) < 2 || len(op.Items) > maxCredentials ||
+		len(op.Query.Credentials) == 0 || len(op.Query.Credentials) > maxCredentials ||
+		len(op.Query.CredentialSets) != 0 {
+		return denied
+	}
+	queries := make(map[string]bool)
+	for _, query := range op.Query.Credentials {
+		if query.ID == "" || query.Format != "mso_mdoc" || queries[query.ID] {
+			return denied
+		}
+		queries[query.ID] = true
+	}
+	tokens := make(map[string][]string)
+	expected := make(map[frozenMdocSetIdentity]int)
+	for _, item := range op.Items {
+		if !queries[item.QueryID] || item.DocType == "" || item.IssuerID == "" ||
+			item.Token == "" || len(item.Token) > 262144 {
+			return denied
+		}
+		tokens[item.QueryID] = append(tokens[item.QueryID], item.Token)
+		id := frozenMdocSetIdentity{item.QueryID, item.IssuerID, item.DocType}
+		expected[id]++
+	}
+	// Every query must be answered in this admitted profile. Leave the
+	// credential-set/alternative semantics to a later governed migration.
+	if len(tokens) != len(queries) {
+		return denied
+	}
+	roots, err := frozenMdocRoots(op.RootsPEM)
+	if err != nil {
+		return denied
+	}
+	b := op.Binding
+	binding, public, err := b.productionInputs()
+	if err != nil {
+		return denied
+	}
+	result, err := verifier.VerifyFrozenHAIPResponse(context.Background(), binding, verifier.VerifyResponseRequest{
+		Query:                       op.Query,
+		Response:                    verifier.ParsedResponse{State: b.ResponseState, VPToken: tokens},
+		ExpectedNonce:               op.Nonce,
+		Origin:                      b.Origin,
+		ExpectedOrigins:             b.ExpectedOrigins,
+		ResponseEncryptionPublicKey: public,
+		MdocIssuerKeys: verifier.X5ChainIssuerKeyResolver{
+			Roots: roots, Revocation: certrevocation.NoCheck{},
+		},
+		IssuerAuthorized: func(_ context.Context, a verifier.IssuerAuthorization) error {
+			if a.Format != "mso_mdoc" || !slices.Equal(a.MatchedTypes, []string{a.Type}) ||
+				len(a.IssuerPin) != 0 || len(a.IssuerChain) == 0 || len(a.IssuerAnchor) == 0 ||
+				bytes.Equal(a.IssuerChain[0], a.IssuerAnchor) {
+				return denied
+			}
+			fingerprint := sha256.Sum256(a.IssuerChain[0])
+			id := frozenMdocSetIdentity{a.CredentialQueryID, "x509-sha256:" + hex.EncodeToString(fingerprint[:]), a.Type}
+			if expected[id] <= 0 {
+				return denied
+			}
+			expected[id]--
+			return nil
+		},
+		MaxClockSkew: time.Duration(op.MaxClockSkew) * time.Second,
+		// Core revalidates every retained owner and status observation
+		// at the final common clock; the worker only authenticates proofs.
+		NoStatusCheck: true,
+	})
+	if err != nil || len(result.Discarded) != 0 || len(result.Credentials) != len(op.Items) {
+		return denied
+	}
+	for _, count := range expected {
+		if count != 0 {
+			return denied
+		}
+	}
+	return nil
+}
+
+func runFrozenMdocSetProof(in io.Reader, writer io.Writer) error {
+	var op frozenMdocSetOperation
+	if readFrame(in, &op) != nil {
+		return denied
+	}
+	out := bufio.NewWriter(writer)
+	if op.verify() != nil {
+		return writeFrame(out, map[string]string{"kind": "rejected"})
+	}
+	return writeFrame(out, map[string]string{"kind": "frozen_mdoc_set_accepted"})
+}
+
 func main() {
 	var err error
 	switch {
@@ -1099,6 +1225,8 @@ func main() {
 		err = runSDJWTProof(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--verify-frozen-mdoc":
 		err = runFrozenMdocProof(os.Stdin, os.Stdout)
+	case len(os.Args) == 2 && os.Args[1] == "--verify-frozen-mdoc-set":
+		err = runFrozenMdocSetProof(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--verify-mdoc-proof":
 		err = runMdocProof(os.Stdin, os.Stdout)
 	default:
