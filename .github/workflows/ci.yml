@@ -1098,6 +1098,14 @@ jobs:
           set -euo pipefail
           command -v bash
           command -v envsubst
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        if: matrix.lane != 'renewal-unit'
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Install the pinned public credential worker for Policy and Flow proof verification
+        if: matrix.lane != 'renewal-unit'
+        run: bash scripts/ci/install-oid4vcgo-issuer.sh
       - name: Restore the attested public compiler seed for Rust Contracts
         id: restore-public-rust-seed
         if: matrix.lane == 'contracts' && runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
@@ -2137,14 +2145,6 @@ jobs:
           issuance_test=verification_prerequisite::tests::prerequisite_postgres_fences_omission_retargeting_unsupported_writers_and_replay
           "${executables[0]}" "$issuance_test" --ignored --exact --list | grep -Fx "$issuance_test: test"
           run_timed issuance_prerequisite_fences "${executables[0]}" "$issuance_test" --ignored --exact --nocapture
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        if: matrix.lane == 'contracts'
-        with:
-          go-version: '1.27.5'
-          cache: false
-      - name: Install the pinned public credential worker for managed Policy evidence
-        if: matrix.lane == 'contracts'
-        run: bash scripts/ci/install-oid4vcgo-issuer.sh
       - name: Exercise managed Policy evidence through Flow PostgreSQL commit
         if: matrix.lane == 'contracts'
         working-directory: rust

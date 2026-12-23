@@ -313,6 +313,7 @@ LABEL org.opencontainers.image.source="https://github.com/ElevenID/marty-ui" \
       org.opencontainers.image.revision="${MARTY_UI_SHA}" \
       org.opencontainers.image.version="${MARTY_RELEASE_VERSION}"
 COPY --from=builder /build/rust/target/release/marty-presentation-policy /usr/local/bin/marty-presentation-policy
+COPY --from=oid4vcgo_issuer_builder --chmod=0555 /out/marty-oid4vcgo-issuer /usr/local/bin/marty-oid4vcgo-issuer
 COPY --chown=10001:10001 scripts/load-secrets-env.sh /usr/local/bin/load-secrets-env.sh
 ENV PRESENTATION_POLICY_SERVICE_PORT=8009 \
     PP_GRPC_PORT=9009 \

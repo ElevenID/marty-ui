@@ -902,6 +902,28 @@ impl VerifiedFactsOrchestrator {
             }
         }
         let mut evidence = self.kernel.verify(&context).await?;
+        let frozen_mdoc = if evidence.verified && format == DetectedCredentialFormat::Mdoc {
+            frozen_mdoc_request(
+                request,
+                selection,
+                resolved_certificate_policy.as_ref(),
+                &evidence,
+                &token,
+            )?
+        } else {
+            None
+        };
+        if let Some(proof) = frozen_mdoc {
+            if !crate::oid4vcgo_proof::verify_frozen_mdoc(proof).await? {
+                evidence.verified = false;
+                evidence.failure_reason = Some("Full frozen HAIP mdoc proof rejected".into());
+                evidence.presentation_verified = false;
+                evidence.holder_binding_verified = false;
+                evidence.challenge_verified = false;
+                evidence.audience_verified = false;
+                evidence.replay_check_verified = false;
+            }
+        }
         let profile_matches = match (&profiled_jwt_vc, &evidence.authenticated_profiled_jwt_vc) {
             (Some(request), Some(authenticated)) => context
                 .token
@@ -1993,6 +2015,66 @@ fn rejected_facts(
         "external_authorization": Value::Null,
         "presentation_count": 1,
     })
+}
+
+/// Full HAIP verification is currently admitted for a singleton CA-root-only
+/// mdoc query. Pin-only or mixed/multiple profiles retain mandatory dual proof;
+/// never represent a direct pin as an IACA. All inputs originate from trusted
+/// Flow transport or the authenticated credential and its governed profile.
+fn frozen_mdoc_request(
+    request: &EvaluatePresentationRequest,
+    selection: Option<&marty_oid4vp_contract::AssociatedResponseToken>,
+    certificate_policy: Option<&marty_verification::certificate_policy::ResolvedCertificatePolicy>,
+    evidence: &CredentialVerificationEvidence,
+    token: &str,
+) -> Result<Option<Value>, PresentationVerificationError> {
+    let (Some(certificate_policy), Some(binding), Some(transport), Some(selection)) = (
+        certificate_policy,
+        request.context.get("oid4vp_frozen_haip_binding"),
+        request.oid4vp_transport.as_ref(),
+        selection,
+    ) else {
+        return Ok(None);
+    };
+    if certificate_policy.roots_pem().is_empty()
+        || !certificate_policy.pins_pem().is_empty()
+        || transport.query_kind != marty_oid4vp_contract::QueryKind::Dcql
+        || transport.query_document["credentials"]
+            .as_array()
+            .is_none_or(|credentials| credentials.len() != 1)
+        || !transport
+            .associate_response()
+            .is_ok_and(|response| response.tokens.len() == 1)
+    {
+        return Ok(None);
+    }
+    if !request.trusted_internal_context
+        || !binding.is_object()
+        || binding["client_id"].as_str() != Some(transport.verifier_client_id.as_str())
+        || binding.get("client_certificate_b64")
+            != request.context.get("oid4vp_client_certificate_b64")
+        || selection.token != token
+    {
+        return Err(failed("Invalid frozen mdoc HAIP binding"));
+    }
+    let [doctype] = evidence.credential_types.as_slice() else {
+        return Err(failed("Missing authenticated mdoc type"));
+    };
+    let issuer = evidence
+        .issuer_id
+        .as_deref()
+        .ok_or_else(|| failed("Missing authenticated mdoc issuer"))?;
+    Ok(Some(json!({
+        "binding": binding,
+        "query": transport.query_document,
+        "query_id": selection.query_id,
+        "token": selection.token,
+        "nonce": transport.request_nonce,
+        "issuer_id": issuer,
+        "doctype": doctype,
+        "roots_pem": certificate_policy.roots_pem(),
+        "max_clock_skew_seconds": certificate_policy.max_clock_skew_seconds(),
+    })))
 }
 
 fn failed(message: &str) -> PresentationVerificationError {
