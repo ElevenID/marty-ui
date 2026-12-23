@@ -20,6 +20,8 @@ services/common/
 !scripts/ci/
 !scripts/ci/run-public-rust-build.sh
 !scripts/ci/public-sccache-stats.awk
+!scripts/ci/ci_seed_public_pki.py
+!scripts/ci/seed-container-public-pki.py
 rust/services/*/tests
 rust/crates/*/tests
 rust/acceptance/support/base_runtime_redis.rs
