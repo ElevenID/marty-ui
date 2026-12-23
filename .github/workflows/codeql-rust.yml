@@ -1,12 +1,7 @@
 name: CodeQL Rust
 
+# On-demand diagnostics only; never consume a PR or merge-queue runner.
 on:
-  pull_request:
-    branches: [main]
-  merge_group:
-    types: [checks_requested]
-  schedule:
-    - cron: "23 8 * * 1"
   workflow_dispatch:
 
 permissions:

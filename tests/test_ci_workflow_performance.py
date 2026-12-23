@@ -4168,7 +4168,7 @@ def test_ui_timing_refresh_checks_actual_reports(tmp_path: Path, scenario: str) 
         )
 
 
-def test_advanced_codeql_keeps_full_merge_and_scheduled_coverage() -> None:
+def test_codeql_is_manual_only_and_keeps_full_analysis() -> None:
     rust_source, rust_workflow = _workflow(
         ROOT / ".github" / "workflows" / "codeql-rust.yml"
     )
@@ -4187,15 +4187,11 @@ def test_advanced_codeql_keeps_full_merge_and_scheduled_coverage() -> None:
         (ROOT / ".github" / "stack-tag-policy.json").read_text(encoding="utf-8")
     )
 
-    assert "merge_group:" in rust_source
-    assert "merge_group:" in actions_source
-    assert "schedule:" in rust_source
-    assert "schedule:" in actions_source
-    assert "github.event_name == 'schedule'" in rust_source
     rust_events = rust_workflow.get("on") or rust_workflow[True]
     actions_events = actions_workflow.get("on") or actions_workflow[True]
-    assert rust_events["pull_request"] == {"branches": ["main"]}
-    assert actions_events["pull_request"] == {"branches": ["main"]}
+    # No PR, merge queue, push, or scheduled CodeQL runner expenditure.
+    assert rust_events == {"workflow_dispatch": None}
+    assert actions_events == {"workflow_dispatch": None}
     rust_job = rust_workflow["jobs"]["analyze-rust"]
     actions_job = actions_workflow["jobs"]["analyze-actions"]
     for job in (rust_job, actions_job):
@@ -4260,14 +4256,8 @@ def test_advanced_codeql_keeps_full_merge_and_scheduled_coverage() -> None:
     assert "rust/third_party/**" in production["paths-ignore"]
     assert full["paths"] == ["rust/**"]
     required = policy["required_workflows"]
-    assert {
-        "path": ".github/workflows/codeql-rust.yml",
-        "event": "merge_group",
-    } in required
-    assert {
-        "path": ".github/workflows/codeql-actions.yml",
-        "event": "merge_group",
-    } in required
+    assert all(item["path"] != ".github/workflows/codeql-rust.yml" for item in required)
+    assert all(item["path"] != ".github/workflows/codeql-actions.yml" for item in required)
     assert {
         "path": "dynamic/github-code-scanning/codeql",
         "event": "dynamic",

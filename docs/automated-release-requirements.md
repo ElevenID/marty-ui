@@ -121,10 +121,11 @@ and the pinned Nginx route suite. Standalone website build and crawler checks
 run in `ElevenID/website`; the retired Marty crawler jobs are absent from the
 closed CI roster.
 
-There is no marketing-only CI or CodeQL skip. The retained `website_only` plan
+There is no marketing-only CI skip. The retained `website_only` plan
 field must be false, including for restored historical marketing files. Every
-merge group runs the full qualification plan and both required CodeQL analyses.
-Existing exact Rust test-only pull-request rules retain their own proofs. See
+merge group runs the full CI qualification plan. CodeQL is available by manual
+dispatch only and is not required for a merge or release. Existing exact Rust
+test-only pull-request rules retain their own proofs. See
 [CI and release execution](ci-release-execution.md) for the current job and
 local-command boundaries.
 
