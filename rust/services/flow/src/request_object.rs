@@ -1,6 +1,10 @@
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
 use marty_oid4vci::presentation_request::PresentationRequestArtifacts;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use time::Duration;
 use uuid::Uuid;
@@ -13,6 +17,7 @@ pub(crate) const REQUEST_FORMAT: &str = "oauth-authz-req+jwt";
 pub(crate) const REQUEST_PURPOSE: &str = "oid4vp_request_signing";
 pub(crate) const REQUEST_ALGORITHM: &str = "ES256";
 const MIP_VERSION: &str = "0.3.1";
+pub(crate) const FROZEN_VERIFIER_CERTIFICATE: &str = "oid4vp_client_certificate_b64";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SignedRequestObject {
@@ -148,6 +153,12 @@ pub fn build_unsigned_url_query(
     let base = public_base_url.trim_end_matches('/');
     let response_uri = format!("{base}/v1/flows/instances/{}/submit", instance.id);
     let client_id = format!("redirect_uri:{response_uri}");
+    // An unsigned request cannot inherit a certificate claimed by its caller.
+    if context.contains_key(FROZEN_VERIFIER_CERTIFICATE) {
+        return Err(FlowRequestObjectError::InvalidIdentity(
+            "unsigned request cannot carry a frozen signing certificate".into(),
+        ));
+    }
     let metadata = selected_client_metadata(base, options, profiled);
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
     for (name, value) in [
@@ -351,6 +362,25 @@ async fn build_profiled_request_object_inner(
             resolve_oid4vp_client_identity(&identity, &response_uri, options)?;
         (client_id, Some(verifier_did), request_x5c)
     };
+    let request_leaf = match request_x5c.as_deref() {
+        Some(chain) => {
+            let leaf = chain.first().ok_or(FlowRequestObjectError::Serialization)?;
+            if !certificate_matches_client_id(leaf, &client_id) {
+                return Err(FlowRequestObjectError::InvalidIdentity(
+                    "request signing certificate does not match the client ID".into(),
+                ));
+            }
+            Some(leaf.as_str())
+        }
+        None => None,
+    };
+    if let Some(existing) = context.get(FROZEN_VERIFIER_CERTIFICATE) {
+        if request_leaf.is_none() || existing.as_str() != request_leaf {
+            return Err(FlowRequestObjectError::InvalidIdentity(
+                "verifier signing certificate changed after the request was created".into(),
+            ));
+        }
+    }
     if !is_siop {
         validate_existing_client_identity(
             context.get("oid4vp_client_id").and_then(Value::as_str),
@@ -494,6 +524,11 @@ async fn build_profiled_request_object_inner(
         context.insert("siop_client_id".into(), json!(client_id));
     } else {
         context.insert("oid4vp_client_id".into(), json!(client_id));
+        if let Some(leaf) = request_leaf {
+            // The exact leaf used in the protected request header, not a
+            // later certificate lookup or a wallet-supplied certificate.
+            context.insert(FROZEN_VERIFIER_CERTIFICATE.into(), json!(leaf));
+        }
         context.insert(
             "oid4vp_response_uri".into(),
             if dc_api {
@@ -720,6 +755,43 @@ pub(crate) fn resolve_oid4vp_client_identity(
     }
 }
 
+// RFC 7515 x5c uses standard base64, while the x509_hash client
+// identifier uses base64url of the SHA-256 of the exact DER leaf.
+fn certificate_matches_client_id(leaf: &str, client_id: &str) -> bool {
+    if leaf.is_empty() || leaf.len() > 87_384 {
+        return false;
+    }
+    let Ok(der) = STANDARD.decode(leaf) else {
+        return false;
+    };
+    !der.is_empty()
+        && der.len() <= 65_536
+        && STANDARD.encode(&der) == leaf
+        && client_id.strip_prefix("x509_hash:")
+            == Some(URL_SAFE_NO_PAD.encode(Sha256::digest(&der)).as_str())
+}
+
+/// Retained certificate data is public but must be bound to the exact
+/// authenticated request client ID. Existing pre-migration requests have no
+/// certificate here and may continue through their existing verifier.
+pub(crate) fn frozen_verifier_certificate<'a>(
+    context: &'a Map<String, Value>,
+    client_id: &str,
+) -> Result<Option<&'a str>, FlowRequestObjectError> {
+    let Some(value) = context.get(FROZEN_VERIFIER_CERTIFICATE) else {
+        return Ok(None);
+    };
+    let leaf = value
+        .as_str()
+        .filter(|leaf| certificate_matches_client_id(leaf, client_id))
+        .ok_or_else(|| {
+            FlowRequestObjectError::InvalidIdentity(
+                "frozen verifier signing certificate does not match the request".into(),
+            )
+        })?;
+    Ok(Some(leaf))
+}
+
 fn validate_existing_client_identity(
     existing: Option<&str>,
     client_id: &str,
@@ -915,4 +987,36 @@ fn record_presentation_message(
         ))?
         .insert("presentation_request".into(), message);
     Ok(())
+}
+
+#[cfg(test)]
+mod frozen_certificate_tests {
+    use super::*;
+
+    #[test]
+    fn exact_leaf_is_required_for_frozen_certificate_binding() {
+        let leaf = STANDARD.encode(b"synthetic public DER bytes");
+        let client_id = format!(
+            "x509_hash:{}",
+            URL_SAFE_NO_PAD.encode(Sha256::digest(b"synthetic public DER bytes"))
+        );
+        let mut context = Map::new();
+        assert_eq!(
+            frozen_verifier_certificate(&context, &client_id).unwrap(),
+            None
+        );
+        context.insert(FROZEN_VERIFIER_CERTIFICATE.into(), json!(leaf));
+        assert_eq!(
+            frozen_verifier_certificate(&context, &client_id).unwrap(),
+            Some(leaf.as_str())
+        );
+        assert!(frozen_verifier_certificate(&context, "redirect_uri:https://example.org").is_err());
+        context.insert(
+            FROZEN_VERIFIER_CERTIFICATE.into(),
+            json!(STANDARD.encode(b"another leaf")),
+        );
+        assert!(frozen_verifier_certificate(&context, &client_id).is_err());
+        context.insert(FROZEN_VERIFIER_CERTIFICATE.into(), Value::Null);
+        assert!(frozen_verifier_certificate(&context, &client_id).is_err());
+    }
 }
