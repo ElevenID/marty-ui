@@ -321,6 +321,27 @@ pub async fn prepare_verification_submission(
             crate::request_object::FROZEN_VERIFIER_CERTIFICATE.into(),
             json!(leaf),
         );
+        let payload = &instance.context["mip_messages"]["presentation_request"]["payload"];
+        if matches!(
+            payload["response_mode"].as_str(),
+            Some("direct_post.jwt" | "dc_api.jwt")
+        ) {
+            let (_, _, public_key) = crate::request_object::stored_haip_key(&instance)
+                .ok_or(FlowVerificationSubmissionError::InvalidContext("haip_public_key"))?;
+            evaluation_context.insert(
+                "oid4vp_frozen_haip_binding".into(),
+                frozen_haip_binding(
+                    context,
+                    payload,
+                    &instance.id,
+                    &oid4vp_transport.verifier_client_id,
+                    leaf,
+                    public_key,
+                    input.state.as_deref(),
+                    input.audience_override.as_deref(),
+                )?,
+            );
+        }
     }
     if expected_policy_digest
         .as_deref()
@@ -761,11 +782,10 @@ pub(crate) fn is_dc_api_mdl(context: &Value) -> bool {
         )
 }
 
-fn dc_api_transcript(
-    context: &Map<String, Value>,
+fn bound_dc_api_origin<'a>(
+    context: &'a Map<String, Value>,
     audience: Option<&str>,
-    nonce: &str,
-) -> Result<Vec<u8>, FlowVerificationSubmissionError> {
+) -> Result<&'a str, FlowVerificationSubmissionError> {
     let invalid = || FlowVerificationSubmissionError::InvalidContext("dc_api_handover");
     let origin = required_context_string(context, "dc_api_last_origin")?;
     let url = url::Url::parse(origin).map_err(|_| invalid())?;
@@ -785,6 +805,16 @@ fn dc_api_transcript(
     {
         return Err(invalid());
     }
+    Ok(origin)
+}
+
+fn dc_api_transcript(
+    context: &Map<String, Value>,
+    audience: Option<&str>,
+    nonce: &str,
+) -> Result<Vec<u8>, FlowVerificationSubmissionError> {
+    let invalid = || FlowVerificationSubmissionError::InvalidContext("dc_api_handover");
+    let origin = bound_dc_api_origin(context, audience)?;
     let key = context
         .get("oid4vp_response_encryption_jwk")
         .ok_or_else(invalid)?;
@@ -804,6 +834,79 @@ fn dc_api_transcript(
     bytes.clear();
     ciborium::into_writer(&transcript, &mut bytes).map_err(|_| invalid())?;
     Ok(bytes)
+}
+
+/// Public-only input for the signer-independent production verifier. The
+/// caller has already established the exact certificate binding and resolved
+/// the Flow-scoped response key. Neither the wallet nor Policy chooses these
+/// fields, and the original query and nonce travel in Oid4vpEvaluationTransportV1.
+#[allow(clippy::too_many_arguments)]
+fn frozen_haip_binding(
+    context: &Map<String, Value>,
+    payload: &Value,
+    instance_id: &str,
+    client_id: &str,
+    certificate: &str,
+    public_key: &Value,
+    response_state: Option<&str>,
+    audience: Option<&str>,
+) -> Result<Value, FlowVerificationSubmissionError> {
+    let invalid = || FlowVerificationSubmissionError::InvalidContext("frozen_haip_binding");
+    if context.get("oid4vp_response_encryption_jwk") != Some(public_key)
+        || context.get("haip_response_encryption_public_jwk") != Some(public_key)
+        || payload["client_id"].as_str() != Some(client_id)
+        || payload["mip_flow_instance_id"].as_str() != Some(instance_id)
+    {
+        return Err(invalid());
+    }
+    let mut binding = json!({
+        "client_certificate_b64": certificate,
+        "client_id": client_id,
+        "response_encryption_public_jwk": public_key,
+    });
+    match payload["response_mode"].as_str() {
+        Some("direct_post.jwt") => {
+            let response_uri = required_context_string(context, "oid4vp_response_uri")?;
+            if url::Url::parse(response_uri).map_err(|_| invalid())?.scheme() != "https"
+                || payload["response_uri"].as_str() != Some(response_uri)
+                || context.get("haip_response_mode").and_then(Value::as_str)
+                    != Some("direct_post.jwt")
+            {
+                return Err(invalid());
+            }
+            let expected_state = required_context_string(context, "oid4vp_expected_state")?;
+            if !constant_time_equal(expected_state, instance_id)
+                || response_state.is_none_or(|state| !constant_time_equal(state, expected_state))
+            {
+                return Err(FlowVerificationSubmissionError::StateMismatch);
+            }
+            binding["response_mode"] = json!("direct_post.jwt");
+            binding["response_uri"] = json!(response_uri);
+            binding["state"] = json!(expected_state);
+            binding["response_state"] = json!(response_state);
+        }
+        Some("dc_api.jwt") => {
+            let origin = bound_dc_api_origin(context, audience)?;
+            if response_state.is_some()
+                || !payload["response_uri"].is_null()
+                || context
+                    .get("oid4vp_expected_state")
+                    .is_some_and(|state| !state.is_null())
+            {
+                return Err(invalid());
+            }
+            let origins = context
+                .get("dc_api_expected_origins")
+                .and_then(Value::as_array)
+                .filter(|origins| origins.iter().all(Value::is_string))
+                .ok_or_else(invalid)?;
+            binding["response_mode"] = json!("dc_api.jwt");
+            binding["origin"] = json!(origin);
+            binding["expected_origins"] = json!(origins);
+        }
+        _ => return Err(invalid()),
+    }
+    Ok(binding)
 }
 
 fn evaluation_transport(
@@ -1287,6 +1390,81 @@ mod tests {
             changed.insert(name.into(), value);
             assert!(dc_api_transcript(&changed, audience, &nonce).is_err());
         }
+    }
+
+    #[test]
+    fn frozen_haip_handoff_keeps_redirect_and_dc_api_routes_distinct() {
+        let key = json!({"kty":"EC","crv":"P-256","x":"x","y":"y"});
+        let client_id = "x509_hash:fixture";
+        let certificate = "public-leaf";
+        let instance_id = "instance";
+        let origin = "https://verifier.example";
+        let response_uri = "https://verifier.example/submit";
+        let redirect = json!({
+            "oid4vp_response_uri": response_uri,
+            "oid4vp_expected_state": instance_id,
+            "haip_response_mode": "direct_post.jwt",
+            "oid4vp_response_encryption_jwk": key,
+            "haip_response_encryption_public_jwk": key,
+        });
+        let redirect_payload = json!({
+            "client_id": client_id,
+            "mip_flow_instance_id": instance_id,
+            "response_mode": "direct_post.jwt",
+            "response_uri": response_uri,
+        });
+        let make = |context: &Value, payload: &Value, state: Option<&str>, audience: Option<&str>| {
+            frozen_haip_binding(
+                context.as_object().unwrap(),
+                payload,
+                instance_id,
+                client_id,
+                certificate,
+                &key,
+                state,
+                audience,
+            )
+        };
+        let bound = make(&redirect, &redirect_payload, Some(instance_id), None).unwrap();
+        assert_eq!(bound["client_certificate_b64"], certificate);
+        assert_eq!(bound["response_encryption_public_jwk"], key);
+        assert_eq!(bound["response_uri"], response_uri);
+        assert_eq!(bound["state"], instance_id);
+        assert_eq!(bound["response_state"], instance_id);
+        assert!(bound.get("expected_origins").is_none());
+        assert!(make(&redirect, &redirect_payload, Some("wrong"), None).is_err());
+        let mut altered = redirect.clone();
+        altered["oid4vp_response_encryption_jwk"]["x"] = json!("changed");
+        assert!(make(&altered, &redirect_payload, Some(instance_id), None).is_err());
+        let mut wrong_uri = redirect.clone();
+        wrong_uri["oid4vp_response_uri"] = json!("https://other.example/submit");
+        assert!(make(&wrong_uri, &redirect_payload, Some(instance_id), None).is_err());
+
+        let dc_api = json!({
+            "dc_api_last_origin": origin, "dc_api_expected_origins": [origin],
+            "dc_api_protocol": "openid4vp-v1-signed", "dc_api_response_mode": "dc_api.jwt",
+            "dc_api_last_response_mode": "dc_api.jwt",
+            "oid4vp_response_encryption_jwk": key, "haip_response_encryption_public_jwk": key,
+        });
+        let dc_api_payload = json!({
+            "client_id": client_id, "mip_flow_instance_id": instance_id,
+            "response_mode": "dc_api.jwt", "response_uri": null,
+        });
+        let audience = "origin:https://verifier.example";
+        let bound = make(&dc_api, &dc_api_payload, None, Some(audience)).unwrap();
+        assert_eq!(bound["origin"], origin);
+        assert_eq!(bound["expected_origins"], json!([origin]));
+        assert!(bound.get("response_uri").is_none());
+        assert!(bound.get("state").is_none());
+        assert!(bound.get("response_state").is_none());
+        assert!(make(&dc_api, &dc_api_payload, Some(instance_id), Some(audience)).is_err());
+        assert!(make(
+            &dc_api,
+            &dc_api_payload,
+            None,
+            Some("origin:https://other.example")
+        )
+        .is_err());
     }
 
     #[test]
