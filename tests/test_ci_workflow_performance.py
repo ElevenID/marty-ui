@@ -127,7 +127,7 @@ def test_installed_operator_reuses_required_native_build_when_selected() -> None
     jobs = workflow["jobs"]
     native = jobs["test-native-operator"]
     assert native["if"] == (
-        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.applicant_stream_only == 'false'"
+        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'"
     )
     assert native["strategy"]["matrix"]["include"] == [
         {
@@ -896,7 +896,7 @@ done < "$SYNTHETIC_PATHS_FILE"
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
                 and (include_didcomm_plan or key != "didcomm_release_test_only")
-                and key not in {"release_policy_test_only", "acme_fixture_only", "applicant_stream_only"}
+                and key not in {"release_policy_test_only", "acme_fixture_only", "service_packages_only"}
             )
         }
         for output in (
@@ -1179,7 +1179,7 @@ def test_verified_contract_test_sources_select_contracts_only_on_pr(
     assert on_main["rust_matrix"] == '["contracts","flow","selfhost"]'
     jobs = _workflow(CI_PATH)[1]["jobs"]
     assert jobs["test-rust-services"]["if"] == (
-        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.applicant_stream_only == 'false'"
+        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'"
     )
     contract_steps = jobs["test-rust-services"]["steps"]
     [workspace_owner] = [
@@ -1553,7 +1553,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "python",
         "rust",
         "rust_runtime",
-        "applicant_stream_only",
+        "service_packages_only",
         "acme_fixture_only",
         "rust_matrix",
         "openbao",
@@ -1665,7 +1665,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             selector = "development_ui" if name == "fast-feedback" else flag
             expected = f"needs.changes.outputs.{selector} == 'true'"
             if name in {"test-rust-services", "test-native-operator"}:
-                expected += " && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.applicant_stream_only == 'false'"
+                expected += " && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'"
             if name in {"test-ui", "test-website"}:
                 expected += " && needs.changes.outputs.ui_source_only == 'false'"
             assert jobs[name]["if"] == expected
@@ -1742,12 +1742,12 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
                 active.update(names)
         if "ui_source_only" in selected:
             active.difference_update({"test-ui", "test-website"})
-        if {"acme_fixture_only", "applicant_stream_only"} & selected:
+        if {"acme_fixture_only", "service_packages_only"} & selected:
             active.difference_update({"test-rust-services", "test-native-operator"})
         if selected & {"ui", "python", "rust", "release"}:
             active.add("public-protocol-contract")
         if selected & {"release", "verification"} or (
-            "rust" in selected and not {"acme_fixture_only", "applicant_stream_only"} & selected
+            "rust" in selected and not {"acme_fixture_only", "service_packages_only"} & selected
         ):
             active.add("test-release-contracts")
         results = {
@@ -1763,7 +1763,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         )
         environment.update(selection_overrides or {})
         environment.setdefault("WEBSITE_ONLY", "false")
-        environment["APPLICANT_STREAM_ONLY"] = str("applicant_stream_only" in selected).lower()
+        environment["SERVICE_PACKAGES_ONLY"] = str("service_packages_only" in selected).lower()
         environment["ACME_FIXTURE_ONLY"] = str("acme_fixture_only" in selected).lower()
         environment.setdefault("SHARED_SELFHOST_SELECTED", "false")
         environment.setdefault("SHARED_SELFHOST_RESULT", "skipped")
@@ -1816,7 +1816,7 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         assert exercise(("ui", "security"), {name: "skipped"}).returncode != 0
     assert exercise(("rust",), {"test-rust-services": "skipped"}).returncode != 0
     assert exercise(("rust",), leaf_only=True).returncode == 0
-    paired_flags = ("rust", "applicant_stream_only")
+    paired_flags = ("rust", "service_packages_only")
     paired_matrix = {"RUST_MATRIX": '["applicant-stream"]'}
     def paired_result(**kwargs):
         return exercise(paired_flags, leaf_only=True, selection_overrides=paired_matrix, **kwargs)
@@ -2077,7 +2077,7 @@ def test_independent_rust_lanes_remain_required_without_transferring_builds() ->
     assert probe["needs"] == ["changes"]
     assert probe["if"] == "needs.changes.outputs.rust_runtime == 'true'"
     assert jobs["test-rust-services"]["if"] == (
-        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.applicant_stream_only == 'false'"
+        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'"
     )
     lint = jobs["rust-lint-policy"]
     assert lint["if"] == "needs.changes.outputs.rust == 'true'"
@@ -5750,25 +5750,26 @@ def test_fast_feedback_executes_paired_tests_from_the_exact_merge(tmp_path):
     assert run().returncode != 0
 
 
-def test_paired_service_commands_run_both_packages_and_fail_closed():
+@pytest.mark.parametrize("group,packages", [
+    ("applicant-stream", "-p marty-applicant -p marty-event-stream"),
+    ("notification", "-p marty-notification"),
+    ("revocation-profile", "-p marty-revocation-profile"),
+])
+def test_service_package_commands_fail_closed(group, packages):
     jobs = _workflow(CI_PATH)[1]["jobs"]
-    steps = {step.get("name"): step for step in jobs["rust-lint-policy"]["steps"]}
-    tests = steps["Test Applicant and Event Stream together"]
-    lint = steps["Lint Rust services"]
-    assert tests["if"] == "needs.changes.outputs.applicant_stream_only == 'true'"
-    assert lint["env"]["APPLICANT_STREAM_ONLY"] == "${{ needs.changes.outputs.applicant_stream_only }}"
-    for step, command in [
-        (tests, "test --locked -p marty-applicant -p marty-event-stream"),
-        (lint, "clippy --locked -p marty-applicant -p marty-event-stream --all-targets -- -D warnings"),
-    ]:
-        assert step["working-directory"] == "rust"
-        assert not step.get("continue-on-error")
-        for code in (0, 17):
-            result = subprocess.run(
-                ["bash", "-c", 'cargo() { echo "$*"; return "$CODE"; }\n' + step["run"]],
-                env={**os.environ, "PRIVATE_FORKS_ENABLED": "true", "CODE": str(code),
-                     "APPLICANT_STREAM_ONLY": "true", "GITHUB_EVENT_NAME": "pull_request"},
-                capture_output=True, text=True,
-            )
-            assert result.stdout.strip() == command
-            assert result.returncode == code
+    step = next(s for s in jobs["rust-lint-policy"]["steps"] if s.get("name") == "Lint Rust services")
+    assert step["env"]["SERVICE_PACKAGES_ONLY"] == "${{ needs.changes.outputs.service_packages_only }}"
+    assert step["env"]["SERVICE_MATRIX"] == "${{ needs.changes.outputs.rust_matrix }}"
+    assert step["working-directory"] == "rust"
+    assert not step.get("continue-on-error")
+    for failure in ("none", "test", "clippy", "unknown"):
+        result = subprocess.run(
+            ["bash", "-c", 'cargo() { echo "$*"; [[ "$1" != "$FAIL" ]]; }\n' + step["run"]],
+            env={**os.environ, "PRIVATE_FORKS_ENABLED": "true", "FAIL": failure,
+                 "SERVICE_PACKAGES_ONLY": "true", "GITHUB_EVENT_NAME": "pull_request",
+                 "SERVICE_MATRIX": json.dumps([group if failure != "unknown" else "unknown"])},
+            capture_output=True, text=True,
+        )
+        expected = [f"test --locked {packages}", f"clippy --locked {packages} --all-targets -- -D warnings"]
+        assert result.stdout.splitlines() == expected[:{"test": 1, "unknown": 0}.get(failure, 2)]
+        assert (result.returncode == 0) == (failure == "none")

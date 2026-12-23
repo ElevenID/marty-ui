@@ -14,7 +14,7 @@ import sys
 
 FLAGS = (
     "all", "ui", "ui_source_only", "website", "website_only", "entrypoint_docs_only", "python", "rust", "rust_runtime",
-    "applicant_stream_only", "acme_fixture_only", "openbao", "helm_chart", "rollback_test_only", "didcomm_release_test_only", "k8s_policy_test_only",
+    "service_packages_only", "acme_fixture_only", "openbao", "helm_chart", "rollback_test_only", "didcomm_release_test_only", "k8s_policy_test_only",
     "release_policy_test_only", "release", "verification", "security",
 )
 FULL_MATRIX = ["contracts", "flow", "selfhost"]
@@ -227,10 +227,10 @@ def validate_flags(flags, matrix, event):
         raise ValueError("runtime without Rust ownership")
     if not isinstance(matrix, list) or not all(isinstance(v, str) for v in matrix):
         raise ValueError("invalid Rust matrix")
-    if flags["applicant_stream_only"]:
-        if (event != "pull_request" or matrix != ["applicant-stream"]
-                or {f for f in flags if flags[f]} != {"rust", "applicant_stream_only"}):
-            raise ValueError("invalid Applicant and Event Stream selection")
+    if flags["service_packages_only"]:
+        if (event != "pull_request" or matrix not in [["applicant-stream"], ["notification"], ["revocation-profile"]]
+                or {f for f in flags if flags[f]} != {"rust", "service_packages_only"}):
+            raise ValueError("invalid service package selection")
     elif flags["rust"] and not flags["rust_runtime"]:
         if event != "pull_request" or matrix not in [["contracts"], ["flow"], ["selfhost"], ["renewal-unit"]]:
             raise ValueError("invalid scoped Rust matrix")
@@ -260,7 +260,7 @@ def job_selection(flags):
     for job, flag in JOB_FLAGS.items():
         if flags["ui_source_only"] and job in {"test-ui", "test-website"}:
             continue
-        if (flags["acme_fixture_only"] or flags["applicant_stream_only"]) and job in {
+        if (flags["acme_fixture_only"] or flags["service_packages_only"]) and job in {
             "test-release-contracts", "test-rust-services", "test-native-operator"
         }:
             continue

@@ -954,21 +954,30 @@ def test_paired_ui_edits_require_exact_pr_and_keep_browser_and_security(tmp_path
 
 
 @pytest.mark.parametrize("case", [
-    "applicant", "stream", "both", "tests", "manifest", "mixed", "new", "deleted",
+    "notification", "revocation-profile", "cross-service", "applicant", "stream", "both", "tests", "manifest", "mixed", "new", "deleted",
     "symlink", "wrong-head", "merge_group",
 ])
-def test_applicant_and_stream_package_scope(tmp_path, case):
+def test_service_package_scope(tmp_path, case):
     repo, git, _ = fixture_repo(tmp_path)
     applicant = repo / "rust/services/applicant/src/service.rs"
     stream = repo / "rust/services/event-stream/src/grpc.rs"
     test = repo / "rust/services/applicant/tests/http_behavior.rs"
-    for path in (applicant, stream, test):
+    notification = repo / "rust/services/notification/src/domain.rs"
+    revocation = repo / "rust/services/revocation-profile/src/domain.rs"
+    for path in (applicant, stream, test, notification, revocation):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("before")
     git("add", ".")
     git("commit", "-qm", "service inputs")
     base = git("rev-parse", "HEAD")
-    if case == "deleted":
+    if case == "notification":
+        notification.write_text("after")
+    elif case == "revocation-profile":
+        revocation.write_text("after")
+    elif case == "cross-service":
+        notification.write_text("after")
+        revocation.write_text("after")
+    elif case == "deleted":
         applicant.unlink()
     elif case == "symlink":
         applicant.unlink()
@@ -1001,9 +1010,10 @@ def test_applicant_and_stream_package_scope(tmp_path, case):
     subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
                    check=True, capture_output=True, text=True)
     value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
-    scoped = case in {"applicant", "stream", "both", "tests"}
-    assert value["flags"]["applicant_stream_only"] is scoped
-    assert value["rust_matrix"] == (["applicant-stream"] if scoped else CI.FULL_MATRIX)
+    group = case if case in {"notification", "revocation-profile"} else "applicant-stream"
+    scoped = case in {"applicant", "stream", "both", "tests", "notification", "revocation-profile"}
+    assert value["flags"]["service_packages_only"] is scoped
+    assert value["rust_matrix"] == ([group] if scoped else CI.FULL_MATRIX)
     selected = set(value["selected_jobs"])
     assert {"rust-lint-policy", "rust-supply-chain", "public-protocol-contract"} <= selected
     for job in ("test-rust-services", "test-rust-feature-probe", "test-rust-service-images",

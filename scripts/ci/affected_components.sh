@@ -12,7 +12,7 @@ entrypoint_docs_only=false
 python=false
 rust=false
 rust_runtime=false
-applicant_stream_only=false
+service_packages_only=false
 acme_fixture_only=false
 rust_matrix='["contracts","flow","selfhost"]'
 openbao=false
@@ -98,14 +98,26 @@ else
   # existing Rust sources. Unknown history and structural edits stay broad.
   if (( ${#changed_files[@]} > 0 )) &&
      [[ "$(git rev-list --parents -n 1 HEAD)" == "$SOURCE_SHA $BASE_SHA $HEAD_SHA" ]]; then
-    applicant_stream_only=true
+    service_packages_only=true
+    service_group=''
     for path in "${changed_files[@]}"; do
-      if [[ ! "$path" =~ ^rust/services/(applicant|event-stream)/(src|tests)/[a-zA-Z0-9_]+\.rs$ ||
+      if [[ ! "$path" =~ ^rust/services/(applicant|event-stream|notification|revocation-profile)/(src|tests)/[a-zA-Z0-9_]+\.rs$ ||
             "$(git ls-tree "$BASE_SHA" -- "$path")" != '100644 blob '* ||
             "$(git ls-tree HEAD -- "$path")" != '100644 blob '* ]]; then
-        applicant_stream_only=false
+        service_packages_only=false
         break
       fi
+      case "$path" in
+        rust/services/applicant/*|rust/services/event-stream/*) group=applicant-stream ;;
+        rust/services/notification/*) group=notification ;;
+        rust/services/revocation-profile/*) group=revocation-profile ;;
+        *) service_packages_only=false; break ;;
+      esac
+      if [[ -n "$service_group" && "$service_group" != "$group" ]]; then
+        service_packages_only=false
+        break
+      fi
+      service_group="$group"
     done
   fi
 
@@ -624,9 +636,9 @@ fi
 
 if [[ "$rust" == true ]]; then
   rust_runtime=true
-  if [[ "$applicant_stream_only" == true ]]; then
+  if [[ "$service_packages_only" == true ]]; then
     rust_runtime=false
-    rust_matrix='["applicant-stream"]'
+    printf -v rust_matrix '["%s"]' "$service_group"
   elif [[ "${flow_test_only:-false}" == true && "$all" == false &&
           "$EVENT_NAME" == pull_request ]]; then
     rust_runtime=false
@@ -661,7 +673,7 @@ fi
   printf 'python=%s\n' "$python"
   printf 'rust=%s\n' "$rust"
   printf 'rust_runtime=%s\n' "$rust_runtime"
-  printf 'applicant_stream_only=%s\n' "$applicant_stream_only"
+  printf 'service_packages_only=%s\n' "$service_packages_only"
   printf 'acme_fixture_only=%s\n' "$acme_fixture_only"
   printf 'rust_matrix=%s\n' "$rust_matrix"
   printf 'openbao=%s\n' "$openbao"
