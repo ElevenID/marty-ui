@@ -61,6 +61,8 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 		UnknownExtKeyUsage: []asn1.ObjectIdentifier{mdoc.MDLDocumentSignerEKU},
 	}
 	leaf := create(issuerTemplate, root, issuer, ca)
+	issuerTemplate.SerialNumber = big.NewInt(4)
+	otherLeafWithSameKey := create(issuerTemplate, root, issuer, ca)
 	verifierTemplate := &x509.Certificate{
 		SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "Synthetic verifier"},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
@@ -126,6 +128,54 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 			Binding: binding, Query: query, QueryID: queryID, Token: base64.RawURLEncoding.EncodeToString(raw),
 			Nonce: nonce, DocType: docType, IssuerID: "x509-sha256:" + hex.EncodeToString(fingerprint[:]),
 			RootsPEM: []string{string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))},
+		}
+		pinPEM := func(cert *x509.Certificate) string {
+			return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
+		}
+		pinned := valid
+		pinned.RootsPEM, pinned.PinsPEM = nil, []string{pinPEM(leaf)}
+		for _, tc := range []struct {
+			name string
+			mutate func(*frozenMdocOperation)
+		}{
+			{"valid", nil},
+			{"same-key-different-certificate", func(op *frozenMdocOperation) { op.PinsPEM = []string{pinPEM(otherLeafWithSameKey)} }},
+			{"CA-as-pin", func(op *frozenMdocOperation) { op.PinsPEM = []string{pinPEM(root)} }},
+			{"mixed-pin-and-root", func(op *frozenMdocOperation) { op.RootsPEM = []string{pinPEM(root)} }},
+			{"malformed-pin", func(op *frozenMdocOperation) { op.PinsPEM = []string{"not a certificate"} }},
+			{"wrong-issuer", func(op *frozenMdocOperation) { op.IssuerID = "x509-sha256:wrong" }},
+			{"wrong-nonce", func(op *frozenMdocOperation) { op.Nonce = "wrong" }},
+		} {
+			t.Run(binding.ResponseMode+"/pin/"+tc.name, func(t *testing.T) {
+				var clone, input, output bytes.Buffer
+				if err := writeFrame(bufio.NewWriter(&clone), pinned); err != nil {
+					t.Fatal(err)
+				}
+				var op frozenMdocOperation
+				if err := readFrame(&clone, &op); err != nil {
+					t.Fatal(err)
+				}
+				if tc.mutate != nil {
+					tc.mutate(&op)
+				}
+				if err := writeFrame(bufio.NewWriter(&input), op); err != nil {
+					t.Fatal(err)
+				}
+				if err := runFrozenMdocProof(&input, &output); err != nil {
+					t.Fatal(err)
+				}
+				var reply struct { Kind string `json:"kind"` }
+				if err := readFrame(&output, &reply); err != nil {
+					t.Fatal(err)
+				}
+				want := "rejected"
+				if tc.mutate == nil {
+					want = "frozen_mdoc_accepted"
+				}
+				if reply.Kind != want {
+					t.Fatalf("pin proof response = %q, want %q", reply.Kind, want)
+				}
+			})
 		}
 		for _, tc := range []struct {
 			name string

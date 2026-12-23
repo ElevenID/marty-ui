@@ -941,6 +941,7 @@ type frozenMdocOperation struct {
 	IssuerID     string            `json:"issuer_id"`
 	DocType      string            `json:"doctype"`
 	RootsPEM     []string          `json:"roots_pem"`
+	PinsPEM      []string          `json:"pins_pem"`
 	MaxClockSkew uint32            `json:"max_clock_skew_seconds"`
 }
 
@@ -949,40 +950,57 @@ func (op frozenMdocOperation) verify() error {
 	if op.QueryID == "" || op.DocType == "" || op.Nonce == "" ||
 		len(op.Token) > 3*1024*1024 || len(op.Query.Credentials) != 1 ||
 		op.Query.Credentials[0].ID != op.QueryID || op.Query.Credentials[0].Format != "mso_mdoc" ||
-		len(op.RootsPEM) == 0 || len(op.RootsPEM) > 64 {
+		(len(op.RootsPEM) == 0) == (len(op.PinsPEM) == 0) || len(op.RootsPEM) > 64 || len(op.PinsPEM) > 64 {
 		return denied
 	}
 	binding, public, err := b.productionInputs()
 	if err != nil {
 		return denied
 	}
-	// Never use the host root store or promote a wallet-supplied certificate
-	// to a trust anchor. Core continues enforcing its full certificate policy.
-	roots := x509.NewCertPool()
-	for _, bundle := range op.RootsPEM {
-		if len(bundle) == 0 || len(bundle) > 64*1024 {
+	// Trust material comes only from the governed Core policy. A CA root
+	// and an exact signer pin are separate modes and never interchangeable.
+	var resolver verifier.MdocIssuerKeyResolver
+	var pin []byte
+	if len(op.RootsPEM) != 0 {
+		roots := x509.NewCertPool()
+		certs, err := frozenMdocCertificates(op.RootsPEM)
+		if err != nil {
 			return denied
 		}
-		rest := bytes.TrimSpace([]byte(bundle))
-		if len(rest) == 0 {
-			return denied
-		}
-		for len(rest) > 0 {
-			if !bytes.HasPrefix(rest, []byte("-----BEGIN CERTIFICATE-----")) {
-				return denied
-			}
-			block, remaining := pem.Decode(rest)
-			if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
-				return denied
-			}
-			root, err := x509.ParseCertificate(block.Bytes)
-			if err != nil || !root.BasicConstraintsValid || !root.IsCA ||
+		for _, root := range certs {
+			if !root.BasicConstraintsValid || !root.IsCA ||
 				(root.KeyUsage != 0 && root.KeyUsage&x509.KeyUsageCertSign == 0) {
 				return denied
 			}
 			roots.AddCert(root)
-			rest = bytes.TrimSpace(remaining)
 		}
+		resolver = verifier.X5ChainIssuerKeyResolver{
+			Roots: roots,
+			// Core's governed certificate revocation and owner status
+			// checks cannot be replaced by worker-local network calls.
+			Revocation: certrevocation.NoCheck{},
+		}
+	} else {
+		certs, err := frozenMdocCertificates(op.PinsPEM)
+		if err != nil {
+			return denied
+		}
+		for _, leaf := range certs {
+			if leaf.IsCA {
+				return denied
+			}
+			fingerprint := sha256.Sum256(leaf.Raw)
+			if "x509-sha256:"+hex.EncodeToString(fingerprint[:]) == op.IssuerID {
+				if pin != nil && !bytes.Equal(pin, leaf.Raw) {
+					return denied
+				}
+				pin = leaf.Raw
+			}
+		}
+		if pin == nil {
+			return denied
+		}
+		binding.MdocIssuerPinDER = pin
 	}
 	result, err := verifier.VerifyFrozenHAIPResponse(context.Background(), binding, verifier.VerifyResponseRequest{
 		Query: op.Query,
@@ -990,15 +1008,19 @@ func (op frozenMdocOperation) verify() error {
 		ExpectedNonce: op.Nonce,
 		Origin: b.Origin, ExpectedOrigins: b.ExpectedOrigins,
 		ResponseEncryptionPublicKey: public,
-		MdocIssuerKeys: verifier.X5ChainIssuerKeyResolver{
-			Roots: roots,
-			// Core's governed certificate revocation and owner status
-			// checks cannot be replaced by worker-local network calls.
-			Revocation: certrevocation.NoCheck{},
-		},
+		MdocIssuerKeys:              resolver,
 		IssuerAuthorized: func(_ context.Context, a verifier.IssuerAuthorization) error {
 			if a.Format != "mso_mdoc" || a.Type != op.DocType || a.CredentialQueryID != op.QueryID ||
-				!slices.Equal(a.MatchedTypes, []string{op.DocType}) || len(a.IssuerChain) == 0 ||
+				!slices.Equal(a.MatchedTypes, []string{op.DocType}) {
+				return denied
+			}
+			if pin != nil {
+				if !bytes.Equal(a.IssuerPin, pin) || len(a.IssuerChain) != 0 || len(a.IssuerAnchor) != 0 {
+					return denied
+				}
+				return nil
+			}
+			if len(a.IssuerPin) != 0 || len(a.IssuerChain) == 0 ||
 				len(a.IssuerAnchor) == 0 || bytes.Equal(a.IssuerChain[0], a.IssuerAnchor) {
 				return denied
 			}
@@ -1015,7 +1037,43 @@ func (op frozenMdocOperation) verify() error {
 		result.Credentials[0].CredentialQueryID != op.QueryID || result.Credentials[0].Format != "mso_mdoc" {
 		return denied
 	}
+	credential := result.Credentials[0]
+	if pin != nil && (!bytes.Equal(credential.IssuerPin, pin) || len(credential.IssuerChain) != 0 || len(credential.IssuerAnchor) != 0) {
+		return denied
+	}
 	return nil
+}
+
+func frozenMdocCertificates(bundles []string) ([]*x509.Certificate, error) {
+	var certs []*x509.Certificate
+	for _, bundle := range bundles {
+		if len(bundle) == 0 || len(bundle) > 64*1024 {
+			return nil, denied
+		}
+		rest := bytes.TrimSpace([]byte(bundle))
+		if len(rest) == 0 {
+			return nil, denied
+		}
+		for len(rest) > 0 {
+			if !bytes.HasPrefix(rest, []byte("-----BEGIN CERTIFICATE-----")) {
+				return nil, denied
+			}
+			block, remaining := pem.Decode(rest)
+			if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+				return nil, denied
+			}
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return nil, denied
+			}
+			certs = append(certs, cert)
+			rest = bytes.TrimSpace(remaining)
+		}
+	}
+	if len(certs) == 0 {
+		return nil, denied
+	}
+	return certs, nil
 }
 
 func runFrozenMdocProof(in io.Reader, writer io.Writer) error {

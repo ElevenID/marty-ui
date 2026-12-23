@@ -2017,10 +2017,11 @@ fn rejected_facts(
     })
 }
 
-/// Full HAIP verification is currently admitted for a singleton CA-root-only
-/// mdoc query. Pin-only or mixed/multiple profiles retain mandatory dual proof;
-/// never represent a direct pin as an IACA. All inputs originate from trusted
-/// Flow transport or the authenticated credential and its governed profile.
+/// Full HAIP verification admits singleton mdoc queries with either CA roots
+/// or direct issuer pins. Mixed trust sources and multiple queries retain
+/// mandatory dual proof; never represent a direct pin as an IACA. All inputs
+/// originate from trusted Flow transport or the authenticated credential and
+/// its governed profile.
 fn frozen_mdoc_request(
     request: &EvaluatePresentationRequest,
     selection: Option<&marty_oid4vp_contract::AssociatedResponseToken>,
@@ -2036,8 +2037,7 @@ fn frozen_mdoc_request(
     ) else {
         return Ok(None);
     };
-    if certificate_policy.roots_pem().is_empty()
-        || !certificate_policy.pins_pem().is_empty()
+    if certificate_policy.roots_pem().is_empty() == certificate_policy.pins_pem().is_empty()
         || transport.query_kind != marty_oid4vp_contract::QueryKind::Dcql
         || transport.query_document["credentials"]
             .as_array()
@@ -2073,6 +2073,7 @@ fn frozen_mdoc_request(
         "issuer_id": issuer,
         "doctype": doctype,
         "roots_pem": certificate_policy.roots_pem(),
+        "pins_pem": certificate_policy.pins_pem(),
         "max_clock_skew_seconds": certificate_policy.max_clock_skew_seconds(),
     })))
 }
