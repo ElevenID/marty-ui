@@ -1027,8 +1027,6 @@ func (op frozenMdocOperation) verify() error {
 		Origin: b.Origin, ExpectedOrigins: b.ExpectedOrigins,
 		ResponseEncryptionPublicKey: public,
 		MdocIssuerKeys:              resolver,
-		IssuerKeys:                  issuerResolver,
-		AllowUnanchoredSDJWTVCIssuers: len(issuers) != 0,
 		IssuerAuthorized: func(_ context.Context, a verifier.IssuerAuthorization) error {
 			if a.Format != "mso_mdoc" || a.Type != op.DocType || a.CredentialQueryID != op.QueryID ||
 				!slices.Equal(a.MatchedTypes, []string{op.DocType}) {
