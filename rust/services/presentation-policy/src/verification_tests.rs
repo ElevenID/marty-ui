@@ -2974,6 +2974,28 @@ mod bounded_sd_jwt_query_evidence {
         ] {
             fixture.assert_no_evidence(label, &request).await;
         }
+
+        // Association validates exact response coverage, not the bounded
+        // query profile's field types. Reject malformed or unsupported query
+        // members even if the caller recomputes the digest.
+        for (object_path, field, wrong_value) in [
+            ("", "credential_sets", json!([])),
+            ("/credentials/0", "multiple", json!(false)),
+            ("/credentials/0/meta", "extra", json!(true)),
+            ("/credentials/0/meta", "vct_values", json!([42])),
+            ("/credentials/0", "claims", Value::Null),
+            ("/credentials/0", "claims", json!([])),
+            ("/credentials/0/claims/0", "values", json!(["other"])),
+            ("/credentials/0/claims/0", "id", json!(42)),
+            ("/credentials/0/claims/0", "path", json!([42])),
+            ("/credentials/0/claims/0", "path", json!(["email", "nested"])),
+        ] {
+            let mut changed = fixture.request.clone();
+            let query = &mut changed.oid4vp_transport.as_mut().unwrap().query_document;
+            query.pointer_mut(object_path).unwrap()[field] = wrong_value;
+            refresh_query_digest(&mut changed);
+            fixture.assert_no_evidence(field, &changed).await;
+        }
     }
 
     #[tokio::test]

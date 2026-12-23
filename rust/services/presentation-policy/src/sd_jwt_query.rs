@@ -14,7 +14,7 @@ use marty_oid4vp_contract::{
     MAX_TOKEN_BYTES, MIN_NONCE_BYTES,
 };
 use marty_verification::credential_format::DetectedCredentialFormat;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -522,35 +522,6 @@ impl AuthenticatedSdJwtQueryEvidence {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DcqlQuery {
-    credentials: Vec<DcqlCredential>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DcqlCredential {
-    id: String,
-    format: String,
-    meta: DcqlMeta,
-    #[serde(default)]
-    claims: Vec<DcqlClaim>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DcqlMeta {
-    vct_values: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DcqlClaim {
-    id: Option<String>,
-    path: Vec<String>,
-}
-
 impl SdJwtDcqlRequest {
     pub(crate) fn prepare(
         policy: &PresentationPolicy,
@@ -639,7 +610,7 @@ impl SdJwtDcqlRequest {
             .iter()
             .find(|response| response.token == raw)
             .ok_or_else(invalid)?;
-        let (requirement, credential): (_, DcqlCredential) = if aggregate {
+        let requirement = if aggregate {
             if expected_trust_profile.is_some()
                 || request.context.get("oid4vp_frozen_haip_binding").is_none()
                 || policy
@@ -685,20 +656,21 @@ impl SdJwtDcqlRequest {
             {
                 return Err(invalid());
             }
-            let credential =
-                serde_json::from_value(response.query.clone()).map_err(|_| invalid())?;
-            (requirement, credential)
+            requirement
         } else {
             let [requirement] = policy.credential_requirements.as_slice() else {
                 return Err(invalid());
             };
-            let query: DcqlQuery =
-                serde_json::from_value(transport.query_document.clone()).map_err(|_| invalid())?;
-            if query.credentials.len() != 1 {
+            // Exact response association already requires one answer for every
+            // query. Retain the singleton profile's strict top-level shape.
+            if transport
+                .query_document
+                .as_object()
+                .is_none_or(|query| query.len() != 1 || !query.contains_key("credentials"))
+            {
                 return Err(invalid());
             }
-            let credential = query.credentials.into_iter().next().ok_or_else(invalid)?;
-            (requirement, credential)
+            requirement
         };
         if format != DetectedCredentialFormat::SdJwt
             || !requirement.required
@@ -707,18 +679,43 @@ impl SdJwtDcqlRequest {
                 .requested_claims
                 .iter()
                 .any(|claim| claim.accept_derived || claim.predicate_spec.is_some())
-            || credential.id != requirement.id.to_string()
-            || credential.format != "dc+sd-jwt"
-            || credential.meta.vct_values.len() != 1
-            || credential.claims.len() > MAX_CLAIMS_PER_CREDENTIAL
-            || (response.query.get("claims").is_some() && credential.claims.is_empty())
+            || response.query_id != requirement.id.to_string()
+            || response.format != "dc+sd-jwt"
         {
             return Err(invalid());
         }
-        let vct = credential.meta.vct_values[0].clone();
-        if !bounded_text(&vct, 2048) || url::Url::parse(&vct).is_err() {
+        // Use the query already associated with this exact response token.
+        // Accept only the bounded profile's known members and types; do not
+        // deserialize a caller-controlled document into a second query model.
+        let credential = response.query.as_object().ok_or_else(invalid)?;
+        if credential
+            .keys()
+            .any(|key| !matches!(key.as_str(), "id" | "format" | "meta" | "claims"))
+        {
             return Err(invalid());
         }
+        let Some([Value::String(vct)]) = credential
+            .get("meta")
+            .and_then(Value::as_object)
+            .filter(|meta| meta.len() == 1)
+            .and_then(|meta| meta.get("vct_values"))
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+        else {
+            return Err(invalid());
+        };
+        if !bounded_text(vct, 2048) || url::Url::parse(vct).is_err() {
+            return Err(invalid());
+        }
+        let vct = vct.clone();
+        let claims: &[Value] = match credential.get("claims") {
+            None => &[],
+            Some(value) => value
+                .as_array()
+                .filter(|claims| !claims.is_empty() && claims.len() <= MAX_CLAIMS_PER_CREDENTIAL)
+                .map(Vec::as_slice)
+                .ok_or_else(invalid)?,
+        };
         // Follow the Core producer's selected-claims rule and retain literal
         // top-level names. Dotted names are not reinterpreted as nested paths.
         let has_required = requirement
@@ -739,25 +736,36 @@ impl SdJwtDcqlRequest {
         }
         let mut names = BTreeSet::new();
         let mut ids = BTreeSet::new();
-        for claim in &credential.claims {
-            if claim.path.len() != 1
-                || !bounded_text(&claim.path[0], MAX_IDENTIFIER_BYTES)
-                || !names.insert(claim.path[0].clone())
-                || claim.id.as_ref().is_some_and(|id| {
-                    !bounded_text(id, MAX_IDENTIFIER_BYTES) || !ids.insert(id.clone())
-                })
+        for claim in claims {
+            let claim = claim.as_object().ok_or_else(invalid)?;
+            if claim
+                .keys()
+                .any(|key| !matches!(key.as_str(), "id" | "path"))
             {
                 return Err(invalid());
             }
+            let Some([Value::String(name)]) = claim
+                .get("path")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+            else {
+                return Err(invalid());
+            };
+            if !bounded_text(name, MAX_IDENTIFIER_BYTES) || !names.insert(name.clone()) {
+                return Err(invalid());
+            }
+            match claim.get("id") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(id))
+                    if bounded_text(id, MAX_IDENTIFIER_BYTES) && ids.insert(id) => {}
+                _ => return Err(invalid()),
+            }
         }
-        if names != expected || names.len() != credential.claims.len() {
+        if names != expected || names.len() != claims.len() {
             return Err(invalid());
         }
         let token = &response.token;
-        if response.query_id != credential.id
-            || token.len() > MAX_TOKEN_BYTES
-            || request.vp_token.as_str() != Some(token.as_str())
-        {
+        if token.len() > MAX_TOKEN_BYTES || request.vp_token.as_str() != Some(token.as_str()) {
             return Err(invalid());
         }
         // Only trusted Flow can attach the frozen HAIP binding; a present
@@ -809,7 +817,7 @@ impl SdJwtDcqlRequest {
                 Ok(json!({
                     "binding": binding,
                     "query": transport.query_document,
-                    "query_id": credential.id,
+                    "query_id": response.query_id,
                     "vct": vct,
                 }))
             })
@@ -829,9 +837,9 @@ impl SdJwtDcqlRequest {
                 },
             ),
             credential_template_id: requirement.credential_template_id.clone(),
-            query_id: credential.id.clone(),
+            query_id: response.query_id.clone(),
             query_digest: transport.query_digest.clone(),
-            response_token_digest: digest_response_item(token, &credential.id, "0")
+            response_token_digest: digest_response_item(token, &response.query_id, "0")
                 .map_err(|_| invalid())?,
             nonce: transport.request_nonce.clone(),
             audience: proof_audience,

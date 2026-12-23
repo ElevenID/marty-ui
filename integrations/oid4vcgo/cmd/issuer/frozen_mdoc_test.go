@@ -282,12 +282,68 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 					IssuerJWK: publicJWK(&sdIssuer.PublicKey), IssuerAlgorithm: "ES256", HolderAlgorithms: []string{"ES256"}},
 			},
 		}
+		optional := false
 		for _, tc := range []struct {
 			name   string
 			accept bool
 			mutate func(*frozenCredentialSetOperation)
 		}{
 			{"ca-and-sd-jwt", true, nil},
+			{"omit-optional-sd-jwt", true, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}}},
+					{Options: [][]string{{sdQueryID}}, Required: &optional},
+				}
+				op.Items = op.Items[:1]
+			}},
+			{"include-optional-sd-jwt", true, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}}},
+					{Options: [][]string{{sdQueryID}}, Required: &optional},
+				}
+			}},
+			{"missing-required-mdoc", false, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}}},
+					{Options: [][]string{{sdQueryID}}, Required: &optional},
+				}
+				op.Items = op.Items[1:]
+			}},
+			{"invalid-optional-not-discarded", false, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}}},
+					{Options: [][]string{{sdQueryID}}, Required: &optional},
+				}
+				op.Items[1].IssuerID = "did:example:wrong"
+			}},
+			{"select-mdoc-alternative", true, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}, {sdQueryID}}},
+				}
+				op.Items = op.Items[:1]
+			}},
+			{"select-sd-jwt-alternative", true, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}, {sdQueryID}}},
+				}
+				op.Items = op.Items[1:]
+			}},
+			{"extra-alternative-not-requested", false, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}, {sdQueryID}}},
+				}
+			}},
+			{"partial-required-option", false, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID, sdQueryID}}},
+				}
+				op.Items = op.Items[:1]
+			}},
+			{"unknown-set-query", false, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID, "unknown"}}},
+				}
+			}},
 			{"pin-and-sd-jwt", true, func(op *frozenCredentialSetOperation) {
 				op.Items[0].RootsPEM = nil
 				op.Items[0].PinsPEM = []string{pinPEM(leaf)}
