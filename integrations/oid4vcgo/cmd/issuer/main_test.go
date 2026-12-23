@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -20,10 +21,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
 	jose "github.com/go-jose/go-jose/v4"
 	oid4vci "github.com/idfoundry/oid4vcgo"
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
 	"github.com/idfoundry/oid4vcgo/credential/sdjwtvc"
+	"github.com/idfoundry/oid4vcgo/dcql"
+	"github.com/idfoundry/oid4vcgo/verifier"
+	"github.com/idfoundry/oid4vcgo/oid4vpmdoc"
 )
 
 func publicJWK(key *ecdsa.PublicKey) map[string]any {
@@ -367,6 +372,438 @@ func TestHAIPWorker(t *testing.T) {
 		}
 		if output.Len() != 0 {
 			t.Fatal("unexpected output")
+		}
+	}
+}
+
+func TestSDJWTProofWorker(t *testing.T) {
+	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unrelated, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	exp := now + 600
+	for _, tc := range []struct {
+		name string
+		key crypto.Signer
+		alg oid4vci.JOSEAlg
+		jwk map[string]any
+	}{
+		{"ES256", holder, oid4vci.ES256, publicJWK(&holder.PublicKey)},
+		{"EdDSA", unrelated, oid4vci.EdDSA, map[string]any{"kty": "OKP", "crv": "Ed25519", "x": base64.RawURLEncoding.EncodeToString(unrelated.Public().(ed25519.PublicKey))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			credential, _, err := sdjwtvc.Issue(issuer, oid4vci.ES256, sdjwtvc.Claims{
+				VCT: "urn:example:employee", Iss: "did:example:issuer", Nbf: &now, Exp: &exp,
+				CNF: map[string]any{"jwk": tc.jwk},
+				Additional: map[string]any{"iat": now, "family_name": sdjwtvc.SD("Synthetic")},
+			}, sdjwtvc.IssueOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pres, err := sdjwtvc.Parse(credential)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bind := func(signingKey crypto.Signer, alg oid4vci.JOSEAlg) string {
+				t.Helper()
+				kb, err := sdjwtvc.NewKeyBindingJWT(signingKey, alg, pres, sdjwtvc.DefaultHashAlg, sdjwtvc.KeyBindingClaims{Audience: "verifier", Nonce: "nonce"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				bare, err := pres.SDJWT()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return bare + kb
+			}
+			valid := sdJWTProofOperation{Token: bind(tc.key, tc.alg), IssuerID: "did:example:issuer",
+				IssuerJWK: publicJWK(&issuer.PublicKey), IssuerAlgorithm: "ES256",
+				HolderAlgorithms: []string{tc.name}, Audience: "verifier", Nonce: "nonce"}
+			for _, variant := range []struct {
+				name string
+				mutate func(*sdJWTProofOperation)
+			}{
+				{"valid", nil},
+				{"issuer", func(op *sdJWTProofOperation) { op.IssuerID = "did:example:other" }},
+				{"issuer-key", func(op *sdJWTProofOperation) { op.IssuerJWK = publicJWK(&holder.PublicKey) }},
+				{"algorithm", func(op *sdJWTProofOperation) { op.IssuerAlgorithm = "EdDSA" }},
+				{"holder-policy", func(op *sdJWTProofOperation) { op.HolderAlgorithms = nil }},
+				{"audience", func(op *sdJWTProofOperation) { op.Audience = "other" }},
+				{"nonce", func(op *sdJWTProofOperation) { op.Nonce = "other" }},
+				{"missing-binding", func(op *sdJWTProofOperation) { op.Token = credential }},
+				{"wrong-holder", func(op *sdJWTProofOperation) { op.Token = bind(issuer, oid4vci.ES256) }},
+				{"disclosure", func(op *sdJWTProofOperation) {
+					parts := strings.Split(op.Token, "~")
+					parts[1] = base64.RawURLEncoding.EncodeToString([]byte(`["salt","family_name","Altered"]`))
+					op.Token = strings.Join(parts, "~")
+				}},
+			} {
+				t.Run(variant.name, func(t *testing.T) {
+					op := valid
+					if variant.mutate != nil {
+						variant.mutate(&op)
+					}
+					var input, output bytes.Buffer
+					if err := writeFrame(bufio.NewWriter(&input), op); err != nil {
+						t.Fatal(err)
+					}
+					if err := runSDJWTProof(&input, &output); err != nil {
+						t.Fatal(err)
+					}
+					var reply struct {
+						Kind string `json:"kind"`
+						Claims map[string]any `json:"claims"`
+					}
+					if err := readFrame(&output, &reply); err != nil {
+						t.Fatal(err)
+					}
+					if variant.mutate == nil {
+						if reply.Kind != "verified" || reply.Claims["family_name"] != "Synthetic" {
+							t.Fatal("authenticated disclosure missing")
+						}
+					} else if reply.Kind != "rejected" || reply.Claims != nil {
+						t.Fatal("invalid proof released claims")
+					}
+				})
+			}
+		})
+	}
+}
+
+// Exercise a real frozen production verifier request without a request signer
+// or network resolver in the worker. The holder signs the exact client ID
+// and nonce and the issuer selectively discloses the requested claim.
+func TestFrozenHAIPSDJWTProofWorker(t *testing.T) {
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaJWK := map[string]any{
+		"kty": "RSA", "alg": "RS256",
+		"n": base64.RawURLEncoding.EncodeToString(rsaKey.N.Bytes()),
+		"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaKey.E)).Bytes()),
+	}
+	if _, _, err := proofKeyAlgorithm(rsaJWK); err == nil {
+		t.Fatal("RSA was admitted as a holder key")
+	}
+	if key, alg, err := proofIssuerKey(rsaJWK); err != nil || alg != oid4vci.JOSEAlg("RS256") {
+		t.Fatalf("RSA issuer JWK rejected: %v", err)
+	} else if pub, ok := key.(*rsa.PublicKey); !ok || pub.N.Cmp(rsaKey.N) != 0 || pub.E != rsaKey.E {
+		t.Fatal("incorrect RSA issuer public key")
+	}
+	t.Run("ES256", func(t *testing.T) {
+		testFrozenHAIPSDJWTProof(t, ec, oid4vci.ES256, publicJWK(&ec.PublicKey))
+	})
+	t.Run("RS256", func(t *testing.T) {
+		testFrozenHAIPSDJWTProof(t, rsaKey, oid4vci.JOSEAlg("RS256"), rsaJWK)
+	})
+}
+
+func testFrozenHAIPSDJWTProof(t *testing.T, issuer crypto.Signer, issuerAlg oid4vci.JOSEAlg, issuerJWK map[string]any) {
+	t.Helper()
+	newKey := func() *ecdsa.PrivateKey {
+		t.Helper()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	holder, ca, signer, responseKey := newKey(), newKey(), newKey(), newKey()
+	now := time.Now().UTC().Truncate(time.Second)
+	rootTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Test CA"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, &ca.PublicKey, ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "Test Verifier"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, root, &signer.PublicKey, ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(leafDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientID := verifier.ClientIDForCertificate(leaf)
+	const nonce, issuerID, vct, queryID = "frozen-nonce", "did:example:issuer", "urn:example:employee", "employee"
+	issuedAt, expiresAt := now.Unix(), now.Add(time.Minute*10).Unix()
+	credential, _, err := sdjwtvc.Issue(issuer, issuerAlg, sdjwtvc.Claims{
+		VCT: vct, Iss: issuerID, Nbf: &issuedAt, Exp: &expiresAt,
+		CNF: map[string]any{"jwk": publicJWK(&holder.PublicKey)},
+		Additional: map[string]any{"iat": issuedAt, "family_name": sdjwtvc.SD("Synthetic")},
+	}, sdjwtvc.IssueOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	presentation, err := sdjwtvc.Parse(credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, err := sdjwtvc.NewKeyBindingJWT(holder, oid4vci.ES256, presentation, sdjwtvc.DefaultHashAlg, sdjwtvc.KeyBindingClaims{Audience: clientID, Nonce: nonce})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare, err := presentation.SDJWT()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := dcql.NewSDJWTVCMeta(dcql.SDJWTVCMeta{VCTValues: []string{vct}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := dcql.Query{Credentials: []dcql.CredentialQuery{{
+		ID: queryID, Format: "dc+sd-jwt", Meta: meta,
+		Claims: []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey("family_name")}}},
+	}}}
+	public := publicJWK(&responseKey.PublicKey)
+	public["alg"], public["use"], public["kid"] = "ECDH-ES", "enc", "oid4vp-haip-0123456789abcdef0123456789abcdef"
+	frozen := frozenSDJWTProof{
+		Binding: frozenHAIPBinding{
+			ClientCertificate: base64.StdEncoding.EncodeToString(leafDER), ClientID: clientID,
+			ResponseMode: "direct_post.jwt", ResponseURI: "https://verifier.example/submit",
+			State: "frozen-state", ResponseState: "frozen-state", ResponsePublicJWK: public,
+		},
+		Query: query, QueryID: queryID, VCT: vct,
+	}
+	valid := sdJWTProofOperation{
+		Token: bare + kb, IssuerID: issuerID, IssuerJWK: issuerJWK,
+		IssuerAlgorithm: string(issuerAlg), HolderAlgorithms: []string{"ES256"}, Audience: clientID, Nonce: nonce,
+		FrozenHAIP: &frozen,
+	}
+	// Both the legacy governed proof path and the full frozen verifier
+	// must verify an RSA issuer without admitting RSA for the holder.
+	primitive := valid
+	primitive.FrozenHAIP = nil
+	claims, err := primitive.verify()
+	if err != nil || claims["family_name"] != "Synthetic" {
+		t.Fatalf("primitive issuer proof rejected: %v", err)
+	}
+	for _, variant := range []struct {
+		name   string
+		mutate func(*sdJWTProofOperation)
+	}{
+		{"valid", nil},
+		{"state", func(op *sdJWTProofOperation) { op.FrozenHAIP.Binding.ResponseState = "wrong" }},
+		{"cert", func(op *sdJWTProofOperation) { op.FrozenHAIP.Binding.ClientCertificate = base64.StdEncoding.EncodeToString(rootDER) }},
+		{"client", func(op *sdJWTProofOperation) { op.FrozenHAIP.Binding.ClientID = "x509_hash:wrong" }},
+		{"nonce", func(op *sdJWTProofOperation) { op.Nonce = "wrong" }},
+		{"issuer", func(op *sdJWTProofOperation) { op.IssuerID = "did:example:other" }},
+		{"issuer-key", func(op *sdJWTProofOperation) { op.IssuerJWK = publicJWK(&holder.PublicKey) }},
+		{"issuer-alg", func(op *sdJWTProofOperation) { op.IssuerAlgorithm = "RS512" }},
+		{"issuer-key-alg", func(op *sdJWTProofOperation) { op.IssuerJWK["alg"] = "PS256" }},
+		{"private-issuer-key", func(op *sdJWTProofOperation) { op.IssuerJWK["d"] = "private" }},
+		{"holder-policy", func(op *sdJWTProofOperation) { op.HolderAlgorithms = nil }},
+		{"type", func(op *sdJWTProofOperation) { op.FrozenHAIP.VCT = "urn:example:other" }},
+		{"unrequested-disclosure", func(op *sdJWTProofOperation) {
+			op.FrozenHAIP.Query.Credentials[0].Claims = nil
+		}},
+		{"missing-required-claim", func(op *sdJWTProofOperation) {
+			op.FrozenHAIP.Query.Credentials[0].Claims = []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey("missing")}}}
+		}},
+		{"non-https", func(op *sdJWTProofOperation) { op.FrozenHAIP.Binding.ResponseURI = "http://verifier.example/submit" }},
+		{"dcapi", func(op *sdJWTProofOperation) { op.FrozenHAIP.Binding.ResponseMode = "dc_api.jwt" }},
+		{"private-key", func(op *sdJWTProofOperation) { op.FrozenHAIP.Binding.ResponsePublicJWK["d"] = "private" }},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			// Clone the entire operation through the real framed protocol so
+			// mutations of nested maps/slices cannot leak to later cases.
+			var input, output, clone bytes.Buffer
+			if err := writeFrame(bufio.NewWriter(&clone), valid); err != nil {
+				t.Fatal(err)
+			}
+			var op sdJWTProofOperation
+			if err := readFrame(&clone, &op); err != nil {
+				t.Fatal(err)
+			}
+			if variant.mutate != nil {
+				variant.mutate(&op)
+			}
+			if err := writeFrame(bufio.NewWriter(&input), op); err != nil {
+				t.Fatal(err)
+			}
+			if err := runSDJWTProof(&input, &output); err != nil {
+				t.Fatal(err)
+			}
+			var reply struct {
+				Kind   string         `json:"kind"`
+				Claims map[string]any `json:"claims"`
+			}
+			if err := readFrame(&output, &reply); err != nil {
+				t.Fatal(err)
+			}
+			if variant.mutate == nil {
+				if reply.Kind != "frozen_verified" || reply.Claims["family_name"] != "Synthetic" {
+					t.Fatalf("frozen proof rejected: %s", reply.Kind)
+				}
+			} else if reply.Kind != "rejected" || reply.Claims != nil {
+				t.Fatal("invalid frozen proof released claims")
+			}
+		})
+	}
+}
+
+func TestMdocProofWorker(t *testing.T) {
+	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour),
+		NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
+	}
+	leaf, err := x509.CreateCertificate(rand.Reader, template, template, &issuer.PublicKey, issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A different certificate for the very same issuer key must still fail.
+	template.SerialNumber = big.NewInt(2)
+	otherLeaf, err := x509.CreateCertificate(rand.Reader, template, template, &issuer.PublicKey, issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const docType = "org.iso.18013.5.1.mDL"
+	const namespace = "org.iso.18013.5.1"
+	signed, err := mdoc.Issue(issuer, oid4vci.COSEES256, mdoc.Claims{
+		DocType: docType,
+		NameSpaces: map[string]map[string]any{namespace: {"family_name": "Synthetic"}},
+		DeviceKey: &holder.PublicKey, Signed: now, ValidFrom: now, ValidUntil: now.Add(10 * time.Minute),
+	}, mdoc.IssueOptions{X5Chain: [][]byte{leaf}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect, err := oid4vpmdoc.BuildSessionTranscriptBytes(oid4vpmdoc.HandoverParams{
+		ClientID: "x509_hash:fixture", Nonce: "fixture-nonce",
+		ResponseURI: "https://verifier.example/submit", ResponseEncryptionJWKThumbprint: make([]byte, 32),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dcapi, err := oid4vpmdoc.BuildDCAPISessionTranscriptBytes(oid4vpmdoc.DCAPIHandoverParams{
+		Origin: "https://verifier.example", Nonce: "fixture-nonce",
+		ResponseEncryptionJWKThumbprint: make([]byte, 32),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	rawTranscript := func(tagged []byte) []byte {
+		t.Helper()
+		var tag cbor.RawTag
+		if err := cbor.Unmarshal(tagged, &tag); err != nil || tag.Number != 24 {
+			t.Fatal("fixture missing SessionTranscriptBytes tag")
+		}
+		var raw []byte
+		if err := cbor.Unmarshal(tag.Content, &raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	for _, transcript := range [][]byte{redirect, dcapi} {
+		build := func(key *ecdsa.PrivateKey, kind string, names map[string]map[string]any) []byte {
+			t.Helper()
+			device, err := mdoc.SignDeviceSignature(key, oid4vci.COSEES256, transcript, kind, names)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := oid4vpmdoc.MarshalDeviceResponse(oid4vpmdoc.Document{
+				DocType: kind, IssuerSigned: signed, DeviceSigned: device,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return raw
+		}
+		raw := build(holder, docType, map[string]map[string]any{})
+		valid := mdocProofOperation{
+			DeviceResponse: encode(raw), SessionTranscript: encode(rawTranscript(transcript)),
+			IssuerCertificate: encode(leaf), VerificationSeconds: now.Unix(),
+		}
+		for _, variant := range []struct {
+			name string
+			mutate func(*mdocProofOperation)
+		}{
+			{"valid", nil},
+			{"wrong-leaf-same-key", func(op *mdocProofOperation) { op.IssuerCertificate = encode(otherLeaf) }},
+			{"wrong-transcript", func(op *mdocProofOperation) {
+				if bytes.Equal(transcript, redirect) {
+					op.SessionTranscript = encode(rawTranscript(dcapi))
+				} else {
+					op.SessionTranscript = encode(rawTranscript(redirect))
+				}
+			}},
+			{"wrong-holder", func(op *mdocProofOperation) { op.DeviceResponse = encode(build(other, docType, map[string]map[string]any{})) }},
+			{"wrong-document-type", func(op *mdocProofOperation) { op.DeviceResponse = encode(build(holder, "other", map[string]map[string]any{})) }},
+			{"unauthorized-device-element", func(op *mdocProofOperation) { op.DeviceResponse = encode(build(holder, docType, map[string]map[string]any{"unapproved": {"name": "value"}})) }},
+			{"altered-disclosure", func(op *mdocProofOperation) {
+				changed := bytes.Replace(raw, []byte("Synthetic"), []byte("Tampered!"), 1)
+				if bytes.Equal(raw, changed) {
+					t.Fatal("fixture did not contain disclosed element")
+				}
+				op.DeviceResponse = encode(changed)
+			}},
+			{"expired", func(op *mdocProofOperation) { op.VerificationSeconds = now.Add(time.Hour).Unix() }},
+			{"invalid-clock", func(op *mdocProofOperation) { op.VerificationNanos = 1_000_000_000 }},
+		} {
+			t.Run(variant.name, func(t *testing.T) {
+				op := valid
+				if variant.mutate != nil {
+					variant.mutate(&op)
+				}
+				var input, output bytes.Buffer
+				if err := writeFrame(bufio.NewWriter(&input), op); err != nil {
+					t.Fatal(err)
+				}
+				if err := runMdocProof(&input, &output); err != nil {
+					t.Fatal(err)
+				}
+				var reply struct {
+					Kind string `json:"kind"`
+				}
+				if err := readFrame(&output, &reply); err != nil {
+					t.Fatal(err)
+				}
+				want := "rejected"
+				if variant.mutate == nil {
+					want = "accepted"
+				}
+				if reply.Kind != want {
+					t.Fatalf("proof response = %q, want %q", reply.Kind, want)
+				}
+			})
 		}
 	}
 }

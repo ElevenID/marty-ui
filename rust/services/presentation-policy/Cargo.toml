@@ -44,7 +44,7 @@ serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
 tokio-stream.workspace = true
 tonic.workspace = true
 tonic-health.workspace = true
@@ -64,6 +64,7 @@ marty-flow = { path = "../flow" }
 mmf-push.workspace = true
 marty-service-runtime = { path = "../../crates/service-runtime", features = ["https"] }
 ed25519-dalek.workspace = true
+rsa = { workspace = true, features = ["sha2", "getrandom"] }
 p256 = { workspace = true, features = ["ecdsa"] }
 serde_json.workspace = true
 tower.workspace = true

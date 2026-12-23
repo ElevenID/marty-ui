@@ -1312,6 +1312,20 @@ mod bounded_sd_jwt_query_evidence {
             kernel: Arc<dyn CredentialVerificationKernel>,
             final_clock_advance: u64,
         ) -> Self {
+            Self::with_issuer(
+                kernel,
+                final_clock_advance,
+                public_key(&issuer_key()),
+                json!(["EdDSA", "ES256"]),
+            )
+        }
+
+        fn with_issuer(
+            kernel: Arc<dyn CredentialVerificationKernel>,
+            final_clock_advance: u64,
+            mut issuer_jwk: Value,
+            algorithms: Value,
+        ) -> Self {
             let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).unwrap();
             let nonce = Uuid::new_v4().to_string();
             let mut policy = policy();
@@ -1357,7 +1371,6 @@ mod bounded_sd_jwt_query_evidence {
                 oid4vp_transport: Some(transport),
                 trusted_internal_context: true,
             };
-            let mut issuer_jwk = public_key(&issuer_key());
             issuer_jwk["kid"] = json!(ISSUER_KEY_ID);
             let first_clock_read = AtomicBool::new(true);
             let orchestrator = VerifiedFactsOrchestrator::with_clock(
@@ -1373,7 +1386,7 @@ mod bounded_sd_jwt_query_evidence {
                     profile_organization_id: None,
                     profile_document: Some(json!({
                         "status": "ACTIVE",
-                        "allowed_algorithms": ["EdDSA", "ES256"],
+                        "allowed_algorithms": algorithms,
                         "issuer_relationships": [{
                             "issuer_id": ISSUER,
                             "relationship_status": "TRUSTED",
@@ -1634,6 +1647,131 @@ mod bounded_sd_jwt_query_evidence {
             material.policy_facts()["credentials"][0]["signature_verified"],
             true
         );
+    }
+
+    #[tokio::test]
+    async fn governed_rs256_issuer_proof_requires_explicit_profile_and_ed25519_holder() {
+        use rsa::{signature::SignatureEncoding, traits::PublicKeyParts};
+
+        let private = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let public = private.to_public_key();
+        let issuer_jwk = json!({
+            "kty": "RSA",
+            "alg": "RS256",
+            "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
+            "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
+        });
+        let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(private);
+        let make_token = |fixture: &Fixture| {
+            let disclosed = disclosed_sd_jwt(&fixture.claims, &["email"]);
+            let (issuer, disclosures) = disclosed.split_once('~').unwrap();
+            let payload = issuer.split('.').nth(1).unwrap();
+            let header = json!({"alg": "RS256", "typ": "dc+sd-jwt", "kid": ISSUER_KEY_ID});
+            let input = format!("{}.{payload}", URL_SAFE_NO_PAD.encode(header.to_string()));
+            let signature = rsa::signature::Signer::sign(&signer, input.as_bytes());
+            let signed = format!(
+                "{input}.{}~{disclosures}",
+                URL_SAFE_NO_PAD.encode(signature.to_bytes())
+            );
+            bind_disclosed_sd_jwt(&signed, &fixture.nonce, AUDIENCE, fixture.now)
+        };
+        let allowed = Fixture::with_issuer(
+            Arc::new(RustCredentialKernel),
+            0,
+            issuer_jwk.clone(),
+            json!(["RS256", "EdDSA"]),
+        );
+        let request = allowed.request_for_token(make_token(&allowed));
+        let material = allowed.verify(&request).await;
+        assert!(material.authenticated_sd_jwt_query().is_some());
+
+        let forbidden = Fixture::with_issuer(
+            Arc::new(RustCredentialKernel),
+            0,
+            issuer_jwk,
+            json!(["EdDSA"]),
+        );
+        let request = forbidden.request_for_token(make_token(&forbidden));
+        forbidden
+            .assert_no_evidence("RS256 not allowed", &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn frozen_haip_sd_jwt_requires_the_full_verifier_before_policy_evidence() {
+        use base64::engine::general_purpose::STANDARD;
+
+        let fixture = Fixture::new();
+        // Public-only test certificate, issued by a separate synthetic CA.
+        // The private signing and CA keys are intentionally not retained.
+        let leaf = include_str!("../tests/fixtures/frozen_haip_verifier_leaf.b64").trim();
+        let certificate = STANDARD.decode(leaf).unwrap();
+        let audience = format!(
+            "x509_hash:{}",
+            URL_SAFE_NO_PAD.encode(Sha256::digest(certificate))
+        );
+        let token = presentation(&fixture.claims, &fixture.nonce, &audience, fixture.now);
+        let mut request = fixture.request_for_token(token);
+        request.audience = Some(audience.clone());
+        request
+            .oid4vp_transport
+            .as_mut()
+            .unwrap()
+            .verifier_client_id = audience.clone();
+        let key = P256SigningKey::from_bytes(&[83u8; 32].into()).unwrap();
+        let point = key.verifying_key().to_sec1_point(false);
+        request
+            .context
+            .insert("oid4vp_client_certificate_b64".into(), json!(leaf));
+        request.context.insert(
+            "oid4vp_frozen_haip_binding".into(),
+            json!({
+                "client_certificate_b64": leaf,
+                "client_id": audience,
+                "response_mode": "direct_post.jwt",
+                "response_uri": "https://verifier.example/submit",
+                "state": "frozen-state",
+                "response_state": "frozen-state",
+                "response_encryption_public_jwk": {
+                    "kty":"EC", "crv":"P-256", "alg":"ECDH-ES", "use":"enc",
+                    "kid":"oid4vp-haip-0123456789abcdef0123456789abcdef",
+                    "x":URL_SAFE_NO_PAD.encode(point.x().unwrap()),
+                    "y":URL_SAFE_NO_PAD.encode(point.y().unwrap()),
+                },
+            }),
+        );
+        let material = fixture.verify(&request).await;
+        let evidence = material
+            .authenticated_sd_jwt_query()
+            .expect("frozen HAIP must produce governed SD-JWT proof evidence");
+        assert!(evidence.matches_request(&fixture.policy, &request));
+        assert_eq!(
+            material.policy_facts()["credentials"][0]["signature_verified"],
+            true
+        );
+
+        // The old primitive would accept these same issuer and holder
+        // signatures; only full frozen verification knows the state or URI.
+        for (field, value) in [
+            ("response_state", json!("wrong")),
+            ("response_uri", json!("http://verifier.example/submit")),
+            ("client_certificate_b64", json!("wrong-certificate")),
+        ] {
+            let mut changed = request.clone();
+            changed
+                .context
+                .get_mut("oid4vp_frozen_haip_binding")
+                .unwrap()[field] = value;
+            assert!(!evidence.matches_request(&fixture.policy, &changed));
+            fixture.assert_no_evidence(field, &changed).await;
+        }
+        let mut malformed = request.clone();
+        malformed
+            .context
+            .insert("oid4vp_frozen_haip_binding".into(), Value::Null);
+        fixture
+            .assert_no_evidence("malformed binding", &malformed)
+            .await;
     }
 
     #[tokio::test]

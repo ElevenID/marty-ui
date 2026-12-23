@@ -84,21 +84,16 @@ impl AuthenticatedMdocPresentationEvidence {
 
 /// Resource-only parsing before any issuer/holder cryptography. No reference or
 /// certificate encountered here is granted authority or network permission.
-pub(crate) fn bounded_presentation(bytes: &[u8], transcript: &[u8]) -> bool {
+pub(crate) fn bounded_issuer_leaf(bytes: &[u8], transcript: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() > 2 * 1024 * 1024 || transcript.len() > 64 * 1024 {
-        return false;
+        return None;
     }
-    let Ok(response) =
+    let response =
         isomdl::cbor::from_slice::<isomdl::definitions::device_response::DeviceResponse>(bytes)
-    else {
-        return false;
-    };
-    let Some(documents) = response.documents else {
-        return false;
-    };
-    let documents = documents.into_inner();
+            .ok()?;
+    let documents = response.documents?.into_inner();
     if documents.len() != 1 {
-        return false;
+        return None;
     }
     let auth = &documents[0].issuer_signed.issuer_auth;
     let chains: Vec<_> = auth
@@ -110,21 +105,30 @@ pub(crate) fn bounded_presentation(bytes: &[u8], transcript: &[u8]) -> bool {
         .filter(|(label, _)| label == &Label::Int(33))
         .collect();
     if chains.len() != 1 {
-        return false;
+        return None;
     }
     match &chains[0].1 {
-        coset::cbor::value::Value::Bytes(der) => !der.is_empty() && der.len() <= 65536,
-        coset::cbor::value::Value::Array(certificates) => {
-            !certificates.is_empty()
+        coset::cbor::value::Value::Bytes(der) if !der.is_empty() && der.len() <= 65536 => {
+            Some(der.clone())
+        }
+        coset::cbor::value::Value::Array(certificates)
+            if !certificates.is_empty()
                 && certificates.len() <= 8
                 && certificates.iter().all(|certificate| {
                     certificate
                         .as_bytes()
                         .is_some_and(|der| !der.is_empty() && der.len() <= 65536)
-                })
+                }) =>
+        {
+            certificates.first()?.as_bytes().map(|der| der.to_vec())
         }
-        _ => false,
+        _ => None,
     }
+}
+
+#[cfg(test)]
+fn bounded_presentation(bytes: &[u8], transcript: &[u8]) -> bool {
+    bounded_issuer_leaf(bytes, transcript).is_some()
 }
 
 /// Inspect only the exact already-authenticated MSO. Explicit null/empty or
