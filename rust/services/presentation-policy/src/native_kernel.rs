@@ -536,7 +536,9 @@ async fn verify_mdoc(
         )
         .await?
         {
-            return Ok(rejected_mdoc("mDoc OID4VCgo issuer or device proof rejected"));
+            return Ok(rejected_mdoc(
+                "mDoc OID4VCgo issuer or device proof rejected",
+            ));
         }
         let declared = crate::mdoc_external_status::declares_status(&mdoc_bytes);
         let (proof, status, until) = match crate::mdoc_external_status::resolve(
@@ -2873,7 +2875,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authenticated_mdoc_signed_fixture_preserves_status_identity_after_selective_disclosure() {
+    async fn authenticated_mdoc_signed_fixture_preserves_status_identity_after_selective_disclosure(
+    ) {
         use isomdl::definitions::{device_response::DeviceResponse, helpers::NonEmptyVec};
         use marty_mdoc_status_binding::MdocStatusReference;
         let fixture: Value = serde_json::from_str(include_str!(
@@ -2922,17 +2925,15 @@ mod tests {
                 .expect("installed production proof worker"),
                 "OID4VCgo must accept the real independently signed Rust fixture"
             );
-            assert!(
-                !crate::oid4vcgo_proof::verify_mdoc(
-                    bytes,
-                    b"wrong transcript",
-                    &leaf,
-                    verification_context.verification_time,
-                    certificate_policy.max_clock_skew_seconds(),
-                )
-                .await
-                .expect("installed production proof worker")
-            );
+            assert!(!crate::oid4vcgo_proof::verify_mdoc(
+                bytes,
+                b"wrong transcript",
+                &leaf,
+                verification_context.verification_time,
+                certificate_policy.max_clock_skew_seconds(),
+            )
+            .await
+            .expect("installed production proof worker"));
             let result = verify_mdoc_presentation_with_policy_at(
                 bytes,
                 &transcript,
