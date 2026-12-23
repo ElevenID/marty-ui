@@ -77,9 +77,8 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=tmpfs,target=/run/marty-release-sccache \
     run-public-rust-build build-rust-service-binaries primary-libraries
 
-# Acceptance and approval inherit the same primary library target. Delegated-use
-# can reuse compatible approval objects; Cargo still selects and fingerprints each
-# build independently. The final image takes approval binaries from its own stage.
+# These three compiler stages inherit the same exact primary library target.
+# Keep their Cargo feature selections independent and let them run in parallel.
 FROM rust-service-primary-libraries AS rust-service-acceptance-builder
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
@@ -96,7 +95,7 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=secret,id=sccache_mode \
     run-public-rust-build build-rust-service-binaries approval
 
-FROM rust-service-approval-builder AS rust-service-delegated-use-builder
+FROM rust-service-primary-libraries AS rust-service-delegated-use-builder
 RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/registry,sharing=private \
     --mount=type=cache,id=marty-public-cargo-git,target=/usr/local/cargo/git,sharing=private \
     --mount=type=secret,id=sccache_token \

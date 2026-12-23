@@ -136,6 +136,10 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 			{"client-certificate", func(op *frozenMdocOperation) { op.Binding.ClientCertificate = base64.StdEncoding.EncodeToString(leaf.Raw) }},
 			{"issuer", func(op *frozenMdocOperation) { op.IssuerID = "x509-sha256:wrong" }},
 			{"root", func(op *frozenMdocOperation) { op.RootsPEM = []string{string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))} }},
+			{"leaf-in-root-bundle", func(op *frozenMdocOperation) {
+				op.RootsPEM[0] += string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))
+			}},
+			{"malformed-root", func(op *frozenMdocOperation) { op.RootsPEM = []string{"not a certificate"} }},
 			{"doctype", func(op *frozenMdocOperation) { op.DocType = "other" }},
 			{"missing-claim", func(op *frozenMdocOperation) { op.Query.Credentials[0].Claims[0].Path = dcql.Path{dcql.PathKey(namespace), dcql.PathKey("missing")} }},
 			{"response-key", func(op *frozenMdocOperation) {

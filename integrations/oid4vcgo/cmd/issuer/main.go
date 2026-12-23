@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
@@ -906,9 +907,29 @@ func (op frozenMdocOperation) verify() error {
 	// Never use the host root store or promote a wallet-supplied certificate
 	// to a trust anchor. Core continues enforcing its full certificate policy.
 	roots := x509.NewCertPool()
-	for _, pem := range op.RootsPEM {
-		if len(pem) > 64*1024 || !roots.AppendCertsFromPEM([]byte(pem)) {
+	for _, bundle := range op.RootsPEM {
+		if len(bundle) == 0 || len(bundle) > 64*1024 {
 			return denied
+		}
+		rest := bytes.TrimSpace([]byte(bundle))
+		if len(rest) == 0 {
+			return denied
+		}
+		for len(rest) > 0 {
+			if !bytes.HasPrefix(rest, []byte("-----BEGIN CERTIFICATE-----")) {
+				return denied
+			}
+			block, remaining := pem.Decode(rest)
+			if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+				return denied
+			}
+			root, err := x509.ParseCertificate(block.Bytes)
+			if err != nil || !root.BasicConstraintsValid || !root.IsCA ||
+				(root.KeyUsage != 0 && root.KeyUsage&x509.KeyUsageCertSign == 0) {
+				return denied
+			}
+			roots.AddCert(root)
+			rest = bytes.TrimSpace(remaining)
 		}
 	}
 	result, err := verifier.VerifyFrozenHAIPResponse(context.Background(), binding, verifier.VerifyResponseRequest{
@@ -926,7 +947,7 @@ func (op frozenMdocOperation) verify() error {
 		IssuerAuthorized: func(_ context.Context, a verifier.IssuerAuthorization) error {
 			if a.Format != "mso_mdoc" || a.Type != op.DocType || a.CredentialQueryID != op.QueryID ||
 				!slices.Equal(a.MatchedTypes, []string{op.DocType}) || len(a.IssuerChain) == 0 ||
-				len(a.IssuerAnchor) == 0 {
+				len(a.IssuerAnchor) == 0 || bytes.Equal(a.IssuerChain[0], a.IssuerAnchor) {
 				return denied
 			}
 			fingerprint := sha256.Sum256(a.IssuerChain[0])
