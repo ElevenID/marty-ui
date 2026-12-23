@@ -573,6 +573,16 @@ impl VerifiedFactsOrchestrator {
         let presentation_count = associated
             .as_ref()
             .map(|response| response.presentation_count);
+        let frozen_set = associated
+            .as_ref()
+            .map(|response| frozen_mdoc_set_request(policy, request, response, &groups))
+            .transpose()?
+            .flatten();
+        if let Some(proof) = frozen_set {
+            if !crate::oid4vcgo_proof::verify_frozen_mdoc_set(proof).await? {
+                return Err(failed("Full frozen HAIP mdoc response rejected"));
+            }
+        }
         self.finalize_combined_mdoc_items(policy, &mut groups)
             .await?;
         Ok(combine_verified_material(
@@ -902,6 +912,28 @@ impl VerifiedFactsOrchestrator {
             }
         }
         let mut evidence = self.kernel.verify(&context).await?;
+        let frozen_mdoc = if evidence.verified && format == DetectedCredentialFormat::Mdoc {
+            frozen_mdoc_request(
+                request,
+                selection,
+                resolved_certificate_policy.as_ref(),
+                &evidence,
+                &token,
+            )?
+        } else {
+            None
+        };
+        if let Some(proof) = frozen_mdoc {
+            if !crate::oid4vcgo_proof::verify_frozen_mdoc(proof).await? {
+                evidence.verified = false;
+                evidence.failure_reason = Some("Full frozen HAIP mdoc proof rejected".into());
+                evidence.presentation_verified = false;
+                evidence.holder_binding_verified = false;
+                evidence.challenge_verified = false;
+                evidence.audience_verified = false;
+                evidence.replay_check_verified = false;
+            }
+        }
         let profile_matches = match (&profiled_jwt_vc, &evidence.authenticated_profiled_jwt_vc) {
             (Some(request), Some(authenticated)) => context
                 .token
@@ -1993,6 +2025,158 @@ fn rejected_facts(
         "external_authorization": Value::Null,
         "presentation_count": 1,
     })
+}
+
+/// Full HAIP verification admits singleton mdoc queries with either CA roots
+/// or direct issuer pins. Mixed trust sources and multiple queries retain
+/// mandatory dual proof; never represent a direct pin as an IACA. All inputs
+/// originate from trusted Flow transport or the authenticated credential and
+/// its governed profile.
+fn frozen_mdoc_request(
+    request: &EvaluatePresentationRequest,
+    selection: Option<&marty_oid4vp_contract::AssociatedResponseToken>,
+    certificate_policy: Option<&marty_verification::certificate_policy::ResolvedCertificatePolicy>,
+    evidence: &CredentialVerificationEvidence,
+    token: &str,
+) -> Result<Option<Value>, PresentationVerificationError> {
+    let (Some(certificate_policy), Some(binding), Some(transport), Some(selection)) = (
+        certificate_policy,
+        request.context.get("oid4vp_frozen_haip_binding"),
+        request.oid4vp_transport.as_ref(),
+        selection,
+    ) else {
+        return Ok(None);
+    };
+    if certificate_policy.roots_pem().is_empty() == certificate_policy.pins_pem().is_empty()
+        || transport.query_kind != marty_oid4vp_contract::QueryKind::Dcql
+        || transport.query_document["credentials"]
+            .as_array()
+            .is_none_or(|credentials| credentials.len() != 1)
+        || !transport
+            .associate_response()
+            .is_ok_and(|response| response.tokens.len() == 1)
+    {
+        return Ok(None);
+    }
+    if !request.trusted_internal_context
+        || !binding.is_object()
+        || binding["client_id"].as_str() != Some(transport.verifier_client_id.as_str())
+        || binding.get("client_certificate_b64")
+            != request.context.get("oid4vp_client_certificate_b64")
+        || selection.token != token
+    {
+        return Err(failed("Invalid frozen mdoc HAIP binding"));
+    }
+    let [doctype] = evidence.credential_types.as_slice() else {
+        return Err(failed("Missing authenticated mdoc type"));
+    };
+    let issuer = evidence
+        .issuer_id
+        .as_deref()
+        .ok_or_else(|| failed("Missing authenticated mdoc issuer"))?;
+    Ok(Some(json!({
+        "binding": binding,
+        "query": transport.query_document,
+        "query_id": selection.query_id,
+        "token": selection.token,
+        "nonce": transport.request_nonce,
+        "issuer_id": issuer,
+        "doctype": doctype,
+        "roots_pem": certificate_policy.roots_pem(),
+        "pins_pem": certificate_policy.pins_pem(),
+        "max_clock_skew_seconds": certificate_policy.max_clock_skew_seconds(),
+    })))
+}
+
+/// Aggregate verification is additional to the mandatory item proofs. The
+/// first bounded multi-item profile has one exact CA-rooted Trust Profile,
+/// required mdoc queries only and no credential-set alternatives. Take every
+/// expected issuer/type from the retained authenticated item, never wallet
+/// hints, and pass the entire duplicate-aware transport association to Go.
+/// Mixed trust sources/formats keep their existing item proof path.
+fn frozen_mdoc_set_request(
+    policy: &PresentationPolicy,
+    request: &EvaluatePresentationRequest,
+    associated: &marty_oid4vp_contract::AssociatedOid4vpResponse,
+    groups: &[Vec<VerifiedItem>],
+) -> Result<Option<Value>, PresentationVerificationError> {
+    let (Some(binding), Some(transport)) = (
+        request.context.get("oid4vp_frozen_haip_binding"),
+        request.oid4vp_transport.as_ref(),
+    ) else {
+        return Ok(None);
+    };
+    if transport.query_kind != marty_oid4vp_contract::QueryKind::Dcql
+        || associated.tokens.len() < 2
+        || !policy.alternative_requirements.is_empty()
+        || policy
+            .credential_requirements
+            .iter()
+            .any(|requirement| !requirement.required)
+        || transport
+            .query_document
+            .get("credential_sets")
+            .is_some_and(|sets| sets.as_array().is_none_or(|sets| !sets.is_empty()))
+        || groups.len() != associated.tokens.len()
+        || groups.iter().any(|group| group.len() != 1)
+        || associated
+            .tokens
+            .iter()
+            .any(|token| token.format != "mso_mdoc")
+    {
+        return Ok(None);
+    }
+    // If no proof survived the item checks, existing policy evidence already
+    // denies the response. Once a supported root-only candidate exists, every
+    // required item must retain its proof before the aggregate can run.
+    let Some(first) = groups.iter().find_map(|group| group[0].mdoc.as_ref()) else {
+        return Ok(None);
+    };
+    if first.policy.roots_pem().is_empty() || !first.policy.pins_pem().is_empty() {
+        return Ok(None);
+    }
+    let mut items = Vec::with_capacity(associated.tokens.len());
+    for (selection, group) in associated.tokens.iter().zip(groups) {
+        let Some(retained) = group[0].mdoc.as_ref() else {
+            return Err(failed("Incomplete authenticated mdoc response"));
+        };
+        if retained.profile != first.profile
+            || retained.policy.roots_pem() != first.policy.roots_pem()
+            || !retained.policy.pins_pem().is_empty()
+            || retained.policy.max_clock_skew_seconds() != first.policy.max_clock_skew_seconds()
+        {
+            return Ok(None);
+        }
+        let [doctype] = retained.evidence.credential_types.as_slice() else {
+            return Err(failed(
+                "Missing authenticated mdoc type for complete response",
+            ));
+        };
+        items.push(json!({
+            "query_id": selection.query_id,
+            "token": selection.token,
+            "issuer_id": retained.issuer_id,
+            "doctype": doctype,
+        }));
+    }
+    if !request.trusted_internal_context
+        || !binding.is_object()
+        || binding["client_id"].as_str() != Some(transport.verifier_client_id.as_str())
+        || binding.get("client_certificate_b64")
+            != request.context.get("oid4vp_client_certificate_b64")
+    {
+        return Err(failed(
+            "Invalid frozen mdoc HAIP binding for complete response",
+        ));
+    }
+    Ok(Some(json!({
+        "binding": binding,
+        "query": transport.query_document,
+        "items": items,
+        "nonce": transport.request_nonce,
+        "roots_pem": first.policy.roots_pem(),
+        "max_clock_skew_seconds": first.policy.max_clock_skew_seconds(),
+    })))
 }
 
 fn failed(message: &str) -> PresentationVerificationError {

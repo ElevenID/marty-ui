@@ -667,10 +667,15 @@ async fn submit_dc_api(
     // persisted preimage used by finalization's compare-and-swap.
     let expected_instance = instance.clone();
     let mut data = Value::Object(request.data.into_iter().collect());
-    if crate::verification_submission::is_dc_api_mdl(&instance.context)
+    let bound_origin_required = crate::verification_submission::is_dc_api_mdl(&instance.context)
+        || crate::verification_submission::is_dc_api_sd_jwt(&instance.context);
+    if bound_origin_required
         && (headers.get_all(header::ORIGIN).iter().count() != 1
             || headers[header::ORIGIN].as_bytes().ends_with(b"/")
-            || !data["response"].is_string())
+            || !data["response"].is_string()
+            || data.get("state").is_some()
+            || data.get("vp_token").is_some()
+            || data.get("presentation_submission").is_some())
     {
         return Err(FlowHttpError::new(
             StatusCode::BAD_REQUEST,
@@ -687,6 +692,13 @@ async fn submit_dc_api(
         reject_unactionable_encrypted_submission(&state, &instance).await?;
         data = decrypt_verification_response(&state.providers, &instance, &response).await?;
         response_mode = Some(DC_API_RESPONSE_MODE);
+    }
+    if bound_origin_required && data.get("state").is_some() {
+        return Err(FlowHttpError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_dc_api_submission",
+            "DC API response must not contain redirect state",
+        ));
     }
     if let Some(error) = data.get("error") {
         return Err(FlowHttpError::new(

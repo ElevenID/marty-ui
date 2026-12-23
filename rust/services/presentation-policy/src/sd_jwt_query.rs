@@ -572,8 +572,8 @@ impl SdJwtDcqlRequest {
             (None, None) => None,
             _ => return Err(invalid()),
         };
-        // The first profile is the normal client-ID OID4VP binding. DC API has
-        // a different origin-based audience and requires its own typed adapter.
+        // The Policy request retains the signed verifier identifier. A frozen
+        // DC API binding can separately select the browser-origin proof audience.
         if format != DetectedCredentialFormat::SdJwt
             || !request.trusted_internal_context
             || request.nonce.as_deref() != Some(transport.request_nonce.as_str())
@@ -673,12 +673,12 @@ impl SdJwtDcqlRequest {
         }
         // Only trusted Flow can attach the frozen HAIP binding; a present
         // but invalid binding must never select the older proof mode.
+        let mut proof_audience = transport.verifier_client_id.clone();
         let frozen_haip = request
             .context
             .get("oid4vp_frozen_haip_binding")
             .map(|binding| {
                 if !binding.is_object()
-                    || binding["response_mode"] != "direct_post.jwt"
                     || binding["client_id"].as_str() != Some(transport.verifier_client_id.as_str())
                     || binding["client_certificate_b64"]
                         .as_str()
@@ -687,6 +687,35 @@ impl SdJwtDcqlRequest {
                         != request.context.get("oid4vp_client_certificate_b64")
                 {
                     return Err(invalid());
+                }
+                match binding["response_mode"].as_str() {
+                    Some("direct_post.jwt") => {}
+                    Some("dc_api.jwt") => {
+                        // Prerequisite receipts currently bind the signed
+                        // verifier client ID as their audience. Do not mint
+                        // those receipts from an origin-bound proof.
+                        if expected_trust_profile.is_some() {
+                            return Err(invalid());
+                        }
+                        let origin = binding["origin"].as_str().ok_or_else(invalid)?;
+                        let url = url::Url::parse(origin).map_err(|_| invalid())?;
+                        if url.scheme() != "https"
+                            || url.origin().ascii_serialization() != origin
+                            || !binding["expected_origins"]
+                                .as_array()
+                                .is_some_and(|origins| {
+                                    origins.iter().all(Value::is_string)
+                                        && origins.iter().any(|value| value == origin)
+                                })
+                            || !binding["response_uri"].is_null()
+                            || !binding["state"].is_null()
+                            || !binding["response_state"].is_null()
+                        {
+                            return Err(invalid());
+                        }
+                        proof_audience = format!("origin:{origin}");
+                    }
+                    _ => return Err(invalid()),
                 }
                 Ok(json!({
                     "binding": binding,
@@ -721,7 +750,7 @@ impl SdJwtDcqlRequest {
             response_token_digest: digest_response_item(token, &credential.id, "0")
                 .map_err(|_| invalid())?,
             nonce: transport.request_nonce.clone(),
-            audience: transport.verifier_client_id.clone(),
+            audience: proof_audience,
             vct,
             frozen_haip,
             claims: names.into_iter().collect(),
@@ -795,7 +824,7 @@ impl SdJwtDcqlRequest {
         token: &str,
         allowed_algorithms: &[SigningAlgorithm],
     ) -> Result<DcqlProofResult, PresentationVerificationError> {
-        let issuer_algorithm = match selected_algorithm(&key.public_jwk) {
+        let issuer_algorithm = match selected_algorithm(&key.public_jwk, true) {
             Ok(algorithm) if allowed_algorithms.contains(&algorithm) => algorithm,
             _ => return Ok(Err("SD-JWT algorithm is not allowed by the Trust Profile")),
         };
@@ -947,8 +976,8 @@ impl SdJwtDcqlRequest {
             return Err("SD-JWT holder confirmation is ambiguous");
         }
         let holder = confirmation.get("jwk").ok_or(PROFILE_ERROR)?;
-        let holder_key_thumbprint = public_key_thumbprint(holder)?;
-        let issuer_key_thumbprint = public_key_thumbprint(&key.public_jwk)?;
+        let holder_key_thumbprint = public_key_thumbprint(holder, false)?;
+        let issuer_key_thumbprint = public_key_thumbprint(&key.public_jwk, true)?;
         let issuer_jwt_digest =
             marty_oid4vp_contract::managed_status::digest_sd_jwt_issuer_jws(token)
                 .map_err(|_| PROFILE_ERROR)?;
@@ -1100,7 +1129,7 @@ fn bounded_text(value: &str, maximum: usize) -> bool {
 }
 
 /// Select the role algorithm from the governed key, never the wallet header.
-fn selected_algorithm(jwk: &Value) -> Result<SigningAlgorithm, &'static str> {
+fn selected_algorithm(jwk: &Value, issuer: bool) -> Result<SigningAlgorithm, &'static str> {
     let object = jwk.as_object().ok_or(PROFILE_ERROR)?;
     if marty_key_material_policy::private_jwk_members(object)
         .next()
@@ -1111,6 +1140,7 @@ fn selected_algorithm(jwk: &Value) -> Result<SigningAlgorithm, &'static str> {
     let algorithm = match (jwk["kty"].as_str(), jwk["crv"].as_str()) {
         (Some("EC"), Some("P-256")) => SigningAlgorithm::ES256,
         (Some("OKP"), Some("Ed25519")) => SigningAlgorithm::EdDSA,
+        (Some("RSA"), None) if issuer && jwk.get("crv").is_none() => SigningAlgorithm::RS256,
         _ => return Err("SD-JWT key is outside the supported algorithm profile"),
     };
     if object
@@ -1124,8 +1154,12 @@ fn selected_algorithm(jwk: &Value) -> Result<SigningAlgorithm, &'static str> {
 
 /// RFC 7638 uses only the required public members in lexicographic order. The
 /// credential worker has already verified the KB-JWT with this issuer-signed key.
-fn public_key_thumbprint(jwk: &Value) -> Result<String, &'static str> {
-    let algorithm = selected_algorithm(jwk)?;
+fn public_key_thumbprint(jwk: &Value, issuer: bool) -> Result<String, &'static str> {
+    let algorithm = selected_algorithm(jwk, issuer)?;
+    if issuer && algorithm == SigningAlgorithm::RS256 {
+        return marty_oid4vp_contract::trust_authority::issuer_public_key_thumbprint(jwk)
+            .map_err(|_| PROFILE_ERROR);
+    }
     let members: &[&str] = match algorithm {
         SigningAlgorithm::ES256 => &["crv", "kty", "x", "y"],
         SigningAlgorithm::EdDSA => &["crv", "kty", "x"],
