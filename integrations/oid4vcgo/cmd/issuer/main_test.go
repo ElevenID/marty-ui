@@ -370,3 +370,106 @@ func TestHAIPWorker(t *testing.T) {
 		}
 	}
 }
+
+func TestSDJWTProofWorker(t *testing.T) {
+	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unrelated, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	exp := now + 600
+	for _, tc := range []struct {
+		name string
+		key crypto.Signer
+		alg oid4vci.JOSEAlg
+		jwk map[string]any
+	}{
+		{"ES256", holder, oid4vci.ES256, publicJWK(&holder.PublicKey)},
+		{"EdDSA", unrelated, oid4vci.EdDSA, map[string]any{"kty": "OKP", "crv": "Ed25519", "x": base64.RawURLEncoding.EncodeToString(unrelated.Public().(ed25519.PublicKey))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			credential, _, err := sdjwtvc.Issue(issuer, oid4vci.ES256, sdjwtvc.Claims{
+				VCT: "urn:example:employee", Iss: "did:example:issuer", Nbf: &now, Exp: &exp,
+				CNF: map[string]any{"jwk": tc.jwk},
+				Additional: map[string]any{"iat": now, "family_name": sdjwtvc.SD("Synthetic")},
+			}, sdjwtvc.IssueOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pres, err := sdjwtvc.Parse(credential)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bind := func(signingKey crypto.Signer, alg oid4vci.JOSEAlg) string {
+				t.Helper()
+				kb, err := sdjwtvc.NewKeyBindingJWT(signingKey, alg, pres, sdjwtvc.DefaultHashAlg, sdjwtvc.KeyBindingClaims{Audience: "verifier", Nonce: "nonce"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				bare, err := pres.SDJWT()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return bare + kb
+			}
+			valid := sdJWTProofOperation{Token: bind(tc.key, tc.alg), IssuerID: "did:example:issuer",
+				IssuerJWK: publicJWK(&issuer.PublicKey), IssuerAlgorithm: "ES256",
+				HolderAlgorithms: []string{tc.name}, Audience: "verifier", Nonce: "nonce"}
+			for _, variant := range []struct {
+				name string
+				mutate func(*sdJWTProofOperation)
+			}{
+				{"valid", nil},
+				{"issuer", func(op *sdJWTProofOperation) { op.IssuerID = "did:example:other" }},
+				{"issuer-key", func(op *sdJWTProofOperation) { op.IssuerJWK = publicJWK(&holder.PublicKey) }},
+				{"algorithm", func(op *sdJWTProofOperation) { op.IssuerAlgorithm = "EdDSA" }},
+				{"holder-policy", func(op *sdJWTProofOperation) { op.HolderAlgorithms = nil }},
+				{"audience", func(op *sdJWTProofOperation) { op.Audience = "other" }},
+				{"nonce", func(op *sdJWTProofOperation) { op.Nonce = "other" }},
+				{"missing-binding", func(op *sdJWTProofOperation) { op.Token = credential }},
+				{"wrong-holder", func(op *sdJWTProofOperation) { op.Token = bind(issuer, oid4vci.ES256) }},
+				{"disclosure", func(op *sdJWTProofOperation) {
+					parts := strings.Split(op.Token, "~")
+					parts[1] = base64.RawURLEncoding.EncodeToString([]byte(`["salt","family_name","Altered"]`))
+					op.Token = strings.Join(parts, "~")
+				}},
+			} {
+				t.Run(variant.name, func(t *testing.T) {
+					op := valid
+					if variant.mutate != nil {
+						variant.mutate(&op)
+					}
+					var input, output bytes.Buffer
+					if err := writeFrame(bufio.NewWriter(&input), op); err != nil {
+						t.Fatal(err)
+					}
+					if err := runSDJWTProof(&input, &output); err != nil {
+						t.Fatal(err)
+					}
+					var reply struct {
+						Kind string `json:"kind"`
+						Claims map[string]any `json:"claims"`
+					}
+					if err := readFrame(&output, &reply); err != nil {
+						t.Fatal(err)
+					}
+					if variant.mutate == nil {
+						if reply.Kind != "verified" || reply.Claims["family_name"] != "Synthetic" {
+							t.Fatal("authenticated disclosure missing")
+						}
+					} else if reply.Kind != "rejected" || reply.Claims != nil {
+						t.Fatal("invalid proof released claims")
+					}
+				})
+			}
+		})
+	}
+}

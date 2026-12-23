@@ -23,6 +23,7 @@ mod profiled_jwt_vc;
 mod profiled_jwt_vc_tests;
 mod response_association;
 pub mod runtime;
+mod oid4vcgo_proof;
 mod sd_jwt_query;
 pub mod verification;
 

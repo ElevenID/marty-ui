@@ -1263,7 +1263,10 @@ async fn verify_sd_jwt(
     };
     let (claims, authenticated_sd_jwt_query, authenticated_sd_jwt_presentation) =
         if let Some(query) = &context.sd_jwt_dcql {
-            match query.verify(&issuer_key, token, &allowed_algorithms) {
+            match query
+                .verify(&issuer_key, token, &allowed_algorithms)
+                .await?
+            {
                 Ok((
                     claims,
                     crate::sd_jwt_query::VerifiedSdJwtDcqlEvidence::SubjectBound(evidence),
@@ -1355,6 +1358,7 @@ async fn verify_sd_jwt(
                 &sd_jwt_allowed_algorithms(context)
                     .map_err(|_| invalid_native("SD-JWT algorithm policy changed"))?,
             )
+            .await?
             .is_ok()
     } else {
         let policy = marty_oid4vci::formats::sd_jwt::SdJwtVerificationPolicy {

@@ -127,7 +127,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@e0546592f6b588327f932ba3428cfb19790229a7
+        uses: ElevenID/.github/.github/actions/open-source-audit@5d21ffb70e3c0b7ab98e499210ad049b3f4f2592
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -1113,6 +1113,14 @@ jobs:
         run: >-
           GITHUB_ENV="$RUNNER_TEMP/flow-seed-unused.env"
           python3 scripts/ci/public_rust_cache.py restore --repository "$GITHUB_REPOSITORY"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        if: matrix.lane != 'renewal-unit'
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Install the pinned public credential worker for Policy and Flow proof verification
+        if: matrix.lane != 'renewal-unit'
+        run: bash scripts/ci/install-oid4vcgo-issuer.sh
       - name: Compile reusable Rust test executables
         working-directory: rust
         shell: bash
@@ -2137,14 +2145,6 @@ jobs:
           issuance_test=verification_prerequisite::tests::prerequisite_postgres_fences_omission_retargeting_unsupported_writers_and_replay
           "${executables[0]}" "$issuance_test" --ignored --exact --list | grep -Fx "$issuance_test: test"
           run_timed issuance_prerequisite_fences "${executables[0]}" "$issuance_test" --ignored --exact --nocapture
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        if: matrix.lane == 'contracts'
-        with:
-          go-version: '1.27.5'
-          cache: false
-      - name: Install the pinned public credential worker for managed Policy evidence
-        if: matrix.lane == 'contracts'
-        run: bash scripts/ci/install-oid4vcgo-issuer.sh
       - name: Exercise managed Policy evidence through Flow PostgreSQL commit
         if: matrix.lane == 'contracts'
         working-directory: rust

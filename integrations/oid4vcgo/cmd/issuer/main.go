@@ -21,6 +21,7 @@ import (
 	"io"
 	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -513,6 +514,104 @@ func runHAIP(in io.Reader, writer io.Writer) error {
 	return writeFrame(out, exchange{Kind: "accepted"})
 }
 
+// The policy owner resolves the governed issuer key and selects the permitted
+// algorithms. The worker cannot resolve a key, query, tenant or status source.
+type sdJWTProofOperation struct {
+	Token            string         `json:"token"`
+	IssuerID         string         `json:"issuer_id"`
+	IssuerJWK        map[string]any `json:"issuer_jwk"`
+	IssuerAlgorithm  string         `json:"issuer_algorithm"`
+	HolderAlgorithms []string       `json:"holder_algorithms"`
+	Audience         string         `json:"audience"`
+	Nonce            string         `json:"nonce"`
+}
+
+func proofKeyAlgorithm(fields map[string]any) (crypto.PublicKey, oid4vci.JOSEAlg, error) {
+	key, err := publicOnly(fields)
+	if err != nil {
+		return nil, "", denied
+	}
+	var alg oid4vci.JOSEAlg
+	switch pub := key.(type) {
+	case *ecdsa.PublicKey:
+		if pub.Curve.Params().Name != "P-256" {
+			return nil, "", denied
+		}
+		alg = oid4vci.ES256
+	case ed25519.PublicKey:
+		alg = oid4vci.EdDSA
+	default:
+		return nil, "", denied
+	}
+	if declared, present := fields["alg"]; present && declared != string(alg) {
+		return nil, "", denied
+	}
+	return key, alg, nil
+}
+
+func (op sdJWTProofOperation) verify() (map[string]any, error) {
+	if op.IssuerID == "" || op.Audience == "" || op.Nonce == "" || len(op.Token) > sdjwtvc.MaxBytes {
+		return nil, denied
+	}
+	issuer, issuerAlg, err := proofKeyAlgorithm(op.IssuerJWK)
+	if err != nil || string(issuerAlg) != op.IssuerAlgorithm {
+		return nil, denied
+	}
+	// As in OID4VCgo's verifier, the holder key is selected from the
+	// unverified issuer JWT only as an input to proof verification. No
+	// claim or authority leaves the worker until both signatures, all
+	// disclosures, and the exact audience and nonce have been verified.
+	issuerJWT, _, ok := strings.Cut(op.Token, "~")
+	parts := strings.Split(issuerJWT, ".")
+	if !ok || len(parts) != 3 || len(issuerJWT) > 64*1024 {
+		return nil, denied
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
+	var signed map[string]any
+	if err != nil || json.Unmarshal(raw, &signed) != nil {
+		return nil, denied
+	}
+	cnf, ok := signed["cnf"].(map[string]any)
+	if !ok || len(cnf) != 1 {
+		return nil, denied
+	}
+	holderJWK, ok := cnf["jwk"].(map[string]any)
+	if !ok {
+		return nil, denied
+	}
+	holder, holderAlg, err := proofKeyAlgorithm(holderJWK)
+	if err != nil || !slices.Contains(op.HolderAlgorithms, string(holderAlg)) {
+		return nil, denied
+	}
+	verified, err := sdjwtvc.VerifyPresentation(op.Token, issuer, issuerAlg, sdjwtvc.VerifyOptions{
+		RequireKeyBinding: sdjwtvc.KeyBindingRequired,
+		HolderPublicKey:   holder,
+		KeyBindingAlg:     holderAlg,
+		ExpectedAudience:  op.Audience,
+		ExpectedNonce:     op.Nonce,
+		MaxKeyBindingAge:  300 * time.Second,
+		MaxClockSkew:      60 * time.Second,
+	})
+	if err != nil || verified.Payload["iss"] != op.IssuerID || verified.Header["typ"] != "dc+sd-jwt" {
+		return nil, denied
+	}
+	return verified.Payload, nil
+}
+
+func runSDJWTProof(in io.Reader, writer io.Writer) error {
+	var op sdJWTProofOperation
+	if readFrame(in, &op) != nil {
+		return denied
+	}
+	claims, err := op.verify()
+	out := bufio.NewWriter(writer)
+	if err != nil {
+		// Invalid proofs are an ordinary policy denial, not a worker crash.
+		return writeFrame(out, map[string]string{"kind": "rejected"})
+	}
+	return writeFrame(out, map[string]any{"kind": "verified", "claims": claims})
+}
+
 func main() {
 	var err error
 	switch {
@@ -520,6 +619,8 @@ func main() {
 		err = run(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--open-haip-response":
 		err = runHAIP(os.Stdin, os.Stdout)
+	case len(os.Args) == 2 && os.Args[1] == "--verify-sd-jwt-dcql":
+		err = runSDJWTProof(os.Stdin, os.Stdout)
 	default:
 		err = denied
 	}

@@ -157,8 +157,8 @@ def dedicated_runtime_recipe(source: str, build_script: str) -> tuple[str, str]:
     start = stages[0].start()
     runtime = source[start:]
     copies = DEDICATED_BINARY_COPY.findall(runtime)
-    require(len(copies) == len(set(copies)) == 20 and runtime.count("COPY --from=") == 22
-            and runtime.count(ISSUER_WORKER_COPY) == 2
+    require(len(copies) == len(set(copies)) == 20 and runtime.count("COPY --from=") == 23
+            and runtime.count(ISSUER_WORKER_COPY) == 3
             and set(copies) == set(re.findall(r"--bin (marty-[a-z0-9-]+)", source[:start]))
             and set(copies) <= set(re.findall(r"--bin (marty-[a-z0-9-]+)", build_script)),
             "dedicated runtime binary inventory differs")
@@ -169,8 +169,9 @@ def dedicated_runtime_recipe(source: str, build_script: str) -> tuple[str, str]:
             "dedicated runtime refresh or secret boundary differs")
     issuance = runtime.split("FROM runtime AS issuance\n", 1)[1].split("\nFROM ", 1)[0]
     flow = runtime.split("FROM runtime AS flow\n", 1)[1].split("\nFROM ", 1)[0]
-    require(ISSUER_WORKER_COPY in issuance.splitlines() and ISSUER_WORKER_COPY in flow.splitlines(),
-            "OID4VCgo worker missing from Issuance or Flow")
+    policy = runtime.split("FROM runtime AS presentation_policy\n", 1)[1].split("\nFROM ", 1)[0]
+    require(all(ISSUER_WORKER_COPY in stage.splitlines() for stage in (issuance, flow, policy)),
+            "OID4VCgo worker missing from Issuance, Flow or Presentation Policy")
     worker = issuer_worker_stage(source)
     aliases = {"verification": "verification-service"}
     rows = "".join(f"{target}\tmarty-{aliases.get(target, target.replace('_', '-'))}:ci\n" for target in targets)

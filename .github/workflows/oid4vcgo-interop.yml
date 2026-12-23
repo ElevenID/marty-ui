@@ -33,6 +33,8 @@ on:
       - rust/services/presentation-policy/src/control_plane.rs
       - rust/services/presentation-policy/src/grpc_service.rs
       - rust/services/presentation-policy/src/native_kernel.rs
+      - rust/services/presentation-policy/src/sd_jwt_query.rs
+      - rust/services/presentation-policy/src/oid4vcgo_proof.rs
       - rust/services/presentation-policy/src/verification.rs
       - scripts/with_disposable_policy_owner_kms.py
       - rust/services/flow/src/callback_delivery.rs
