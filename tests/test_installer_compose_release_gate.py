@@ -125,7 +125,7 @@ def test_unsigned_gate_deduplicates_shared_cases_only_with_contracts(contracts_s
     rust_selected = "needs.changes.outputs.rust == 'true'"
     assert lint["if"] == rust_selected
     assert contracts["if"] == (
-        f"{rust_selected} && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.applicant_stream_only == 'false'"
+        f"{rust_selected} && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'"
     )
     steps = [step for step in contracts["steps"] if step.get("name") == "Run safe Rust contract groups concurrently"]
     assert steps[0]["if"] == "matrix.lane == 'contracts'"

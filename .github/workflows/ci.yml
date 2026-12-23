@@ -61,7 +61,7 @@ jobs:
       python: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.python || 'false' }}
       rust: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.rust || 'false' }}
       rust_runtime: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.rust_runtime || 'false' }}
-      applicant_stream_only: ${{ steps.classify.outputs.applicant_stream_only }}
+      service_packages_only: ${{ steps.classify.outputs.service_packages_only }}
       acme_fixture_only: ${{ steps.classify.outputs.acme_fixture_only }}
       rust_matrix: ${{ steps.classify.outputs.rust_matrix }}
       openbao: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.openbao || 'false' }}
@@ -820,7 +820,7 @@ jobs:
   test-rust-services:
     name: Rust Service Tests (${{ matrix.lane }})
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.applicant_stream_only == 'false'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -2345,7 +2345,7 @@ jobs:
   test-native-operator:
     name: Native KMS Operator (${{ matrix.arch }})
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.applicant_stream_only == 'false'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'
     runs-on: ${{ matrix.runner }}
     # Cold static compilation plus the required HTTPS/custody matrix exceeded
     # fifteen minutes while tests were still progressing. Keep all cases and
@@ -2527,17 +2527,10 @@ jobs:
           CARGO_TERM_COLOR: always
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
-      - name: Test Applicant and Event Stream together
-        if: needs.changes.outputs.applicant_stream_only == 'true'
-        working-directory: rust
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_EVENT_NAME" == pull_request ]]
-          cargo test --locked -p marty-applicant -p marty-event-stream
       - name: Lint Rust services
         env:
-          APPLICANT_STREAM_ONLY: ${{ needs.changes.outputs.applicant_stream_only }}
+          SERVICE_MATRIX: ${{ needs.changes.outputs.rust_matrix }}
+          SERVICE_PACKAGES_ONLY: ${{ needs.changes.outputs.service_packages_only }}
         working-directory: rust
         shell: bash
         run: |
@@ -2547,8 +2540,16 @@ jobs:
           if [[ "$PRIVATE_FORKS_ENABLED" == true ]]; then
             unset RUSTC_WRAPPER
           fi
-          if [[ "${APPLICANT_STREAM_ONLY:-false}" == true ]]; then
-            cargo clippy --locked -p marty-applicant -p marty-event-stream --all-targets -- -D warnings
+          if [[ "${SERVICE_PACKAGES_ONLY:-false}" == true ]]; then
+            [[ "$GITHUB_EVENT_NAME" == pull_request ]]
+            case "$SERVICE_MATRIX" in
+              '["applicant-stream"]') packages=(-p marty-applicant -p marty-event-stream) ;;
+              '["notification"]') packages=(-p marty-notification) ;;
+              '["revocation-profile"]') packages=(-p marty-revocation-profile) ;;
+              *) exit 1 ;;
+            esac
+            cargo test --locked "${packages[@]}"
+            cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
             exit 0
           fi
           cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -3644,7 +3645,7 @@ jobs:
     if: >-
       needs.changes.outputs.release == 'true' ||
       needs.changes.outputs.verification == 'true' ||
-      (needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.applicant_stream_only == 'false')
+      (needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false')
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
@@ -3814,7 +3815,7 @@ jobs:
           EARLY_WORKFLOW_CONTRACTS: ${{ needs.changes.outputs.early_workflow_contracts }}
           HELM_CHART_SELECTED: ${{ needs.changes.outputs.helm_chart }}
           NATIVE_OPERATOR_SELECTED: >-
-            ${{ needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.applicant_stream_only == 'false' }}
+            ${{ needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false' }}
           UI_DEPENDENCY_SECURITY_SELECTED: ${{ needs.changes.outputs.security }}
           PUBLIC_PROTOCOL_SELECTED: >-
             ${{ needs.changes.outputs.ui == 'true' ||
@@ -4218,7 +4219,7 @@ jobs:
       PYTHON_SELECTED: ${{ needs.changes.outputs.python }}
       RUST_SELECTED: ${{ needs.changes.outputs.rust }}
       RUST_RUNTIME_SELECTED: ${{ needs.changes.outputs.rust_runtime }}
-      APPLICANT_STREAM_ONLY: ${{ needs.changes.outputs.applicant_stream_only }}
+      SERVICE_PACKAGES_ONLY: ${{ needs.changes.outputs.service_packages_only }}
       ACME_FIXTURE_ONLY: ${{ needs.changes.outputs.acme_fixture_only }}
       RUST_MATRIX: ${{ needs.changes.outputs.rust_matrix }}
       OPENBAO_SELECTED: ${{ needs.changes.outputs.openbao }}
@@ -4310,15 +4311,14 @@ jobs:
           [[ "$WEBSITE_ONLY" == false ]]
           # The aggregate matrix result alone cannot prove all required lanes ran.
           # Accept only these exact plans and require the full plan in queue.
-          if [[ "$APPLICANT_STREAM_ONLY" == true ]]; then
-            [[ "${{ github.event_name }}" == pull_request &&
-               "$RUST_SELECTED" == true && "$RUST_RUNTIME_SELECTED" == false &&
-               "$ACME_FIXTURE_ONLY" == false && "$RUST_MATRIX" == '["applicant-stream"]' ]]
-          else
-            [[ "$APPLICANT_STREAM_ONLY" == false ]]
-          fi
+          case "$RUST_MATRIX" in
+            '["applicant-stream"]'|'["notification"]'|'["revocation-profile"]')
+              [[ "${{ github.event_name }}" == pull_request &&
+                 "$SERVICE_PACKAGES_ONLY" == true && "$ACME_FIXTURE_ONLY" == false ]] ;;
+            *) [[ "$SERVICE_PACKAGES_ONLY" == false ]] ;;
+          esac
           case "$RUST_SELECTED:$RUST_RUNTIME_SELECTED:$RUST_MATRIX" in
-            'true:false:["applicant-stream"]') [[ "$APPLICANT_STREAM_ONLY" == true ]] ;;
+            'true:false:["applicant-stream"]'|'true:false:["notification"]'|'true:false:["revocation-profile"]') [[ "$SERVICE_PACKAGES_ONLY" == true ]] ;;
             'true:true:["contracts","flow","selfhost"]'|'false:false:["contracts","flow","selfhost"]') ;;
             'true:false:["contracts"]'|'true:false:["flow"]'|'true:false:["selfhost"]'|'true:false:["renewal-unit"]')
               [[ "${{ github.event_name }}" == pull_request ]] ;;
@@ -4354,7 +4354,7 @@ jobs:
             require_selected test-services "$SERVICES_RESULT" "$PYTHON_SELECTED"
             require_selected test-rust-feature-probe "$RUST_FEATURE_RESULT" "$RUST_RUNTIME_SELECTED"
             general_rust_selected="$RUST_SELECTED"
-            if [[ "$ACME_FIXTURE_ONLY" == true || "$APPLICANT_STREAM_ONLY" == true ]]; then
+            if [[ "$ACME_FIXTURE_ONLY" == true || "$SERVICE_PACKAGES_ONLY" == true ]]; then
               general_rust_selected=false
             fi
             require_selected test-rust-services "$RUST_SERVICES_RESULT" "$general_rust_selected"
