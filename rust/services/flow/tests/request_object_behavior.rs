@@ -714,6 +714,29 @@ async fn profiled_requests_preserve_lissi_and_x509_identity_modes() {
     assert!(x509.client_id.starts_with("x509_hash:"));
     assert!(protected.get("kid").is_none());
     assert_eq!(protected["x5c"][0], fixture["certificate"]["expected_x5c"]);
+    assert_eq!(
+        x509.instance.context["oid4vp_client_certificate_b64"],
+        protected["x5c"][0]
+    );
+    let mut changed = x509.instance;
+    changed.context["oid4vp_client_certificate_b64"] = json!("AQID");
+    assert!(build_profiled_request_object(
+        &x509_providers,
+        changed,
+        Some(&artifacts),
+        "https://verifier.example",
+        &RequestObjectOptions {
+            client_id_scheme: Oid4vpClientIdScheme::X509Hash,
+            x509_certificate_bundle: Some(
+                fixture["certificate"]["cert_pem"].as_str().unwrap().into(),
+            ),
+            verifier_did_method: VerifierDidMethod::Web,
+            ..Default::default()
+        },
+        now(),
+    )
+    .await
+    .is_err());
 }
 
 #[tokio::test]

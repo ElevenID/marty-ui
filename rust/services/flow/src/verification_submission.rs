@@ -311,6 +311,17 @@ pub async fn prepare_verification_submission(
         raw_vp_token.clone()
     };
     let mut evaluation_context = BTreeMap::new();
+    if let Some(leaf) = crate::request_object::frozen_verifier_certificate(
+        context,
+        &oid4vp_transport.verifier_client_id,
+    )
+    .map_err(|_| FlowVerificationSubmissionError::InvalidContext("verifier_certificate"))?
+    {
+        evaluation_context.insert(
+            crate::request_object::FROZEN_VERIFIER_CERTIFICATE.into(),
+            json!(leaf),
+        );
+    }
     if expected_policy_digest
         .as_deref()
         .is_some_and(|digest| digest != frozen.policy_revision.content_digest)
