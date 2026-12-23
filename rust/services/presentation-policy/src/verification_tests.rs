@@ -1800,8 +1800,12 @@ mod bounded_sd_jwt_query_evidence {
         let second_token = presentation(&second_claims, &fixture.nonce, &client_id, fixture.now);
         let mut request = fixture.request_for_token(first_token.clone());
         request.audience = Some(client_id.clone());
-        request.context.insert("replay_check_verified".into(), json!(true));
-        request.context.insert("oid4vp_verifier_context".into(), json!(true));
+        request
+            .context
+            .insert("replay_check_verified".into(), json!(true));
+        request
+            .context
+            .insert("oid4vp_verifier_context".into(), json!(true));
         request
             .context
             .insert("oid4vp_client_certificate_b64".into(), json!(leaf));
@@ -1874,15 +1878,22 @@ mod bounded_sd_jwt_query_evidence {
 
         // Native aggregate authority may not be replayed against a new policy
         // or even a changed response context.
-        let material = fixture.orchestrator.verify_material(&policy, &request).await.unwrap();
+        let material = fixture
+            .orchestrator
+            .verify_material(&policy, &request)
+            .await
+            .unwrap();
         let mut changed = request.clone();
-        changed.context.insert("replay_check_verified".into(), json!(false));
+        changed
+            .context
+            .insert("replay_check_verified".into(), json!(false));
         assert!(crate::evaluate_verified_material_for_policy(material, &policy, &changed).is_err());
 
         // A valid credential answering the first query cannot compensate
         // for a different credential that fails the second query's policy.
         let mut stricter = policy.clone();
-        let constraint = &mut stricter.credential_requirements[1].requested_claims[0].constraints[0];
+        let constraint =
+            &mut stricter.credential_requirements[1].requested_claims[0].constraints[0];
         constraint.constraint_type = ConstraintType::Equals;
         constraint.value = Some(json!(EMAIL));
         let mut wrong_claims = second_claims;
@@ -1893,10 +1904,17 @@ mod bounded_sd_jwt_query_evidence {
         transport.vp_token_raw = json!({
             (fixture.query_id.clone()): [first_token.clone()],
             (second_id.clone()): [wrong_token],
-        }).to_string();
+        })
+        .to_string();
         wrong_answer.vp_token = json!(transport.vp_token_raw);
-        let material = fixture.orchestrator.verify_material(&stricter, &wrong_answer).await.unwrap();
-        let result = crate::evaluate_verified_material_for_policy(material, &stricter, &wrong_answer).unwrap();
+        let material = fixture
+            .orchestrator
+            .verify_material(&stricter, &wrong_answer)
+            .await
+            .unwrap();
+        let result =
+            crate::evaluate_verified_material_for_policy(material, &stricter, &wrong_answer)
+                .unwrap();
         assert_ne!(result["decision"], "allow");
         assert_eq!(result["credential_results"][1]["satisfied"], false);
 

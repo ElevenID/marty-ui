@@ -453,10 +453,15 @@ impl AuthenticatedFrozenPolicyAggregate {
             && policy.credential_requirements.iter().all(|requirement| {
                 requirement.required
                     && !crate::policy_contract::is_inline_requirement(policy, requirement)
-                    && associated.tokens.iter().filter(|token| {
-                        token.query_id == requirement.id.to_string()
-                            && matches!(token.format.as_str(), "mso_mdoc" | "dc+sd-jwt")
-                    }).count() == 1
+                    && associated
+                        .tokens
+                        .iter()
+                        .filter(|token| {
+                            token.query_id == requirement.id.to_string()
+                                && matches!(token.format.as_str(), "mso_mdoc" | "dc+sd-jwt")
+                        })
+                        .count()
+                        == 1
             })
     }
 
@@ -488,8 +493,7 @@ impl AuthenticatedFrozenPolicyAggregate {
         associated: &marty_oid4vp_contract::AssociatedOid4vpResponse,
         groups: &[Vec<VerifiedItem>],
     ) -> Result<Self, PresentationVerificationError> {
-        if !Self::candidate(policy, request, associated)
-            || groups.len() != associated.tokens.len()
+        if !Self::candidate(policy, request, associated) || groups.len() != associated.tokens.len()
         {
             return Err(failed("Frozen aggregate policy binding mismatch"));
         }
@@ -518,7 +522,8 @@ impl AuthenticatedFrozenPolicyAggregate {
             let matches_template = credential["credential_template_ids"]
                 .as_array()
                 .is_some_and(|ids| {
-                    ids.iter().any(|id| id.as_str() == Some(requirement.credential_template_id.as_str()))
+                    ids.iter()
+                        .any(|id| id.as_str() == Some(requirement.credential_template_id.as_str()))
                 });
             let mut scoped = credential.clone();
             scoped["credential_template_ids"] = if matches_template {
@@ -552,7 +557,9 @@ impl AuthenticatedFrozenPolicyAggregate {
             .as_array_mut()
             .ok_or(PresentationVerificationError::Unavailable)?;
         for requirement in requirements {
-            let id = requirement["id"].as_str().ok_or(PresentationVerificationError::Unavailable)?;
+            let id = requirement["id"]
+                .as_str()
+                .ok_or(PresentationVerificationError::Unavailable)?;
             let selector = format!("oid4vp-requirement:{id}");
             if !self.template_ids.contains_key(&selector) {
                 return Err(failed("Frozen aggregate requirement missing"));
@@ -816,7 +823,9 @@ impl VerifiedFactsOrchestrator {
             Some(AuthenticatedFrozenPolicyAggregate::from_verified(
                 policy,
                 request,
-                associated.as_ref().ok_or(PresentationVerificationError::Unavailable)?,
+                associated
+                    .as_ref()
+                    .ok_or(PresentationVerificationError::Unavailable)?,
                 &groups,
             )?)
         } else {
