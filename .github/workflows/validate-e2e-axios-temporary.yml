@@ -1,0 +1,22 @@
+name: Qualify Axios test dependency security lock (temporary)
+on:
+  push:
+    branches: ['validation/axios-e2e-security-lock']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Update patched dependency and audit
+        working-directory: tests
+        run: |
+          node --version
+          npm install --package-lock-only --ignore-scripts --save 'axios@^1.22.0'
+          git diff -- package.json package-lock.json
+          npm ci --ignore-scripts
+          npm audit --package-lock-only --audit-level=low
