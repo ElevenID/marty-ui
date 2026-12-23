@@ -123,7 +123,7 @@ def test_cold_bake_assembles_the_exact_scoped_runtime_inventory(
     copy = f"COPY --from={cold.COMPILED_CONTEXT} /usr/local/bin/"
     assert dedicated.count(copy) == (10 if issuance_only else 20)
     assert selfhost.count(copy) == (1 if issuance_only else len(names))
-    assert dedicated.count(reuse.ISSUER_WORKER_COPY) == (1 if issuance_only else 2)
+    assert dedicated.count(reuse.ISSUER_WORKER_COPY) == (1 if issuance_only else 3)
     assert selfhost.count(reuse.ISSUER_WORKER_COPY) == 1
     assert reuse.issuer_worker_stage(RECIPE) in selfhost
     assert reuse.issuer_worker_stage(RECIPE) in dedicated

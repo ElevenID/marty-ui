@@ -1,4 +1,4 @@
-//! The bounded native producer for one holder-bound SD-JWT/DCQL requirement.
+//! The bounded OID4VCgo-backed producer for one holder-bound SD-JWT/DCQL requirement.
 //!
 //! This is evidence of the exact query, signed subject and holder key only. It
 //! does not assert issuer authorization for a credential type, status, durable
@@ -7,10 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use marty_oid4vci::{
-    formats::sd_jwt::{verify_sd_jwt_with_policy, SdJwtVerificationPolicy},
-    types::SigningAlgorithm,
-};
+use marty_oid4vci::types::SigningAlgorithm;
 use marty_oid4vp_contract::{
     digest_audience, digest_domain_json, digest_nonce, digest_response_item, FrozenPolicyIdentity,
     QueryKind, MAX_CLAIMS_PER_CREDENTIAL, MAX_CLAIM_VALUE_BYTES, MAX_IDENTIFIER_BYTES,
@@ -31,6 +28,8 @@ use crate::{
 
 const MAX_SUBJECT_BYTES: usize = 2048;
 const PROFILE_ERROR: &str = "PRESENTATION_POLICY.UNSUPPORTED_SD_JWT_DCQL_PROFILE";
+
+type DcqlProofResult = Result<(Map<String, Value>, VerifiedSdJwtDcqlEvidence), &'static str>;
 
 /// Borrowed native evaluation state; it is never a transport or cached-facts
 /// constructor. Producing evidence additionally requires this module's sealed
@@ -60,6 +59,7 @@ pub struct SdJwtDcqlRequest {
     nonce: String,
     audience: String,
     vct: String,
+    frozen_haip: Option<Value>,
     claims: Vec<String>,
     observed_at: VerificationObservation,
 }
@@ -211,6 +211,8 @@ pub struct AuthenticatedSdJwtQueryEvidence {
     credential_id: Option<String>,
     #[serde(skip)]
     issuer_jwt_digest: String,
+    #[serde(skip)]
+    frozen_haip_digest: Option<String>,
 }
 
 impl std::fmt::Debug for AuthenticatedSdJwtQueryEvidence {
@@ -669,6 +671,31 @@ impl SdJwtDcqlRequest {
         {
             return Err(invalid());
         }
+        // Only trusted Flow can attach the frozen HAIP binding; a present
+        // but invalid binding must never select the older proof mode.
+        let frozen_haip = request
+            .context
+            .get("oid4vp_frozen_haip_binding")
+            .map(|binding| {
+                if !binding.is_object()
+                    || binding["response_mode"] != "direct_post.jwt"
+                    || binding["client_id"].as_str() != Some(transport.verifier_client_id.as_str())
+                    || binding["client_certificate_b64"]
+                        .as_str()
+                        .is_none_or(str::is_empty)
+                    || binding.get("client_certificate_b64")
+                        != request.context.get("oid4vp_client_certificate_b64")
+                {
+                    return Err(invalid());
+                }
+                Ok(json!({
+                    "binding": binding,
+                    "query": transport.query_document,
+                    "query_id": credential.id,
+                    "vct": vct,
+                }))
+            })
+            .transpose()?;
         Ok(Some(Self {
             organization_id: policy.organization_id.to_string(),
             policy: policy_revision(policy).map_err(|_| invalid())?,
@@ -696,6 +723,7 @@ impl SdJwtDcqlRequest {
             nonce: transport.request_nonce.clone(),
             audience: transport.verifier_client_id.clone(),
             vct,
+            frozen_haip,
             claims: names.into_iter().collect(),
             observed_at,
         }))
@@ -723,6 +751,9 @@ impl SdJwtDcqlRequest {
                 .is_ok_and(|digest| digest == evidence.audience_digest)
             && evidence.vct == self.vct
             && evidence.matched_claims == self.claims
+            && self
+                .frozen_haip_digest()
+                .is_ok_and(|digest| digest == evidence.frozen_haip_digest)
             && evidence.checked_at_epoch_seconds == self.observed_at.epoch_seconds()
             && evidence.observed_at == self.observed_at
     }
@@ -732,6 +763,16 @@ impl SdJwtDcqlRequest {
         evidence: &AuthenticatedSdJwtPresentationEvidence,
     ) -> bool {
         self.expected_trust_profile.is_none() && self == &evidence.request
+    }
+
+    fn frozen_haip_digest(&self) -> Result<Option<String>, &'static str> {
+        self.frozen_haip
+            .as_ref()
+            .map(|binding| {
+                digest_domain_json("marty.oid4vp/frozen-haip-proof/v1", binding)
+                    .map_err(|_| PROFILE_ERROR)
+            })
+            .transpose()
     }
 
     pub(crate) fn policy_claims(&self, verified: &Map<String, Value>) -> Map<String, Value> {
@@ -748,39 +789,55 @@ impl SdJwtDcqlRequest {
     /// The constructor and the call supplying *both* verifier bindings stay in
     /// one function. Receiving an AuthenticatedSdJwt from another call is not
     /// sufficient to construct this more specific evidence.
-    pub(crate) fn verify(
+    pub(crate) async fn verify(
         &self,
         key: &ResolvedIssuerKey,
         token: &str,
         allowed_algorithms: &[SigningAlgorithm],
-    ) -> Result<(Map<String, Value>, VerifiedSdJwtDcqlEvidence), &'static str> {
-        if digest_response_item(token, &self.query_id, "0").map_err(|_| PROFILE_ERROR)?
-            != self.response_token_digest
+    ) -> Result<DcqlProofResult, PresentationVerificationError> {
+        let issuer_algorithm = match selected_algorithm(&key.public_jwk) {
+            Ok(algorithm) if allowed_algorithms.contains(&algorithm) => algorithm,
+            _ => return Ok(Err("SD-JWT algorithm is not allowed by the Trust Profile")),
+        };
+        if digest_response_item(token, &self.query_id, "0")
+            .ok()
+            .as_ref()
+            != Some(&self.response_token_digest)
         {
+            return Ok(Err(PROFILE_ERROR));
+        }
+        let holder_algorithms: Vec<_> = [SigningAlgorithm::ES256, SigningAlgorithm::EdDSA]
+            .into_iter()
+            .filter(|algorithm| allowed_algorithms.contains(algorithm))
+            .map(|algorithm| algorithm.as_str().to_owned())
+            .collect();
+        let Some(claims) = crate::oid4vcgo_proof::verify_sd_jwt(
+            token,
+            key,
+            issuer_algorithm.as_str(),
+            &holder_algorithms,
+            &self.audience,
+            &self.nonce,
+            self.frozen_haip.as_ref(),
+        )
+        .await?
+        else {
+            return Ok(Err("SD-JWT signature or holder binding rejected"));
+        };
+        Ok(self.project_verified(key, token, issuer_algorithm, &claims))
+    }
+
+    fn project_verified(
+        &self,
+        key: &ResolvedIssuerKey,
+        token: &str,
+        issuer_algorithm: SigningAlgorithm,
+        claims: &Map<String, Value>,
+    ) -> DcqlProofResult {
+        if claims.get("iss").and_then(Value::as_str) != Some(key.issuer_id.as_str()) {
             return Err(PROFILE_ERROR);
         }
-        let issuer_algorithm = selected_algorithm(&key.public_jwk)?;
-        if !allowed_algorithms.contains(&issuer_algorithm) {
-            return Err("SD-JWT algorithm is not allowed by the Trust Profile");
-        }
-        let policy = SdJwtVerificationPolicy {
-            expected_issuer: key.issuer_id.clone(),
-            issuer_algorithm,
-            holder_algorithms: [SigningAlgorithm::ES256, SigningAlgorithm::EdDSA]
-                .into_iter()
-                .filter(|algorithm| allowed_algorithms.contains(algorithm))
-                .collect(),
-        };
-        let verified = verify_sd_jwt_with_policy(
-            token,
-            &key.public_jwk.to_string(),
-            &policy,
-            Some(self.audience.clone()),
-            Some(self.nonce.clone()),
-        )
-        .map_err(|_| "SD-JWT signature or holder binding rejected")?;
-        // Core also supports generic SD-JWT. This selected DCQL format is the
-        // VC profile, so authenticate its protected type as well as its VCT.
+        // Only the exact VC profile is admitted, after worker verification.
         let header_bytes = URL_SAFE_NO_PAD
             .decode(token.split('.').next().ok_or(PROFILE_ERROR)?)
             .map_err(|_| PROFILE_ERROR)?;
@@ -788,8 +845,7 @@ impl SdJwtDcqlRequest {
         if header["typ"] != "dc+sd-jwt" {
             return Err("SD-JWT protected type does not match the DCQL format");
         }
-        let claims = verified.claims().as_object().ok_or(PROFILE_ERROR)?;
-        // Parse only after native signature/binding verification. Generic
+        // Parse only after OID4VCgo signature/binding verification. Generic
         // SD-JWT can reconstruct these members, but the selected VC profile
         // requires them to remain in the authenticated issuer payload.
         let issuer_payload = authenticated_payload(token.split('~').next().ok_or(PROFILE_ERROR)?)?;
@@ -819,7 +875,14 @@ impl SdJwtDcqlRequest {
             .ok_or(PROFILE_ERROR)?;
         let holder_proof_not_before = optional_numeric_date(&holder_payload, "nbf")?;
         let holder_proof_expires_at = optional_numeric_date(&holder_payload, "exp")?;
+        let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp())
+            .map_err(|_| PROFILE_ERROR)?;
         if !holder_proof_is_live(
+            now,
+            holder_proof_issued_at,
+            holder_proof_not_before,
+            holder_proof_expires_at,
+        ) || !holder_proof_is_live(
             self.observed_at.epoch_seconds(),
             holder_proof_issued_at,
             holder_proof_not_before,
@@ -855,12 +918,14 @@ impl SdJwtDcqlRequest {
             return Err("SD-JWT trust policy requires a signed not-before time");
         }
         if issued_at > self.observed_at.epoch_seconds()
+            || issued_at > now
             || expires_at <= self.observed_at.epoch_seconds()
+            || expires_at <= now
             || expires_at <= issued_at
             || claims.get("nbf").is_some_and(|value| {
-                value
-                    .as_u64()
-                    .is_none_or(|not_before| not_before > self.observed_at.epoch_seconds())
+                value.as_u64().is_none_or(|not_before| {
+                    not_before > self.observed_at.epoch_seconds() || not_before > now
+                })
             })
         {
             return Err("SD-JWT credential lifetime rejected");
@@ -903,7 +968,7 @@ impl SdJwtDcqlRequest {
                 claims.clone(),
                 VerifiedSdJwtDcqlEvidence::Presentation(AuthenticatedSdJwtPresentationEvidence {
                     request: self.clone(),
-                    issuer_id: verified.issuer().to_owned(),
+                    issuer_id: key.issuer_id.clone(),
                     policy_claims_digest,
                     valid_from_epoch_seconds,
                     expires_at_epoch_seconds: expires_at,
@@ -923,10 +988,10 @@ impl SdJwtDcqlRequest {
             response_token_digest: self.response_token_digest.clone(),
             nonce_digest: digest_nonce(&self.nonce).map_err(|_| PROFILE_ERROR)?,
             audience_digest: digest_audience(&self.audience).map_err(|_| PROFILE_ERROR)?,
-            issuer_id: verified.issuer().to_owned(),
+            issuer_id: key.issuer_id.clone(),
             issuer_scoped_subject_digest: digest_domain_json(
                 "marty.oid4vp/issuer-scoped-subject/v1",
-                &json!({"issuer_id":verified.issuer(), "subject_id":subject}),
+                &json!({"issuer_id":key.issuer_id.as_str(), "subject_id":subject}),
             )
             .map_err(|_| PROFILE_ERROR)?,
             holder_key_thumbprint,
@@ -951,6 +1016,7 @@ impl SdJwtDcqlRequest {
                 .filter(|value| bounded_text(value, MAX_IDENTIFIER_BYTES))
                 .map(str::to_owned),
             issuer_jwt_digest,
+            frozen_haip_digest: self.frozen_haip_digest()?,
         };
         Ok((
             claims.clone(),
@@ -1057,7 +1123,7 @@ fn selected_algorithm(jwk: &Value) -> Result<SigningAlgorithm, &'static str> {
 }
 
 /// RFC 7638 uses only the required public members in lexicographic order. The
-/// native verifier has already verified the KB-JWT with this issuer-signed key.
+/// credential worker has already verified the KB-JWT with this issuer-signed key.
 fn public_key_thumbprint(jwk: &Value) -> Result<String, &'static str> {
     let algorithm = selected_algorithm(jwk)?;
     let members: &[&str] = match algorithm {

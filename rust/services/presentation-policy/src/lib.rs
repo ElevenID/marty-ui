@@ -12,6 +12,7 @@ pub mod grpc_security;
 pub mod grpc_service;
 pub mod http_service;
 pub mod native_kernel;
+mod oid4vcgo_proof;
 mod owner_channel;
 pub mod persistence;
 mod policy_contract;

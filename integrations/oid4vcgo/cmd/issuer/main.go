@@ -21,15 +21,19 @@ import (
 	"io"
 	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	jose "github.com/go-jose/go-jose/v4"
+	fapi "github.com/idfoundry/fapigo"
 
 	oid4vci "github.com/idfoundry/oid4vcgo"
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
 	"github.com/idfoundry/oid4vcgo/credential/sdjwtvc"
+	"github.com/idfoundry/oid4vcgo/dcql"
+	"github.com/idfoundry/oid4vcgo/oid4vpmdoc"
 	"github.com/idfoundry/oid4vcgo/verifier"
 )
 
@@ -513,6 +517,318 @@ func runHAIP(in io.Reader, writer io.Writer) error {
 	return writeFrame(out, exchange{Kind: "accepted"})
 }
 
+// The policy owner resolves the governed issuer key and selects the permitted
+// algorithms. The worker cannot resolve a key, query, tenant or status source.
+type sdJWTProofOperation struct {
+	Token            string         `json:"token"`
+	IssuerID         string         `json:"issuer_id"`
+	IssuerJWK        map[string]any `json:"issuer_jwk"`
+	IssuerAlgorithm  string         `json:"issuer_algorithm"`
+	HolderAlgorithms []string       `json:"holder_algorithms"`
+	Audience         string         `json:"audience"`
+	Nonce            string         `json:"nonce"`
+	FrozenHAIP       *frozenSDJWTProof `json:"frozen_haip,omitempty"`
+}
+
+func proofKeyAlgorithm(fields map[string]any) (crypto.PublicKey, oid4vci.JOSEAlg, error) {
+	key, err := publicOnly(fields)
+	if err != nil {
+		return nil, "", denied
+	}
+	var alg oid4vci.JOSEAlg
+	switch pub := key.(type) {
+	case *ecdsa.PublicKey:
+		if pub.Curve.Params().Name != "P-256" {
+			return nil, "", denied
+		}
+		alg = oid4vci.ES256
+	case ed25519.PublicKey:
+		alg = oid4vci.EdDSA
+	default:
+		return nil, "", denied
+	}
+	if declared, present := fields["alg"]; present && declared != string(alg) {
+		return nil, "", denied
+	}
+	return key, alg, nil
+}
+
+func (op sdJWTProofOperation) verify() (map[string]any, error) {
+	if op.IssuerID == "" || op.Audience == "" || op.Nonce == "" || len(op.Token) > sdjwtvc.MaxBytes {
+		return nil, denied
+	}
+	issuer, issuerAlg, err := proofKeyAlgorithm(op.IssuerJWK)
+	if err != nil || string(issuerAlg) != op.IssuerAlgorithm {
+		return nil, denied
+	}
+	// As in OID4VCgo's verifier, the holder key is selected from the
+	// unverified issuer JWT only as an input to proof verification. No
+	// claim or authority leaves the worker until both signatures, all
+	// disclosures, and the exact audience and nonce have been verified.
+	issuerJWT, _, ok := strings.Cut(op.Token, "~")
+	parts := strings.Split(issuerJWT, ".")
+	if !ok || len(parts) != 3 || len(issuerJWT) > 64*1024 {
+		return nil, denied
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
+	var signed map[string]any
+	if err != nil || json.Unmarshal(raw, &signed) != nil {
+		return nil, denied
+	}
+	cnf, ok := signed["cnf"].(map[string]any)
+	if !ok || len(cnf) != 1 {
+		return nil, denied
+	}
+	holderJWK, ok := cnf["jwk"].(map[string]any)
+	if !ok {
+		return nil, denied
+	}
+	holder, holderAlg, err := proofKeyAlgorithm(holderJWK)
+	if err != nil || !slices.Contains(op.HolderAlgorithms, string(holderAlg)) {
+		return nil, denied
+	}
+	if op.FrozenHAIP != nil {
+		return op.verifyFrozenHAIP(issuer, issuerAlg)
+	}
+	verified, err := sdjwtvc.VerifyPresentation(op.Token, issuer, issuerAlg, sdjwtvc.VerifyOptions{
+		RequireKeyBinding: sdjwtvc.KeyBindingRequired,
+		HolderPublicKey:   holder,
+		KeyBindingAlg:     holderAlg,
+		ExpectedAudience:  op.Audience,
+		ExpectedNonce:     op.Nonce,
+		MaxKeyBindingAge:  300 * time.Second,
+		MaxClockSkew:      60 * time.Second,
+	})
+	if err != nil || verified.Payload["iss"] != op.IssuerID || verified.Header["typ"] != "dc+sd-jwt" {
+		return nil, denied
+	}
+	return verified.Payload, nil
+}
+
+// All of these fields come from the workload-authenticated frozen Flow
+// context and exact DCQL query. The operation still returns proof evidence,
+// never an authorization or credential status decision.
+type frozenSDJWTProof struct {
+	Binding frozenHAIPBinding `json:"binding"`
+	Query   dcql.Query        `json:"query"`
+	QueryID string            `json:"query_id"`
+	VCT     string            `json:"vct"`
+}
+
+type frozenHAIPBinding struct {
+	ClientCertificate string         `json:"client_certificate_b64"`
+	ClientID          string         `json:"client_id"`
+	ResponseMode      string         `json:"response_mode"`
+	ResponseURI       string         `json:"response_uri"`
+	State             string         `json:"state"`
+	ResponseState     string         `json:"response_state"`
+	ResponsePublicJWK map[string]any `json:"response_encryption_public_jwk"`
+}
+
+// A single already-resolved public key, not a network resolver. The Rust
+// owner resolves this issuer under the selected TrustProfile; the resolver
+// binds that exact key to the signed issuer name. It never confers trust on
+// a certificate or key supplied by the wallet.
+type governedSDJWTIssuer struct {
+	id  string
+	key crypto.PublicKey
+	alg oid4vci.JOSEAlg
+}
+
+func (g governedSDJWTIssuer) ResolveIssuerKey(_ context.Context, header, payload map[string]any) (crypto.PublicKey, oid4vci.JOSEAlg, error) {
+	if payload["iss"] != g.id || header["alg"] != string(g.alg) || header["typ"] != "dc+sd-jwt" {
+		return nil, "", denied
+	}
+	return g.key, g.alg, nil
+}
+
+func (g governedSDJWTIssuer) BindsIssuerName() bool { return true }
+func (g governedSDJWTIssuer) Capabilities() verifier.KeySourceCapabilities {
+	return verifier.KeySourceCapabilities{LiveFetchHardened: true}
+}
+
+func (op sdJWTProofOperation) verifyFrozenHAIP(issuer crypto.PublicKey, alg oid4vci.JOSEAlg) (map[string]any, error) {
+	frozen := op.FrozenHAIP
+	b := frozen.Binding
+	if b.ClientID != op.Audience || b.ResponseMode != "direct_post.jwt" ||
+		frozen.QueryID == "" || frozen.VCT == "" ||
+		len(frozen.Query.Credentials) != 1 || frozen.Query.Credentials[0].ID != frozen.QueryID {
+		return nil, denied
+	}
+	der, err := base64.StdEncoding.Strict().DecodeString(b.ClientCertificate)
+	if err != nil || len(der) == 0 || len(der) > 64*1024 || base64.StdEncoding.EncodeToString(der) != b.ClientCertificate {
+		return nil, denied
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, denied
+	}
+	uri, err := fapi.ParseEndpointURL(b.ResponseURI)
+	if err != nil || uri.String() != b.ResponseURI {
+		return nil, denied
+	}
+	// The response key is strictly public and has the admitted HAIP key
+	// metadata. Pass only the public point to the library.
+	jwk := b.ResponsePublicJWK
+	if len(jwk) != 7 || jwk["kty"] != "EC" || jwk["crv"] != "P-256" ||
+		jwk["alg"] != "ECDH-ES" || jwk["use"] != "enc" {
+		return nil, denied
+	}
+	if kid, ok := jwk["kid"].(string); !ok || kid == "" {
+		return nil, denied
+	}
+	key, err := publicOnly(map[string]any{"kty": jwk["kty"], "crv": jwk["crv"], "x": jwk["x"], "y": jwk["y"]})
+	if err != nil {
+		return nil, denied
+	}
+	ec, ok := key.(*ecdsa.PublicKey)
+	if !ok {
+		return nil, denied
+	}
+	public, err := ec.ECDH()
+	if err != nil {
+		return nil, denied
+	}
+	result, err := verifier.VerifyFrozenHAIPResponse(context.Background(), verifier.FrozenHAIPRequest{
+		ClientCertificate: certificate, ClientID: b.ClientID, ResponseURI: uri, State: b.State,
+	}, verifier.VerifyResponseRequest{
+		Query: frozen.Query,
+		Response: verifier.ParsedResponse{State: b.ResponseState, VPToken: map[string][]string{frozen.QueryID: {op.Token}}},
+		ExpectedNonce: op.Nonce,
+		IssuerKeys: governedSDJWTIssuer{id: op.IssuerID, key: issuer, alg: alg},
+		// The trust owner resolves DID/pinned keys, not wallet x5c chains.
+		AllowUnanchoredSDJWTVCIssuers: true,
+		IssuerAuthorized: func(_ context.Context, a verifier.IssuerAuthorization) error {
+			// Evidence of the exact authenticated issuer and required type
+			// only. Policy subsequently makes the live authorization decision.
+			if a.Issuer != op.IssuerID || a.Format != "dc+sd-jwt" || a.Type != frozen.VCT ||
+				a.CredentialQueryID != frozen.QueryID || !slices.Equal(a.MatchedTypes, []string{frozen.VCT}) {
+				return denied
+			}
+			return nil
+		},
+		MaxKeyBindingAge: 300 * time.Second, MaxClockSkew: 60 * time.Second,
+		ResponseEncryptionPublicKey: public,
+		// Network/status authority stays in Marty Policy. This operation
+		// returns authenticated proof claims, not a verification decision.
+		// The calling kernel MUST resolve and revalidate the existing native
+		// status and owner evidence before the final policy decision.
+		NoStatusCheck: true,
+	})
+	if err != nil || len(result.Credentials) != 1 || len(result.Discarded) != 0 {
+		return nil, denied
+	}
+	credential := result.Credentials[0]
+	if credential.CredentialQueryID != frozen.QueryID || credential.Format != "dc+sd-jwt" ||
+		credential.Claims["iss"] != op.IssuerID || credential.Claims["vct"] != frozen.VCT {
+		return nil, denied
+	}
+	return credential.Claims, nil
+}
+
+func runSDJWTProof(in io.Reader, writer io.Writer) error {
+	var op sdJWTProofOperation
+	if readFrame(in, &op) != nil {
+		return denied
+	}
+	claims, err := op.verify()
+	out := bufio.NewWriter(writer)
+	if err != nil {
+		// Invalid proofs are an ordinary policy denial, not a worker crash.
+		return writeFrame(out, map[string]string{"kind": "rejected"})
+	}
+	kind := "verified"
+	if op.FrozenHAIP != nil {
+		kind = "frozen_verified"
+	}
+	return writeFrame(out, map[string]any{"kind": kind, "claims": claims})
+}
+
+// Only cryptographic proof verification happens here. The caller has to
+// establish certificate trust and status independently, and supplies the exact
+// issuer leaf and session transcript from its governed verification context.
+type mdocProofOperation struct {
+	DeviceResponse      string `json:"device_response"`
+	SessionTranscript   string `json:"session_transcript"`
+	IssuerCertificate   string `json:"issuer_certificate"`
+	VerificationSeconds int64  `json:"verification_seconds"`
+	VerificationNanos   uint32 `json:"verification_nanos"`
+	MaxClockSkewSeconds uint32 `json:"max_clock_skew_seconds"`
+}
+
+func (op mdocProofOperation) verify() error {
+	if op.VerificationNanos >= 1_000_000_000 {
+		return denied
+	}
+	decode := base64.RawURLEncoding.Strict().DecodeString
+	response, err := decode(op.DeviceResponse)
+	if err != nil || len(response) == 0 || len(response) > 2*1024*1024 {
+		return denied
+	}
+	transcript, err := decode(op.SessionTranscript)
+	if err != nil || len(transcript) == 0 || len(transcript) > 64*1024 {
+		return denied
+	}
+	leaf, err := decode(op.IssuerCertificate)
+	if err != nil || len(leaf) == 0 || len(leaf) > 64*1024 {
+		return denied
+	}
+	cert, err := x509.ParseCertificate(leaf)
+	if err != nil {
+		return denied
+	}
+	// Preserve the currently admitted issuer and device algorithm profile.
+	issuer, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	if !ok || issuer.Curve.Params().Name != "P-256" {
+		return denied
+	}
+	doc, err := oid4vpmdoc.UnmarshalDeviceResponseMax(response, 2*1024*1024)
+	if err != nil {
+		return denied
+	}
+	now := time.Unix(op.VerificationSeconds, int64(op.VerificationNanos)).UTC()
+	verified, err := mdoc.Verify(doc.IssuerSigned, doc.DocType, issuer, oid4vci.COSEES256,
+		mdoc.VerifyOptions{
+			Now:          func() time.Time { return now },
+			MaxClockSkew: time.Duration(op.MaxClockSkewSeconds) * time.Second,
+		})
+	if err != nil || len(verified.X5Chain) == 0 || !bytes.Equal(verified.X5Chain[0], leaf) {
+		return denied
+	}
+	device, ok := verified.DeviceKey.(*ecdsa.PublicKey)
+	if !ok || device.Curve.Params().Name != "P-256" || doc.DeviceSigned.AuthType != mdoc.DeviceAuthSignature {
+		return denied
+	}
+	// Flow persists the raw SessionTranscript CBOR array. The library's
+	// API expects SessionTranscriptBytes (tag 24 containing those exact
+	// bytes); wrap without decoding, rebuilding or changing the handover.
+	sessionBytes, err := cbor.Marshal(cbor.Tag{Number: 24, Content: transcript})
+	if err != nil {
+		return denied
+	}
+	if err := mdoc.VerifyDeviceSignature(doc.DeviceSigned, device, oid4vci.COSEES256, sessionBytes, doc.DocType); err != nil {
+		return denied
+	}
+	if err := mdoc.CheckKeyAuthorizations(doc.DeviceSigned.NameSpaces, verified.KeyAuthorizations); err != nil {
+		return denied
+	}
+	return nil
+}
+
+func runMdocProof(in io.Reader, writer io.Writer) error {
+	var op mdocProofOperation
+	if readFrame(in, &op) != nil {
+		return denied
+	}
+	out := bufio.NewWriter(writer)
+	if err := op.verify(); err != nil {
+		return writeFrame(out, map[string]string{"kind": "rejected"})
+	}
+	// No claims, keys, status verdicts or certificate authority are returned:
+	// this only admits the exact issuer/device proof supplied by Policy.
+	return writeFrame(out, map[string]string{"kind": "accepted"})
+}
+
 func main() {
 	var err error
 	switch {
@@ -520,6 +836,10 @@ func main() {
 		err = run(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--open-haip-response":
 		err = runHAIP(os.Stdin, os.Stdout)
+	case len(os.Args) == 2 && os.Args[1] == "--verify-sd-jwt-dcql":
+		err = runSDJWTProof(os.Stdin, os.Stdout)
+	case len(os.Args) == 2 && os.Args[1] == "--verify-mdoc-proof":
+		err = runMdocProof(os.Stdin, os.Stdout)
 	default:
 		err = denied
 	}

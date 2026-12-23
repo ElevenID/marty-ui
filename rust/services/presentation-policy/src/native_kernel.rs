@@ -488,9 +488,11 @@ async fn verify_mdoc(
             "mdoc verifier audience does not match request state",
         ));
     }
-    if !crate::mdoc_external_status::bounded_presentation(&mdoc_bytes, &session_transcript) {
+    let Some(issuer_leaf) =
+        crate::mdoc_external_status::bounded_issuer_leaf(&mdoc_bytes, &session_transcript)
+    else {
         return Ok(rejected_mdoc("mDoc presentation exceeds supported bounds"));
-    }
+    };
     let profile = context
         .trust_profile
         .as_ref()
@@ -522,6 +524,22 @@ async fn verify_mdoc(
     let mut evidence = project_mdoc_result(&mdoc_bytes, result, context, &certificate_policy)?;
     crate::certificate_policy::warn_unavailable_certificate_revocation(profile, &mut evidence);
     if evidence.verified {
+        // The exact issuer and device proof must also pass OID4VCgo. Core's
+        // existing certificate trust and sealed status APIs remain required
+        // until their distinct authority boundary is migrated.
+        if !crate::oid4vcgo_proof::verify_mdoc(
+            &mdoc_bytes,
+            &session_transcript,
+            &issuer_leaf,
+            context.verification_time,
+            certificate_policy.max_clock_skew_seconds(),
+        )
+        .await?
+        {
+            return Ok(rejected_mdoc(
+                "mDoc OID4VCgo issuer or device proof rejected",
+            ));
+        }
         let declared = crate::mdoc_external_status::declares_status(&mdoc_bytes);
         let (proof, status, until) = match crate::mdoc_external_status::resolve(
             &mdoc_bytes,
@@ -1263,7 +1281,10 @@ async fn verify_sd_jwt(
     };
     let (claims, authenticated_sd_jwt_query, authenticated_sd_jwt_presentation) =
         if let Some(query) = &context.sd_jwt_dcql {
-            match query.verify(&issuer_key, token, &allowed_algorithms) {
+            match query
+                .verify(&issuer_key, token, &allowed_algorithms)
+                .await?
+            {
                 Ok((
                     claims,
                     crate::sd_jwt_query::VerifiedSdJwtDcqlEvidence::SubjectBound(evidence),
@@ -1355,6 +1376,7 @@ async fn verify_sd_jwt(
                 &sd_jwt_allowed_algorithms(context)
                     .map_err(|_| invalid_native("SD-JWT algorithm policy changed"))?,
             )
+            .await?
             .is_ok()
     } else {
         let policy = marty_oid4vci::formats::sd_jwt::SdJwtVerificationPolicy {
@@ -2852,8 +2874,9 @@ mod tests {
         assert!(authenticated_mdoc_document(&incomplete).is_none());
     }
 
-    #[test]
-    fn authenticated_mdoc_signed_fixture_preserves_status_identity_after_selective_disclosure() {
+    #[tokio::test]
+    async fn authenticated_mdoc_signed_fixture_preserves_status_identity_after_selective_disclosure(
+    ) {
         use isomdl::definitions::{device_response::DeviceResponse, helpers::NonEmptyVec};
         use marty_mdoc_status_binding::MdocStatusReference;
         let fixture: Value = serde_json::from_str(include_str!(
@@ -2888,6 +2911,29 @@ mod tests {
         let mut verification_context = context(Value::Null);
         verification_context.format = DetectedCredentialFormat::Mdoc;
         for bytes in [&full_bytes, &selective_bytes] {
+            let leaf = crate::mdoc_external_status::bounded_issuer_leaf(bytes, &transcript)
+                .expect("bounded signed fixture leaf");
+            assert!(
+                crate::oid4vcgo_proof::verify_mdoc(
+                    bytes,
+                    &transcript,
+                    &leaf,
+                    verification_context.verification_time,
+                    certificate_policy.max_clock_skew_seconds(),
+                )
+                .await
+                .expect("installed production proof worker"),
+                "OID4VCgo must accept the real independently signed Rust fixture"
+            );
+            assert!(!crate::oid4vcgo_proof::verify_mdoc(
+                bytes,
+                b"wrong transcript",
+                &leaf,
+                verification_context.verification_time,
+                certificate_policy.max_clock_skew_seconds(),
+            )
+            .await
+            .expect("installed production proof worker"));
             let result = verify_mdoc_presentation_with_policy_at(
                 bytes,
                 &transcript,
