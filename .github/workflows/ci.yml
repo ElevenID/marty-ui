@@ -2390,6 +2390,11 @@ jobs:
           targets: ${{ matrix.target }}
       # Materialize private sources before the credential-free bounded target
       # fetch below. Both steps keep the same Cargo home and locked graph.
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         timeout-minutes: 5
@@ -3678,7 +3683,7 @@ jobs:
           cache-suffix: python-services-ubuntu26.04
       - name: Install focused release policy test dependencies
         if: needs.changes.outputs.release_policy_test_only == 'true'
-        run: uv pip install --system pytest pytest-asyncio pyyaml jsonschema cryptography
+        run: uv pip install --system pytest pytest-xdist==3.8.0 pytest-asyncio pyyaml jsonschema cryptography
       - name: Install released test dependencies
         if: needs.changes.outputs.release_policy_test_only != 'true'
         shell: bash
@@ -3762,6 +3767,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true' && needs.changes.outputs.rollback_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true' && needs.changes.outputs.rollback_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         shell: bash
@@ -3782,7 +3792,7 @@ jobs:
       - name: Run focused release policy tests
         if: needs.changes.outputs.release_policy_test_only == 'true'
         run: >-
-          python -m pytest -q
+          python -m pytest -q -n 3 --dist=loadscope
           tests/test_ci_workflow_performance.py
           tests/test_oss_boundary.py
           tests/test_passport_supported_infra_images.py

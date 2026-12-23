@@ -1658,7 +1658,7 @@ mod bounded_sd_jwt_query_evidence {
             .unwrap()
             .verifier_client_id = audience.clone();
         let key = P256SigningKey::from_bytes(&[83u8; 32].into()).unwrap();
-        let point = key.verifying_key().to_encoded_point(false);
+        let point = key.verifying_key().to_sec1_point(false);
         request
             .context
             .insert("oid4vp_client_certificate_b64".into(), json!(leaf));
