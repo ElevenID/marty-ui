@@ -1,3 +1,5 @@
+//! Domain types for notification.
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use time::OffsetDateTime;
