@@ -3419,8 +3419,9 @@ def test_focused_release_policy_tests_keep_the_full_protected_path() -> None:
     steps = {step.get("name"): step for step in release["steps"]}
     for name in ("Install focused release policy test dependencies", "Run focused release policy tests"):
         assert steps[name]["if"] == "needs.changes.outputs.release_policy_test_only == 'true'"
+    assert "pytest-xdist==3.8.0" in steps["Install focused release policy test dependencies"]["run"].split()
     assert steps["Run focused release policy tests"]["run"].split() == [
-        "python", "-m", "pytest", "-q",
+        "python", "-m", "pytest", "-q", "-n", "3", "--dist=loadscope",
         "tests/test_ci_workflow_performance.py",
         "tests/test_oss_boundary.py",
         "tests/test_passport_supported_infra_images.py",
