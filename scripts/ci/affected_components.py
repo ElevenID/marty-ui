@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 
 
 FLAGS = (
@@ -18,6 +19,14 @@ FLAGS = (
     "release_policy_test_only", "release", "verification", "security",
 )
 FULL_MATRIX = ["contracts", "flow", "selfhost"]
+# Closed ordinary-PR package groups. Acceptance suites remain protected.
+SERVICE_PACKAGE_GROUPS = {
+    "applicant-stream": ("marty-applicant", "marty-event-stream"),
+    "notification": ("marty-notification",),
+    "revocation-profile": ("marty-revocation-profile",),
+    "device-registration": ("marty-device-registration",),
+    "compliance-profile": ("marty-compliance-profile",),
+}
 JOB_FLAGS = {
     "changes": None,
     "test-website": "website", "fast-feedback": "ui", "test-ui": "ui",
@@ -191,6 +200,35 @@ def integration_harness_only(binding):
     )
 
 
+
+def service_package_graph(root: Path, group: str) -> bool:
+    """Narrow only while the locked reverse graph has no other production owner."""
+    members = set(SERVICE_PACKAGE_GROUPS.get(group, ()))
+    lock = root / "rust/Cargo.lock"
+    if not members or lock.is_symlink() or not lock.is_file():
+        return False
+    packages = tomllib.loads(lock.read_text(encoding="utf-8"))["package"]
+    if not isinstance(packages, list):
+        return False
+    acceptance = {
+        "marty-flow-acceptance", "marty-service-acceptance", "marty-selfhost-acceptance",
+    }
+    local = []
+    for package in packages:
+        name = package["name"]
+        dependencies = package.get("dependencies", [])
+        if (not isinstance(name, str) or not name or not isinstance(dependencies, list)
+                or any(not isinstance(dep, str) or not dep.split() for dep in dependencies)):
+            return False
+        if "source" not in package:
+            local.append(name)
+        if any(dep.split()[0] in members for dep in dependencies):
+            if "source" in package or name not in members | acceptance:
+                return False
+    # A missing/ambiguous local package identity must keep the full plan.
+    return all(local.count(member) == 1 for member in members)
+
+
 def website_only(root: Path, changed: bytes) -> bool:
     """Preserve the CI/CodeQL v1 interface with the retired fast lane disabled.
 
@@ -228,7 +266,7 @@ def validate_flags(flags, matrix, event):
     if not isinstance(matrix, list) or not all(isinstance(v, str) for v in matrix):
         raise ValueError("invalid Rust matrix")
     if flags["service_packages_only"]:
-        if (event != "pull_request" or matrix not in [["applicant-stream"], ["notification"], ["revocation-profile"]]
+        if (event != "pull_request" or matrix not in [[group] for group in SERVICE_PACKAGE_GROUPS]
                 or {f for f in flags if flags[f]} != {"rust", "service_packages_only"}):
             raise ValueError("invalid service package selection")
     elif flags["rust"] and not flags["rust_runtime"]:
@@ -329,8 +367,9 @@ def check_results(plan, needs, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "website-only", "release-patch-only", "integration-harness-only", "emit", "gate"])
+    parser.add_argument("command", choices=["identity", "website-only", "release-patch-only", "integration-harness-only", "service-package-graph", "emit", "gate"])
     parser.add_argument("--paths-file", type=Path)
+    parser.add_argument("--service-group")
     args = parser.parse_args()
     if args.command == "identity":
         identity(os.environ)
@@ -340,6 +379,9 @@ def main():
             sys.exit(1)
     elif args.command == "integration-harness-only":
         if not integration_harness_only(identity(os.environ)):
+            sys.exit(1)
+    elif args.command == "service-package-graph":
+        if identity(os.environ)["event"] != "pull_request" or not service_package_graph(Path.cwd(), args.service_group):
             sys.exit(1)
     elif args.command == "website-only":
         print(str(website_only(Path.cwd(), args.paths_file.read_bytes())).lower())

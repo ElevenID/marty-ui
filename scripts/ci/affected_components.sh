@@ -94,14 +94,16 @@ else
     done
   fi
 
-  # Applicant consumes Event Stream. Test both packages for edits to their
-  # existing Rust sources. Unknown history and structural edits stay broad.
+  # Applicant consumes Event Stream. Test both packages together; the other
+  # scoped services have no production reverse dependency outside their group.
+  # Protected plans still run all acceptance suites. Unknown history and
+  # structural edits stay broad.
   if (( ${#changed_files[@]} > 0 )) &&
      [[ "$(git rev-list --parents -n 1 HEAD)" == "$SOURCE_SHA $BASE_SHA $HEAD_SHA" ]]; then
     service_packages_only=true
     service_group=''
     for path in "${changed_files[@]}"; do
-      if [[ ! "$path" =~ ^rust/services/(applicant|event-stream|notification|revocation-profile)/(src|tests)/[a-zA-Z0-9_]+\.rs$ ||
+      if [[ ! "$path" =~ ^rust/services/(applicant|event-stream|notification|revocation-profile|device-registration|compliance-profile)/(src|tests)/[a-zA-Z0-9_]+\.rs$ ||
             "$(git ls-tree "$BASE_SHA" -- "$path")" != '100644 blob '* ||
             "$(git ls-tree HEAD -- "$path")" != '100644 blob '* ]]; then
         service_packages_only=false
@@ -111,6 +113,8 @@ else
         rust/services/applicant/*|rust/services/event-stream/*) group=applicant-stream ;;
         rust/services/notification/*) group=notification ;;
         rust/services/revocation-profile/*) group=revocation-profile ;;
+        rust/services/device-registration/*) group=device-registration ;;
+        rust/services/compliance-profile/*) group=compliance-profile ;;
         *) service_packages_only=false; break ;;
       esac
       if [[ -n "$service_group" && "$service_group" != "$group" ]]; then
@@ -119,6 +123,12 @@ else
       fi
       service_group="$group"
     done
+    # If a later dependency change adds a production consumer, do not
+    # silently reuse this scope. A missing or invalid lock also stays broad.
+    if [[ "$service_packages_only" == true ]] &&
+       ! python3 scripts/ci/affected_components.py service-package-graph --service-group "$service_group"; then
+      service_packages_only=false
+    fi
   fi
 
   # The interop workflow exercises these files against OpenBao and Gateway.

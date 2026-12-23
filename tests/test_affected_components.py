@@ -713,6 +713,9 @@ def test_application_ci_selects_one_qualification_identity(tmp_path, repo, repo_
     ("pull_request", "scripts/ci/configure-dockerhub-mirror.sh", True),
     ("pull_request", "scripts/ci/public_rust_cache.py", True),
     ("pull_request", "tests/test_public_rust_cache.py", True),
+    ("pull_request", "scripts/ci/affected_components.py", True),
+    ("pull_request", "scripts/ci/affected_components.sh", True),
+    ("pull_request", "tests/test_affected_components.py", True),
     ("pull_request", "README.md", False),
     ("pull_request", "rust/services/gateway/src/main.rs", False),
     ("merge_group", ".github/workflows/cd.yml", False),
@@ -721,7 +724,10 @@ def test_workflow_policy_preflight_only_blocks_affected_pr_fanout(tmp_path, even
     repo, git, base = fixture_repo(tmp_path)
     target = repo / path
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("edit one input\n", encoding="utf-8")
+    if target.is_file():
+        target.write_text(target.read_text(encoding="utf-8") + "\n# edit one input\n", encoding="utf-8")
+    else:
+        target.write_text("edit one input\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-qm", "change one input")
     sha = git("rev-parse", "HEAD")
@@ -954,8 +960,11 @@ def test_paired_ui_edits_require_exact_pr_and_keep_browser_and_security(tmp_path
 
 
 @pytest.mark.parametrize("case", [
-    "notification", "revocation-profile", "cross-service", "applicant", "stream", "both", "tests", "manifest", "mixed", "new", "deleted",
-    "symlink", "wrong-head", "merge_group",
+    "notification", "revocation-profile", "device-registration", "compliance-profile",
+    "device-tests", "compliance-tests", "device-cross", "compliance-new",
+    "graph-regression", "missing-lock", "bad-lock", "device-mode", "compliance-merge_group",
+    "cross-service", "applicant", "stream", "both", "tests", "manifest", "mixed",
+    "new", "deleted", "symlink", "wrong-head", "merge_group",
 ])
 def test_service_package_scope(tmp_path, case):
     repo, git, _ = fixture_repo(tmp_path)
@@ -964,7 +973,36 @@ def test_service_package_scope(tmp_path, case):
     test = repo / "rust/services/applicant/tests/http_behavior.rs"
     notification = repo / "rust/services/notification/src/domain.rs"
     revocation = repo / "rust/services/revocation-profile/src/domain.rs"
-    for path in (applicant, stream, test, notification, revocation):
+    device = repo / "rust/services/device-registration/src/http.rs"
+    compliance = repo / "rust/services/compliance-profile/src/domain.rs"
+    device_test = repo / "rust/services/device-registration/tests/behavior.rs"
+    compliance_test = repo / "rust/services/compliance-profile/tests/service_behavior.rs"
+    # A minimal, source-identical lock models the production reverse graph.
+    lock = repo / "rust/Cargo.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    graph = {
+        "marty-applicant": ["marty-event-stream"],
+        "marty-event-stream": [],
+        "marty-notification": [],
+        "marty-revocation-profile": [],
+        "marty-device-registration": [],
+        "marty-compliance-profile": [],
+        "marty-flow-acceptance": ["marty-revocation-profile"],
+        "marty-service-acceptance": ["marty-device-registration"],
+        "marty-selfhost-acceptance": [
+            "marty-notification", "marty-revocation-profile", "marty-device-registration",
+            "marty-compliance-profile",
+        ],
+    }
+    if case == "graph-regression":
+        graph["marty-new-production-consumer"] = ["marty-device-registration"]
+    if case != "missing-lock":
+        lock.write_text("malformed [" if case == "bad-lock" else "\n".join(
+            f'[[package]]\nname = "{name}"\nversion = "0.1.0"\ndependencies = {json.dumps(deps)}'
+            for name, deps in graph.items()
+        ))
+    for path in (applicant, stream, test, notification, revocation, device, compliance,
+                 device_test, compliance_test):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("before")
     git("add", ".")
@@ -974,6 +1012,21 @@ def test_service_package_scope(tmp_path, case):
         notification.write_text("after")
     elif case == "revocation-profile":
         revocation.write_text("after")
+    elif case in {"device-registration", "graph-regression", "bad-lock", "device-mode"}:
+        device.write_text("after")
+        if case == "device-mode":
+            device.chmod(0o755)
+    elif case in {"compliance-profile", "missing-lock", "compliance-merge_group"}:
+        compliance.write_text("after")
+    elif case == "device-tests":
+        device_test.write_text("after")
+    elif case == "compliance-tests":
+        compliance_test.write_text("after")
+    elif case == "device-cross":
+        device.write_text("after")
+        compliance.write_text("after")
+    elif case == "compliance-new":
+        compliance.with_name("new.rs").write_text("new")
     elif case == "cross-service":
         notification.write_text("after")
         revocation.write_text("after")
@@ -1003,15 +1056,21 @@ def test_service_package_scope(tmp_path, case):
     git("reset", "--hard", sha)
     output = tmp_path / "outputs"
     output.touch()
-    event = "merge_group" if case == "merge_group" else "pull_request"
+    event = "merge_group" if case in {"merge_group", "compliance-merge_group"} else "pull_request"
     env = {**os.environ, **environment(event), "SOURCE_SHA": sha, "BASE_SHA": base,
-           "HEAD_SHA": sha if case in {"wrong-head", "merge_group"} else head,
+           "HEAD_SHA": sha if case in {"wrong-head", "merge_group", "compliance-merge_group"} else head,
            "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
     subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
                    check=True, capture_output=True, text=True)
     value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
-    group = case if case in {"notification", "revocation-profile"} else "applicant-stream"
-    scoped = case in {"applicant", "stream", "both", "tests", "notification", "revocation-profile"}
+    groups = {
+        "notification": "notification", "revocation-profile": "revocation-profile",
+        "device-registration": "device-registration", "device-tests": "device-registration",
+        "compliance-profile": "compliance-profile", "compliance-tests": "compliance-profile",
+        **{name: "applicant-stream" for name in ("applicant", "stream", "both", "tests")},
+    }
+    group = groups.get(case)
+    scoped = group is not None
     assert value["flags"]["service_packages_only"] is scoped
     assert value["rust_matrix"] == ([group] if scoped else CI.FULL_MATRIX)
     selected = set(value["selected_jobs"])
