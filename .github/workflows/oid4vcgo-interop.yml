@@ -128,6 +128,8 @@ jobs:
           set -euo pipefail
           cargo test --locked --no-run -p marty-flow-acceptance --test public_demo_signing_live_kms --message-format=json-render-diagnostics |
             jq -r 'select(.target.name == "public_demo_signing_live_kms" and .executable != null) | .executable' > "$RUNNER_TEMP/acceptance-path"
+      - name: Install the packaged OID4VCgo worker for live Flow and Issuance tests
+        run: bash scripts/ci/install-oid4vcgo-issuer.sh
       - name: Verify wallet responses through Gateway, Flow and Signing Keys
         working-directory: integrations/oid4vcgo
         env:
@@ -152,8 +154,6 @@ jobs:
           CARGO_NET_OFFLINE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          (cd integrations/oid4vcgo && CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$RUNNER_TEMP/marty-oid4vcgo-issuer" ./cmd/issuer)
-          sudo install -m 0755 "$RUNNER_TEMP/marty-oid4vcgo-issuer" /usr/local/bin/marty-oid4vcgo-issuer
           cd rust
           cargo test --locked -p marty-issuance-service --lib credential_builder::tests::oid4vcgo_worker_preserves_native_builder_and_signing_authority -- --ignored --exact
       - name: Check request metadata, state, wallet errors, size limits and routing

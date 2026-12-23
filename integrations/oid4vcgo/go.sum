@@ -1,5 +1,5 @@
-github.com/ElevenID/OID4VCgo v0.0.0-20261222202947-146fffdfbf65 h1:xIK01tC+z4F4ON6UyrF3w2s23sZuhyglQ9KMFqZMt0Y=
-github.com/ElevenID/OID4VCgo v0.0.0-20261222202947-146fffdfbf65/go.mod h1:txoTGsG6WYR8/fwofCLJ7QCeC4okP+ObDgNUa/ZuHb8=
+github.com/ElevenID/OID4VCgo v0.0.0-20261223041418-2ca8f56a6ce1 h1:CT4R/mjZr+nqb0FhUV/tCdhVRfLiKwss6O/neg8x/C8=
+github.com/ElevenID/OID4VCgo v0.0.0-20261223041418-2ca8f56a6ce1/go.mod h1:txoTGsG6WYR8/fwofCLJ7QCeC4okP+ObDgNUa/ZuHb8=
 github.com/cenkalti/backoff/v5 v5.0.3 h1:ZN+IMa753KfX5hd8vVaMixjnqRZ3y8CuJKRKj1xcsSM=
 github.com/cenkalti/backoff/v5 v5.0.3/go.mod h1:rkhZdG3JZukswDf7f0cwqPNk4K0sa+F97BxZthm/crw=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=

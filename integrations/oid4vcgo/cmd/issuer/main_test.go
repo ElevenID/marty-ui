@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -323,6 +324,49 @@ func TestRSAIssuer(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
+		}
+	}
+}
+
+func TestHAIPWorker(t *testing.T) {
+	// Public interoperability vector. The response worker has no private key;
+	// this test supplies the already-authenticated plaintext as the custodian.
+	const compact = "eyJhbGciOiJFQ0RILUVTIiwiZW5jIjoiQTI1NkdDTSIsImVwayI6eyJjcnYiOiJQLTI1NiIsImt0eSI6IkVDIiwieCI6ImtoMnZkbndhY21PZU1UdnNrUGxFM28wcFJtdHNqZ0hqUGZSYkp5TTU5UWMiLCJ5IjoiVTRCejExb1hmXzRuRU4xSXN2d29RVTNBc1hqeWd6Q1RUbmdSeXM5TTlaNCJ9fQ..xxlWxWnqIjyCcEk8.Kedj8YQZCAmf4i539LlzVBE33C0fsw.0m7aoF-0RHfBYzXk8P38Sw"
+	for _, tc := range []struct {
+		compact, plain string
+		opens, accepts bool
+	}{
+		{compact, `{"vp_token":"fixture"}`, true, true},
+		{compact, `{"x":1,"x":2}` + strings.Repeat(" ", len(`{"vp_token":"fixture"}`)-len(`{"x":1,"x":2}`)), true, false},
+		{compact, `{}`, true, false},
+		{"not-a-jwe", `{"vp_token":"fixture"}`, false, false},
+	} {
+		var input, output bytes.Buffer
+		w := bufio.NewWriter(&input)
+		if err := writeFrame(w, map[string]string{"compact": tc.compact, "key_id": "oid4vp-haip-fixture"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFrame(w, exchange{Kind: "plaintext", Payload: base64.RawURLEncoding.EncodeToString([]byte(tc.plain))}); err != nil {
+			t.Fatal(err)
+		}
+		err := runHAIP(&input, &output)
+		if (err == nil) != tc.accepts {
+			t.Fatalf("unexpected response result: %v", err)
+		}
+		if tc.opens {
+			var reply exchange
+			if readFrame(&output, &reply) != nil || reply.Kind != "open" || reply.Payload != "" {
+				t.Fatal("missing scope-free open request")
+			}
+		}
+		if tc.accepts {
+			var reply exchange
+			if readFrame(&output, &reply) != nil || reply.Kind != "accepted" {
+				t.Fatal("missing acceptance")
+			}
+		}
+		if output.Len() != 0 {
+			t.Fatal("unexpected output")
 		}
 	}
 }
