@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -29,6 +30,7 @@ import (
 	oid4vci "github.com/idfoundry/oid4vcgo"
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
 	"github.com/idfoundry/oid4vcgo/credential/sdjwtvc"
+	"github.com/idfoundry/oid4vcgo/verifier"
 )
 
 const maxFrame = 4 << 20
@@ -482,8 +484,46 @@ func run(in io.Reader, writer io.Writer) error {
 	return writeFrame(out, exchange{Kind: "credential", Credential: credential})
 }
 
+// runHAIP has no key or network access. Only the caller may open the
+// original envelope through the scoped Signing Keys service.
+func runHAIP(in io.Reader, writer io.Writer) error {
+	var op struct {
+		Compact string `json:"compact"`
+		KeyID   string `json:"key_id"`
+	}
+	if readFrame(in, &op) != nil {
+		return denied
+	}
+	out := bufio.NewWriter(writer)
+	plain, err := verifier.OpenHAIPResponseWith(context.Background(), op.Compact, op.KeyID,
+		func(_ context.Context, message verifier.EncryptedResponse) ([]byte, error) {
+			if message.Compact() != op.Compact || writeFrame(out, exchange{Kind: "open"}) != nil {
+				return nil, denied
+			}
+			var reply exchange
+			if readFrame(in, &reply) != nil || reply.Kind != "plaintext" || reply.Signature != "" || reply.Credential != "" {
+				return nil, denied
+			}
+			return base64.RawURLEncoding.Strict().DecodeString(reply.Payload)
+		})
+	if err != nil {
+		return denied
+	}
+	clear(plain)
+	return writeFrame(out, exchange{Kind: "accepted"})
+}
+
 func main() {
-	if run(os.Stdin, os.Stdout) != nil {
+	var err error
+	switch {
+	case len(os.Args) == 1:
+		err = run(os.Stdin, os.Stdout)
+	case len(os.Args) == 2 && os.Args[1] == "--open-haip-response":
+		err = runHAIP(os.Stdin, os.Stdout)
+	default:
+		err = denied
+	}
+	if err != nil {
 		os.Exit(1)
 	}
 }

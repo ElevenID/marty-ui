@@ -323,3 +323,7 @@ release, not a second assembly attempt. The native worker integration gate
 checks the exact signed request, version-bound HTTP grant and independently
 verified output for both formats. The live wallet/transaction gate separately
 checks real OpenBao custody and commit. The existing scoped OpenBao recovery tests now exercise both workers with version-pinned, non-exportable Transit keys instead of their superseded native assembly tests; the mdoc DSC is issued over the real remote public key.
+
+### Production encrypted response transport
+
+Flow uses the packaged OID4VCgo worker in `--open-haip-response` mode for both encrypted response routes. The worker validates the negotiated HAIP envelope before asking Flow to open the exact compact JWE through the tenant/flow/version-scoped Signing Keys provider. The same worker validates the authenticated JSON object, including duplicate member rejection. It has no network credentials, keys, tenant selector, or policy authority. Flow retains the exact authenticated bytes, state, origin, nonce, frozen query, and lifecycle checks. Presentation Policy still verifies credentials and applies trust, status, delegation and policy constraints; this is a transport cutover, not a replacement of those proof kernels.

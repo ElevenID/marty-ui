@@ -103,8 +103,6 @@ pub async fn decrypt_verification_response(
     instance: &FlowInstanceRecord,
     compact_jwe: &str,
 ) -> Result<Value, FlowVerificationSubmissionError> {
-    marty_verification::jwk::validate_haip_response_header(compact_jwe)
-        .map_err(|_| FlowVerificationSubmissionError::InvalidEncryptedResponse)?;
     let provider = providers
         .flow_key_envelope
         .as_ref()
@@ -113,20 +111,14 @@ pub async fn decrypt_verification_response(
         })?;
     let (_, version, _) = crate::request_object::stored_haip_key(instance)
         .ok_or(FlowVerificationSubmissionError::InvalidEncryptedResponse)?;
-    let plaintext = provider
-        .decrypt_haip_response(
+    provider
+        .open_haip_response(
             &instance.organization_id,
             &instance.id,
             version,
             compact_jwe,
         )
-        .await?;
-    let value: Value = serde_json::from_slice(&plaintext)
-        .map_err(|_| FlowVerificationSubmissionError::InvalidEncryptedResponse)?;
-    if !value.is_object() {
-        return Err(FlowVerificationSubmissionError::InvalidEncryptedResponse);
-    }
-    Ok(value)
+        .await
 }
 
 /// Accept only a fresh error response for the exact emitted direct-post request.

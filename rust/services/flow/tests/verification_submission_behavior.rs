@@ -57,6 +57,31 @@ struct RemoteEnvelopes;
 
 #[async_trait]
 impl FlowKeyEnvelopeProvider for RemoteEnvelopes {
+    // This synthetic custodian predates the packaged worker and returns a
+    // deliberately different plaintext length. Exercise its scope contract
+    // only; the worker's real parser is tested by the live interop suite.
+    async fn open_haip_response(
+        &self,
+        organization_id: &str,
+        flow_instance_id: &str,
+        version: &str,
+        jwe: &str,
+    ) -> Result<Value, FlowVerificationSubmissionError> {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../contracts/flow-haip-response-vector.json"
+        ))
+        .unwrap();
+        if fixture["compact_jwe"].as_str() != Some(jwe) {
+            return Err(FlowVerificationSubmissionError::InvalidEncryptedResponse);
+        }
+        Ok(serde_json::from_slice(
+            &self
+                .decrypt_haip_response(organization_id, flow_instance_id, version, jwe)
+                .await?,
+        )
+        .unwrap())
+    }
+
     async fn decrypt_haip_response(
         &self,
         organization_id: &str,
