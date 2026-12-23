@@ -2088,12 +2088,10 @@ fn frozen_mdoc_request(
     })))
 }
 
-/// Aggregate verification is additional to the mandatory item proofs. The
-/// first bounded multi-item profile has one exact CA-rooted Trust Profile,
-/// required mdoc queries only and no credential-set alternatives. Take every
-/// expected issuer/type from the retained authenticated item, never wallet
-/// hints, and pass the entire duplicate-aware transport association to Go.
-/// Mixed trust sources/formats keep their existing item proof path.
+/// Aggregate verification is additional to the mandatory item proofs.
+/// Admit required mdoc queries with governed, independently authenticated
+/// trust sources per item. Mixed formats and credential-set alternatives
+/// retain their existing item proof path.
 fn frozen_mdoc_set_request(
     policy: &PresentationPolicy,
     request: &EvaluatePresentationRequest,
@@ -2118,7 +2116,6 @@ fn frozen_mdoc_set_request(
             .get("credential_sets")
             .is_some_and(|sets| sets.as_array().is_none_or(|sets| !sets.is_empty()))
         || groups.len() != associated.tokens.len()
-        || groups.iter().any(|group| group.len() != 1)
         || associated
             .tokens
             .iter()
@@ -2126,37 +2123,45 @@ fn frozen_mdoc_set_request(
     {
         return Ok(None);
     }
-    // If no proof survived the item checks, existing policy evidence already
-    // denies the response. Once a supported root-only candidate exists, every
-    // required item must retain its proof before the aggregate can run.
-    let Some(first) = groups.iter().find_map(|group| group[0].mdoc.as_ref()) else {
+    // With no retained proof, existing policy evidence already denies.
+    // Once any item survived, every required item must retain a proof.
+    let Some(first) = groups.iter().flatten().find_map(|item| item.mdoc.as_ref()) else {
         return Ok(None);
     };
-    if first.policy.roots_pem().is_empty() || !first.policy.pins_pem().is_empty() {
-        return Ok(None);
-    }
+    let mut max_clock_skew = first.policy.max_clock_skew_seconds();
     let mut items = Vec::with_capacity(associated.tokens.len());
     for (selection, group) in associated.tokens.iter().zip(groups) {
-        let Some(retained) = group[0].mdoc.as_ref() else {
+        let mut candidates = group.iter().filter_map(|item| item.mdoc.as_ref());
+        let Some(retained) = candidates.next() else {
             return Err(failed("Incomplete authenticated mdoc response"));
         };
-        if retained.profile != first.profile
-            || retained.policy.roots_pem() != first.policy.roots_pem()
-            || !retained.policy.pins_pem().is_empty()
-            || retained.policy.max_clock_skew_seconds() != first.policy.max_clock_skew_seconds()
-        {
-            return Ok(None);
-        }
         let [doctype] = retained.evidence.credential_types.as_slice() else {
             return Err(failed(
                 "Missing authenticated mdoc type for complete response",
             ));
         };
+        let mut roots = BTreeSet::new();
+        let mut pins = BTreeSet::new();
+        for candidate in std::iter::once(retained).chain(candidates) {
+            if candidate.issuer_id != retained.issuer_id
+                || candidate.evidence.credential_types != retained.evidence.credential_types
+            {
+                return Err(failed("Inconsistent authenticated mdoc identity"));
+            }
+            roots.extend(candidate.policy.roots_pem().iter().cloned());
+            pins.extend(candidate.policy.pins_pem().iter().cloned());
+            max_clock_skew = max_clock_skew.min(candidate.policy.max_clock_skew_seconds());
+        }
+        if roots.is_empty() && pins.is_empty() {
+            return Err(failed("Missing authenticated mdoc trust source"));
+        }
         items.push(json!({
             "query_id": selection.query_id,
             "token": selection.token,
             "issuer_id": retained.issuer_id,
             "doctype": doctype,
+            "roots_pem": roots,
+            "pins_pem": pins,
         }));
     }
     if !request.trusted_internal_context
@@ -2174,8 +2179,7 @@ fn frozen_mdoc_set_request(
         "query": transport.query_document,
         "items": items,
         "nonce": transport.request_nonce,
-        "roots_pem": first.policy.roots_pem(),
-        "max_clock_skew_seconds": first.policy.max_clock_skew_seconds(),
+        "max_clock_skew_seconds": max_clock_skew,
     })))
 }
 

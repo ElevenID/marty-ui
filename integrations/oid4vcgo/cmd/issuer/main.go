@@ -1099,13 +1099,15 @@ func runFrozenMdocProof(in io.Reader, writer io.Writer) error {
 	return writeFrame(out, map[string]string{"kind": "frozen_mdoc_accepted"})
 }
 
-// A bounded aggregate admits only one frozen CA-rooted trust profile and
-// authenticates the complete original DCQL response, not per-item queries.
+// Authenticate the complete original DCQL response against the per-item
+// trust sources frozen by Core after its native owner and status checks.
 type frozenMdocSetItem struct {
-	QueryID  string `json:"query_id"`
-	Token    string `json:"token"`
-	IssuerID string `json:"issuer_id"`
-	DocType  string `json:"doctype"`
+	QueryID  string   `json:"query_id"`
+	Token    string   `json:"token"`
+	IssuerID string   `json:"issuer_id"`
+	DocType  string   `json:"doctype"`
+	RootsPEM []string `json:"roots_pem"`
+	PinsPEM  []string `json:"pins_pem"`
 }
 
 type frozenMdocSetOperation struct {
@@ -1113,14 +1115,18 @@ type frozenMdocSetOperation struct {
 	Query        dcql.Query          `json:"query"`
 	Items        []frozenMdocSetItem `json:"items"`
 	Nonce        string              `json:"nonce"`
-	RootsPEM     []string            `json:"roots_pem"`
 	MaxClockSkew uint32              `json:"max_clock_skew_seconds"`
 }
 
-type frozenMdocSetIdentity struct {
-	queryID  string
-	issuerID string
-	docType  string
+type frozenMdocSetAuthority struct {
+	item  frozenMdocSetItem
+	roots map[string]bool
+	pin   []byte
+}
+
+func frozenMdocIssuerID(der []byte) string {
+	fingerprint := sha256.Sum256(der)
+	return "x509-sha256:" + hex.EncodeToString(fingerprint[:])
 }
 
 func (op frozenMdocSetOperation) verify() error {
@@ -1130,38 +1136,90 @@ func (op frozenMdocSetOperation) verify() error {
 		len(op.Query.CredentialSets) != 0 {
 		return denied
 	}
-	queries := make(map[string]bool)
+	queries := make(map[string]dcql.CredentialQuery)
 	for _, query := range op.Query.Credentials {
-		if query.ID == "" || query.Format != "mso_mdoc" || queries[query.ID] {
+		if _, exists := queries[query.ID]; query.ID == "" || query.Format != "mso_mdoc" || exists {
 			return denied
 		}
-		queries[query.ID] = true
+		queries[query.ID] = query
 	}
 	tokens := make(map[string][]string)
-	expected := make(map[frozenMdocSetIdentity]int)
+	expected := make(map[string][]frozenMdocSetAuthority)
+	roots := x509.NewCertPool()
+	allRoots := make(map[string]bool)
+	pins := make(map[string][][]byte)
 	for _, item := range op.Items {
-		if !queries[item.QueryID] || item.DocType == "" || item.IssuerID == "" ||
-			item.Token == "" || len(item.Token) > 262144 {
+		query, exists := queries[item.QueryID]
+		if !exists || item.DocType == "" || item.IssuerID == "" ||
+			item.Token == "" || len(item.Token) > 262144 ||
+			len(item.RootsPEM) > 64 || len(item.PinsPEM) > 64 {
+			return denied
+		}
+		authority := frozenMdocSetAuthority{item: item, roots: make(map[string]bool)}
+		if len(item.RootsPEM) != 0 {
+			certs, err := frozenMdocCertificates(item.RootsPEM)
+			if err != nil {
+				return denied
+			}
+			for _, root := range certs {
+				if !root.BasicConstraintsValid || !root.IsCA ||
+					(root.KeyUsage != 0 && root.KeyUsage&x509.KeyUsageCertSign == 0) {
+					return denied
+				}
+				key := string(root.Raw)
+				authority.roots[key] = true
+				if !allRoots[key] {
+					allRoots[key] = true
+					roots.AddCert(root)
+					if len(allRoots) > 64 {
+						return denied
+					}
+				}
+			}
+		}
+		if len(item.PinsPEM) != 0 {
+			certs, err := frozenMdocCertificates(item.PinsPEM)
+			if err != nil {
+				return denied
+			}
+			for _, leaf := range certs {
+				if leaf.IsCA {
+					return denied
+				}
+				if len(query.TrustedAuthorities) == 0 && frozenMdocIssuerID(leaf.Raw) == item.IssuerID {
+					if authority.pin != nil && !bytes.Equal(authority.pin, leaf.Raw) {
+						return denied
+					}
+					authority.pin = leaf.Raw
+				}
+			}
+		}
+		if authority.pin != nil {
+			if !slices.ContainsFunc(pins[item.QueryID], func(pin []byte) bool { return bytes.Equal(pin, authority.pin) }) {
+				pins[item.QueryID] = append(pins[item.QueryID], authority.pin)
+			}
+		} else if len(authority.roots) == 0 {
 			return denied
 		}
 		tokens[item.QueryID] = append(tokens[item.QueryID], item.Token)
-		id := frozenMdocSetIdentity{item.QueryID, item.IssuerID, item.DocType}
-		expected[id]++
+		expected[item.QueryID] = append(expected[item.QueryID], authority)
 	}
 	// Every query must be answered in this admitted profile. Leave the
 	// credential-set/alternative semantics to a later governed migration.
 	if len(tokens) != len(queries) {
 		return denied
 	}
-	roots, err := frozenMdocRoots(op.RootsPEM)
-	if err != nil {
-		return denied
+	var resolver verifier.MdocIssuerKeyResolver
+	if len(allRoots) != 0 {
+		resolver = verifier.X5ChainIssuerKeyResolver{Roots: roots, Revocation: certrevocation.NoCheck{}}
 	}
 	b := op.Binding
 	binding, public, err := b.productionInputs()
 	if err != nil {
 		return denied
 	}
+	binding.MdocIssuerPinsByQuery = pins
+	next := make(map[string]int)
 	result, err := verifier.VerifyFrozenHAIPResponse(context.Background(), binding, verifier.VerifyResponseRequest{
 		Query:                       op.Query,
 		Response:                    verifier.ParsedResponse{State: b.ResponseState, VPToken: tokens},
@@ -1169,21 +1227,32 @@ func (op frozenMdocSetOperation) verify() error {
 		Origin:                      b.Origin,
 		ExpectedOrigins:             b.ExpectedOrigins,
 		ResponseEncryptionPublicKey: public,
-		MdocIssuerKeys: verifier.X5ChainIssuerKeyResolver{
-			Roots: roots, Revocation: certrevocation.NoCheck{},
-		},
+		MdocIssuerKeys:              resolver,
 		IssuerAuthorized: func(_ context.Context, a verifier.IssuerAuthorization) error {
-			if a.Format != "mso_mdoc" || !slices.Equal(a.MatchedTypes, []string{a.Type}) ||
-				len(a.IssuerPin) != 0 || len(a.IssuerChain) == 0 || len(a.IssuerAnchor) == 0 ||
-				bytes.Equal(a.IssuerChain[0], a.IssuerAnchor) {
+			// The pinned verifier calls authorization in presentation order
+			// within each query. No discarded or missing item can be accepted.
+			i := next[a.CredentialQueryID]
+			items := expected[a.CredentialQueryID]
+			if i >= len(items) || a.Format != "mso_mdoc" ||
+				a.Type != items[i].item.DocType || !slices.Equal(a.MatchedTypes, []string{a.Type}) {
 				return denied
 			}
-			fingerprint := sha256.Sum256(a.IssuerChain[0])
-			id := frozenMdocSetIdentity{a.CredentialQueryID, "x509-sha256:" + hex.EncodeToString(fingerprint[:]), a.Type}
-			if expected[id] <= 0 {
-				return denied
+			authority := items[i]
+			switch {
+			case len(a.IssuerPin) != 0:
+				if !bytes.Equal(a.IssuerPin, authority.pin) || len(a.IssuerChain) != 0 || len(a.IssuerAnchor) != 0 {
+					return denied
+				}
+			default:
+				// The pool is shared for cryptographic path construction only.
+				// An anchor from another item never confers issuer authority.
+				if len(a.IssuerChain) == 0 || !authority.roots[string(a.IssuerAnchor)] ||
+					bytes.Equal(a.IssuerChain[0], a.IssuerAnchor) ||
+					frozenMdocIssuerID(a.IssuerChain[0]) != authority.item.IssuerID {
+					return denied
+				}
 			}
-			expected[id]--
+			next[a.CredentialQueryID]++
 			return nil
 		},
 		MaxClockSkew: time.Duration(op.MaxClockSkew) * time.Second,
@@ -1194,8 +1263,8 @@ func (op frozenMdocSetOperation) verify() error {
 	if err != nil || len(result.Discarded) != 0 || len(result.Credentials) != len(op.Items) {
 		return denied
 	}
-	for _, count := range expected {
-		if count != 0 {
+	for id, items := range expected {
+		if next[id] != len(items) {
 			return denied
 		}
 	}

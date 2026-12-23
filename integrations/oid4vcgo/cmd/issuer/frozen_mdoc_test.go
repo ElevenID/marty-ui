@@ -54,6 +54,8 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 		return cert
 	}
 	root := create(rootTemplate, rootTemplate, ca, ca)
+	otherCA := newKey()
+	otherRoot := create(rootTemplate, rootTemplate, otherCA, otherCA)
 	issuerTemplate := &x509.Certificate{
 		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "Synthetic issuer", Country: []string{"US"}},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
@@ -150,28 +152,53 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 			Claims: []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey(namespace), dcql.PathKey("given_name")}}},
 		})
 		set := frozenMdocSetOperation{
-			Binding: binding, Query: setQuery, Nonce: nonce, RootsPEM: valid.RootsPEM,
+			Binding: binding, Query: setQuery, Nonce: nonce,
 			Items: []frozenMdocSetItem{
-				{QueryID: queryID, Token: valid.Token, IssuerID: valid.IssuerID, DocType: docType},
-				{QueryID: secondQueryID, Token: base64.RawURLEncoding.EncodeToString(secondRaw), IssuerID: valid.IssuerID, DocType: docType},
+				{QueryID: queryID, Token: valid.Token, IssuerID: valid.IssuerID, DocType: docType, RootsPEM: valid.RootsPEM},
+				{QueryID: secondQueryID, Token: base64.RawURLEncoding.EncodeToString(secondRaw), IssuerID: valid.IssuerID, DocType: docType, RootsPEM: valid.RootsPEM},
 			},
+		}
+		pinPEM := func(cert *x509.Certificate) string {
+			return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
 		}
 		for _, tc := range []struct {
 			name   string
+			accept bool
 			mutate func(*frozenMdocSetOperation)
 		}{
-			{"valid", nil},
-			{"missing-document", func(op *frozenMdocSetOperation) { op.Items = op.Items[:1] }},
-			{"extra-document", func(op *frozenMdocSetOperation) { op.Items = append(op.Items, op.Items[0]) }},
-			{"unrequested-query", func(op *frozenMdocSetOperation) { op.Items[1].QueryID = "other" }},
-			{"swapped-documents", func(op *frozenMdocSetOperation) {
+			{"valid", true, nil},
+			{"pin-and-ca", true, func(op *frozenMdocSetOperation) {
+				op.Items[0].RootsPEM = nil
+				op.Items[0].PinsPEM = []string{pinPEM(leaf)}
+			}},
+			{"pins-only", true, func(op *frozenMdocSetOperation) {
+				for i := range op.Items {
+					op.Items[i].RootsPEM = nil
+					op.Items[i].PinsPEM = []string{pinPEM(leaf)}
+				}
+			}},
+			{"same-key-wrong-pin", false, func(op *frozenMdocSetOperation) {
+				op.Items[0].RootsPEM = nil
+				op.Items[0].PinsPEM = []string{pinPEM(otherLeafWithSameKey)}
+			}},
+			{"CA-as-pin", false, func(op *frozenMdocSetOperation) {
+				op.Items[0].RootsPEM = nil
+				op.Items[0].PinsPEM = []string{pinPEM(root)}
+			}},
+			{"root-only-authorized-for-other-item", false, func(op *frozenMdocSetOperation) {
+				op.Items[0].RootsPEM = []string{pinPEM(otherRoot)}
+			}},
+			{"missing-document", false, func(op *frozenMdocSetOperation) { op.Items = op.Items[:1] }},
+			{"extra-document", false, func(op *frozenMdocSetOperation) { op.Items = append(op.Items, op.Items[0]) }},
+			{"unrequested-query", false, func(op *frozenMdocSetOperation) { op.Items[1].QueryID = "other" }},
+			{"swapped-documents", false, func(op *frozenMdocSetOperation) {
 				op.Items[0].Token, op.Items[1].Token = op.Items[1].Token, op.Items[0].Token
 			}},
-			{"wrong-second-issuer", func(op *frozenMdocSetOperation) { op.Items[1].IssuerID = "x509-sha256:wrong" }},
-			{"wrong-second-doctype", func(op *frozenMdocSetOperation) { op.Items[1].DocType = "other" }},
-			{"wrong-nonce", func(op *frozenMdocSetOperation) { op.Nonce = "other" }},
-			{"leaf-as-root", func(op *frozenMdocSetOperation) {
-				op.RootsPEM = []string{string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))}
+			{"wrong-second-issuer", false, func(op *frozenMdocSetOperation) { op.Items[1].IssuerID = "x509-sha256:wrong" }},
+			{"wrong-second-doctype", false, func(op *frozenMdocSetOperation) { op.Items[1].DocType = "other" }},
+			{"wrong-nonce", false, func(op *frozenMdocSetOperation) { op.Nonce = "other" }},
+			{"leaf-as-root", false, func(op *frozenMdocSetOperation) {
+				op.Items[0].RootsPEM = []string{pinPEM(leaf)}
 			}},
 		} {
 			t.Run(binding.ResponseMode+"/set/"+tc.name, func(t *testing.T) {
@@ -199,16 +226,13 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 					t.Fatal(err)
 				}
 				want := "rejected"
-				if tc.mutate == nil {
+				if tc.accept {
 					want = "frozen_mdoc_set_accepted"
 				}
 				if reply.Kind != want {
 					t.Fatalf("aggregate proof response = %q, want %q", reply.Kind, want)
 				}
 			})
-		}
-		pinPEM := func(cert *x509.Certificate) string {
-			return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
 		}
 		pinned := valid
 		pinned.RootsPEM, pinned.PinsPEM = nil, []string{pinPEM(leaf)}

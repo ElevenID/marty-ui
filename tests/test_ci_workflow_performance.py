@@ -1817,15 +1817,17 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert exercise(("rust",), {"test-rust-services": "skipped"}).returncode != 0
     assert exercise(("rust",), leaf_only=True).returncode == 0
     paired_flags = ("rust", "service_packages_only")
-    paired_matrix = {"RUST_MATRIX": '["applicant-stream"]'}
-    def paired_result(**kwargs):
-        return exercise(paired_flags, leaf_only=True, selection_overrides=paired_matrix, **kwargs)
-    assert paired_result().returncode == 0
-    assert paired_result(event="merge_group").returncode != 0
+    for group in ("applicant-stream", "notification", "revocation-profile",
+                  "device-registration", "compliance-profile"):
+        paired_matrix = {"RUST_MATRIX": json.dumps([group])}
+        def paired_result(**kwargs):
+            return exercise(paired_flags, leaf_only=True, selection_overrides=paired_matrix, **kwargs)
+        assert paired_result().returncode == 0
+        assert paired_result(event="merge_group").returncode != 0
+        assert exercise(("rust",), leaf_only=True, selection_overrides=paired_matrix).returncode != 0
+        for job in ("rust-lint-policy", "rust-supply-chain", "public-protocol-contract"):
+            assert paired_result(overrides={job: "skipped"}).returncode != 0
     assert exercise(paired_flags, leaf_only=True).returncode != 0
-    assert exercise(("rust",), leaf_only=True, selection_overrides=paired_matrix).returncode != 0
-    for job in ("rust-lint-policy", "rust-supply-chain", "public-protocol-contract"):
-        assert paired_result(overrides={job: "skipped"}).returncode != 0
     acme_flags = ("rust", "acme_fixture_only")
     assert exercise(acme_flags, leaf_only=True).returncode == 0
     assert exercise(acme_flags, leaf_only=True, overrides={"rust-lint-policy": "skipped"}).returncode != 0
@@ -5694,6 +5696,9 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
         "tests/test_selfhost_release_preparation.py::test_stable_image_source_labels_use_the_validated_transaction",
         "tests/test_selfhost_release_preparation.py::test_stable_release_builds_and_authenticates_each_image_independently",
         "tests/test_ci_workflow_performance.py::test_ubuntu_compile_keeps_exact_offline_platform_targets",
+        "tests/test_affected_components.py::test_service_package_scope",
+        "tests/test_ci_workflow_performance.py::test_service_package_commands_fail_closed",
+        "tests/test_ci_workflow_performance.py::test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups",
     }.issubset(roster)
     selector = next(step for step in changes["steps"] if step.get("id") == "early-policy")
     assert selector["if"] == (
@@ -5713,6 +5718,9 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
         "tests/test_private_native_workflows.py",
         "tests/test_protected_services_artifact.py",
         "tests/test_selfhost_release_preparation.py",
+        "scripts/ci/affected_components.py",
+        "scripts/ci/affected_components.sh",
+        "tests/test_affected_components.py",
     ):
         assert f"|{contract_input}|" in selector["run"]
 
@@ -5762,6 +5770,8 @@ def test_fast_feedback_executes_paired_tests_from_the_exact_merge(tmp_path):
     ("applicant-stream", "-p marty-applicant -p marty-event-stream"),
     ("notification", "-p marty-notification"),
     ("revocation-profile", "-p marty-revocation-profile"),
+    ("device-registration", "-p marty-device-registration"),
+    ("compliance-profile", "-p marty-compliance-profile"),
 ])
 def test_service_package_commands_fail_closed(group, packages):
     jobs = _workflow(CI_PATH)[1]["jobs"]
