@@ -31,6 +31,7 @@ import (
 	oid4vci "github.com/idfoundry/oid4vcgo"
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
 	"github.com/idfoundry/oid4vcgo/credential/sdjwtvc"
+	"github.com/idfoundry/oid4vcgo/oid4vpmdoc"
 	"github.com/idfoundry/oid4vcgo/verifier"
 )
 
@@ -612,6 +613,91 @@ func runSDJWTProof(in io.Reader, writer io.Writer) error {
 	return writeFrame(out, map[string]any{"kind": "verified", "claims": claims})
 }
 
+// Only cryptographic proof verification happens here. The caller has to
+// establish certificate trust and status independently, and supplies the exact
+// issuer leaf and session transcript from its governed verification context.
+type mdocProofOperation struct {
+	DeviceResponse      string `json:"device_response"`
+	SessionTranscript   string `json:"session_transcript"`
+	IssuerCertificate   string `json:"issuer_certificate"`
+	VerificationSeconds int64  `json:"verification_seconds"`
+	VerificationNanos   uint32 `json:"verification_nanos"`
+	MaxClockSkewSeconds uint32 `json:"max_clock_skew_seconds"`
+}
+
+func (op mdocProofOperation) verify() error {
+	if op.VerificationNanos >= 1_000_000_000 {
+		return denied
+	}
+	decode := base64.RawURLEncoding.Strict().DecodeString
+	response, err := decode(op.DeviceResponse)
+	if err != nil || len(response) == 0 || len(response) > 2*1024*1024 {
+		return denied
+	}
+	transcript, err := decode(op.SessionTranscript)
+	if err != nil || len(transcript) == 0 || len(transcript) > 64*1024 {
+		return denied
+	}
+	leaf, err := decode(op.IssuerCertificate)
+	if err != nil || len(leaf) == 0 || len(leaf) > 64*1024 {
+		return denied
+	}
+	cert, err := x509.ParseCertificate(leaf)
+	if err != nil {
+		return denied
+	}
+	// Preserve the currently admitted issuer and device algorithm profile.
+	issuer, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	if !ok || issuer.Curve.Params().Name != "P-256" {
+		return denied
+	}
+	doc, err := oid4vpmdoc.UnmarshalDeviceResponseMax(response, 2*1024*1024)
+	if err != nil {
+		return denied
+	}
+	now := time.Unix(op.VerificationSeconds, int64(op.VerificationNanos)).UTC()
+	verified, err := mdoc.Verify(doc.IssuerSigned, doc.DocType, issuer, oid4vci.COSEES256,
+		mdoc.VerifyOptions{
+			Now:          func() time.Time { return now },
+			MaxClockSkew: time.Duration(op.MaxClockSkewSeconds) * time.Second,
+		})
+	if err != nil || len(verified.X5Chain) == 0 || !bytes.Equal(verified.X5Chain[0], leaf) {
+		return denied
+	}
+	device, ok := verified.DeviceKey.(*ecdsa.PublicKey)
+	if !ok || device.Curve.Params().Name != "P-256" || doc.DeviceSigned.AuthType != mdoc.DeviceAuthSignature {
+		return denied
+	}
+	// Flow persists the raw SessionTranscript CBOR array. The library's
+	// API expects SessionTranscriptBytes (tag 24 containing those exact
+	// bytes); wrap without decoding, rebuilding or changing the handover.
+	sessionBytes, err := cbor.Marshal(cbor.Tag{Number: 24, Content: transcript})
+	if err != nil {
+		return denied
+	}
+	if err := mdoc.VerifyDeviceSignature(doc.DeviceSigned, device, oid4vci.COSEES256, sessionBytes, doc.DocType); err != nil {
+		return denied
+	}
+	if err := mdoc.CheckKeyAuthorizations(doc.DeviceSigned.NameSpaces, verified.KeyAuthorizations); err != nil {
+		return denied
+	}
+	return nil
+}
+
+func runMdocProof(in io.Reader, writer io.Writer) error {
+	var op mdocProofOperation
+	if readFrame(in, &op) != nil {
+		return denied
+	}
+	out := bufio.NewWriter(writer)
+	if err := op.verify(); err != nil {
+		return writeFrame(out, map[string]string{"kind": "rejected"})
+	}
+	// No claims, keys, status verdicts or certificate authority are returned:
+	// this only admits the exact issuer/device proof supplied by Policy.
+	return writeFrame(out, map[string]string{"kind": "accepted"})
+}
+
 func main() {
 	var err error
 	switch {
@@ -621,6 +707,8 @@ func main() {
 		err = runHAIP(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--verify-sd-jwt-dcql":
 		err = runSDJWTProof(os.Stdin, os.Stdout)
+	case len(os.Args) == 2 && os.Args[1] == "--verify-mdoc-proof":
+		err = runMdocProof(os.Stdin, os.Stdout)
 	default:
 		err = denied
 	}

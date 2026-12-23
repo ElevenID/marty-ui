@@ -20,10 +20,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
 	jose "github.com/go-jose/go-jose/v4"
 	oid4vci "github.com/idfoundry/oid4vcgo"
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
 	"github.com/idfoundry/oid4vcgo/credential/sdjwtvc"
+	"github.com/idfoundry/oid4vcgo/oid4vpmdoc"
 )
 
 func publicJWK(key *ecdsa.PublicKey) map[string]any {
@@ -471,5 +473,146 @@ func TestSDJWTProofWorker(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestMdocProofWorker(t *testing.T) {
+	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour),
+		NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
+	}
+	leaf, err := x509.CreateCertificate(rand.Reader, template, template, &issuer.PublicKey, issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A different certificate for the very same issuer key must still fail.
+	template.SerialNumber = big.NewInt(2)
+	otherLeaf, err := x509.CreateCertificate(rand.Reader, template, template, &issuer.PublicKey, issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const docType = "org.iso.18013.5.1.mDL"
+	const namespace = "org.iso.18013.5.1"
+	signed, err := mdoc.Issue(issuer, oid4vci.COSEES256, mdoc.Claims{
+		DocType: docType,
+		NameSpaces: map[string]map[string]any{namespace: {"family_name": "Synthetic"}},
+		DeviceKey: &holder.PublicKey, Signed: now, ValidFrom: now, ValidUntil: now.Add(10 * time.Minute),
+	}, mdoc.IssueOptions{X5Chain: [][]byte{leaf}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect, err := oid4vpmdoc.BuildSessionTranscriptBytes(oid4vpmdoc.HandoverParams{
+		ClientID: "x509_hash:fixture", Nonce: "fixture-nonce",
+		ResponseURI: "https://verifier.example/submit", ResponseEncryptionJWKThumbprint: make([]byte, 32),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dcapi, err := oid4vpmdoc.BuildDCAPISessionTranscriptBytes(oid4vpmdoc.DCAPIHandoverParams{
+		Origin: "https://verifier.example", Nonce: "fixture-nonce",
+		ResponseEncryptionJWKThumbprint: make([]byte, 32),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	rawTranscript := func(tagged []byte) []byte {
+		t.Helper()
+		var tag cbor.RawTag
+		if err := cbor.Unmarshal(tagged, &tag); err != nil || tag.Number != 24 {
+			t.Fatal("fixture missing SessionTranscriptBytes tag")
+		}
+		var raw []byte
+		if err := cbor.Unmarshal(tag.Content, &raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	for _, transcript := range [][]byte{redirect, dcapi} {
+		build := func(key *ecdsa.PrivateKey, kind string, names map[string]map[string]any) []byte {
+			t.Helper()
+			device, err := mdoc.SignDeviceSignature(key, oid4vci.COSEES256, transcript, kind, names)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := oid4vpmdoc.MarshalDeviceResponse(oid4vpmdoc.Document{
+				DocType: kind, IssuerSigned: signed, DeviceSigned: device,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return raw
+		}
+		raw := build(holder, docType, map[string]map[string]any{})
+		valid := mdocProofOperation{
+			DeviceResponse: encode(raw), SessionTranscript: encode(rawTranscript(transcript)),
+			IssuerCertificate: encode(leaf), VerificationSeconds: now.Unix(),
+		}
+		for _, variant := range []struct {
+			name string
+			mutate func(*mdocProofOperation)
+		}{
+			{"valid", nil},
+			{"wrong-leaf-same-key", func(op *mdocProofOperation) { op.IssuerCertificate = encode(otherLeaf) }},
+			{"wrong-transcript", func(op *mdocProofOperation) {
+				if bytes.Equal(transcript, redirect) {
+					op.SessionTranscript = encode(rawTranscript(dcapi))
+				} else {
+					op.SessionTranscript = encode(rawTranscript(redirect))
+				}
+			}},
+			{"wrong-holder", func(op *mdocProofOperation) { op.DeviceResponse = encode(build(other, docType, map[string]map[string]any{})) }},
+			{"wrong-document-type", func(op *mdocProofOperation) { op.DeviceResponse = encode(build(holder, "other", map[string]map[string]any{})) }},
+			{"unauthorized-device-element", func(op *mdocProofOperation) { op.DeviceResponse = encode(build(holder, docType, map[string]map[string]any{"unapproved": {"name": "value"}})) }},
+			{"altered-disclosure", func(op *mdocProofOperation) {
+				changed := bytes.Replace(raw, []byte("Synthetic"), []byte("Tampered!"), 1)
+				if bytes.Equal(raw, changed) {
+					t.Fatal("fixture did not contain disclosed element")
+				}
+				op.DeviceResponse = encode(changed)
+			}},
+			{"expired", func(op *mdocProofOperation) { op.VerificationSeconds = now.Add(time.Hour).Unix() }},
+			{"invalid-clock", func(op *mdocProofOperation) { op.VerificationNanos = 1_000_000_000 }},
+		} {
+			t.Run(variant.name, func(t *testing.T) {
+				op := valid
+				if variant.mutate != nil {
+					variant.mutate(&op)
+				}
+				var input, output bytes.Buffer
+				if err := writeFrame(bufio.NewWriter(&input), op); err != nil {
+					t.Fatal(err)
+				}
+				if err := runMdocProof(&input, &output); err != nil {
+					t.Fatal(err)
+				}
+				var reply struct {
+					Kind string `json:"kind"`
+				}
+				if err := readFrame(&output, &reply); err != nil {
+					t.Fatal(err)
+				}
+				want := "rejected"
+				if variant.mutate == nil {
+					want = "accepted"
+				}
+				if reply.Kind != want {
+					t.Fatalf("proof response = %q, want %q", reply.Kind, want)
+				}
+			})
+		}
 	}
 }

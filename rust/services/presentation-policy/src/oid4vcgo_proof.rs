@@ -1,6 +1,7 @@
 //! Private proof verification using the packaged, credential-free OID4VCgo worker.
 use std::{process::Stdio, time::Duration};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::{
@@ -17,6 +18,7 @@ const MAX_FRAME: usize = 4 * 1024 * 1024;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Reply {
     Verified { claims: Map<String, Value> },
+    Accepted,
     Rejected,
 }
 
@@ -34,22 +36,66 @@ pub(crate) async fn verify_sd_jwt(
     audience: &str,
     nonce: &str,
 ) -> Result<Option<Map<String, Value>>, PresentationVerificationError> {
-    let request = serde_json::to_vec(&json!({
-        "token": token,
-        "issuer_id": key.issuer_id,
-        "issuer_jwk": key.public_jwk,
-        "issuer_algorithm": issuer_algorithm,
-        "holder_algorithms": holder_algorithms,
-        "audience": audience,
-        "nonce": nonce,
-    }))
-    .map_err(|_| unavailable())?;
+    match request_worker(
+        "--verify-sd-jwt-dcql",
+        json!({
+            "token": token,
+            "issuer_id": key.issuer_id,
+            "issuer_jwk": key.public_jwk,
+            "issuer_algorithm": issuer_algorithm,
+            "holder_algorithms": holder_algorithms,
+            "audience": audience,
+            "nonce": nonce,
+        }),
+    )
+    .await?
+    {
+        Reply::Verified { claims } => Ok(Some(claims)),
+        Reply::Rejected => Ok(None),
+        Reply::Accepted => Err(unavailable()),
+    }
+}
+
+/// Verify the same mdoc bytes, exact leaf and verifier-owned transcript that
+/// passed the governed certificate checks. This does not confer status or
+/// trust authority, which remain the responsibility of Policy.
+pub(crate) async fn verify_mdoc(
+    response: &[u8],
+    transcript: &[u8],
+    issuer_leaf: &[u8],
+    now: time::OffsetDateTime,
+    max_clock_skew_seconds: u32,
+) -> Result<bool, PresentationVerificationError> {
+    match request_worker(
+        "--verify-mdoc-proof",
+        json!({
+            "device_response": URL_SAFE_NO_PAD.encode(response),
+            "session_transcript": URL_SAFE_NO_PAD.encode(transcript),
+            "issuer_certificate": URL_SAFE_NO_PAD.encode(issuer_leaf),
+            "verification_seconds": now.unix_timestamp(),
+            "verification_nanos": now.nanosecond(),
+            "max_clock_skew_seconds": max_clock_skew_seconds,
+        }),
+    )
+    .await?
+    {
+        Reply::Accepted => Ok(true),
+        Reply::Rejected => Ok(false),
+        Reply::Verified { .. } => Err(unavailable()),
+    }
+}
+
+async fn request_worker(
+    operation: &str,
+    request: Value,
+) -> Result<Reply, PresentationVerificationError> {
+    let request = serde_json::to_vec(&request).map_err(|_| unavailable())?;
     if request.is_empty() || request.len() > MAX_FRAME {
-        return Ok(None);
+        return Ok(Reply::Rejected);
     }
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut child = Command::new(WORKER_PATH)
-            .arg("--verify-sd-jwt-dcql")
+            .arg(operation)
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -79,10 +125,7 @@ pub(crate) async fn verify_sd_jwt(
         if !child.wait().await.map_err(|_| unavailable())?.success() {
             return Err(unavailable());
         }
-        match result {
-            Reply::Verified { claims } => Ok(Some(claims)),
-            Reply::Rejected => Ok(None),
-        }
+        Ok(result)
     })
     .await
     .map_err(|_| unavailable())?
