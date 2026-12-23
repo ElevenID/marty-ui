@@ -1156,10 +1156,13 @@ fn selected_algorithm(jwk: &Value, issuer: bool) -> Result<SigningAlgorithm, &'s
 /// credential worker has already verified the KB-JWT with this issuer-signed key.
 fn public_key_thumbprint(jwk: &Value, issuer: bool) -> Result<String, &'static str> {
     let algorithm = selected_algorithm(jwk, issuer)?;
+    if issuer && algorithm == SigningAlgorithm::RS256 {
+        return marty_oid4vp_contract::trust_authority::issuer_public_key_thumbprint(jwk)
+            .map_err(|_| PROFILE_ERROR);
+    }
     let members: &[&str] = match algorithm {
         SigningAlgorithm::ES256 => &["crv", "kty", "x", "y"],
         SigningAlgorithm::EdDSA => &["crv", "kty", "x"],
-        SigningAlgorithm::RS256 if issuer => &["e", "kty", "n"],
         _ => return Err(PROFILE_ERROR),
     };
     let mut canonical = BTreeMap::new();
@@ -1168,17 +1171,6 @@ fn public_key_thumbprint(jwk: &Value, issuer: bool) -> Result<String, &'static s
         if matches!(*member, "x" | "y") {
             let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| PROFILE_ERROR)?;
             if bytes.len() != 32 || URL_SAFE_NO_PAD.encode(&bytes) != value {
-                return Err(PROFILE_ERROR);
-            }
-        }
-        if matches!(*member, "e" | "n") {
-            let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| PROFILE_ERROR)?;
-            if bytes.is_empty()
-                || bytes[0] == 0
-                || URL_SAFE_NO_PAD.encode(&bytes) != value
-                || (*member == "e" && bytes.len() > 4)
-                || (*member == "n" && !(256..=1024).contains(&bytes.len()))
-            {
                 return Err(PROFILE_ERROR);
             }
         }

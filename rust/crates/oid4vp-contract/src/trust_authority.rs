@@ -354,7 +354,7 @@ impl CredentialTrustEvaluationRequestV1 {
             vct: self.vct.clone(),
         }
         .validate()?;
-        if !matches!(self.issuer_algorithm.as_str(), "EdDSA" | "ES256")
+        if !matches!(self.issuer_algorithm.as_str(), "EdDSA" | "ES256" | "RS256")
             || !valid_thumbprint(&self.issuer_key_thumbprint)
             || !valid_digest(&self.request_binding_digest)
         {
@@ -498,6 +498,7 @@ pub fn issuer_public_key_thumbprint(jwk: &Value) -> Result<String, Oid4vpContrac
     ) {
         (Some("EC"), Some("P-256")) => ("ES256", &["crv", "kty", "x", "y"]),
         (Some("OKP"), Some("Ed25519")) => ("EdDSA", &["crv", "kty", "x"]),
+        (Some("RSA"), None) if !object.contains_key("crv") => ("RS256", &["e", "kty", "n"]),
         _ => return Err(invalid("issuer.public_jwk")),
     };
     if object
@@ -515,6 +516,9 @@ pub fn issuer_public_key_thumbprint(jwk: &Value) -> Result<String, Oid4vpContrac
             .is_some_and(|value| value.as_str().is_none_or(|kid| !bounded_text(kid, 2_048)))
     {
         return Err(invalid("issuer.public_jwk"));
+    }
+    if algorithm == "RS256" {
+        validate_rsa_public_components(jwk)?;
     }
     let mut public = BTreeMap::new();
     let mut coordinates = Vec::new();
@@ -548,8 +552,48 @@ pub fn issuer_public_key_algorithm(jwk: &Value) -> Result<&'static str, Oid4vpCo
     match jwk["kty"].as_str() {
         Some("EC") => Ok("ES256"),
         Some("OKP") => Ok("EdDSA"),
+        Some("RSA") => Ok("RS256"),
         _ => Err(invalid("issuer.public_jwk")),
     }
+}
+
+// Bound the same canonical unsigned RSA public components accepted by the
+// isolated proof worker. RSA is an issuer role; this does not admit RSA
+// holder keys, alternate JOSE algorithms, or private key material.
+fn validate_rsa_public_components(jwk: &Value) -> Result<(), Oid4vpContractError> {
+    fn decode_component(value: &Value, max_bytes: usize) -> Result<Vec<u8>, Oid4vpContractError> {
+        let encoded = value
+            .as_str()
+            .filter(|encoded| !encoded.is_empty() && encoded.len() <= max_bytes.div_ceil(3) * 4)
+            .ok_or_else(|| invalid("issuer.public_jwk"))?;
+        let bytes = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|_| invalid("issuer.public_jwk"))?;
+        if bytes.is_empty()
+            || bytes.len() > max_bytes
+            || bytes[0] == 0
+            || URL_SAFE_NO_PAD.encode(&bytes) != encoded
+        {
+            return Err(invalid("issuer.public_jwk"));
+        }
+        Ok(bytes)
+    }
+
+    let modulus = decode_component(&jwk["n"], 1024)?;
+    let exponent = decode_component(&jwk["e"], 4)?;
+    if modulus.len() < 256
+        || (modulus.len() == 256 && modulus[0] < 0x80)
+        || modulus.last().is_none_or(|last| *last & 1 == 0)
+    {
+        return Err(invalid("issuer.public_jwk"));
+    }
+    let exponent = exponent
+        .iter()
+        .fold(0_u32, |value, byte| (value << 8) | u32::from(*byte));
+    if !(3..=2_147_483_647).contains(&exponent) || exponent & 1 == 0 {
+        return Err(invalid("issuer.public_jwk"));
+    }
+    Ok(())
 }
 
 fn validate_profile_reference(
@@ -672,6 +716,64 @@ mod tests {
         }
         let zero_point = json!({"kty":"EC","crv":"P-256","alg":"ES256", "x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "y":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"});
         assert!(issuer_public_key_thumbprint(&zero_point).is_err());
+    }
+
+    #[test]
+    fn rsa_issuer_fingerprint_and_request_are_governed_by_exact_rs256_key() {
+        let modulus = URL_SAFE_NO_PAD.encode([0xa5; 256]);
+        let key = json!({
+            "kty": "RSA", "n": modulus, "e": "AQAB", "alg": "RS256", "use": "sig"
+        });
+        let canonical = format!(
+            "{{\"e\":\"AQAB\",\"kty\":\"RSA\",\"n\":\"{}\"}}",
+            key["n"].as_str().unwrap()
+        );
+        let expected = URL_SAFE_NO_PAD.encode(Sha256::digest(canonical.as_bytes()));
+        assert_eq!(issuer_public_key_thumbprint(&key).unwrap(), expected);
+        assert_eq!(issuer_public_key_algorithm(&key).unwrap(), "RS256");
+        let mut alternate = key.clone();
+        alternate.as_object_mut().unwrap().remove("use");
+        alternate["key_ops"] = json!(["verify"]);
+        alternate["kid"] = json!("rsa-key-v1");
+        assert_eq!(issuer_public_key_thumbprint(&alternate).unwrap(), expected);
+
+        for (field, value) in [
+            ("alg", json!("PS256")),
+            ("alg", json!("RS512")),
+            ("crv", Value::Null),
+            ("d", json!("private")),
+            ("p", json!("private")),
+            ("use", json!("enc")),
+            ("e", json!("AAEAAQ")),
+            ("e", json!("Ag")),
+            ("e", json!("gAAAAQ")),
+            ("n", json!(URL_SAFE_NO_PAD.encode([0x7f; 256]))),
+            ("n", json!(URL_SAFE_NO_PAD.encode([0xa4; 256]))),
+            ("n", json!(URL_SAFE_NO_PAD.encode([0xa5; 255]))),
+            ("n", json!(URL_SAFE_NO_PAD.encode([0xa5; 1025]))),
+        ] {
+            let mut invalid_key = key.clone();
+            invalid_key[field] = value;
+            assert!(issuer_public_key_thumbprint(&invalid_key).is_err(), "{field}");
+        }
+
+        let mut request = CredentialTrustEvaluationRequestV1 {
+            organization_id: "org-a".into(),
+            expected_profile: EvidenceProfileReference {
+                id: "profile-a".into(),
+                version: 1,
+                content_digest: format!("sha256:{}", "a".repeat(64)),
+            },
+            issuer_id: "https://issuer.example.test".into(),
+            format: "SD_JWT_VC".into(),
+            vct: "https://types.example.test/Employee".into(),
+            issuer_algorithm: "RS256".into(),
+            issuer_key_thumbprint: expected,
+            request_binding_digest: format!("sha256:{}", "b".repeat(64)),
+        };
+        request.validate().unwrap();
+        request.issuer_algorithm = "PS256".into();
+        assert!(request.validate().is_err());
     }
 
     #[test]
