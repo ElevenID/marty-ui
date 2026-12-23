@@ -1,3 +1,5 @@
+//! Domain types for revocation-profile.
+
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
