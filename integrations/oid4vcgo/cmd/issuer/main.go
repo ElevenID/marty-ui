@@ -616,30 +616,8 @@ func (op sdJWTProofOperation) verify() (map[string]any, error) {
 	if err != nil || string(issuerAlg) != op.IssuerAlgorithm {
 		return nil, denied
 	}
-	// As in OID4VCgo's verifier, the holder key is selected from the
-	// unverified issuer JWT only as an input to proof verification. No
-	// claim or authority leaves the worker until both signatures, all
-	// disclosures, and the exact audience and nonce have been verified.
-	issuerJWT, _, ok := strings.Cut(op.Token, "~")
-	parts := strings.Split(issuerJWT, ".")
-	if !ok || len(parts) != 3 || len(issuerJWT) > 64*1024 {
-		return nil, denied
-	}
-	raw, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
-	var signed map[string]any
-	if err != nil || json.Unmarshal(raw, &signed) != nil {
-		return nil, denied
-	}
-	cnf, ok := signed["cnf"].(map[string]any)
-	if !ok || len(cnf) != 1 {
-		return nil, denied
-	}
-	holderJWK, ok := cnf["jwk"].(map[string]any)
-	if !ok {
-		return nil, denied
-	}
-	holder, holderAlg, err := proofKeyAlgorithm(holderJWK)
-	if err != nil || !slices.Contains(op.HolderAlgorithms, string(holderAlg)) {
+	holder, holderAlg, err := proofHolderKey(op.Token, op.HolderAlgorithms)
+	if err != nil {
 		return nil, denied
 	}
 	if op.FrozenHAIP != nil {
@@ -658,6 +636,36 @@ func (op sdJWTProofOperation) verify() (map[string]any, error) {
 		return nil, denied
 	}
 	return verified.Payload, nil
+}
+
+func proofHolderKey(token string, allowed []string) (crypto.PublicKey, oid4vci.JOSEAlg, error) {
+	// As in OID4VCgo's verifier, the holder key is selected from the
+	// unverified issuer JWT only as an input to proof verification. No
+	// claim or authority leaves the worker until both signatures, all
+	// disclosures, and the exact audience and nonce have been verified.
+	issuerJWT, _, ok := strings.Cut(token, "~")
+	parts := strings.Split(issuerJWT, ".")
+	if !ok || len(parts) != 3 || len(issuerJWT) > 64*1024 {
+		return nil, "", denied
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
+	var signed map[string]any
+	if err != nil || json.Unmarshal(raw, &signed) != nil {
+		return nil, "", denied
+	}
+	cnf, ok := signed["cnf"].(map[string]any)
+	if !ok || len(cnf) != 1 {
+		return nil, "", denied
+	}
+	holderJWK, ok := cnf["jwk"].(map[string]any)
+	if !ok {
+		return nil, "", denied
+	}
+	holder, holderAlg, err := proofKeyAlgorithm(holderJWK)
+	if err != nil || !slices.Contains(allowed, string(holderAlg)) {
+		return nil, "", denied
+	}
+	return holder, holderAlg, nil
 }
 
 // All of these fields come from the workload-authenticated frozen Flow
@@ -701,6 +709,24 @@ func (g governedSDJWTIssuer) ResolveIssuerKey(_ context.Context, header, payload
 
 func (g governedSDJWTIssuer) BindsIssuerName() bool { return true }
 func (g governedSDJWTIssuer) Capabilities() verifier.KeySourceCapabilities {
+	return verifier.KeySourceCapabilities{LiveFetchHardened: true}
+}
+
+// One already-governed key per signed issuer name in an aggregate. If the
+// same issuer has incompatible approved keys, the operation fails closed.
+type governedSDJWTIssuers map[string]governedSDJWTIssuer
+
+func (g governedSDJWTIssuers) ResolveIssuerKey(ctx context.Context, header, payload map[string]any) (crypto.PublicKey, oid4vci.JOSEAlg, error) {
+	id, ok := payload["iss"].(string)
+	issuer, found := g[id]
+	if !ok || !found {
+		return nil, "", denied
+	}
+	return issuer.ResolveIssuerKey(ctx, header, payload)
+}
+
+func (g governedSDJWTIssuers) BindsIssuerName() bool { return true }
+func (g governedSDJWTIssuers) Capabilities() verifier.KeySourceCapabilities {
 	return verifier.KeySourceCapabilities{LiveFetchHardened: true}
 }
 
@@ -1001,6 +1027,8 @@ func (op frozenMdocOperation) verify() error {
 		Origin: b.Origin, ExpectedOrigins: b.ExpectedOrigins,
 		ResponseEncryptionPublicKey: public,
 		MdocIssuerKeys:              resolver,
+		IssuerKeys:                  issuerResolver,
+		AllowUnanchoredSDJWTVCIssuers: len(issuers) != 0,
 		IssuerAuthorized: func(_ context.Context, a verifier.IssuerAuthorization) error {
 			if a.Format != "mso_mdoc" || a.Type != op.DocType || a.CredentialQueryID != op.QueryID ||
 				!slices.Equal(a.MatchedTypes, []string{op.DocType}) {
@@ -1101,25 +1129,29 @@ func runFrozenMdocProof(in io.Reader, writer io.Writer) error {
 
 // Authenticate the complete original DCQL response against the per-item
 // trust sources frozen by Core after its native owner and status checks.
-type frozenMdocSetItem struct {
-	QueryID  string   `json:"query_id"`
-	Token    string   `json:"token"`
-	IssuerID string   `json:"issuer_id"`
-	DocType  string   `json:"doctype"`
-	RootsPEM []string `json:"roots_pem"`
-	PinsPEM  []string `json:"pins_pem"`
+type frozenCredentialSetItem struct {
+	QueryID          string         `json:"query_id"`
+	Token            string         `json:"token"`
+	IssuerID         string         `json:"issuer_id"`
+	DocType          string         `json:"doctype,omitempty"`
+	RootsPEM         []string       `json:"roots_pem,omitempty"`
+	PinsPEM          []string       `json:"pins_pem,omitempty"`
+	VCT              string         `json:"vct,omitempty"`
+	IssuerJWK        map[string]any `json:"issuer_jwk,omitempty"`
+	IssuerAlgorithm  string         `json:"issuer_algorithm,omitempty"`
+	HolderAlgorithms []string       `json:"holder_algorithms,omitempty"`
 }
 
-type frozenMdocSetOperation struct {
+type frozenCredentialSetOperation struct {
 	Binding      frozenHAIPBinding   `json:"binding"`
 	Query        dcql.Query          `json:"query"`
-	Items        []frozenMdocSetItem `json:"items"`
+	Items        []frozenCredentialSetItem `json:"items"`
 	Nonce        string              `json:"nonce"`
 	MaxClockSkew uint32              `json:"max_clock_skew_seconds"`
 }
 
-type frozenMdocSetAuthority struct {
-	item  frozenMdocSetItem
+type frozenCredentialSetAuthority struct {
+	item  frozenCredentialSetItem
 	roots map[string]bool
 	pin   []byte
 }
@@ -1129,7 +1161,7 @@ func frozenMdocIssuerID(der []byte) string {
 	return "x509-sha256:" + hex.EncodeToString(fingerprint[:])
 }
 
-func (op frozenMdocSetOperation) verify() error {
+func (op frozenCredentialSetOperation) verify() error {
 	const maxCredentials = 64
 	if op.Nonce == "" || len(op.Items) < 2 || len(op.Items) > maxCredentials ||
 		len(op.Query.Credentials) == 0 || len(op.Query.Credentials) > maxCredentials ||
@@ -1138,24 +1170,55 @@ func (op frozenMdocSetOperation) verify() error {
 	}
 	queries := make(map[string]dcql.CredentialQuery)
 	for _, query := range op.Query.Credentials {
-		if _, exists := queries[query.ID]; query.ID == "" || query.Format != "mso_mdoc" || exists {
+		if _, exists := queries[query.ID]; query.ID == "" || (query.Format != "mso_mdoc" && query.Format != "dc+sd-jwt") || exists {
 			return denied
 		}
 		queries[query.ID] = query
 	}
 	tokens := make(map[string][]string)
-	expected := make(map[string][]frozenMdocSetAuthority)
+	expected := make(map[string][]frozenCredentialSetAuthority)
 	roots := x509.NewCertPool()
 	allRoots := make(map[string]bool)
 	pins := make(map[string][][]byte)
+	issuers := make(governedSDJWTIssuers)
+	issuerDER := make(map[string][]byte)
 	for _, item := range op.Items {
 		query, exists := queries[item.QueryID]
-		if !exists || item.DocType == "" || item.IssuerID == "" ||
+		if !exists || item.IssuerID == "" ||
 			item.Token == "" || len(item.Token) > 262144 ||
 			len(item.RootsPEM) > 64 || len(item.PinsPEM) > 64 {
 			return denied
 		}
-		authority := frozenMdocSetAuthority{item: item, roots: make(map[string]bool)}
+		authority := frozenCredentialSetAuthority{item: item, roots: make(map[string]bool)}
+		if query.Format == "dc+sd-jwt" {
+			if item.VCT == "" || len(item.Token) > sdjwtvc.MaxBytes || item.DocType != "" || len(item.RootsPEM) != 0 || len(item.PinsPEM) != 0 ||
+				len(tokens[item.QueryID]) != 0 || query.Multiple {
+				return denied
+			}
+			key, alg, err := proofIssuerKey(item.IssuerJWK)
+			if err != nil || string(alg) != item.IssuerAlgorithm {
+				return denied
+			}
+			if _, _, err := proofHolderKey(item.Token, item.HolderAlgorithms); err != nil {
+				return denied
+			}
+			der, err := x509.MarshalPKIXPublicKey(key)
+			if err != nil {
+				return denied
+			}
+			if old, exists := issuers[item.IssuerID]; exists && (old.alg != alg || !bytes.Equal(issuerDER[item.IssuerID], der)) {
+				return denied
+			}
+			issuers[item.IssuerID] = governedSDJWTIssuer{id: item.IssuerID, key: key, alg: alg}
+			issuerDER[item.IssuerID] = der
+			tokens[item.QueryID] = append(tokens[item.QueryID], item.Token)
+			expected[item.QueryID] = append(expected[item.QueryID], authority)
+			continue
+		}
+		if item.DocType == "" || item.VCT != "" || len(item.IssuerJWK) != 0 ||
+			item.IssuerAlgorithm != "" || len(item.HolderAlgorithms) != 0 {
+			return denied
+		}
 		if len(item.RootsPEM) != 0 {
 			certs, err := frozenMdocCertificates(item.RootsPEM)
 			if err != nil {
@@ -1219,6 +1282,16 @@ func (op frozenMdocSetOperation) verify() error {
 		return denied
 	}
 	binding.MdocIssuerPinsByQuery = pins
+	// SD-JWT holder proofs use the same maximum age and at most the same
+	// clock tolerance as the existing singleton production proof.
+	maxClockSkew := op.MaxClockSkew
+	if len(issuers) != 0 && maxClockSkew > 60 {
+		maxClockSkew = 60
+	}
+	var issuerResolver verifier.SDJWTVCIssuerKeyResolver
+	if len(issuers) != 0 {
+		issuerResolver = issuers
+	}
 	next := make(map[string]int)
 	result, err := verifier.VerifyFrozenHAIPResponse(context.Background(), binding, verifier.VerifyResponseRequest{
 		Query:                       op.Query,
@@ -1228,16 +1301,28 @@ func (op frozenMdocSetOperation) verify() error {
 		ExpectedOrigins:             b.ExpectedOrigins,
 		ResponseEncryptionPublicKey: public,
 		MdocIssuerKeys:              resolver,
+		IssuerKeys:                  issuerResolver,
+		AllowUnanchoredSDJWTVCIssuers: len(issuers) != 0,
 		IssuerAuthorized: func(_ context.Context, a verifier.IssuerAuthorization) error {
 			// The pinned verifier calls authorization in presentation order
 			// within each query. No discarded or missing item can be accepted.
 			i := next[a.CredentialQueryID]
 			items := expected[a.CredentialQueryID]
-			if i >= len(items) || a.Format != "mso_mdoc" ||
-				a.Type != items[i].item.DocType || !slices.Equal(a.MatchedTypes, []string{a.Type}) {
+			if i >= len(items) || !slices.Equal(a.MatchedTypes, []string{a.Type}) {
 				return denied
 			}
 			authority := items[i]
+			if authority.item.VCT != "" {
+				if a.Format != "dc+sd-jwt" || a.Issuer != authority.item.IssuerID ||
+					a.Type != authority.item.VCT || len(a.IssuerPin) != 0 || len(a.IssuerChain) != 0 || len(a.IssuerAnchor) != 0 {
+					return denied
+				}
+				next[a.CredentialQueryID]++
+				return nil
+			}
+			if a.Format != "mso_mdoc" || a.Type != authority.item.DocType {
+				return denied
+			}
 			switch {
 			case len(a.IssuerPin) != 0:
 				if !bytes.Equal(a.IssuerPin, authority.pin) || len(a.IssuerChain) != 0 || len(a.IssuerAnchor) != 0 {
@@ -1255,7 +1340,8 @@ func (op frozenMdocSetOperation) verify() error {
 			next[a.CredentialQueryID]++
 			return nil
 		},
-		MaxClockSkew: time.Duration(op.MaxClockSkew) * time.Second,
+		MaxKeyBindingAge: 300 * time.Second,
+		MaxClockSkew: time.Duration(maxClockSkew) * time.Second,
 		// Core revalidates every retained owner and status observation
 		// at the final common clock; the worker only authenticates proofs.
 		NoStatusCheck: true,
@@ -1271,8 +1357,8 @@ func (op frozenMdocSetOperation) verify() error {
 	return nil
 }
 
-func runFrozenMdocSetProof(in io.Reader, writer io.Writer) error {
-	var op frozenMdocSetOperation
+func runFrozenCredentialSetProof(in io.Reader, writer io.Writer) error {
+	var op frozenCredentialSetOperation
 	if readFrame(in, &op) != nil {
 		return denied
 	}
@@ -1280,7 +1366,7 @@ func runFrozenMdocSetProof(in io.Reader, writer io.Writer) error {
 	if op.verify() != nil {
 		return writeFrame(out, map[string]string{"kind": "rejected"})
 	}
-	return writeFrame(out, map[string]string{"kind": "frozen_mdoc_set_accepted"})
+	return writeFrame(out, map[string]string{"kind": "frozen_credential_set_accepted"})
 }
 
 func main() {
@@ -1294,8 +1380,8 @@ func main() {
 		err = runSDJWTProof(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--verify-frozen-mdoc":
 		err = runFrozenMdocProof(os.Stdin, os.Stdout)
-	case len(os.Args) == 2 && os.Args[1] == "--verify-frozen-mdoc-set":
-		err = runFrozenMdocSetProof(os.Stdin, os.Stdout)
+	case len(os.Args) == 2 && os.Args[1] == "--verify-frozen-credential-set":
+		err = runFrozenCredentialSetProof(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--verify-mdoc-proof":
 		err = runMdocProof(os.Stdin, os.Stdout)
 	default:

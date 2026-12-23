@@ -1,0 +1,26 @@
+name: Qualify mixed frozen credential response (temporary)
+on:
+  push:
+    branches: ['validation/oid4vcgo-mixed-frozen-response']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: integrations/oid4vcgo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - run: |
+          set -euo pipefail
+          go mod verify
+          go test -mod=readonly -race ./cmd/issuer
+          go vet -mod=readonly ./cmd/issuer
