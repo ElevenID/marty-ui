@@ -59,6 +59,7 @@ pub struct SdJwtDcqlRequest {
     nonce: String,
     audience: String,
     vct: String,
+    frozen_haip: Option<Value>,
     claims: Vec<String>,
     observed_at: VerificationObservation,
 }
@@ -210,6 +211,8 @@ pub struct AuthenticatedSdJwtQueryEvidence {
     credential_id: Option<String>,
     #[serde(skip)]
     issuer_jwt_digest: String,
+    #[serde(skip)]
+    frozen_haip_digest: Option<String>,
 }
 
 impl std::fmt::Debug for AuthenticatedSdJwtQueryEvidence {
@@ -668,6 +671,29 @@ impl SdJwtDcqlRequest {
         {
             return Err(invalid());
         }
+        // Only trusted Flow can attach the frozen HAIP binding; a present
+        // but invalid binding must never select the older proof mode.
+        let frozen_haip = request
+            .context
+            .get("oid4vp_frozen_haip_binding")
+            .map(|binding| {
+                if !binding.is_object()
+                    || binding["response_mode"] != "direct_post.jwt"
+                    || binding["client_id"].as_str() != Some(transport.verifier_client_id.as_str())
+                    || binding["client_certificate_b64"].as_str().is_none_or(str::is_empty)
+                    || binding.get("client_certificate_b64")
+                        != request.context.get("oid4vp_client_certificate_b64")
+                {
+                    return Err(invalid());
+                }
+                Ok(json!({
+                    "binding": binding,
+                    "query": transport.query_document,
+                    "query_id": credential.id,
+                    "vct": vct,
+                }))
+            })
+            .transpose()?;
         Ok(Some(Self {
             organization_id: policy.organization_id.to_string(),
             policy: policy_revision(policy).map_err(|_| invalid())?,
@@ -695,6 +721,7 @@ impl SdJwtDcqlRequest {
             nonce: transport.request_nonce.clone(),
             audience: transport.verifier_client_id.clone(),
             vct,
+            frozen_haip,
             claims: names.into_iter().collect(),
             observed_at,
         }))
@@ -722,6 +749,9 @@ impl SdJwtDcqlRequest {
                 .is_ok_and(|digest| digest == evidence.audience_digest)
             && evidence.vct == self.vct
             && evidence.matched_claims == self.claims
+            && self
+                .frozen_haip_digest()
+                .is_ok_and(|digest| digest == evidence.frozen_haip_digest)
             && evidence.checked_at_epoch_seconds == self.observed_at.epoch_seconds()
             && evidence.observed_at == self.observed_at
     }
@@ -731,6 +761,16 @@ impl SdJwtDcqlRequest {
         evidence: &AuthenticatedSdJwtPresentationEvidence,
     ) -> bool {
         self.expected_trust_profile.is_none() && self == &evidence.request
+    }
+
+    fn frozen_haip_digest(&self) -> Result<Option<String>, &'static str> {
+        self.frozen_haip
+            .as_ref()
+            .map(|binding| {
+                digest_domain_json("marty.oid4vp/frozen-haip-proof/v1", binding)
+                    .map_err(|_| PROFILE_ERROR)
+            })
+            .transpose()
     }
 
     pub(crate) fn policy_claims(&self, verified: &Map<String, Value>) -> Map<String, Value> {
@@ -776,6 +816,7 @@ impl SdJwtDcqlRequest {
             &holder_algorithms,
             &self.audience,
             &self.nonce,
+            self.frozen_haip.as_ref(),
         )
         .await?
         else {
@@ -973,6 +1014,7 @@ impl SdJwtDcqlRequest {
                 .filter(|value| bounded_text(value, MAX_IDENTIFIER_BYTES))
                 .map(str::to_owned),
             issuer_jwt_digest,
+            frozen_haip_digest: self.frozen_haip_digest()?,
         };
         Ok((
             claims.clone(),

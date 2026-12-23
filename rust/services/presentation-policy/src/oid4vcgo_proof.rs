@@ -18,6 +18,7 @@ const MAX_FRAME: usize = 4 * 1024 * 1024;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Reply {
     Verified { claims: Map<String, Value> },
+    FrozenVerified { claims: Map<String, Value> },
     Accepted,
     Rejected,
 }
@@ -35,6 +36,7 @@ pub(crate) async fn verify_sd_jwt(
     holder_algorithms: &[String],
     audience: &str,
     nonce: &str,
+    frozen_haip: Option<&Value>,
 ) -> Result<Option<Map<String, Value>>, PresentationVerificationError> {
     match request_worker(
         "--verify-sd-jwt-dcql",
@@ -46,13 +48,15 @@ pub(crate) async fn verify_sd_jwt(
             "holder_algorithms": holder_algorithms,
             "audience": audience,
             "nonce": nonce,
+            "frozen_haip": frozen_haip,
         }),
     )
     .await?
     {
-        Reply::Verified { claims } => Ok(Some(claims)),
+        Reply::Verified { claims } if frozen_haip.is_none() => Ok(Some(claims)),
+        Reply::FrozenVerified { claims } if frozen_haip.is_some() => Ok(Some(claims)),
         Reply::Rejected => Ok(None),
-        Reply::Accepted => Err(unavailable()),
+        _ => Err(unavailable()),
     }
 }
 
@@ -81,7 +85,7 @@ pub(crate) async fn verify_mdoc(
     {
         Reply::Accepted => Ok(true),
         Reply::Rejected => Ok(false),
-        Reply::Verified { .. } => Err(unavailable()),
+        Reply::Verified { .. } | Reply::FrozenVerified { .. } => Err(unavailable()),
     }
 }
 
