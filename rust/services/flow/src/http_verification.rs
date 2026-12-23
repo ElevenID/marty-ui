@@ -667,7 +667,7 @@ async fn submit_dc_api(
     // persisted preimage used by finalization's compare-and-swap.
     let expected_instance = instance.clone();
     let mut data = Value::Object(request.data.into_iter().collect());
-    let bound_origin_required = crate::verification_submission::is_dc_api_mdl(&instance.context)
+    let bound_origin_required = crate::verification_submission::is_dc_api_mdoc(&instance.context)
         || crate::verification_submission::is_dc_api_sd_jwt(&instance.context);
     if bound_origin_required
         && (headers.get_all(header::ORIGIN).iter().count() != 1

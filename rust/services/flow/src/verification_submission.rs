@@ -359,7 +359,14 @@ pub async fn prepare_verification_submission(
         evaluation_context.insert("replay_check_verified".into(), json!(true));
     }
     let mut policy_audience = audience.clone();
-    if is_dc_api_mdl(&instance.context) {
+    if is_dc_api_frozen_aggregate(&instance.context)
+        && !evaluation_context.contains_key("oid4vp_frozen_haip_binding")
+    {
+        return Err(FlowVerificationSubmissionError::InvalidContext(
+            "frozen_haip_binding",
+        ));
+    }
+    if is_dc_api_mdoc(&instance.context) {
         // The signed verifier identifies the Policy request. The browser
         // origin belongs in DeviceAuth and the persisted Flow audience.
         let transcript = dc_api_transcript(context, input.audience_override.as_deref(), &nonce)?;
@@ -784,26 +791,54 @@ fn parse_presentation_submission(
     Ok(Some(parsed))
 }
 
-pub(crate) fn is_dc_api_mdl(context: &Value) -> bool {
+// The aggregate worker admits only mandatory mdoc and SD-JWT DCQL queries.
+// This routing predicate tightens transport requirements; it is not proof
+// that the query is authorized or that any credential is valid.
+fn is_dc_api_frozen_aggregate(context: &Value) -> bool {
     let payload = &context["mip_messages"]["presentation_request"]["payload"];
-    payload["response_mode"] == "dc_api.jwt"
-        && matches!(
-            payload["dcql_query"]["credentials"].as_array().map(Vec::as_slice),
-            Some([item]) if item["format"] == "mso_mdoc"
-                && item["meta"]["doctype_value"] == "org.iso.18013.5.1.mDL"
-        )
-}
-
-pub(crate) fn is_dc_api_sd_jwt(context: &Value) -> bool {
-    let payload = &context["mip_messages"]["presentation_request"]["payload"];
+    let query = &payload["dcql_query"];
     payload["response_mode"] == "dc_api.jwt"
         && payload["client_id"]
             .as_str()
             .is_some_and(|client_id| client_id.starts_with("x509_hash:"))
-        && matches!(
-            payload["dcql_query"]["credentials"].as_array().map(Vec::as_slice),
-            Some([item]) if item["format"] == "dc+sd-jwt"
-        )
+        && query.as_object().is_some_and(|object| object.len() == 1)
+        && query["credentials"].as_array().is_some_and(|credentials| {
+            credentials.len() > 1
+                && credentials.len() <= marty_oid4vp_contract::MAX_QUERY_REQUIREMENTS
+                && credentials.iter().all(|item| {
+                    matches!(item["format"].as_str(), Some("mso_mdoc" | "dc+sd-jwt"))
+                })
+        })
+}
+
+pub(crate) fn is_dc_api_mdoc(context: &Value) -> bool {
+    let payload = &context["mip_messages"]["presentation_request"]["payload"];
+    let Some(credentials) = payload["dcql_query"]["credentials"].as_array() else {
+        return false;
+    };
+    payload["response_mode"] == "dc_api.jwt"
+        && (matches!(
+            credentials.as_slice(),
+            [item] if item["format"] == "mso_mdoc"
+                && item["meta"]["doctype_value"] == "org.iso.18013.5.1.mDL"
+        ) || (is_dc_api_frozen_aggregate(context)
+            && credentials.iter().any(|item| item["format"] == "mso_mdoc")))
+}
+
+pub(crate) fn is_dc_api_sd_jwt(context: &Value) -> bool {
+    let payload = &context["mip_messages"]["presentation_request"]["payload"];
+    let Some(credentials) = payload["dcql_query"]["credentials"].as_array() else {
+        return false;
+    };
+    payload["response_mode"] == "dc_api.jwt"
+        && payload["client_id"]
+            .as_str()
+            .is_some_and(|client_id| client_id.starts_with("x509_hash:"))
+        && (matches!(
+            credentials.as_slice(),
+            [item] if item["format"] == "dc+sd-jwt"
+        ) || (is_dc_api_frozen_aggregate(context)
+            && credentials.iter().any(|item| item["format"] == "dc+sd-jwt")))
 }
 
 fn bound_dc_api_origin<'a>(
@@ -1420,7 +1455,7 @@ mod tests {
     }
 
     #[test]
-    fn signed_dc_api_sd_jwt_requires_a_single_frozen_x509_query() {
+    fn signed_dc_api_aggregate_requires_frozen_x509_and_supported_formats() {
         let mut context = json!({
             "mip_messages": {"presentation_request": {"payload": {
                 "response_mode": "dc_api.jwt",
@@ -1429,7 +1464,7 @@ mod tests {
             }}},
         });
         assert!(is_dc_api_sd_jwt(&context));
-        assert!(!is_dc_api_mdl(&context));
+        assert!(!is_dc_api_mdoc(&context));
         let payload = &mut context["mip_messages"]["presentation_request"]["payload"];
         payload["client_id"] = json!("did:web:verifier.example");
         assert!(!is_dc_api_sd_jwt(&context));
@@ -1439,7 +1474,33 @@ mod tests {
             {"id":"email","format":"dc+sd-jwt"},
             {"id":"mdl","format":"mso_mdoc"}
         ]);
-        assert!(!is_dc_api_sd_jwt(&context));
+        assert!(is_dc_api_frozen_aggregate(&context));
+        assert!(is_dc_api_sd_jwt(&context));
+        assert!(is_dc_api_mdoc(&context));
+
+        let mut sd_only = context.clone();
+        sd_only["mip_messages"]["presentation_request"]["payload"]["dcql_query"]["credentials"][1]
+            ["format"] = json!("dc+sd-jwt");
+        assert!(is_dc_api_sd_jwt(&sd_only));
+        assert!(!is_dc_api_mdoc(&sd_only));
+
+        let mut unsupported = context.clone();
+        unsupported["mip_messages"]["presentation_request"]["payload"]["dcql_query"]["credentials"]
+            [1]["format"] = json!("jwt_vc_json");
+        assert!(!is_dc_api_frozen_aggregate(&unsupported));
+        assert!(!is_dc_api_sd_jwt(&unsupported));
+        assert!(!is_dc_api_mdoc(&unsupported));
+
+        for (field, value) in [
+            ("response_mode", json!("direct_post.jwt")),
+            ("client_id", json!("did:web:verifier.example")),
+        ] {
+            let mut changed = context.clone();
+            changed["mip_messages"]["presentation_request"]["payload"][field] = value;
+            assert!(!is_dc_api_frozen_aggregate(&changed));
+            assert!(!is_dc_api_sd_jwt(&changed));
+            assert!(!is_dc_api_mdoc(&changed));
+        }
     }
 
     #[test]
