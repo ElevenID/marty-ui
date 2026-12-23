@@ -499,6 +499,11 @@ func TestFrozenHAIPSDJWTProofWorker(t *testing.T) {
 	if _, _, err := proofKeyAlgorithm(rsaJWK); err == nil {
 		t.Fatal("RSA was admitted as a holder key")
 	}
+	if key, alg, err := proofIssuerKey(rsaJWK); err != nil || alg != oid4vci.JOSEAlg("RS256") {
+		t.Fatalf("RSA issuer JWK rejected: %v", err)
+	} else if pub, ok := key.(*rsa.PublicKey); !ok || pub.N.Cmp(rsaKey.N) != 0 || pub.E != rsaKey.E {
+		t.Fatal("incorrect RSA issuer public key")
+	}
 	t.Run("ES256", func(t *testing.T) {
 		testFrozenHAIPSDJWTProof(t, ec, oid4vci.ES256, publicJWK(&ec.PublicKey))
 	})

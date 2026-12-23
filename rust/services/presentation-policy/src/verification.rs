@@ -2039,9 +2039,9 @@ fn frozen_mdoc_request(
     if certificate_policy.roots_pem().is_empty()
         || !certificate_policy.pins_pem().is_empty()
         || transport.query_kind != marty_oid4vp_contract::QueryKind::Dcql
-        || !transport.query_document["credentials"]
+        || transport.query_document["credentials"]
             .as_array()
-            .is_some_and(|credentials| credentials.len() == 1)
+            .is_none_or(|credentials| credentials.len() != 1)
         || !transport
             .associate_response()
             .is_ok_and(|response| response.tokens.len() == 1)
