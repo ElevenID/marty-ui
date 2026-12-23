@@ -1014,3 +1014,54 @@ def test_applicant_and_stream_package_scope(tmp_path, case):
         wrong = {**value, "rust_matrix": ["contracts"]}
         with pytest.raises(ValueError):
             CI.validate_plan(wrong, env)
+
+
+@pytest.mark.parametrize("case", [
+    "pilot", "worker_test", "mixed", "worker", "module", "unknown", "deleted",
+    "added", "mode", "wrong_head", "no_gateway", "merge_group",
+])
+def test_oid4vcgo_pilot_scope(tmp_path, case):
+    repo, git, _ = fixture_repo(tmp_path)
+    root = repo / "integrations/oid4vcgo"
+    (root / "cmd/issuer").mkdir(parents=True)
+    pilot = ["recipient.go", "live_test.go", "registered_test.go", "gateway_test.go"]
+    for name in [*pilot, "cmd/issuer/main_test.go", "cmd/issuer/main.go", "go.mod", "other.go"]:
+        (root / name).write_text("before")
+    git("add", ".")
+    git("commit", "-qm", "interop inputs")
+    base = git("rev-parse", "HEAD")
+    names = {
+        "worker_test": ["cmd/issuer/main_test.go"],
+        "worker": ["cmd/issuer/main.go"],
+        "module": ["go.mod"],
+        "unknown": ["other.go"],
+        "mixed": ["recipient.go", "cmd/issuer/main.go"],
+    }.get(case, pilot)
+    for name in names:
+        (root / name).write_text("after")
+    if case == "deleted":
+        (root / "recipient.go").unlink()
+    if case == "added":
+        (root / "new_test.go").write_text("new")
+    git("add", "-A")
+    if case == "mode":
+        git("update-index", "--chmod=+x", "integrations/oid4vcgo/recipient.go")
+    git("commit", "-qm", "candidate")
+    head = git("rev-parse", "HEAD")
+    sha = git("commit-tree", "HEAD^{tree}", "-p", base, "-p", head, "-m", "merge")
+    git("reset", "--hard", sha)
+    output = tmp_path / "outputs"
+    output.touch()
+    event = "merge_group" if case == "merge_group" else "pull_request"
+    env = {**os.environ, **environment(event), "SOURCE_SHA": sha, "BASE_SHA": base,
+           "HEAD_SHA": sha if case in {"wrong_head", "merge_group"} else head,
+           "OID4VCGO_INTEROP": "false" if case == "no_gateway" else "true",
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
+                   check=True, capture_output=True, text=True)
+    value = json.loads(dict(line.split("=", 1) for line in output.read_text().splitlines())["plan"])
+    assert value["selected_jobs"] == (
+        ["changes", "public-protocol-contract", "security", "test-release-contracts"]
+        if case in {"pilot", "worker_test"} else sorted(CI.JOB_FLAGS)
+    )
+    CI.check_results(value, results(value), env)
