@@ -680,7 +680,9 @@ impl SdJwtDcqlRequest {
                 if !binding.is_object()
                     || binding["response_mode"] != "direct_post.jwt"
                     || binding["client_id"].as_str() != Some(transport.verifier_client_id.as_str())
-                    || binding["client_certificate_b64"].as_str().is_none_or(str::is_empty)
+                    || binding["client_certificate_b64"]
+                        .as_str()
+                        .is_none_or(str::is_empty)
                     || binding.get("client_certificate_b64")
                         != request.context.get("oid4vp_client_certificate_b64")
                 {

@@ -1652,10 +1652,16 @@ mod bounded_sd_jwt_query_evidence {
         let token = presentation(&fixture.claims, &fixture.nonce, &audience, fixture.now);
         let mut request = fixture.request_for_token(token);
         request.audience = Some(audience.clone());
-        request.oid4vp_transport.as_mut().unwrap().verifier_client_id = audience.clone();
+        request
+            .oid4vp_transport
+            .as_mut()
+            .unwrap()
+            .verifier_client_id = audience.clone();
         let key = P256SigningKey::from_bytes(&[83u8; 32].into()).unwrap();
         let point = key.verifying_key().to_encoded_point(false);
-        request.context.insert("oid4vp_client_certificate_b64".into(), json!(leaf));
+        request
+            .context
+            .insert("oid4vp_client_certificate_b64".into(), json!(leaf));
         request.context.insert(
             "oid4vp_frozen_haip_binding".into(),
             json!({
@@ -1678,7 +1684,10 @@ mod bounded_sd_jwt_query_evidence {
             .authenticated_sd_jwt_query()
             .expect("frozen HAIP must produce governed SD-JWT proof evidence");
         assert!(evidence.matches_request(&fixture.policy, &request));
-        assert_eq!(material.policy_facts()["credentials"][0]["signature_verified"], true);
+        assert_eq!(
+            material.policy_facts()["credentials"][0]["signature_verified"],
+            true
+        );
 
         // The old primitive would accept these same issuer and holder
         // signatures; only full frozen verification knows the state or URI.
@@ -1688,7 +1697,10 @@ mod bounded_sd_jwt_query_evidence {
             ("client_certificate_b64", json!("wrong-certificate")),
         ] {
             let mut changed = request.clone();
-            changed.context.get_mut("oid4vp_frozen_haip_binding").unwrap()[field] = value;
+            changed
+                .context
+                .get_mut("oid4vp_frozen_haip_binding")
+                .unwrap()[field] = value;
             assert!(!evidence.matches_request(&fixture.policy, &changed));
             fixture.assert_no_evidence(field, &changed).await;
         }
@@ -1696,7 +1708,9 @@ mod bounded_sd_jwt_query_evidence {
         malformed
             .context
             .insert("oid4vp_frozen_haip_binding".into(), Value::Null);
-        fixture.assert_no_evidence("malformed binding", &malformed).await;
+        fixture
+            .assert_no_evidence("malformed binding", &malformed)
+            .await;
     }
 
     #[tokio::test]
