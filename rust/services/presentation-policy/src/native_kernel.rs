@@ -728,53 +728,6 @@ fn authenticated_mdoc_document(
     .then_some(document)
 }
 
-#[cfg(test)]
-fn mdoc_trust_certificates(context: &CredentialVerificationContext) -> (Vec<String>, Vec<String>) {
-    let Some(sources) = context
-        .trust_profile
-        .as_ref()
-        .and_then(|profile| profile.document.get("trust_sources"))
-        .and_then(Value::as_array)
-    else {
-        return (Vec::new(), Vec::new());
-    };
-    let mut roots = Vec::new();
-    let mut pinned_issuers = Vec::new();
-    for source in sources.iter().filter_map(Value::as_object) {
-        if source.get("enabled") == Some(&Value::Bool(false)) {
-            continue;
-        }
-        let target = match source
-            .get("source_type")
-            .and_then(Value::as_str)
-            .map(str::to_ascii_uppercase)
-            .as_deref()
-        {
-            Some("ROOT_CA") => &mut roots,
-            Some("PINNED_ISSUER") => &mut pinned_issuers,
-            _ => continue,
-        };
-        for candidate in source
-            .get("certificate_pem")
-            .into_iter()
-            .chain(
-                source
-                    .get("pinned_certificates")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten(),
-            )
-            .filter_map(Value::as_str)
-            .filter(|pem| pem.contains("-----BEGIN CERTIFICATE-----"))
-        {
-            if !target.iter().any(|existing| existing == candidate) {
-                target.push(candidate.to_owned());
-            }
-        }
-    }
-    (roots, pinned_issuers)
-}
-
 fn decode_mdoc_token(token: &str) -> Result<Vec<u8>, &'static str> {
     let encoded = token.trim();
     if let Some(value) = encoded.strip_prefix("\\x") {
@@ -3044,18 +2997,6 @@ mod tests {
         .unwrap();
         assert!(!denied.verified);
         assert!(denied.credential_status_ids.is_empty());
-    }
-
-    #[test]
-    fn mdoc_trust_material_preserves_root_and_direct_pin_semantics() {
-        let contract = mdoc_contract();
-        let mut verification_context = context(contract["trust_profile"].clone());
-        verification_context.format = DetectedCredentialFormat::Mdoc;
-        let (roots, pinned) = mdoc_trust_certificates(&verification_context);
-        assert_eq!(roots.len(), 1);
-        assert!(roots[0].contains("cm9vdA=="));
-        assert_eq!(pinned.len(), 1);
-        assert!(pinned[0].contains("cGlubmVk"));
     }
 
     #[test]
