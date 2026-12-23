@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ElevenID/OID4VCgo
-          ref: 'ddede0cf6e41f356781a814c4b3c3bbdcb71d2c3'
+          ref: 'bd734ca7ee4bb075d0b83f19ebeb434a6818e56d'
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
@@ -23,4 +23,4 @@ jobs:
           set -euo pipefail
           go test -mod=readonly -race ./internal/jose ./credential/sdjwtvc ./verifier
           go vet -mod=readonly ./internal/jose ./credential/sdjwtvc ./verifier
-          go mod download -json github.com/ElevenID/OID4VCgo@ddede0cf6e41f356781a814c4b3c3bbdcb71d2c3
+          go mod download -json github.com/ElevenID/OID4VCgo@bd734ca7ee4bb075d0b83f19ebeb434a6818e56d
