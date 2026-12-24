@@ -646,6 +646,15 @@ pub fn evaluate_verified_material_for_policy(
         managed_credential_authority,
         external_status_valid_until_epoch_micros,
     } = material;
+    // A credential-set response must not authorize through caller-supplied
+    // facts, including the case where only one required credential was selected.
+    if crate::verification::has_dcql_credential_sets(request)
+        && authenticated_frozen_aggregate.is_none()
+    {
+        return Err(bad_request(
+            "PRESENTATION_POLICY.FROZEN_CREDENTIAL_SET_PROOF_REQUIRED",
+        ));
+    }
     if managed_credential_authority
         .as_ref()
         .is_some_and(|authority| {

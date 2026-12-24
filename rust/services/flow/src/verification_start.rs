@@ -222,9 +222,54 @@ pub(crate) async fn prepare_profiled_verification_start_with_id(
             resolve_flow_presentation_policy(providers, policy_id, &request.organization_id)
                 .await
                 .map_err(start_presentation_error)?;
-        let artifacts = build_resolved_flow_presentation_request(providers, &resolved)
+        let mut artifacts = build_resolved_flow_presentation_request(providers, &resolved)
             .await
             .map_err(start_presentation_error)?;
+        if request.oid4vp_profile == Oid4vpProfile::Haip
+            && resolved
+                .requirements
+                .iter()
+                .any(|(requirement, _)| requirement["required"] == false)
+        {
+            if !resolved.policy.holder_binding_required
+                || resolved.policy.prerequisite_evidence_profile.is_some()
+                || options.request_object.compatibility
+                    != crate::RequestObjectCompatibility::Standard
+            {
+                return Err(FlowVerificationStartError::InvalidPolicyReference);
+            }
+            let invalid = || FlowVerificationStartError::InvalidPolicyReference;
+            let queries = artifacts.dcql_query["credentials"]
+                .as_array()
+                .ok_or_else(invalid)?;
+            if queries.len() != resolved.requirements.len() {
+                return Err(invalid());
+            }
+            let mut slots = Vec::new();
+            for (requirement, _) in &resolved.requirements {
+                let id = requirement["id"].as_str().ok_or_else(invalid)?;
+                let required = requirement["required"].as_bool().ok_or_else(invalid)?;
+                let family = requirement["credential_payload_format"]
+                    .as_str()
+                    .ok_or_else(invalid)?;
+                let family = marty_verification::policy::canonical_credential_format(family);
+                let format = match family.as_str() {
+                    "SD_JWT_VC" => "dc+sd-jwt",
+                    "MDOC" => "mso_mdoc",
+                    _ => return Err(invalid()),
+                };
+                if !queries
+                    .iter()
+                    .any(|query| query["id"] == id && query["format"] == format)
+                {
+                    return Err(invalid());
+                }
+                slots.push((id, required));
+            }
+            artifacts.dcql_query["credential_sets"] =
+                marty_oid4vp_contract::independent_dcql_credential_sets(&slots)
+                    .map_err(|_| invalid())?;
+        }
         certificate_policy_bindings = resolved.policy.certificate_policy_bindings.clone();
         if let Some(authority) = resolved.policy.credential_authority.as_ref() {
             if request

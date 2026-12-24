@@ -601,9 +601,14 @@ impl SdJwtDcqlRequest {
         }
         // Never narrow or reconstruct the frozen transport. Select the exact
         // token from the duplicate-aware original response. Aggregate proofs
-        // are admitted only for mandatory mdoc/SD-JWT DCQL requirements.
-        let associated = transport.associate_response().map_err(|_| invalid())?;
-        let aggregate = associated.tokens.len() > 1;
+        // are admitted only for supported saved mdoc/SD-JWT requirements.
+        let optional = crate::verification::independent_optional_association(policy, request)?;
+        let optional_set = optional.is_some();
+        let associated = match optional {
+            Some(response) => response,
+            None => transport.associate_response().map_err(|_| invalid())?,
+        };
+        let aggregate = optional_set || associated.tokens.len() > 1;
         let raw = request.vp_token.as_str().ok_or_else(invalid)?;
         let response = associated
             .tokens
@@ -613,18 +618,15 @@ impl SdJwtDcqlRequest {
         let requirement = if aggregate {
             if expected_trust_profile.is_some()
                 || request.context.get("oid4vp_frozen_haip_binding").is_none()
-                || policy
-                    .credential_requirements
-                    .iter()
-                    .any(|requirement| !requirement.required)
-                || transport
-                    .query_document
-                    .get("credential_sets")
-                    .is_some_and(|sets| sets.as_array().is_none_or(|sets| !sets.is_empty()))
-                || !associated
-                    .tokens
-                    .iter()
-                    .any(|token| token.format == "dc+sd-jwt")
+                || (!optional_set
+                    && (policy
+                        .credential_requirements
+                        .iter()
+                        .any(|requirement| !requirement.required)
+                        || !associated
+                            .tokens
+                            .iter()
+                            .any(|token| token.format == "dc+sd-jwt")))
                 || associated
                     .tokens
                     .iter()
@@ -673,7 +675,7 @@ impl SdJwtDcqlRequest {
             requirement
         };
         if format != DetectedCredentialFormat::SdJwt
-            || !requirement.required
+            || (!optional_set && !requirement.required)
             || normalize_credential_format(&requirement.credential_payload_format) != "SD_JWT_VC"
             || requirement
                 .requested_claims
