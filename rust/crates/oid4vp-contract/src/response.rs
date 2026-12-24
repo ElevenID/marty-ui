@@ -47,10 +47,32 @@ impl Oid4vpEvaluationTransportV1 {
         &self,
         requirements: &[(&str, bool)],
     ) -> Result<AssociatedOid4vpResponse, Oid4vpContractError> {
+        self.associate_saved_sets(requirements, &[])
+    }
+
+    /// Associate disjoint one-of groups supplied by the saved policy. This
+    /// checks structural coverage only. Authenticate the entire response before
+    /// evaluating any group. Higher thresholds must use a different profile.
+    pub fn associate_one_of_dcql_response(
+        &self,
+        direct: &[(&str, bool)],
+        groups: &[&[&str]],
+    ) -> Result<AssociatedOid4vpResponse, Oid4vpContractError> {
+        if groups.is_empty() {
+            return Err(Oid4vpContractError::InvalidQueryDocument);
+        }
+        self.associate_saved_sets(direct, groups)
+    }
+
+    fn associate_saved_sets(
+        &self,
+        requirements: &[(&str, bool)],
+        groups: &[&[&str]],
+    ) -> Result<AssociatedOid4vpResponse, Oid4vpContractError> {
         self.validate_transport()?;
+        let sets = saved_dcql_sets(requirements, groups)?;
         if self.query_kind != QueryKind::Dcql
-            || self.query_document.get("credential_sets")
-                != Some(&independent_dcql_credential_sets(requirements)?)
+            || self.query_document.get("credential_sets") != Some(&sets)
             || !self.vp_token_raw.trim().starts_with('{')
         {
             return Err(Oid4vpContractError::InvalidQueryDocument);
@@ -65,6 +87,7 @@ impl Oid4vpEvaluationTransportV1 {
         let expected_ids = requirements
             .iter()
             .map(|(id, _)| *id)
+            .chain(groups.iter().flat_map(|group| group.iter().copied()))
             .collect::<BTreeSet<_>>();
         if query_ids != expected_ids || entries.len() != expected_ids.len() {
             return Err(Oid4vpContractError::InvalidQueryDocument);
@@ -75,7 +98,10 @@ impl Oid4vpEvaluationTransportV1 {
             .iter()
             .map(|token| token.query_id.as_str())
             .collect::<BTreeSet<_>>();
-        if selected.len() != associated.presentation_count
+        if groups
+            .iter()
+            .any(|group| !group.iter().any(|id| selected.contains(id)))
+            || selected.len() != associated.presentation_count
             || requirements
                 .iter()
                 .any(|(id, required)| *required && !selected.contains(id))
@@ -255,32 +281,76 @@ impl Oid4vpEvaluationTransportV1 {
 pub fn independent_dcql_credential_sets(
     requirements: &[(&str, bool)],
 ) -> Result<Value, Oid4vpContractError> {
-    if requirements.len() > MAX_QUERY_REQUIREMENTS {
+    saved_dcql_sets(requirements, &[])
+}
+
+/// Build one required DCQL set per disjoint one-of group. The caller must
+/// confirm that each saved group has min_satisfied equal to one.
+pub fn one_of_dcql_credential_sets(
+    direct: &[(&str, bool)],
+    groups: &[&[&str]],
+) -> Result<Value, Oid4vpContractError> {
+    if groups.is_empty() {
+        return Err(Oid4vpContractError::InvalidQueryDocument);
+    }
+    saved_dcql_sets(direct, groups)
+}
+
+fn saved_dcql_sets(
+    requirements: &[(&str, bool)],
+    groups: &[&[&str]],
+) -> Result<Value, Oid4vpContractError> {
+    if requirements.len() > MAX_QUERY_REQUIREMENTS || groups.len() > MAX_QUERY_REQUIREMENTS {
         return Err(Oid4vpContractError::InvalidQueryDocument);
     }
     let mut ids = BTreeSet::new();
     let mut required_ids = Vec::new();
     let mut optional_ids = Vec::new();
-    for &(id, required) in requirements {
+    let mut insert = |id: &str| {
         if id.is_empty()
             || id.len() > MAX_IDENTIFIER_BYTES
             || id.chars().any(char::is_control)
-            || !ids.insert(id)
+            || ids.len() >= MAX_QUERY_REQUIREMENTS
+            || !ids.insert(id.to_owned())
         {
             return Err(Oid4vpContractError::InvalidQueryDocument);
         }
+        Ok(())
+    };
+    for &(id, required) in requirements {
+        insert(id)?;
         if required {
             required_ids.push(id);
         } else {
             optional_ids.push(id);
         }
     }
-    if required_ids.is_empty() || optional_ids.is_empty() {
+    if groups.is_empty() && (required_ids.is_empty() || optional_ids.is_empty()) {
         return Err(Oid4vpContractError::InvalidQueryDocument);
     }
     required_ids.sort_unstable();
     optional_ids.sort_unstable();
-    let mut sets = vec![serde_json::json!({"options": [required_ids], "required": true})];
+    let mut sets = Vec::new();
+    if !required_ids.is_empty() {
+        sets.push(serde_json::json!({"options": [required_ids], "required": true}));
+    }
+    let mut alternatives = Vec::new();
+    for &group in groups {
+        if group.len() < 2 || group.len() > MAX_QUERY_REQUIREMENTS {
+            return Err(Oid4vpContractError::InvalidQueryDocument);
+        }
+        let mut options = Vec::new();
+        for &id in group {
+            insert(id)?;
+            options.push([id]);
+        }
+        options.sort_unstable();
+        alternatives.push(options);
+    }
+    alternatives.sort_unstable();
+    for options in alternatives {
+        sets.push(serde_json::json!({"options": options, "required": true}));
+    }
     sets.extend(
         optional_ids
             .into_iter()
@@ -477,6 +547,49 @@ mod tests {
         assert!(
             independent_dcql_credential_sets(&[("employee", true), ("employee", false)]).is_err()
         );
+    }
+
+    #[test]
+    fn one_of_requires_each_group_and_preserves_direct_coverage() {
+        let direct = [("employee", true)];
+        let groups: &[&[&str]] = &[&["license", "badge"], &["permit", "card"]];
+        let sets = one_of_dcql_credential_sets(&direct, groups).unwrap();
+        assert_eq!(
+            sets,
+            json!([
+                {"options":[["employee"]],"required":true},
+                {"options":[["badge"],["license"]],"required":true},
+                {"options":[["card"],["permit"]],"required":true}
+            ])
+        );
+        let credentials = ["employee", "badge", "license", "permit", "card"]
+            .map(|id| json!({"id":id,"format":"dc+sd-jwt"}));
+        let query = json!({"credentials":credentials, "credential_sets":sets});
+        let valid = transport(
+            QueryKind::Dcql,
+            query.clone(),
+            r#"{"employee":["e"],"badge":["b"],"card":["c"]}"#,
+            None,
+        );
+        let selected = valid
+            .associate_one_of_dcql_response(&direct, groups)
+            .unwrap();
+        assert_eq!(selected.presentation_count, 3);
+        assert!(valid.associate_response().is_err());
+        assert!(valid.associate_independent_dcql_response(&direct).is_err());
+        for raw in [
+            r#"{"employee":["e"],"badge":["b"],"license":["l"]}"#,
+            r#"{"badge":["b"],"card":["c"]}"#,
+            r#"{"employee":["e"],"license":["l"],"permit":["l"]}"#,
+        ] {
+            let invalid = transport(QueryKind::Dcql, query.clone(), raw, None);
+            assert!(invalid
+                .associate_one_of_dcql_response(&direct, groups)
+                .is_err());
+        }
+        assert!(one_of_dcql_credential_sets(&direct, &[&["employee", "badge"]]).is_err());
+        assert!(one_of_dcql_credential_sets(&[], &[&["a", "b"], &["b", "c"]]).is_err());
+        assert!(one_of_dcql_credential_sets(&[], &[&["a"]]).is_err());
     }
 
     #[test]
