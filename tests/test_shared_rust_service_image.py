@@ -110,12 +110,21 @@ def test_public_builder_cooks_dependencies_before_copying_all_source() -> None:
         assert stages["rust-service-primary-libraries"].count(mount) == 1
         assert acceptance_builder.count(mount) == 0
         assert stages["rust-service-ci-primary-builder"].count(mount) == 1
-        assert dockerfile.count(mount) == 2
+        assert stages["rust-service-approval-builder"].count(mount) == 1
+        assert stages["rust-service-delegated-use-builder"].count(mount) == 0
+        assert dockerfile.count(mount) == 3
     assert "FROM rust-service-primary-libraries AS rust-service-approval-builder" in dockerfile
     assert "FROM rust-service-primary-libraries AS rust-service-delegated-use-builder" in dockerfile
     for role in ("approval", "delegated-use"):
         role_builder = stages[f"rust-service-{role}-builder"]
         command = role_builder[role_builder.index("RUN "):]
+        if role == "approval":
+            # The signed read-only public seed and ephemeral writes are the
+            # only differences from the already-reviewed isolated build.
+            command = "\n".join(
+                line for line in command.splitlines()
+                if not any(mount in line for mount in seed_mounts)
+            ) + "\n"
         assert command.replace(f" {role}\n", " primary\n").strip() == acceptance_builder
     assert "RUN " not in builder
     assert set(re.findall(r"/build/rust/target/release/(marty-[a-z-]+)", builder)) == {
