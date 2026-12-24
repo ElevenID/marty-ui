@@ -75,7 +75,8 @@ impl FrozenFlowPresentationRequest {
         match kind {
             marty_oid4vp_contract::QueryKind::Dcql => query == &self.dcql_query,
             marty_oid4vp_contract::QueryKind::PresentationExchange => {
-                matches!(profiled_jwt_vc_query(&self.dcql_query), Ok(None))
+                self.dcql_query.get("credential_sets").is_none()
+                    && matches!(profiled_jwt_vc_query(&self.dcql_query), Ok(None))
                     && query == &self.presentation_definition
             }
         }

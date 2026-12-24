@@ -440,7 +440,8 @@ pub(crate) fn has_dcql_credential_sets(request: &EvaluatePresentationRequest) ->
 pub(crate) fn independent_optional_association(
     policy: &PresentationPolicy,
     request: &EvaluatePresentationRequest,
-) -> Result<Option<marty_oid4vp_contract::AssociatedOid4vpResponse>, PresentationVerificationError> {
+) -> Result<Option<marty_oid4vp_contract::AssociatedOid4vpResponse>, PresentationVerificationError>
+{
     if !has_dcql_credential_sets(request) {
         return Ok(None);
     }
@@ -479,8 +480,7 @@ pub(crate) fn independent_optional_association(
             return Err(invalid());
         };
         if !queries.iter().any(|query| {
-            query["id"].as_str() == Some(id.as_str())
-                && query["format"].as_str() == Some(format)
+            query["id"].as_str() == Some(id.as_str()) && query["format"].as_str() == Some(format)
         }) {
             return Err(invalid());
         }
@@ -826,7 +826,9 @@ impl VerifiedFactsOrchestrator {
         });
         let optional_set = has_dcql_credential_sets(request);
         if optional_set && !policy_aggregate {
-            return Err(failed("Frozen optional credential-set policy binding mismatch"));
+            return Err(failed(
+                "Frozen optional credential-set policy binding mismatch",
+            ));
         }
         if aggregate_sd_jwt && !optional_set {
             let response = associated

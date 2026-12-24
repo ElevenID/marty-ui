@@ -1958,13 +1958,16 @@ mod bounded_sd_jwt_query_evidence {
             assert_eq!(results.len(), 2);
             assert_eq!(results[0]["satisfied"], true);
             assert_eq!(results[1]["satisfied"], include_optional);
-            assert!(results.iter().all(|item| {
-                item["credential_template_id"] == "template-email"
-            }));
+            assert!(results
+                .iter()
+                .all(|item| { item["credential_template_id"] == "template-email" }));
         }
         let mut missing_required = optional_request.clone();
-        missing_required.oid4vp_transport.as_mut().unwrap().vp_token_raw =
-            json!({(second_id.clone()): [second_token.clone()]}).to_string();
+        missing_required
+            .oid4vp_transport
+            .as_mut()
+            .unwrap()
+            .vp_token_raw = json!({(second_id.clone()): [second_token.clone()]}).to_string();
         missing_required.vp_token = json!(second_token);
         assert!(fixture
             .orchestrator

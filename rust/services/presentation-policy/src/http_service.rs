@@ -651,7 +651,9 @@ pub fn evaluate_verified_material_for_policy(
     if crate::verification::has_dcql_credential_sets(request)
         && authenticated_frozen_aggregate.is_none()
     {
-        return Err(bad_request("PRESENTATION_POLICY.FROZEN_CREDENTIAL_SET_PROOF_REQUIRED"));
+        return Err(bad_request(
+            "PRESENTATION_POLICY.FROZEN_CREDENTIAL_SET_PROOF_REQUIRED",
+        ));
     }
     if managed_credential_authority
         .as_ref()

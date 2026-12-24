@@ -300,16 +300,6 @@ pub async fn prepare_verification_submission(
             "public_presentation_request",
         ));
     }
-    let associated = oid4vp_transport
-        .associate_response()
-        .map_err(|_| FlowVerificationSubmissionError::InvalidPresentationSubmission)?;
-    // Keep the full response for the verifier. A scalar is used only when the
-    // complete association proves there is exactly one actual response item.
-    let vp_token = if associated.presentation_count == 1 {
-        associated.tokens[0].token.clone()
-    } else {
-        raw_vp_token.clone()
-    };
     let mut evaluation_context = BTreeMap::new();
     if let Some(leaf) = crate::request_object::frozen_verifier_certificate(
         context,
@@ -344,6 +334,37 @@ pub async fn prepare_verification_submission(
             );
         }
     }
+    let associated = if let Some(sets) = frozen.dcql_query.get("credential_sets") {
+        if !evaluation_context.contains_key("oid4vp_frozen_haip_binding") {
+            return Err(FlowVerificationSubmissionError::InvalidContext(
+                "frozen_haip_binding",
+            ));
+        }
+        // Only the private snapshot supplies requiredness. The shared contract
+        // checks the complete canonical set shape, and Policy independently
+        // repeats selection against the saved policy revision.
+        let invalid = || FlowVerificationSubmissionError::InvalidPresentationSubmission;
+        let required = sets[0]["options"][0].as_array().ok_or_else(invalid)?;
+        let mut slots = Vec::new();
+        for query in frozen.dcql_query["credentials"]
+            .as_array()
+            .ok_or_else(invalid)?
+        {
+            let id = query["id"].as_str().ok_or_else(invalid)?;
+            slots.push((id, required.contains(&query["id"])));
+        }
+        oid4vp_transport.associate_independent_dcql_response(&slots)
+    } else {
+        oid4vp_transport.associate_response()
+    }
+    .map_err(|_| FlowVerificationSubmissionError::InvalidPresentationSubmission)?;
+    // Keep the full response for the verifier. A scalar is used only when the
+    // complete association proves there is exactly one actual response item.
+    let vp_token = if associated.presentation_count == 1 {
+        associated.tokens[0].token.clone()
+    } else {
+        raw_vp_token.clone()
+    };
     if expected_policy_digest
         .as_deref()
         .is_some_and(|digest| digest != frozen.policy_revision.content_digest)
