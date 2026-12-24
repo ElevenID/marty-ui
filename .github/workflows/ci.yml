@@ -2549,16 +2549,24 @@ jobs:
           fi
           if [[ "${SERVICE_PACKAGES_ONLY:-false}" == true ]]; then
             [[ "$GITHUB_EVENT_NAME" == pull_request ]]
-            case "$SERVICE_MATRIX" in
-              '["applicant-stream"]') packages=(-p marty-applicant -p marty-event-stream) ;;
-              '["notification"]') packages=(-p marty-notification) ;;
-              '["revocation-profile"]') packages=(-p marty-revocation-profile) ;;
-              '["device-registration"]') packages=(-p marty-device-registration) ;;
-              '["compliance-profile"]') packages=(-p marty-compliance-profile) ;;
-              *) exit 1 ;;
-            esac
-            cargo test --locked "${packages[@]}"
-            cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
+            canonical=$(jq -ce 'select(type == "array" and length > 0 and . == unique and
+                  all(.[]; IN("applicant-stream", "compliance-profile", "device-registration", "notification", "revocation-profile")))' <<< "$SERVICE_MATRIX")
+            [[ "$SERVICE_MATRIX" == "$canonical" ]]
+            selected_groups=$(jq -er '.[]' <<< "$canonical")
+            # Preserve each existing group's feature resolution; do not
+            # let another group's features mask a scoped test or lint failure.
+            while IFS= read -r group; do
+              case "$group" in
+                applicant-stream) packages=(-p marty-applicant -p marty-event-stream) ;;
+                notification) packages=(-p marty-notification) ;;
+                revocation-profile) packages=(-p marty-revocation-profile) ;;
+                device-registration) packages=(-p marty-device-registration) ;;
+                compliance-profile) packages=(-p marty-compliance-profile) ;;
+                *) exit 1 ;;
+              esac
+              cargo test --locked "${packages[@]}"
+              cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
+            done <<< "$selected_groups"
             exit 0
           fi
           cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -4325,19 +4333,21 @@ jobs:
           [[ "$WEBSITE_ONLY" == false ]]
           # The aggregate matrix result alone cannot prove all required lanes ran.
           # Accept only these exact plans and require the full plan in queue.
-          case "$RUST_MATRIX" in
-            '["applicant-stream"]'|'["notification"]'|'["revocation-profile"]'|'["device-registration"]'|'["compliance-profile"]')
-              [[ "${{ github.event_name }}" == pull_request &&
-                 "$SERVICE_PACKAGES_ONLY" == true && "$ACME_FIXTURE_ONLY" == false ]] ;;
-            *) [[ "$SERVICE_PACKAGES_ONLY" == false ]] ;;
-          esac
-          case "$RUST_SELECTED:$RUST_RUNTIME_SELECTED:$RUST_MATRIX" in
-            'true:false:["applicant-stream"]'|'true:false:["notification"]'|'true:false:["revocation-profile"]'|'true:false:["device-registration"]'|'true:false:["compliance-profile"]') [[ "$SERVICE_PACKAGES_ONLY" == true ]] ;;
-            'true:true:["contracts","flow","selfhost"]'|'false:false:["contracts","flow","selfhost"]') ;;
-            'true:false:["contracts"]'|'true:false:["flow"]'|'true:false:["selfhost"]'|'true:false:["renewal-unit"]')
-              [[ "${{ github.event_name }}" == pull_request ]] ;;
-            *) echo 'Invalid Rust lane selection or matrix plan' >&2; exit 1 ;;
-          esac
+          if [[ "$SERVICE_PACKAGES_ONLY" == true ]]; then
+            [[ "${{ github.event_name }}" == pull_request &&
+               "$RUST_SELECTED" == true && "$RUST_RUNTIME_SELECTED" == false && "$ACME_FIXTURE_ONLY" == false ]]
+            canonical=$(jq -ce 'select(type == "array" and length > 0 and . == unique and
+                  all(.[]; IN("applicant-stream", "compliance-profile", "device-registration", "notification", "revocation-profile")))' <<< "$RUST_MATRIX")
+            [[ "$RUST_MATRIX" == "$canonical" ]]
+          else
+            [[ "$SERVICE_PACKAGES_ONLY" == false ]]
+            case "$RUST_SELECTED:$RUST_RUNTIME_SELECTED:$RUST_MATRIX" in
+              'true:true:["contracts","flow","selfhost"]'|'false:false:["contracts","flow","selfhost"]') ;;
+              'true:false:["contracts"]'|'true:false:["flow"]'|'true:false:["selfhost"]'|'true:false:["renewal-unit"]')
+                [[ "${{ github.event_name }}" == pull_request ]] ;;
+              *) echo 'Invalid Rust lane selection or matrix plan' >&2; exit 1 ;;
+            esac
+          fi
           if [[ "${{ github.event_name }}" == merge_group ]]; then
             [[ "$ROLLBACK_TEST_ONLY" == false && "$DIDCOMM_RELEASE_TEST_ONLY" == false ]]
             [[ "$RUST_SELECTED" == true && "$RUST_RUNTIME_SELECTED" == true &&

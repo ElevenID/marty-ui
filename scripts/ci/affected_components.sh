@@ -101,7 +101,7 @@ else
   if (( ${#changed_files[@]} > 0 )) &&
      [[ "$(git rev-list --parents -n 1 HEAD)" == "$SOURCE_SHA $BASE_SHA $HEAD_SHA" ]]; then
     service_packages_only=true
-    service_group=''
+    declare -A service_groups=()
     for path in "${changed_files[@]}"; do
       if [[ ! "$path" =~ ^rust/services/(applicant|event-stream|notification|revocation-profile|device-registration|compliance-profile)/(src|tests)/[a-zA-Z0-9_]+\.rs$ ||
             "$(git ls-tree "$BASE_SHA" -- "$path")" != '100644 blob '* ||
@@ -117,17 +117,18 @@ else
         rust/services/compliance-profile/*) group=compliance-profile ;;
         *) service_packages_only=false; break ;;
       esac
-      if [[ -n "$service_group" && "$service_group" != "$group" ]]; then
-        service_packages_only=false
-        break
-      fi
-      service_group="$group"
+      service_groups["$group"]=1
     done
-    # If a later dependency change adds a production consumer, do not
-    # silently reuse this scope. A missing or invalid lock also stays broad.
-    if [[ "$service_packages_only" == true ]] &&
-       ! python3 scripts/ci/affected_components.py service-package-graph --service-group "$service_group"; then
-      service_packages_only=false
+    # Every selected group must independently retain its closed reverse graph.
+    # A missing or invalid lock, or a new production consumer, stays broad.
+    if [[ "$service_packages_only" == true ]]; then
+      mapfile -t service_group_list < <(printf '%s\n' "${!service_groups[@]}" | LC_ALL=C sort)
+      for service_group in "${service_group_list[@]}"; do
+        if ! python3 scripts/ci/affected_components.py service-package-graph --service-group "$service_group"; then
+          service_packages_only=false
+          break
+        fi
+      done
     fi
   fi
 
@@ -648,7 +649,8 @@ if [[ "$rust" == true ]]; then
   rust_runtime=true
   if [[ "$service_packages_only" == true ]]; then
     rust_runtime=false
-    printf -v rust_matrix '["%s"]' "$service_group"
+    printf -v rust_matrix '"%s",' "${service_group_list[@]}"
+    rust_matrix="[${rust_matrix%,}]"
   elif [[ "${flow_test_only:-false}" == true && "$all" == false &&
           "$EVENT_NAME" == pull_request ]]; then
     rust_runtime=false

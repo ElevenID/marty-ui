@@ -266,7 +266,8 @@ def validate_flags(flags, matrix, event):
     if not isinstance(matrix, list) or not all(isinstance(v, str) for v in matrix):
         raise ValueError("invalid Rust matrix")
     if flags["service_packages_only"]:
-        if (event != "pull_request" or matrix not in [[group] for group in SERVICE_PACKAGE_GROUPS]
+        if (event != "pull_request" or not matrix or matrix != sorted(set(matrix))
+                or not all(group in SERVICE_PACKAGE_GROUPS for group in matrix)
                 or {f for f in flags if flags[f]} != {"rust", "service_packages_only"}):
             raise ValueError("invalid service package selection")
     elif flags["rust"] and not flags["rust_runtime"]:

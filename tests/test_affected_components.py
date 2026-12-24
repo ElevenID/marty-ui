@@ -962,7 +962,8 @@ def test_paired_ui_edits_require_exact_pr_and_keep_browser_and_security(tmp_path
 @pytest.mark.parametrize("case", [
     "notification", "revocation-profile", "device-registration", "compliance-profile",
     "device-tests", "compliance-tests", "device-cross", "compliance-new",
-    "graph-regression", "missing-lock", "bad-lock", "device-mode", "compliance-merge_group",
+    "graph-regression", "multi-graph-regression", "multi-merge_group", "all-groups",
+    "missing-lock", "bad-lock", "device-mode", "compliance-merge_group",
     "cross-service", "applicant", "stream", "both", "tests", "manifest", "mixed",
     "new", "deleted", "symlink", "wrong-head", "merge_group",
 ])
@@ -994,7 +995,7 @@ def test_service_package_scope(tmp_path, case):
             "marty-compliance-profile",
         ],
     }
-    if case == "graph-regression":
+    if case in {"graph-regression", "multi-graph-regression"}:
         graph["marty-new-production-consumer"] = ["marty-device-registration"]
     if case != "missing-lock":
         lock.write_text("malformed [" if case == "bad-lock" else "\n".join(
@@ -1022,9 +1023,12 @@ def test_service_package_scope(tmp_path, case):
         device_test.write_text("after")
     elif case == "compliance-tests":
         compliance_test.write_text("after")
-    elif case == "device-cross":
+    elif case in {"device-cross", "multi-graph-regression", "multi-merge_group"}:
         device.write_text("after")
         compliance.write_text("after")
+    elif case == "all-groups":
+        for path in (applicant, stream, notification, revocation, device, compliance):
+            path.write_text("after")
     elif case == "compliance-new":
         compliance.with_name("new.rs").write_text("new")
     elif case == "cross-service":
@@ -1056,9 +1060,9 @@ def test_service_package_scope(tmp_path, case):
     git("reset", "--hard", sha)
     output = tmp_path / "outputs"
     output.touch()
-    event = "merge_group" if case in {"merge_group", "compliance-merge_group"} else "pull_request"
+    event = "merge_group" if case in {"merge_group", "compliance-merge_group", "multi-merge_group"} else "pull_request"
     env = {**os.environ, **environment(event), "SOURCE_SHA": sha, "BASE_SHA": base,
-           "HEAD_SHA": sha if case in {"wrong-head", "merge_group", "compliance-merge_group"} else head,
+           "HEAD_SHA": sha if case == "wrong-head" or event == "merge_group" else head,
            "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
     subprocess.run(["bash", "scripts/ci/affected_components.sh"], cwd=repo, env=env,
                    check=True, capture_output=True, text=True)
@@ -1069,10 +1073,15 @@ def test_service_package_scope(tmp_path, case):
         "compliance-profile": "compliance-profile", "compliance-tests": "compliance-profile",
         **{name: "applicant-stream" for name in ("applicant", "stream", "both", "tests")},
     }
-    group = groups.get(case)
-    scoped = group is not None
+    matrices = {name: [group] for name, group in groups.items()}
+    matrices.update({
+        "device-cross": ["compliance-profile", "device-registration"],
+        "cross-service": ["notification", "revocation-profile"],
+        "all-groups": sorted(CI.SERVICE_PACKAGE_GROUPS),
+    })
+    scoped = case in matrices
     assert value["flags"]["service_packages_only"] is scoped
-    assert value["rust_matrix"] == ([group] if scoped else CI.FULL_MATRIX)
+    assert value["rust_matrix"] == matrices.get(case, CI.FULL_MATRIX)
     selected = set(value["selected_jobs"])
     assert {"rust-lint-policy", "rust-supply-chain", "public-protocol-contract"} <= selected
     for job in ("test-rust-services", "test-rust-feature-probe", "test-rust-service-images",
@@ -1080,9 +1089,11 @@ def test_service_package_scope(tmp_path, case):
         assert (job in selected) != scoped
     CI.check_results(value, results(value), env)
     if scoped:
-        wrong = {**value, "rust_matrix": ["contracts"]}
-        with pytest.raises(ValueError):
-            CI.validate_plan(wrong, env)
+        for matrix in ([], ["contracts"], ["unknown"], ["notification", "notification"],
+                       ["notification", "applicant-stream"]):
+            wrong = {**value, "rust_matrix": matrix}
+            with pytest.raises(ValueError):
+                CI.validate_plan(wrong, env)
 
 
 @pytest.mark.parametrize("case", [
