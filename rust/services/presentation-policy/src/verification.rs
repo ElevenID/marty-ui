@@ -425,6 +425,77 @@ struct VerifiedItem {
     external_status_valid_until_epoch_seconds: Option<u64>,
 }
 
+/// Credential-set requests are a distinct authorization profile. Do not allow
+/// caller-defined alternatives or derive requiredness from the request.
+pub(crate) fn has_dcql_credential_sets(request: &EvaluatePresentationRequest) -> bool {
+    request.oid4vp_transport.as_ref().is_some_and(|transport| {
+        transport.query_kind == marty_oid4vp_contract::QueryKind::Dcql
+            && transport
+                .query_document
+                .get("credential_sets")
+                .is_some_and(|sets| sets.as_array().is_none_or(|sets| !sets.is_empty()))
+    })
+}
+
+pub(crate) fn independent_optional_association(
+    policy: &PresentationPolicy,
+    request: &EvaluatePresentationRequest,
+) -> Result<Option<marty_oid4vp_contract::AssociatedOid4vpResponse>, PresentationVerificationError> {
+    if !has_dcql_credential_sets(request) {
+        return Ok(None);
+    }
+    let invalid = || failed("Unsupported frozen optional credential-set policy");
+    let transport = request.oid4vp_transport.as_ref().ok_or_else(invalid)?;
+    if !request.trusted_internal_context
+        || !request.context.contains_key("oid4vp_frozen_haip_binding")
+        || policy.status != crate::PolicyStatus::Active
+        || !policy.holder_binding.required
+        || policy.prerequisite_evidence_profile.is_some()
+        || transport.credential_authority.is_some()
+        || !policy.alternative_requirements.is_empty()
+        || transport
+            .query_document
+            .as_object()
+            .is_none_or(|query| query.len() != 2)
+    {
+        return Err(invalid());
+    }
+    transport.validate_transport().map_err(|_| invalid())?;
+    let mut requirements = Vec::with_capacity(policy.credential_requirements.len());
+    let queries = transport.query_document["credentials"]
+        .as_array()
+        .ok_or_else(invalid)?;
+    for requirement in &policy.credential_requirements {
+        if crate::policy_contract::is_inline_requirement(policy, requirement) {
+            return Err(invalid());
+        }
+        let id = requirement.id.to_string();
+        let normalized = crate::normalize_credential_format(&requirement.credential_payload_format);
+        let format = if normalized == "SD_JWT_VC" {
+            "dc+sd-jwt"
+        } else if normalized == "MDOC" {
+            "mso_mdoc"
+        } else {
+            return Err(invalid());
+        };
+        if !queries.iter().any(|query| {
+            query["id"].as_str() == Some(id.as_str())
+                && query["format"].as_str() == Some(format)
+        }) {
+            return Err(invalid());
+        }
+        requirements.push((id, requirement.required));
+    }
+    let requirements = requirements
+        .iter()
+        .map(|(id, required)| (id.as_str(), *required))
+        .collect::<Vec<_>>();
+    transport
+        .associate_independent_dcql_response(&requirements)
+        .map(Some)
+        .map_err(|_| invalid())
+}
+
 /// Only the full frozen worker and final owner refresh can construct this
 /// capability. Scope the canonical Core evaluator to the exact query member
 /// rather than allowing a matching template to satisfy a different requirement.
@@ -443,6 +514,10 @@ impl AuthenticatedFrozenPolicyAggregate {
         let Some(transport) = request.oid4vp_transport.as_ref() else {
             return false;
         };
+        if has_dcql_credential_sets(request) {
+            return independent_optional_association(policy, request)
+                .is_ok_and(|response| response.as_ref() == Some(associated));
+        }
         transport.query_kind == marty_oid4vp_contract::QueryKind::Dcql
             && request.trusted_internal_context
             && request.context.contains_key("oid4vp_frozen_haip_binding")
@@ -498,7 +573,18 @@ impl AuthenticatedFrozenPolicyAggregate {
             return Err(failed("Frozen aggregate policy binding mismatch"));
         }
         let mut scoped_credentials = Vec::with_capacity(groups.len());
-        let mut template_ids = BTreeMap::new();
+        // Preserve all policy requirements, including optional slots omitted
+        // from the authenticated response. Core still evaluates each slot.
+        let template_ids = policy
+            .credential_requirements
+            .iter()
+            .map(|requirement| {
+                (
+                    format!("oid4vp-requirement:{}", requirement.id),
+                    requirement.credential_template_id.clone(),
+                )
+            })
+            .collect();
         for (token, group) in associated.tokens.iter().zip(groups) {
             let [item] = group.as_slice() else {
                 return Err(failed("Ambiguous frozen aggregate policy authority"));
@@ -531,7 +617,6 @@ impl AuthenticatedFrozenPolicyAggregate {
             } else {
                 json!([])
             };
-            template_ids.insert(selector, requirement.credential_template_id.clone());
             scoped_credentials.push(scoped);
         }
         Ok(Self {
@@ -691,9 +776,13 @@ impl VerifiedFactsOrchestrator {
                         "OID4VP transport does not match the trusted verifier binding",
                     ));
                 }
-                transport.associate_response().map_err(|_| {
-                    failed("OID4VP response does not completely match the frozen query")
-                })
+                if let Some(response) = independent_optional_association(policy, request)? {
+                    Ok(response)
+                } else {
+                    transport.associate_response().map_err(|_| {
+                        failed("OID4VP response does not completely match the frozen query")
+                    })
+                }
             })
             .transpose()?;
         if let (Some(response), Some(transport)) = (&associated, request.oid4vp_transport.as_ref())
@@ -735,7 +824,11 @@ impl VerifiedFactsOrchestrator {
         let policy_aggregate = associated.as_ref().is_some_and(|response| {
             AuthenticatedFrozenPolicyAggregate::candidate(policy, request, response)
         });
-        if aggregate_sd_jwt {
+        let optional_set = has_dcql_credential_sets(request);
+        if optional_set && !policy_aggregate {
+            return Err(failed("Frozen optional credential-set policy binding mismatch"));
+        }
+        if aggregate_sd_jwt && !optional_set {
             let response = associated
                 .as_ref()
                 .ok_or(PresentationVerificationError::Unavailable)?;
@@ -807,7 +900,7 @@ impl VerifiedFactsOrchestrator {
             .map(|response| frozen_credential_set_request(policy, request, response, &groups))
             .transpose()?
             .flatten();
-        if aggregate_sd_jwt && frozen_set.is_none() {
+        if (aggregate_sd_jwt || optional_set) && frozen_set.is_none() {
             return Err(failed(
                 "Aggregate SD-JWT requires a complete frozen HAIP proof",
             ));
@@ -818,7 +911,8 @@ impl VerifiedFactsOrchestrator {
                 return Err(failed("Full frozen HAIP credential response rejected"));
             }
         }
-        self.finalize_combined_items(policy, &mut groups).await?;
+        self.finalize_combined_items(policy, &mut groups, optional_set)
+            .await?;
         let authenticated_frozen_aggregate = if policy_aggregate && full_frozen_proof {
             Some(AuthenticatedFrozenPolicyAggregate::from_verified(
                 policy,
@@ -837,6 +931,7 @@ impl VerifiedFactsOrchestrator {
                 .map(|group| group.into_iter().map(|item| item.material).collect())
                 .collect(),
             presentation_count,
+            optional_set,
         );
         material.authenticated_frozen_aggregate = authenticated_frozen_aggregate;
         Ok(material)
@@ -846,9 +941,11 @@ impl VerifiedFactsOrchestrator {
         &self,
         presentation_policy: &PresentationPolicy,
         groups: &mut [Vec<VerifiedItem>],
+        force_refresh: bool,
     ) -> Result<(), PresentationVerificationError> {
-        // A single item already finishes with its own owner refresh and clock.
-        if groups.iter().map(Vec::len).sum::<usize>() <= 1
+        // A legacy singleton finishes with its own owner refresh and clock.
+        // A selective aggregate still needs an observation after the full proof.
+        if (!force_refresh && groups.iter().map(Vec::len).sum::<usize>() <= 1)
             || !groups
                 .iter()
                 .flatten()
@@ -2183,8 +2280,9 @@ fn requirements(
 fn combine_verified_material(
     groups: Vec<Vec<VerifiedPolicyMaterial>>,
     presentation_count: Option<usize>,
+    force_aggregate: bool,
 ) -> VerifiedPolicyMaterial {
-    if groups.len() == 1 && groups[0].len() == 1 {
+    if !force_aggregate && groups.len() == 1 && groups[0].len() == 1 {
         let mut material = groups
             .into_iter()
             .next()
@@ -2432,17 +2530,17 @@ fn frozen_credential_set_request(
     ) else {
         return Ok(None);
     };
+    let optional_set = has_dcql_credential_sets(request);
     if transport.query_kind != marty_oid4vp_contract::QueryKind::Dcql
-        || associated.tokens.len() < 2
+        || (optional_set
+            && !AuthenticatedFrozenPolicyAggregate::candidate(policy, request, associated))
+        || (!optional_set
+            && (associated.tokens.len() < 2
+                || policy
+                    .credential_requirements
+                    .iter()
+                    .any(|requirement| !requirement.required)))
         || !policy.alternative_requirements.is_empty()
-        || policy
-            .credential_requirements
-            .iter()
-            .any(|requirement| !requirement.required)
-        || transport
-            .query_document
-            .get("credential_sets")
-            .is_some_and(|sets| sets.as_array().is_none_or(|sets| !sets.is_empty()))
         || groups.len() != associated.tokens.len()
         || associated
             .tokens
@@ -2884,7 +2982,7 @@ mod combined_mdoc_finalization_tests {
         };
         let mut groups = vec![vec![mdoc], vec![legacy]];
         let error = verifier
-            .finalize_combined_items(&policy, &mut groups)
+            .finalize_combined_items(&policy, &mut groups, false)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("COMBINED_LIVE_PROOF_REQUIRED"));

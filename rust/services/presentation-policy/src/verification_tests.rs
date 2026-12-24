@@ -1918,6 +1918,90 @@ mod bounded_sd_jwt_query_evidence {
         assert_ne!(result["decision"], "allow");
         assert_eq!(result["credential_results"][1]["satisfied"], false);
 
+        // A saved independent optional requirement may be omitted, but the
+        // selected singleton still requires the full frozen worker. Core must
+        // retain both requirement results and may not mint single-subject evidence.
+        let mut optional_policy = policy.clone();
+        optional_policy.credential_requirements[1].required = false;
+        let mut optional_request = request.clone();
+        let transport = optional_request.oid4vp_transport.as_mut().unwrap();
+        transport.query_document["credential_sets"] =
+            marty_oid4vp_contract::independent_dcql_credential_sets(&[
+                (fixture.query_id.as_str(), true),
+                (second_id.as_str(), false),
+            ])
+            .unwrap();
+        transport.query_digest = digest_query_document(&transport.query_document).unwrap();
+        for include_optional in [false, true] {
+            let transport = optional_request.oid4vp_transport.as_mut().unwrap();
+            transport.vp_token_raw = if include_optional {
+                json!({
+                    (fixture.query_id.clone()): [first_token.clone()],
+                    (second_id.clone()): [second_token.clone()],
+                })
+                .to_string()
+            } else {
+                json!({(fixture.query_id.clone()): [first_token.clone()]}).to_string()
+            };
+            optional_request.vp_token = if include_optional {
+                json!(transport.vp_token_raw)
+            } else {
+                json!(first_token)
+            };
+            let material = fixture
+                .orchestrator
+                .verify_material(&optional_policy, &optional_request)
+                .await
+                .expect("optional selection uses full frozen verification");
+            assert_eq!(
+                material.policy_facts()["presentation_count"],
+                if include_optional { 2 } else { 1 }
+            );
+            assert!(material.authenticated_frozen_aggregate.is_some());
+            assert!(material.authenticated_sd_jwt_query().is_none());
+            assert!(crate::evaluate_verified_facts_for_policy(
+                material.policy_facts().clone(),
+                &optional_policy,
+                &optional_request,
+            )
+            .is_err());
+            let result = crate::evaluate_verified_material_for_policy(
+                material,
+                &optional_policy,
+                &optional_request,
+            )
+            .unwrap();
+            assert_eq!(result["decision"], "allow", "{result}");
+            let results = result["credential_results"].as_array().unwrap();
+            assert_eq!(results.len(), 2);
+            assert_eq!(results[0]["satisfied"], true);
+            assert_eq!(results[1]["satisfied"], include_optional);
+            assert!(results.iter().all(|item| {
+                item["credential_template_id"] == "template-email"
+            }));
+        }
+        let mut missing_required = optional_request.clone();
+        missing_required.oid4vp_transport.as_mut().unwrap().vp_token_raw =
+            json!({(second_id.clone()): [second_token.clone()]}).to_string();
+        missing_required.vp_token = json!(second_token);
+        assert!(fixture
+            .orchestrator
+            .verify_material(&optional_policy, &missing_required)
+            .await
+            .is_err());
+        let mut missing_binding = optional_request.clone();
+        missing_binding.context.remove("oid4vp_frozen_haip_binding");
+        assert!(fixture
+            .orchestrator
+            .verify_material(&optional_policy, &missing_binding)
+            .await
+            .is_err());
+        assert!(fixture
+            .orchestrator
+            .verify_material(&policy, &optional_request)
+            .await
+            .is_err());
+
         // Selecting a token instead of the complete raw response is never
         // sufficient at the orchestrator boundary.
         let mut selected_only = request.clone();

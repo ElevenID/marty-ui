@@ -11,8 +11,8 @@ use serde::{
 use serde_json::Value;
 
 use crate::{
-    Oid4vpContractError, Oid4vpEvaluationTransportV1, QueryKind, MAX_QUERY_REQUIREMENTS,
-    MAX_TOKENS, MAX_TOKEN_BYTES,
+    Oid4vpContractError, Oid4vpEvaluationTransportV1, QueryKind, MAX_IDENTIFIER_BYTES,
+    MAX_QUERY_REQUIREMENTS, MAX_TOKENS, MAX_TOKEN_BYTES,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,12 +34,61 @@ impl Oid4vpEvaluationTransportV1 {
     pub fn associate_response(&self) -> Result<AssociatedOid4vpResponse, Oid4vpContractError> {
         self.validate_transport()?;
         match self.query_kind {
-            QueryKind::Dcql => self.associate_dcql(),
+            QueryKind::Dcql => self.associate_dcql(false),
             QueryKind::PresentationExchange => self.associate_pe(),
         }
     }
 
-    fn associate_dcql(&self) -> Result<AssociatedOid4vpResponse, Oid4vpContractError> {
+    /// Associate the independent optional-requirement profile without weakening
+    /// the legacy exact-coverage path. The requirements must come from the saved
+    /// policy, not the wallet or the submitted query. Every selected token still
+    /// needs authentication against the complete frozen query by the verifier.
+    pub fn associate_independent_dcql_response(
+        &self,
+        requirements: &[(&str, bool)],
+    ) -> Result<AssociatedOid4vpResponse, Oid4vpContractError> {
+        self.validate_transport()?;
+        if self.query_kind != QueryKind::Dcql
+            || self.query_document.get("credential_sets")
+                != Some(&independent_dcql_credential_sets(requirements)?)
+            || !self.vp_token_raw.trim().starts_with('{')
+        {
+            return Err(Oid4vpContractError::InvalidQueryDocument);
+        }
+        let entries = self.query_document["credentials"]
+            .as_array()
+            .ok_or(Oid4vpContractError::InvalidQueryDocument)?;
+        let query_ids = entries
+            .iter()
+            .map(|query| nonempty(&query["id"]))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        let expected_ids = requirements
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<BTreeSet<_>>();
+        if query_ids != expected_ids || entries.len() != expected_ids.len() {
+            return Err(Oid4vpContractError::InvalidQueryDocument);
+        }
+        let associated = self.associate_dcql(true)?;
+        let selected = associated
+            .tokens
+            .iter()
+            .map(|token| token.query_id.as_str())
+            .collect::<BTreeSet<_>>();
+        if selected.len() != associated.presentation_count
+            || requirements
+                .iter()
+                .any(|(id, required)| *required && !selected.contains(id))
+        {
+            return Err(Oid4vpContractError::QueryCoverageMismatch);
+        }
+        Ok(associated)
+    }
+
+    fn associate_dcql(
+        &self,
+        allow_subset: bool,
+    ) -> Result<AssociatedOid4vpResponse, Oid4vpContractError> {
         if self.presentation_submission.is_some() {
             return Err(Oid4vpContractError::PresentationDefinitionMismatch);
         }
@@ -69,13 +118,18 @@ impl Oid4vpEvaluationTransportV1 {
         } else {
             return Err(Oid4vpContractError::QueryCoverageMismatch);
         };
-        if response.keys().collect::<BTreeSet<_>>() != queries.keys().collect::<BTreeSet<_>>() {
+        if response.is_empty()
+            || response.keys().any(|id| !queries.contains_key(id))
+            || (!allow_subset && response.len() != queries.len())
+        {
             return Err(Oid4vpContractError::QueryCoverageMismatch);
         }
         let mut tokens = Vec::new();
         let mut distinct_tokens = BTreeSet::new();
         for (id, query) in queries {
-            let values = response.remove(&id).expect("matching query IDs");
+            let Some(values) = response.remove(&id) else {
+                continue;
+            };
             if values.is_empty() {
                 return Err(Oid4vpContractError::QueryCoverageMismatch);
             }
@@ -194,6 +248,47 @@ impl Oid4vpEvaluationTransportV1 {
     }
 }
 
+/// Canonical DCQL sets for a saved policy with independent direct requirements.
+/// One required conjunction plus an independently optional singleton per
+/// optional requirement. This deliberately excludes all-optional policies,
+/// alternative groups, and custom query-owned set semantics.
+pub fn independent_dcql_credential_sets(
+    requirements: &[(&str, bool)],
+) -> Result<Value, Oid4vpContractError> {
+    if requirements.len() > MAX_QUERY_REQUIREMENTS {
+        return Err(Oid4vpContractError::InvalidQueryDocument);
+    }
+    let mut ids = BTreeSet::new();
+    let mut required_ids = Vec::new();
+    let mut optional_ids = Vec::new();
+    for &(id, required) in requirements {
+        if id.is_empty()
+            || id.len() > MAX_IDENTIFIER_BYTES
+            || id.chars().any(char::is_control)
+            || !ids.insert(id)
+        {
+            return Err(Oid4vpContractError::InvalidQueryDocument);
+        }
+        if required {
+            required_ids.push(id);
+        } else {
+            optional_ids.push(id);
+        }
+    }
+    if required_ids.is_empty() || optional_ids.is_empty() {
+        return Err(Oid4vpContractError::InvalidQueryDocument);
+    }
+    required_ids.sort_unstable();
+    optional_ids.sort_unstable();
+    let mut sets = vec![serde_json::json!({"options": [required_ids], "required": true})];
+    sets.extend(
+        optional_ids
+            .into_iter()
+            .map(|id| serde_json::json!({"options": [[id]], "required": false})),
+    );
+    Ok(Value::Array(sets))
+}
+
 fn nonempty(value: &Value) -> Result<&str, Oid4vpContractError> {
     value
         .as_str()
@@ -303,6 +398,84 @@ mod tests {
                 "{response}"
             );
         }
+    }
+
+    #[test]
+    fn independent_optional_profile_binds_saved_requirements_and_selected_tokens() {
+        let requirements = [("license", false), ("employee", true), ("badge", false)];
+        let sets = independent_dcql_credential_sets(&requirements).unwrap();
+        assert_eq!(
+            sets,
+            json!([
+                {"options":[["employee"]],"required":true},
+                {"options":[["badge"]],"required":false},
+                {"options":[["license"]],"required":false}
+            ])
+        );
+        let query = json!({
+            "credentials":[{"id":"employee","format":"dc+sd-jwt"},{"id":"license","format":"mso_mdoc"},{"id":"badge","format":"dc+sd-jwt"}],
+            "credential_sets":sets
+        });
+        for (response, count) in [
+            (r#"{"employee":["employee~"]}"#, 1),
+            (r#"{"employee":["employee~"],"license":["license"]}"#, 2),
+            (r#"{"employee":["employee~"],"license":["license"],"badge":["badge~"]}"#, 3),
+        ] {
+            let valid = transport(QueryKind::Dcql, query.clone(), response, None);
+            let selected = valid
+                .associate_independent_dcql_response(&requirements)
+                .unwrap();
+            assert_eq!(selected.presentation_count, count);
+            assert_eq!(
+                selected
+                    .tokens
+                    .iter()
+                    .find(|item| item.query_id == "employee")
+                    .unwrap()
+                    .token,
+                "employee~"
+            );
+            assert_eq!(valid.associate_response().is_ok(), count == 3);
+        }
+        for response in [
+            r#"{}"#,
+            r#"{"license":["license"]}"#,
+            r#"{"employee":["employee~"],"unknown":["other~"]}"#,
+            r#"{"employee":["employee~"],"license":[]}"#,
+            r#"{"employee":["employee~","duplicate-slot~"]}"#,
+            r#"{"employee":["employee~"],"employee":["substitute~"]}"#,
+            r#"{"employee":["same~"],"license":["same~"]}"#,
+            "employee~",
+        ] {
+            assert!(
+                transport(QueryKind::Dcql, query.clone(), response, None)
+                    .associate_independent_dcql_response(&requirements)
+                    .is_err(),
+                "{response}"
+            );
+        }
+        let response = r#"{"employee":["employee~"]}"#;
+        for mutation in 0..4 {
+            let mut changed = query.clone();
+            match mutation {
+                0 => changed["credential_sets"][0]["required"] = json!(false),
+                1 => changed["credential_sets"][0]["options"] = json!([["employee"], ["license"]]),
+                2 => changed["credentials"][1]["id"] = json!("employee"),
+                _ => {
+                    changed.as_object_mut().unwrap().remove("credential_sets");
+                }
+            }
+            assert!(
+                transport(QueryKind::Dcql, changed, response, None)
+                    .associate_independent_dcql_response(&requirements)
+                    .is_err()
+            );
+        }
+        assert!(independent_dcql_credential_sets(&[("employee", false)]).is_err());
+        assert!(independent_dcql_credential_sets(&[("employee", true)]).is_err());
+        assert!(
+            independent_dcql_credential_sets(&[("employee", true), ("employee", false)]).is_err()
+        );
     }
 
     #[test]
