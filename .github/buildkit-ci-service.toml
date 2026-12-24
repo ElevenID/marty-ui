@@ -1,0 +1,7 @@
+# Bound cold service fan-out on the standard four-core hosted runner.
+# Other builders and release publication keep the existing mirror-only config.
+[worker.oci]
+  max-parallelism = 2
+
+[registry."docker.io"]
+  mirrors = ["mirror.gcr.io"]

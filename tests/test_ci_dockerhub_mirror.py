@@ -17,6 +17,7 @@ WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding
 JOBS = WORKFLOW["jobs"]
 MIRROR_SCRIPT = "bash scripts/ci/configure-dockerhub-mirror.sh"
 BUILDKIT_CONFIG = ".github/buildkit-ci-mirror.toml"
+SERVICE_BUILDKIT_CONFIG = ".github/buildkit-ci-service.toml"
 BUILDKIT_PIN = (
     "moby/buildkit:buildx-stable-1@sha256:"
     "cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea"
@@ -26,6 +27,9 @@ BUILDKIT_PIN = (
 def test_buildkit_uses_only_the_documented_docker_hub_cache() -> None:
     config = tomllib.loads((ROOT / BUILDKIT_CONFIG).read_text(encoding="utf-8"))
     assert config == {"registry": {"docker.io": {"mirrors": ["mirror.gcr.io"]}}}
+    cold_config = tomllib.loads((ROOT / SERVICE_BUILDKIT_CONFIG).read_text(encoding="utf-8"))
+    # Only the solver's concurrency differs; do not expand cache or registry trust.
+    assert cold_config == {**config, "worker": {"oci": {"max-parallelism": 2}}}
     assert WORKFLOW["env"]["MARTY_CI_BUILDKIT_PIN"] == BUILDKIT_PIN
     for owner in (
         "test-openbao-didcomm-plugin",
@@ -38,7 +42,13 @@ def test_buildkit_uses_only_the_documented_docker_hub_cache() -> None:
             if step.get("uses", "").startswith("docker/setup-buildx-action@")
         ]
         assert len(buildx) == 1, owner
-        assert buildx[0]["with"]["buildkitd-config"] == BUILDKIT_CONFIG
+        expected_config = (
+            "${{ needs.changes.outputs.shared_cold_images == 'true' && "
+            f"'{SERVICE_BUILDKIT_CONFIG}' || '{BUILDKIT_CONFIG}' " + "}}"
+            if owner == "test-rust-service-images"
+            else BUILDKIT_CONFIG
+        )
+        assert buildx[0]["with"]["buildkitd-config"] == expected_config
         if owner != "test-release-contracts":
             assert buildx[0]["with"]["driver-opts"] == (
                 "image=${{ env.MARTY_CI_BUILDKIT_IMAGE }}"
