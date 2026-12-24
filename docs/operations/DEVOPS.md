@@ -6,7 +6,7 @@ Marty Application uses standard GitHub-hosted runners. Routine application tests
 
 [Application CI](../../.github/workflows/ci.yml) selects tests and builds from changed inputs. Draft pull requests run source preflight and applicable workflow checks. Ready pull requests run their selected test and image jobs. The protected merge queue qualifies the exact merge candidate. The default `GITHUB_TOKEN` permission is read-only. Marketplace actions and reusable workflows use full commit SHA pins.
 
-Repository settings must require approval before an outside collaborator's workflow runs. Required checks, dependency review, CodeQL, secret scanning with push protection, and branch protection are configured in GitHub rather than bypassed in workflow code.
+Repository settings must require approval before an outside collaborator's workflow runs. Required CI checks, dependency review, secret scanning with push protection, and branch protection are configured in GitHub rather than bypassed in workflow code. CodeQL is manual-only and not a required merge or release check.
 
 ## Component inputs
 

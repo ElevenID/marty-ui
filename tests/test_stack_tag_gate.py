@@ -21,8 +21,8 @@ POLICY = {
     "schema": stack_tag_gate.SCHEMA,
     "required_workflows": [
         {"path": ".github/workflows/ci.yml", "event": "merge_group"},
-        {"path": ".github/workflows/codeql-rust.yml", "event": "merge_group"},
-        {"path": ".github/workflows/codeql-actions.yml", "event": "merge_group"},
+        {"path": ".github/workflows/open-source-policy.yml", "event": "merge_group"},
+        {"path": ".github/workflows/organization-quality.yml", "event": "merge_group"},
     ],
     "required_full_qualification": {
         "path": ".github/workflows/ci.yml",
@@ -117,8 +117,8 @@ def payload() -> dict[str, object]:
     return {
         "workflow_runs": [
             run(10, ".github/workflows/ci.yml", "merge_group"),
-            run(11, ".github/workflows/codeql-rust.yml", "merge_group"),
-            run(12, ".github/workflows/codeql-actions.yml", "merge_group"),
+            run(11, ".github/workflows/open-source-policy.yml", "merge_group"),
+            run(12, ".github/workflows/organization-quality.yml", "merge_group"),
             run(13, ".github/workflows/ci.yml", "workflow_dispatch"),
         ]
     }
@@ -289,7 +289,7 @@ def test_full_platform_qualification_policy_cannot_be_removed() -> None:
 
 
 @pytest.mark.parametrize("conclusion", ["skipped", "failure"])
-def test_non_successful_advanced_codeql_workflow_cannot_satisfy_policy(
+def test_non_successful_open_source_policy_workflow_cannot_satisfy_policy(
     conclusion: str,
 ) -> None:
     document = payload()
@@ -297,7 +297,7 @@ def test_non_successful_advanced_codeql_workflow_cannot_satisfy_policy(
     assert isinstance(workflow_runs, list)
     workflow_runs[1]["conclusion"] = conclusion
 
-    with pytest.raises(stack_tag_gate.StackTagGateError, match="codeql-rust"):
+    with pytest.raises(stack_tag_gate.StackTagGateError, match="open-source-policy"):
         stack_tag_gate.validate_workflow_runs(document, POLICY, COMMIT, 99)
 
 
