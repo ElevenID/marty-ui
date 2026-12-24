@@ -419,7 +419,10 @@ mod tests {
         for (response, count) in [
             (r#"{"employee":["employee~"]}"#, 1),
             (r#"{"employee":["employee~"],"license":["license"]}"#, 2),
-            (r#"{"employee":["employee~"],"license":["license"],"badge":["badge~"]}"#, 3),
+            (
+                r#"{"employee":["employee~"],"license":["license"],"badge":["badge~"]}"#,
+                3,
+            ),
         ] {
             let valid = transport(QueryKind::Dcql, query.clone(), response, None);
             let selected = valid
@@ -465,11 +468,9 @@ mod tests {
                     changed.as_object_mut().unwrap().remove("credential_sets");
                 }
             }
-            assert!(
-                transport(QueryKind::Dcql, changed, response, None)
-                    .associate_independent_dcql_response(&requirements)
-                    .is_err()
-            );
+            assert!(transport(QueryKind::Dcql, changed, response, None)
+                .associate_independent_dcql_response(&requirements)
+                .is_err());
         }
         assert!(independent_dcql_credential_sets(&[("employee", false)]).is_err());
         assert!(independent_dcql_credential_sets(&[("employee", true)]).is_err());
