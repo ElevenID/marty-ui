@@ -571,7 +571,9 @@ mod tests {
             r#"{"employee":["e"],"badge":["b"],"card":["c"]}"#,
             None,
         );
-        let selected = valid.associate_one_of_dcql_response(&direct, groups).unwrap();
+        let selected = valid
+            .associate_one_of_dcql_response(&direct, groups)
+            .unwrap();
         assert_eq!(selected.presentation_count, 3);
         assert!(valid.associate_response().is_err());
         assert!(valid.associate_independent_dcql_response(&direct).is_err());
