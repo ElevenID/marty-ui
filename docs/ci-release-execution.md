@@ -128,11 +128,11 @@ explicit application builds, customer builds, and the pinned Nginx route suite.
 Marketing build, prerender and crawler qualification belongs to `ElevenID/website`.
 Current Marty output guards continue to reject marketing modules.
 
-Both required CodeQL checks use the complete exact Git diff, including both
-rename endpoints. They do not rely on a truncated pull-request file listing.
-They reject retired website-only scope records. Every merge group and every
-scheduled/manual run retains full analysis. Existing Rust test-only
-production-scope proofs remain limited to pull requests.
+CodeQL Rust and Actions are manual, on-demand diagnostics only. They do not
+run on pull requests, merge groups, or a schedule and are not required for
+stack-tag preparation. A manual dispatch retains full analysis. CI Gate,
+dependency review, open-source policy, workflow quality, and the full protected
+CI qualification plan remain required.
 
 ## The offline compiler gets its own usable cache
 

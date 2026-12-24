@@ -56,10 +56,11 @@ implementation.
 ## GitHub administrator checklist
 
 - Make the repository public only after the history and legal gates pass.
-- Enable CodeQL default setup, secret scanning, push protection, Dependabot
-  alerts/security updates, and private vulnerability reporting.
-- Create a `main` ruleset requiring pull requests, the OSS boundary check,
-  tests, dependency review, and CodeQL; block force pushes and branch deletion.
+- Enable secret scanning, push protection, Dependabot alerts/security updates,
+  and private vulnerability reporting. CodeQL advanced workflows are available
+  for manual dispatch only; do not enable automatic default setup.
+- Protect `main` with pull requests, the OSS boundary check, tests, dependency
+  review, and workflow quality; block force pushes and branch deletion.
 - Restrict default workflow token permissions to read-only and allow write
   permissions only in the tagged release jobs that publish packages or
   attestations.

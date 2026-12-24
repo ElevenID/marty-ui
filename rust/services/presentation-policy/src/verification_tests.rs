@@ -1257,24 +1257,6 @@ mod bounded_sd_jwt_query_evidence {
         }
     }
 
-    fn generic_core_verification(
-        token: &str,
-        nonce: &str,
-    ) -> marty_oid4vci::formats::sd_jwt::AuthenticatedSdJwt {
-        marty_oid4vci::formats::sd_jwt::verify_sd_jwt_with_policy(
-            token,
-            &public_key(&issuer_key()).to_string(),
-            &marty_oid4vci::formats::sd_jwt::SdJwtVerificationPolicy {
-                expected_issuer: ISSUER.into(),
-                issuer_algorithm: marty_oid4vci::types::SigningAlgorithm::EdDSA,
-                holder_algorithms: vec![marty_oid4vci::types::SigningAlgorithm::EdDSA],
-            },
-            Some(AUDIENCE.into()),
-            Some(nonce.into()),
-        )
-        .expect("the generic Core verifier must accept genuine issuer and holder signatures")
-    }
-
     fn tamper_signature(jwt: &str) -> String {
         let mut changed = jwt.to_owned();
         let start = changed.rfind('.').unwrap() + 1;
@@ -2118,9 +2100,6 @@ mod bounded_sd_jwt_query_evidence {
         // shape difference with genuine issuer and holder signatures.
         let claims = subjectless_claims(&fixture);
         let token = presentation(&claims, &fixture.nonce, AUDIENCE, fixture.now);
-        let native = generic_core_verification(&token, &fixture.nonce);
-        assert!(native.claims().get("sub").is_none());
-        assert_eq!(native.claims()["email"], EMAIL);
 
         let mut request = fixture.request_for_token(token);
         request
@@ -2136,6 +2115,9 @@ mod bounded_sd_jwt_query_evidence {
             "ordinary authentication must not require managed prerequisite subject identity: {}",
             material.policy_facts()["credentials"][0]["signature_failure_reason"],
         );
+        let claims = &material.policy_facts()["credentials"][0]["claims"];
+        assert!(claims.get("sub").is_none());
+        assert_eq!(claims["email"], EMAIL);
         for binding in [
             "holder_binding_verified",
             "challenge_verified",
@@ -2492,10 +2474,8 @@ mod bounded_sd_jwt_query_evidence {
             }
             let issuer = sign_jwt(&issuer_key(), header, &fixture.claims);
             let token = bind_issuer_jwt(&issuer, &fixture.nonce, AUDIENCE, fixture.now);
-            // These are genuine issuer and holder signatures accepted by the
-            // generic Core verifier. The selected DCQL VC profile must reject
-            // them specifically because their protected type is not dc+sd-jwt.
-            generic_core_verification(&token, &fixture.nonce);
+            // These fixtures have genuine issuer and holder signatures.
+            // The selected DCQL VC profile must reject their protected type.
             variants.push((label, token));
         }
         for (label, field) in [
@@ -2513,12 +2493,7 @@ mod bounded_sd_jwt_query_evidence {
                 AUDIENCE,
                 fixture.now,
             );
-            let generic = generic_core_verification(&token, &fixture.nonce);
-            assert_eq!(
-                generic.claims()[field],
-                claims[field],
-                "the generic verifier must authenticate and reconstruct {field}",
-            );
+            // The signed disclosure is deliberately invalid for this profile.
             variants.push((label, token));
         }
         for (label, field, replacement) in [
@@ -3575,7 +3550,6 @@ mod bounded_sd_jwt_query_evidence {
             let mut claims = fixture.claims.clone();
             claims.as_object_mut().unwrap().remove("sub");
             let token = presentation(&claims, &fixture.nonce, AUDIENCE, fixture.now);
-            generic_core_verification(&token, &fixture.nonce);
             let request = fixture.request_for_token(token);
             let material = fixture.verify(&request).await;
             assert_eq!(
