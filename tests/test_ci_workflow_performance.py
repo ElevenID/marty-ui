@@ -1817,9 +1817,11 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     assert exercise(("rust",), {"test-rust-services": "skipped"}).returncode != 0
     assert exercise(("rust",), leaf_only=True).returncode == 0
     paired_flags = ("rust", "service_packages_only")
-    for group in ("applicant-stream", "notification", "revocation-profile",
-                  "device-registration", "compliance-profile"):
-        paired_matrix = {"RUST_MATRIX": json.dumps([group])}
+    for scope_groups in (["applicant-stream"], ["notification"], ["revocation-profile"],
+                   ["device-registration"], ["compliance-profile"],
+                   ["applicant-stream", "device-registration"],
+                   ["applicant-stream", "compliance-profile", "device-registration", "notification", "revocation-profile"]):
+        paired_matrix = {"RUST_MATRIX": json.dumps(scope_groups, separators=(",", ":"))}
         def paired_result(**kwargs):
             return exercise(paired_flags, leaf_only=True, selection_overrides=paired_matrix, **kwargs)
         assert paired_result().returncode == 0
@@ -1828,6 +1830,12 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         for job in ("rust-lint-policy", "rust-supply-chain", "public-protocol-contract"):
             assert paired_result(overrides={job: "skipped"}).returncode != 0
     assert exercise(paired_flags, leaf_only=True).returncode != 0
+    for invalid_matrix in ('[]', '["unknown"]', '["notification","notification"]',
+                           '["notification","applicant-stream"]', '["notification", "revocation-profile"]',
+                           '["notification","contracts"]'):
+        assert exercise(paired_flags, leaf_only=True, selection_overrides={
+            "RUST_MATRIX": invalid_matrix,
+        }).returncode != 0
     acme_flags = ("rust", "acme_fixture_only")
     assert exercise(acme_flags, leaf_only=True).returncode == 0
     assert exercise(acme_flags, leaf_only=True, overrides={"rust-lint-policy": "skipped"}).returncode != 0
@@ -5798,14 +5806,17 @@ def test_fast_feedback_executes_paired_tests_from_the_exact_merge(tmp_path):
     assert run().returncode != 0
 
 
-@pytest.mark.parametrize("group,packages", [
-    ("applicant-stream", "-p marty-applicant -p marty-event-stream"),
-    ("notification", "-p marty-notification"),
-    ("revocation-profile", "-p marty-revocation-profile"),
-    ("device-registration", "-p marty-device-registration"),
-    ("compliance-profile", "-p marty-compliance-profile"),
+@pytest.mark.parametrize("groups,packages", [
+    (["applicant-stream"], ["-p marty-applicant -p marty-event-stream"]),
+    (["notification"], ["-p marty-notification"]),
+    (["revocation-profile"], ["-p marty-revocation-profile"]),
+    (["device-registration"], ["-p marty-device-registration"]),
+    (["compliance-profile"], ["-p marty-compliance-profile"]),
+    (["applicant-stream", "device-registration"], [
+        "-p marty-applicant -p marty-event-stream", "-p marty-device-registration",
+    ]),
 ])
-def test_service_package_commands_fail_closed(group, packages):
+def test_service_package_commands_fail_closed(groups, packages):
     jobs = _workflow(CI_PATH)[1]["jobs"]
     step = next(s for s in jobs["rust-lint-policy"]["steps"] if s.get("name") == "Lint Rust services")
     assert step["env"]["SERVICE_PACKAGES_ONLY"] == "${{ needs.changes.outputs.service_packages_only }}"
@@ -5817,9 +5828,30 @@ def test_service_package_commands_fail_closed(group, packages):
             ["bash", "-c", 'cargo() { echo "$*"; [[ "$1" != "$FAIL" ]]; }\n' + step["run"]],
             env={**os.environ, "PRIVATE_FORKS_ENABLED": "true", "FAIL": failure,
                  "SERVICE_PACKAGES_ONLY": "true", "GITHUB_EVENT_NAME": "pull_request",
-                 "SERVICE_MATRIX": json.dumps([group if failure != "unknown" else "unknown"])},
+                 "SERVICE_MATRIX": json.dumps(groups if failure != "unknown" else ["unknown"], separators=(",", ":"))},
             capture_output=True, text=True,
         )
-        expected = [f"test --locked {packages}", f"clippy --locked {packages} --all-targets -- -D warnings"]
-        assert result.stdout.splitlines() == expected[:{"test": 1, "unknown": 0}.get(failure, 2)]
+        expected = [command for package in packages for command in (
+            f"test --locked {package}", f"clippy --locked {package} --all-targets -- -D warnings",
+        )]
+        limit = {"test": 1, "clippy": 2, "unknown": 0}.get(failure, len(expected))
+        assert result.stdout.splitlines() == expected[:limit]
         assert (result.returncode == 0) == (failure == "none")
+    for invalid_matrix in ('[]', '["notification","notification"]',
+                           '["notification","applicant-stream"]', '["notification","contracts"]'):
+        result = subprocess.run(
+            ["bash", "-c", 'cargo() { echo "unexpected cargo"; }\n' + step["run"]],
+            env={**os.environ, "PRIVATE_FORKS_ENABLED": "true", "SERVICE_PACKAGES_ONLY": "true",
+                 "GITHUB_EVENT_NAME": "pull_request", "SERVICE_MATRIX": invalid_matrix},
+            capture_output=True, text=True,
+        )
+        assert result.returncode != 0 and not result.stdout
+    if len(groups) > 1:
+        result = subprocess.run(
+            ["bash", "-c", 'cargo() { echo "$*"; [[ "$*" != "test --locked -p marty-device-registration" ]]; }\n' + step["run"]],
+            env={**os.environ, "PRIVATE_FORKS_ENABLED": "true", "SERVICE_PACKAGES_ONLY": "true",
+                 "GITHUB_EVENT_NAME": "pull_request", "SERVICE_MATRIX": json.dumps(groups, separators=(",", ":"))},
+            capture_output=True, text=True,
+        )
+        assert result.returncode != 0
+        assert result.stdout.splitlines() == expected[:3]
