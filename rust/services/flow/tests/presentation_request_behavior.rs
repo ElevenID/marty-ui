@@ -71,6 +71,7 @@ impl CredentialTemplateProvider for Templates {
         &self,
         template_id: &str,
     ) -> Result<CredentialTemplateReference, FlowProviderError> {
+        let multi_format = template_id == "template-multi";
         Ok(CredentialTemplateReference {
             jwt_vc_profile: None,
             id: template_id.into(),
@@ -78,14 +79,26 @@ impl CredentialTemplateProvider for Templates {
             status: "ACTIVE".into(),
             credential_type: "MemberCredential".into(),
             vct: "https://issuer.example/member".into(),
-            doctype: String::new(),
-            supported_formats: vec!["sd_jwt_vc".into()],
+            doctype: if multi_format {
+                "org.iso.18013.5.1.mDL".into()
+            } else {
+                String::new()
+            },
+            supported_formats: if multi_format {
+                vec!["sd_jwt_vc".into(), "mso_mdoc".into()]
+            } else {
+                vec!["sd_jwt_vc".into()]
+            },
             claims: vec![CredentialClaimReference {
                 name: "email".into(),
                 display_name: "Email".into(),
                 description: "Member email".into(),
                 required: true,
-                mdoc_namespace: String::new(),
+                mdoc_namespace: if multi_format {
+                    "org.iso.18013.5.1".into()
+                } else {
+                    String::new()
+                },
                 mdoc_element_identifier: String::new(),
             }],
             issuer_did: "did:web:issuer.example".into(),
@@ -309,4 +322,41 @@ async fn tenant_and_requirement_mismatches_fail_closed() {
     )
     .await
     .is_err());
+}
+
+#[tokio::test]
+async fn frozen_request_respects_each_saved_haip_credential_format() {
+    let requirements = vec![
+        json!({
+            "id": "license",
+            "credential_template_id": "template-multi",
+            "credential_payload_format": "MDOC",
+            "requested_claims": [{"claim_name": "email", "required": true}]
+        }),
+        json!({
+            "id": "member",
+            "credential_template_id": "template-multi",
+            "credential_payload_format": "SD_JWT_VC",
+            "requested_claims": [{"claim_name": "email", "required": true}]
+        }),
+    ];
+    let artifacts = build_flow_presentation_request(
+        &providers("org-1", requirements.clone()),
+        "policy-1",
+        "org-1",
+    )
+    .await
+    .unwrap();
+    let credentials = artifacts.dcql_query["credentials"].as_array().unwrap();
+    assert_eq!(credentials[0]["id"], "license");
+    assert_eq!(credentials[0]["format"], "mso_mdoc");
+    assert_eq!(credentials[1]["id"], "member");
+    assert_eq!(credentials[1]["format"], "dc+sd-jwt");
+    let mut unsupported = requirements;
+    unsupported[0]["credential_template_id"] = json!("template-1");
+    assert!(
+        build_flow_presentation_request(&providers("org-1", unsupported), "policy-1", "org-1")
+            .await
+            .is_err()
+    );
 }

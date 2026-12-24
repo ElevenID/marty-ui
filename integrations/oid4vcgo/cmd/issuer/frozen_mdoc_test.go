@@ -20,6 +20,7 @@ import (
 
 	oid4vci "github.com/idfoundry/oid4vcgo"
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
+	"github.com/idfoundry/oid4vcgo/credential/sdjwtvc"
 	"github.com/idfoundry/oid4vcgo/dcql"
 	"github.com/idfoundry/oid4vcgo/oid4vpmdoc"
 	"github.com/idfoundry/oid4vcgo/verifier"
@@ -54,6 +55,8 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 		return cert
 	}
 	root := create(rootTemplate, rootTemplate, ca, ca)
+	otherCA := newKey()
+	otherRoot := create(rootTemplate, rootTemplate, otherCA, otherCA)
 	issuerTemplate := &x509.Certificate{
 		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "Synthetic issuer", Country: []string{"US"}},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
@@ -73,6 +76,14 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 	signed, err := mdoc.Issue(issuer, oid4vci.COSEES256, mdoc.Claims{
 		DocType: docType,
 		NameSpaces: map[string]map[string]any{namespace: {"family_name": "Synthetic"}},
+		DeviceKey: &holder.PublicKey, Signed: now, ValidFrom: now, ValidUntil: now.Add(10 * time.Minute),
+	}, mdoc.IssueOptions{X5Chain: [][]byte{leaf.Raw}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedSecond, err := mdoc.Issue(issuer, oid4vci.COSEES256, mdoc.Claims{
+		DocType: docType,
+		NameSpaces: map[string]map[string]any{namespace: {"given_name": "Second"}},
 		DeviceKey: &holder.PublicKey, Signed: now, ValidFrom: now, ValidUntil: now.Add(10 * time.Minute),
 	}, mdoc.IssueOptions{X5Chain: [][]byte{leaf.Raw}})
 	if err != nil {
@@ -129,8 +140,260 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 			Nonce: nonce, DocType: docType, IssuerID: "x509-sha256:" + hex.EncodeToString(fingerprint[:]),
 			RootsPEM: []string{string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))},
 		}
+		const secondQueryID = "mdl_second"
+		secondRaw, err := oid4vpmdoc.MarshalDeviceResponse(oid4vpmdoc.Document{
+			DocType: docType, IssuerSigned: signedSecond, DeviceSigned: device,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setQuery := dcql.Query{Credentials: append([]dcql.CredentialQuery{}, query.Credentials...)}
+		setQuery.Credentials = append(setQuery.Credentials, dcql.CredentialQuery{
+			ID: secondQueryID, Format: "mso_mdoc", Meta: meta,
+			Claims: []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey(namespace), dcql.PathKey("given_name")}}},
+		})
+		set := frozenCredentialSetOperation{
+			Binding: binding, Query: setQuery, Nonce: nonce,
+			Items: []frozenCredentialSetItem{
+				{QueryID: queryID, Token: valid.Token, IssuerID: valid.IssuerID, DocType: docType, RootsPEM: valid.RootsPEM},
+				{QueryID: secondQueryID, Token: base64.RawURLEncoding.EncodeToString(secondRaw), IssuerID: valid.IssuerID, DocType: docType, RootsPEM: valid.RootsPEM},
+			},
+		}
 		pinPEM := func(cert *x509.Certificate) string {
 			return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
+		}
+		for _, tc := range []struct {
+			name   string
+			accept bool
+			mutate func(*frozenCredentialSetOperation)
+		}{
+			{"valid", true, nil},
+			{"pin-and-ca", true, func(op *frozenCredentialSetOperation) {
+				op.Items[0].RootsPEM = nil
+				op.Items[0].PinsPEM = []string{pinPEM(leaf)}
+			}},
+			{"pins-only", true, func(op *frozenCredentialSetOperation) {
+				for i := range op.Items {
+					op.Items[i].RootsPEM = nil
+					op.Items[i].PinsPEM = []string{pinPEM(leaf)}
+				}
+			}},
+			{"same-key-wrong-pin", false, func(op *frozenCredentialSetOperation) {
+				op.Items[0].RootsPEM = nil
+				op.Items[0].PinsPEM = []string{pinPEM(otherLeafWithSameKey)}
+			}},
+			{"CA-as-pin", false, func(op *frozenCredentialSetOperation) {
+				op.Items[0].RootsPEM = nil
+				op.Items[0].PinsPEM = []string{pinPEM(root)}
+			}},
+			{"root-only-authorized-for-other-item", false, func(op *frozenCredentialSetOperation) {
+				op.Items[0].RootsPEM = []string{pinPEM(otherRoot)}
+			}},
+			{"missing-document", false, func(op *frozenCredentialSetOperation) { op.Items = op.Items[:1] }},
+			{"extra-document", false, func(op *frozenCredentialSetOperation) { op.Items = append(op.Items, op.Items[0]) }},
+			{"unrequested-query", false, func(op *frozenCredentialSetOperation) { op.Items[1].QueryID = "other" }},
+			{"swapped-documents", false, func(op *frozenCredentialSetOperation) {
+				op.Items[0].Token, op.Items[1].Token = op.Items[1].Token, op.Items[0].Token
+			}},
+			{"wrong-second-issuer", false, func(op *frozenCredentialSetOperation) { op.Items[1].IssuerID = "x509-sha256:wrong" }},
+			{"wrong-second-doctype", false, func(op *frozenCredentialSetOperation) { op.Items[1].DocType = "other" }},
+			{"wrong-nonce", false, func(op *frozenCredentialSetOperation) { op.Nonce = "other" }},
+			{"leaf-as-root", false, func(op *frozenCredentialSetOperation) {
+				op.Items[0].RootsPEM = []string{pinPEM(leaf)}
+			}},
+		} {
+			t.Run(binding.ResponseMode+"/set/"+tc.name, func(t *testing.T) {
+				var clone, input, output bytes.Buffer
+				if err := writeFrame(bufio.NewWriter(&clone), set); err != nil {
+					t.Fatal(err)
+				}
+				var op frozenCredentialSetOperation
+				if err := readFrame(&clone, &op); err != nil {
+					t.Fatal(err)
+				}
+				if tc.mutate != nil {
+					tc.mutate(&op)
+				}
+				if err := writeFrame(bufio.NewWriter(&input), op); err != nil {
+					t.Fatal(err)
+				}
+				if err := runFrozenCredentialSetProof(&input, &output); err != nil {
+					t.Fatal(err)
+				}
+				var reply struct {
+					Kind string `json:"kind"`
+				}
+				if err := readFrame(&output, &reply); err != nil {
+					t.Fatal(err)
+				}
+				want := "rejected"
+				if tc.accept {
+					want = "frozen_credential_set_accepted"
+				}
+				if reply.Kind != want {
+					t.Fatalf("aggregate proof response = %q, want %q", reply.Kind, want)
+				}
+			})
+		}
+		// The original frozen request may contain both formats. A separate
+		// holder key and issuer authority must authenticate the SD-JWT item.
+		const sdID, vct, sdQueryID = "did:example:employee-issuer", "urn:example:employee", "employment"
+		sdIssuer, sdHolder := newKey(), newKey()
+		issuedAt, expiresAt := now.Unix(), now.Add(10*time.Minute).Unix()
+		credential, _, err := sdjwtvc.Issue(sdIssuer, oid4vci.ES256, sdjwtvc.Claims{
+			VCT: vct, Iss: sdID, Nbf: &issuedAt, Exp: &expiresAt,
+			CNF: map[string]any{"jwk": publicJWK(&sdHolder.PublicKey)},
+			Additional: map[string]any{"iat": issuedAt, "employee_id": sdjwtvc.SD("synthetic")},
+		}, sdjwtvc.IssueOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		presentation, err := sdjwtvc.Parse(credential)
+		if err != nil {
+			t.Fatal(err)
+		}
+		audience := binding.ClientID
+		if dcapi {
+			audience = "origin:" + binding.Origin
+		}
+		kb, err := sdjwtvc.NewKeyBindingJWT(sdHolder, oid4vci.ES256, presentation, sdjwtvc.DefaultHashAlg,
+			sdjwtvc.KeyBindingClaims{Audience: audience, Nonce: nonce})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bare, err := presentation.SDJWT()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sdMeta, err := dcql.NewSDJWTVCMeta(dcql.SDJWTVCMeta{VCTValues: []string{vct}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mixedQuery := dcql.Query{Credentials: append([]dcql.CredentialQuery{}, query.Credentials...)}
+		mixedQuery.Credentials = append(mixedQuery.Credentials, dcql.CredentialQuery{
+			ID: sdQueryID, Format: "dc+sd-jwt", Meta: sdMeta,
+			Claims: []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey("employee_id")}}},
+		})
+		mixed := frozenCredentialSetOperation{
+			Binding: binding, Query: mixedQuery, Nonce: nonce, MaxClockSkew: 60,
+			Items: []frozenCredentialSetItem{
+				set.Items[0],
+				{QueryID: sdQueryID, Token: bare + kb, IssuerID: sdID, VCT: vct,
+					IssuerJWK: publicJWK(&sdIssuer.PublicKey), IssuerAlgorithm: "ES256", HolderAlgorithms: []string{"ES256"}},
+			},
+		}
+		optional := false
+		for _, tc := range []struct {
+			name   string
+			accept bool
+			mutate func(*frozenCredentialSetOperation)
+		}{
+			{"ca-and-sd-jwt", true, nil},
+			{"omit-optional-sd-jwt", true, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}}},
+					{Options: [][]string{{sdQueryID}}, Required: &optional},
+				}
+				op.Items = op.Items[:1]
+			}},
+			{"include-optional-sd-jwt", true, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}}},
+					{Options: [][]string{{sdQueryID}}, Required: &optional},
+				}
+			}},
+			{"missing-required-mdoc", false, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}}},
+					{Options: [][]string{{sdQueryID}}, Required: &optional},
+				}
+				op.Items = op.Items[1:]
+			}},
+			{"invalid-optional-not-discarded", false, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}}},
+					{Options: [][]string{{sdQueryID}}, Required: &optional},
+				}
+				op.Items[1].IssuerID = "did:example:wrong"
+			}},
+			{"select-mdoc-alternative", true, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}, {sdQueryID}}},
+				}
+				op.Items = op.Items[:1]
+			}},
+			{"select-sd-jwt-alternative", true, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}, {sdQueryID}}},
+				}
+				op.Items = op.Items[1:]
+			}},
+			{"extra-alternative-not-requested", false, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID}, {sdQueryID}}},
+				}
+			}},
+			{"partial-required-option", false, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID, sdQueryID}}},
+				}
+				op.Items = op.Items[:1]
+			}},
+			{"unknown-set-query", false, func(op *frozenCredentialSetOperation) {
+				op.Query.CredentialSets = []dcql.CredentialSetQuery{
+					{Options: [][]string{{queryID, "unknown"}}},
+				}
+			}},
+			{"pin-and-sd-jwt", true, func(op *frozenCredentialSetOperation) {
+				op.Items[0].RootsPEM = nil
+				op.Items[0].PinsPEM = []string{pinPEM(leaf)}
+			}},
+			{"wrong-sd-issuer", false, func(op *frozenCredentialSetOperation) { op.Items[1].IssuerID = "did:example:wrong" }},
+			{"wrong-sd-key", false, func(op *frozenCredentialSetOperation) { op.Items[1].IssuerJWK = publicJWK(&sdHolder.PublicKey) }},
+			{"wrong-sd-vct", false, func(op *frozenCredentialSetOperation) { op.Items[1].VCT = "urn:example:wrong" }},
+			{"wrong-sd-holder-policy", false, func(op *frozenCredentialSetOperation) { op.Items[1].HolderAlgorithms = []string{"EdDSA"} }},
+			{"sd-trust-source-confusion", false, func(op *frozenCredentialSetOperation) { op.Items[1].RootsPEM = valid.RootsPEM }},
+			{"mdoc-trust-source-confusion", false, func(op *frozenCredentialSetOperation) { op.Items[0].IssuerJWK = publicJWK(&sdIssuer.PublicKey) }},
+			{"missing-claim", false, func(op *frozenCredentialSetOperation) {
+				op.Query.Credentials[1].Claims = []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey("missing")}}}
+			}},
+			{"swapped-token", false, func(op *frozenCredentialSetOperation) {
+				op.Items[0].Token, op.Items[1].Token = op.Items[1].Token, op.Items[0].Token
+			}},
+			{"wrong-nonce", false, func(op *frozenCredentialSetOperation) { op.Nonce = "wrong" }},
+		} {
+			t.Run(binding.ResponseMode+"/mixed/"+tc.name, func(t *testing.T) {
+				var clone, input, output bytes.Buffer
+				if err := writeFrame(bufio.NewWriter(&clone), mixed); err != nil {
+					t.Fatal(err)
+				}
+				var op frozenCredentialSetOperation
+				if err := readFrame(&clone, &op); err != nil {
+					t.Fatal(err)
+				}
+				if tc.mutate != nil {
+					tc.mutate(&op)
+				}
+				if err := writeFrame(bufio.NewWriter(&input), op); err != nil {
+					t.Fatal(err)
+				}
+				if err := runFrozenCredentialSetProof(&input, &output); err != nil {
+					t.Fatal(err)
+				}
+				var reply struct {
+					Kind string `json:"kind"`
+				}
+				if err := readFrame(&output, &reply); err != nil {
+					t.Fatal(err)
+				}
+				want := "rejected"
+				if tc.accept {
+					want = "frozen_credential_set_accepted"
+				}
+				if reply.Kind != want {
+					t.Fatalf("mixed proof response = %q, want %q", reply.Kind, want)
+				}
+			})
 		}
 		pinned := valid
 		pinned.RootsPEM, pinned.PinsPEM = nil, []string{pinPEM(leaf)}
