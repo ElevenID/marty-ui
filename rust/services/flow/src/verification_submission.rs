@@ -1558,8 +1558,8 @@ mod tests {
             &[&["badge", "license"]],
         )
         .unwrap();
-        let credentials = ["member", "extra", "badge", "license"]
-            .map(|id| json!({"id":id,"format":"dc+sd-jwt"}));
+        let credentials =
+            ["member", "extra", "badge", "license"].map(|id| json!({"id":id,"format":"dc+sd-jwt"}));
         let query = json!({"credentials":credentials,"credential_sets":sets});
         let mut transport = Oid4vpEvaluationTransportV1 {
             certificate_policy_bindings: Vec::new(),
