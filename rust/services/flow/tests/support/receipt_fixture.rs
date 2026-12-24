@@ -39,6 +39,7 @@ impl PresentationPolicyProvider for ReceiptPolicies {
             policy_revision: presentation_snapshot::revision(policy_id),
             prerequisite_evidence_profile: None,
             credential_authority: None,
+            alternative_requirements: Vec::new(),
             credential_requirements: vec![json!({"credential_type": "MemberCredential"})],
         })
     }

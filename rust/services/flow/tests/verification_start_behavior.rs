@@ -1026,6 +1026,7 @@ impl PresentationPolicyProvider for Policies {
             id: policy_id.into(),
             organization_id: self.organization_id.into(),
             status: "active".into(),
+            alternative_requirements: Vec::new(),
             credential_requirements: vec![json!({
                 "id": "member",
                 "credential_template_id": "template-1",

@@ -308,6 +308,7 @@ impl PresentationPolicyProvider for Ports {
                 version: 1,
                 content_digest: format!("sha256:{}", "a".repeat(64)),
             },
+            alternative_requirements: Vec::new(),
             credential_requirements: vec![
                 json!({"id":"member","credential_template_id":"template-1","requested_claims":[{"claim_name":"member","required":true}]}),
             ],

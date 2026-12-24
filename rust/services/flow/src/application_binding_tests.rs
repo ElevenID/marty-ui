@@ -54,6 +54,7 @@ impl Ports {
                 holder_binding_required: true,
                 prerequisite_evidence_profile: None,
                 credential_authority: None,
+                alternative_requirements: Vec::new(),
                 credential_requirements: vec![json!({
                     "id":"member", "credential_template_id":"template-1", "required":true,
                     "requested_claims":[{"claim_name":"sub","required":true,"accept_derived":false,"predicate_spec":null}]

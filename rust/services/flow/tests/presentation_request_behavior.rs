@@ -50,6 +50,7 @@ impl PresentationPolicyProvider for Policies {
             id: policy_id.into(),
             organization_id: self.organization_id.into(),
             status: "ACTIVE".into(),
+            alternative_requirements: Vec::new(),
             credential_requirements: self.requirements.clone(),
         })
     }

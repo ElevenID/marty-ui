@@ -204,6 +204,7 @@ impl crate::PresentationPolicyProvider for ActualPolicy {
             holder_binding_required: self.policy.holder_binding.required,
             prerequisite_evidence_profile: None,
             credential_authority: None,
+            alternative_requirements: Vec::new(),
             credential_requirements: serde_json::from_value(
                 serde_json::to_value(&self.policy.credential_requirements).unwrap(),
             )

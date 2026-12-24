@@ -170,6 +170,11 @@ fn decode_policy_reference(
         holder_binding_required: response.holder_binding_required,
         prerequisite_evidence_profile,
         credential_authority,
+        alternative_requirements: if response.alternative_requirements_json.is_empty() {
+            Vec::new()
+        } else {
+            bounded_json(&response.alternative_requirements_json, "presentation_policy")?
+        },
         credential_requirements: bounded_json(
             &response.credential_requirements_json,
             "presentation_policy",
@@ -1360,6 +1365,26 @@ mod tests {
         .unwrap();
         let selected = decode_policy_reference("policy-1", decoded).unwrap();
         assert!(selected.holder_binding_required);
+        assert!(selected.alternative_requirements.is_empty());
+        let groups = json!([{
+            "id": "membership",
+            "min_satisfied": 1,
+            "credential_requirements": [{"id":"badge"}, {"id":"license"}]
+        }]);
+        let mut grouped = response.clone();
+        grouped.alternative_requirements_json = groups.to_string();
+        let decoded = crate::presentation_policy_proto::PolicyResponse::decode(
+            grouped.encode_to_vec().as_slice(),
+        )
+        .unwrap();
+        let preserved = decode_policy_reference("policy-1", decoded).unwrap();
+        assert_eq!(json!(preserved.alternative_requirements), groups);
+        assert_eq!(
+            preserved.credential_requirements,
+            selected.credential_requirements
+        );
+        grouped.alternative_requirements_json = "{}".into();
+        assert!(decode_policy_reference("policy-1", grouped).is_err());
         assert_eq!(
             selected.credential_requirements[0]["expected_securing_profile"],
             "w3c_vc2_jose_2026_v1"

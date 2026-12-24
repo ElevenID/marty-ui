@@ -120,6 +120,7 @@ impl PresentationPolicyProvider for FlowPorts {
                 version: 1,
                 content_digest: format!("sha256:{}", "93".repeat(32)),
             },
+            alternative_requirements: Vec::new(),
             credential_requirements: vec![json!({
                 "id":"machine", "credential_template_id":CREDENTIAL_TEMPLATE,
                 "expected_securing_profile":JwtVcSecuringProfile::MartyNestedVc2JwtV1,
