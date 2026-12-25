@@ -1944,7 +1944,11 @@ async fn grouped_haip_freezes_direct_and_alternative_queries() {
     assert_eq!(query["credentials"].as_array().unwrap().len(), 4);
     assert_eq!(
         query["credential_sets"][1]["options"],
-        json!([["badge", "license"], ["badge", "permit"], ["license", "permit"]])
+        json!([
+            ["badge", "license"],
+            ["badge", "permit"],
+            ["license", "permit"]
+        ])
     );
 }
 

@@ -108,7 +108,11 @@ impl Oid4vpEvaluationTransportV1 {
             .map(|token| token.query_id.as_str())
             .collect::<BTreeSet<_>>();
         for group in groups {
-            let answered = group.ids.iter().filter(|id| selected.contains(**id)).count();
+            let answered = group
+                .ids
+                .iter()
+                .filter(|id| selected.contains(**id))
+                .count();
             if answered != group.minimum {
                 return Err(Oid4vpContractError::QueryCoverageMismatch);
             }
