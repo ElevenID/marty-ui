@@ -53,6 +53,93 @@ grep -F "${TEST_PREFIX}_SOURCE_SHA=${FAKE_IDENTITY%:*}" "$GITHUB_ENV"
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize("case", [
+    "shared", "uncached", "mismatched_target", "symlink", "execution", "wrong_identity",
+])
+def test_openbao_helper_shares_compile_target_without_sharing_executable(tmp_path, case):
+    import hashlib
+    import os
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    if not bash or os.name != "posix":
+        pytest.skip("The OpenBao recovery runner is POSIX")
+    # A disposable checkout avoids putting a stub executable in the real
+    # workspace target, even when this contract runs alongside native tests.
+    repo = tmp_path / "repo"
+    (repo / "scripts/ci").mkdir(parents=True)
+    (repo / "rust").mkdir()
+    for name in ("prepare-native-tool.sh", "prepare-native-model-operator.sh"):
+        shutil.copyfile(ROOT / "scripts/ci" / name, repo / "scripts/ci" / name)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=CI fixture", "-c", "user.email=ci@example.invalid",
+         "commit", "-qm", "bootstrap"], cwd=repo, check=True,
+    )
+    source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    target = repo / "rust/target"
+    env = dict(os.environ, RUNNER_TEMP=str(runner), GITHUB_ENV=str(runner / "github-env"),
+               EXPECTED_TARGET=str(target), FAKE_IDENTITY=f"{source}:v0.0.0", TEST_CASE=case)
+    for name in ("BASH_ENV", "ENV", "CARGO_TARGET_DIR"):
+        env.pop(name, None)
+    if case != "uncached":
+        env["CARGO_TARGET_DIR"] = str(target if case != "mismatched_target" else tmp_path / "other")
+    if case == "symlink":
+        target.symlink_to(runner, target_is_directory=True)
+    if case == "wrong_identity":
+        env["FAKE_IDENTITY"] = "wrong:v0.0.0"
+    result = subprocess.run(
+        [bash, "--noprofile", "--norc", "-s"], cwd=repo, env=env,
+        input=r'''
+cargo() {
+  local target binary package
+  while (( $# )); do
+    case "$1" in
+      --target-dir) target="$2"; shift ;;
+      --bin) binary="$2"; shift ;;
+      -p) package="$2"; shift ;;
+    esac
+    shift
+  done
+  touch "$RUNNER_TEMP/cargo-called"
+  [[ "$target" == "$EXPECTED_TARGET" && "$package" == marty-deployment-catalog &&
+     "$binary" == marty-deploy ]] || return 17
+  mkdir -p "$target/debug"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$FAKE_IDENTITY"\n' > "$target/debug/$binary"
+  chmod +x "$target/debug/$binary"
+}
+export -f cargo
+if [[ "$TEST_CASE" == execution ]]; then
+  bash scripts/ci/prepare-native-tool.sh execution --reuse-workspace-target
+else
+  bash scripts/ci/prepare-native-model-operator.sh --reuse-workspace-target
+fi
+'''.encode(), capture_output=True, timeout=30,
+    )
+    exported = runner / "github-env"
+    if case not in {"shared", "uncached"}:
+        assert result.returncode != 0
+        assert not exported.exists()
+        assert (runner / "cargo-called").exists() == (case == "wrong_identity")
+        return
+    assert result.returncode == 0, result.stderr
+    data = dict(line.split("=", 1) for line in exported.read_text().splitlines())
+    binary = runner / "marty-native-tools/debug/marty-deploy"
+    built = target / "debug/marty-deploy"
+    assert data["MARTY_DEPLOY_BIN"] == str(binary)
+    assert data["MARTY_DEPLOY_SOURCE_SHA"] == source
+    assert data["MARTY_DEPLOY_RELEASE_TAG"] == "v0.0.0"
+    assert data["MARTY_DEPLOY_BIN_SHA256"] == hashlib.sha256(binary.read_bytes()).hexdigest()
+    assert binary.read_bytes() == built.read_bytes()
+    # A later workspace compilation cannot change the exported helper.
+    built.write_bytes(b"replacement")
+    assert hashlib.sha256(binary.read_bytes()).hexdigest() == data["MARTY_DEPLOY_BIN_SHA256"]
+
+
 @pytest.mark.parametrize("value,expected", [
     ({"nested": [None, {"synthetic-credential-key": "public"}]}, True),
     ({"nested": [None, "prefix-synthetic-credential-suffix"]}, True),

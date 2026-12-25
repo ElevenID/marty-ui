@@ -760,8 +760,17 @@ jobs:
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         shell: bash
         run: bash scripts/ci/optional-sccache-fallback.sh
+      - name: Restore the attested public compiler seed for OpenBao recovery
+        if: runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
       - name: Prepare Rust KMS operator before scoped provisioning probes
-        run: bash scripts/ci/prepare-native-model-operator.sh
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: bash scripts/ci/prepare-native-model-operator.sh --reuse-workspace-target
       - name: Prove disposable self-host Keycloak secret closure and token scopes
         shell: bash
         run: |
@@ -777,11 +786,6 @@ jobs:
           python3 scripts/probe_didcomm_openbao_file_storage.py
           python3 scripts/probe_selfhost_openbao_raft_bootstrap.py
           python3 scripts/probe_didcomm_openbao_ha.py
-      - name: Restore the attested public compiler seed for OpenBao recovery
-        if: runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: '1.27.5'
