@@ -490,23 +490,22 @@ pub(crate) fn independent_optional_association(
         .map(|(id, required)| (id.as_str(), *required))
         .collect::<Vec<_>>();
     let mut members = slots[direct.len()..].iter();
-    let mut alternatives = Vec::new();
+    let mut groups = Vec::new();
     for group in &policy.alternative_requirements {
-        if group.min_satisfied != 1 {
-            return Err(invalid());
-        }
         let ids = members
             .by_ref()
             .take(group.credential_requirements.len())
             .map(|(id, _)| id.as_str())
             .collect::<Vec<_>>();
-        alternatives.push(ids);
+        groups.push(marty_oid4vp_contract::DcqlThresholdGroup {
+            minimum: group.min_satisfied,
+            ids,
+        });
     }
-    let groups = alternatives.iter().map(Vec::as_slice).collect::<Vec<_>>();
     if groups.is_empty() {
         transport.associate_independent_dcql_response(&direct)
     } else {
-        transport.associate_one_of_dcql_response(&direct, &groups)
+        transport.associate_threshold_dcql_response(&direct, &groups)
     }
     .map(Some)
     .map_err(|_| invalid())
@@ -2554,9 +2553,8 @@ fn frozen_mdoc_request(
 }
 
 /// Aggregate verification is additional to the mandatory item proofs.
-/// Admit required mdoc and SD-JWT queries with independently authenticated
-/// issuer authorities per item. Credential-set alternatives remain outside
-/// the admitted aggregate profile.
+/// Authenticate each selected mdoc or SD-JWT with its own issuer authority,
+/// then verify the complete frozen query including saved group thresholds.
 fn frozen_credential_set_request(
     policy: &PresentationPolicy,
     request: &EvaluatePresentationRequest,

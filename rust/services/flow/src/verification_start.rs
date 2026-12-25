@@ -280,15 +280,22 @@ pub(crate) async fn prepare_profiled_verification_start_with_id(
                 for member in members {
                     ids.push(member["id"].as_str().ok_or_else(invalid)?);
                 }
-                groups.push(ids);
+                let minimum = group["min_satisfied"]
+                    .as_u64()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .ok_or_else(invalid)?;
+                groups.push(marty_oid4vp_contract::DcqlThresholdGroup { minimum, ids });
             }
-            let groups = groups.iter().map(Vec::as_slice).collect::<Vec<_>>();
             artifacts.dcql_query["credential_sets"] = if groups.is_empty() {
                 marty_oid4vp_contract::independent_dcql_credential_sets(direct)
             } else {
-                marty_oid4vp_contract::one_of_dcql_credential_sets(direct, &groups)
+                marty_oid4vp_contract::threshold_dcql_credential_sets(direct, &groups)
             }
             .map_err(|_| invalid())?;
+            let encoded = serde_json::to_vec(&artifacts.dcql_query).map_err(|_| invalid())?;
+            if encoded.len() > marty_oid4vp_contract::MAX_QUERY_DOCUMENT_BYTES {
+                return Err(invalid());
+            }
         }
         certificate_policy_bindings = resolved.policy.certificate_policy_bindings.clone();
         if let Some(authority) = resolved.policy.credential_authority.as_ref() {

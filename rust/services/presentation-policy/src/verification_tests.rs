@@ -2046,6 +2046,54 @@ mod bounded_sd_jwt_query_evidence {
             .await
             .is_err());
 
+        // Move the original direct slot into the group. The same two signed
+        // presentations now satisfy exactly one of the three two-of-three options.
+        let first = grouped.credential_requirements.pop().unwrap();
+        grouped.alternative_requirements[0]
+            .credential_requirements
+            .push(first);
+        let ids = vec![
+            fixture.query_id.as_str(),
+            second_id.as_str(),
+            other_id.as_str(),
+        ];
+        let threshold = marty_oid4vp_contract::DcqlThresholdGroup { minimum: 2, ids };
+        let transport = grouped_request.oid4vp_transport.as_mut().unwrap();
+        transport.query_document["credential_sets"] =
+            marty_oid4vp_contract::threshold_dcql_credential_sets(&[], &[threshold]).unwrap();
+        transport.query_digest = digest_query_document(&transport.query_document).unwrap();
+        let material = fixture
+            .orchestrator
+            .verify_material(&grouped, &grouped_request)
+            .await
+            .unwrap();
+        let result =
+            crate::evaluate_verified_material_for_policy(material, &grouped, &grouped_request)
+                .unwrap();
+        assert_eq!(result["decision"], "allow", "{result}");
+        let group = &result["alternative_results"][0];
+        assert_eq!(group["min_satisfied"], 2);
+        assert_eq!(group["satisfied_count"], 2);
+        assert_eq!(group["credential_results"][1]["satisfied"], false);
+        assert_eq!(group["credential_results"][2]["satisfied"], true);
+
+        // Transport coverage cannot compensate for a failed member policy.
+        let mut constrained = grouped.clone();
+        let members = &mut constrained.alternative_requirements[0].credential_requirements;
+        let constraint = &mut members[0].requested_claims[0].constraints[0];
+        constraint.constraint_type = ConstraintType::Equals;
+        constraint.value = Some(json!("unmatched@example.invalid"));
+        let material = fixture
+            .orchestrator
+            .verify_material(&constrained, &grouped_request)
+            .await
+            .unwrap();
+        let result =
+            crate::evaluate_verified_material_for_policy(material, &constrained, &grouped_request)
+                .unwrap();
+        assert_ne!(result["decision"], "allow");
+        assert_eq!(result["alternative_results"][0]["satisfied_count"], 1);
+
         // Selecting a token instead of the complete raw response is never
         // sufficient at the orchestrator boundary.
         let mut selected_only = request.clone();

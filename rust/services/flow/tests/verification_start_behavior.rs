@@ -1033,7 +1033,7 @@ impl PresentationPolicyProvider for Policies {
                 "requested_claims": [{"claim_name": "given_name", "required": true}]
             })],
         };
-        if policy_id == "grouped" {
+        if matches!(policy_id, "grouped" | "threshold") {
             policy.holder_binding_required = true;
             let member = &mut policy.credential_requirements[0];
             member["required"] = json!(true);
@@ -1042,9 +1042,15 @@ impl PresentationPolicyProvider for Policies {
             badge["id"] = json!("badge");
             let mut license = member.clone();
             license["id"] = json!("license");
+            let mut members = vec![license, badge];
+            if policy_id == "threshold" {
+                let mut permit = member.clone();
+                permit["id"] = json!("permit");
+                members.push(permit);
+            }
             policy.alternative_requirements.push(json!({
-                "min_satisfied": 1,
-                "credential_requirements": [license, badge]
+                "min_satisfied": if policy_id == "threshold" { 2 } else { 1 },
+                "credential_requirements": members
             }));
         }
         Ok(policy)
@@ -1894,29 +1900,38 @@ async fn configured_identity_and_haip_gates_apply_before_persistence() {
 
 #[tokio::test]
 async fn grouped_haip_freezes_direct_and_alternative_queries() {
-    let mut input = request(RequestTransport::RequestUri);
-    input.presentation_policy_id = Some("grouped".into());
-    input.oid4vp_profile = Oid4vpProfile::Haip;
-    let options = VerificationStartOptions {
-        haip_enabled: true,
-        ..VerificationStartOptions::default()
-    };
-    let prepared = prepare_profiled_verification_start(
-        &providers("org-1"),
-        &callbacks(),
-        input,
-        &options,
-        VerificationStartContext {
-            public_base_url: "https://verifier.example",
-            allow_http_loopback: false,
-            principal_id: "user-1",
-            now: now(),
-        },
-    )
-    .await
-    .unwrap();
-    let frozen = &prepared.instance.context[presentation_snapshot::SNAPSHOT_KEY];
-    let query = &frozen["dcql_query"];
+    async fn frozen_query(policy_id: &str) -> serde_json::Value {
+        let mut input = request(RequestTransport::RequestUri);
+        input.presentation_policy_id = Some(policy_id.into());
+        input.oid4vp_profile = Oid4vpProfile::Haip;
+        let options = VerificationStartOptions {
+            haip_enabled: true,
+            ..VerificationStartOptions::default()
+        };
+        let prepared = prepare_profiled_verification_start(
+            &providers("org-1"),
+            &callbacks(),
+            input,
+            &options,
+            VerificationStartContext {
+                public_base_url: "https://verifier.example",
+                allow_http_loopback: false,
+                principal_id: "user-1",
+                now: now(),
+            },
+        )
+        .await
+        .unwrap();
+        let frozen = &prepared.instance.context[presentation_snapshot::SNAPSHOT_KEY];
+        let query = &frozen["dcql_query"];
+        assert_eq!(
+            frozen["dcql_query_digest"],
+            marty_oid4vp_contract::digest_query_document(query).unwrap()
+        );
+        query.clone()
+    }
+
+    let query = frozen_query("grouped").await;
     assert_eq!(query["credentials"].as_array().unwrap().len(), 3);
     assert_eq!(
         query["credential_sets"],
@@ -1925,9 +1940,11 @@ async fn grouped_haip_freezes_direct_and_alternative_queries() {
             {"required":true,"options":[["badge"],["license"]]}
         ])
     );
+    let query = frozen_query("threshold").await;
+    assert_eq!(query["credentials"].as_array().unwrap().len(), 4);
     assert_eq!(
-        frozen["dcql_query_digest"],
-        marty_oid4vp_contract::digest_query_document(query).unwrap()
+        query["credential_sets"][1]["options"],
+        json!([["badge", "license"], ["badge", "permit"], ["license", "permit"]])
     );
 }
 

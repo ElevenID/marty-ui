@@ -52,11 +52,20 @@ impl Oid4vpEvaluationTransportV1 {
 
     /// Associate disjoint one-of groups supplied by the saved policy. This
     /// checks structural coverage only. Authenticate the entire response before
-    /// evaluating any group. Higher thresholds must use a different profile.
+    /// evaluating any group.
     pub fn associate_one_of_dcql_response(
         &self,
         direct: &[(&str, bool)],
         groups: &[&[&str]],
+    ) -> Result<AssociatedOid4vpResponse, Oid4vpContractError> {
+        self.associate_threshold_dcql_response(direct, &one_of_groups(groups)?)
+    }
+
+    /// The full verifier accepts exactly one complete option per required set.
+    pub fn associate_threshold_dcql_response(
+        &self,
+        direct: &[(&str, bool)],
+        groups: &[DcqlThresholdGroup<'_>],
     ) -> Result<AssociatedOid4vpResponse, Oid4vpContractError> {
         if groups.is_empty() {
             return Err(Oid4vpContractError::InvalidQueryDocument);
@@ -67,7 +76,7 @@ impl Oid4vpEvaluationTransportV1 {
     fn associate_saved_sets(
         &self,
         requirements: &[(&str, bool)],
-        groups: &[&[&str]],
+        groups: &[DcqlThresholdGroup<'_>],
     ) -> Result<AssociatedOid4vpResponse, Oid4vpContractError> {
         self.validate_transport()?;
         let sets = saved_dcql_sets(requirements, groups)?;
@@ -87,7 +96,7 @@ impl Oid4vpEvaluationTransportV1 {
         let expected_ids = requirements
             .iter()
             .map(|(id, _)| *id)
-            .chain(groups.iter().flat_map(|group| group.iter().copied()))
+            .chain(groups.iter().flat_map(|group| group.ids.iter().copied()))
             .collect::<BTreeSet<_>>();
         if query_ids != expected_ids || entries.len() != expected_ids.len() {
             return Err(Oid4vpContractError::InvalidQueryDocument);
@@ -98,10 +107,13 @@ impl Oid4vpEvaluationTransportV1 {
             .iter()
             .map(|token| token.query_id.as_str())
             .collect::<BTreeSet<_>>();
-        if groups
-            .iter()
-            .any(|group| !group.iter().any(|id| selected.contains(id)))
-            || selected.len() != associated.presentation_count
+        for group in groups {
+            let answered = group.ids.iter().filter(|id| selected.contains(**id)).count();
+            if answered != group.minimum {
+                return Err(Oid4vpContractError::QueryCoverageMismatch);
+            }
+        }
+        if selected.len() != associated.presentation_count
             || requirements
                 .iter()
                 .any(|(id, required)| *required && !selected.contains(id))
@@ -290,15 +302,78 @@ pub fn one_of_dcql_credential_sets(
     direct: &[(&str, bool)],
     groups: &[&[&str]],
 ) -> Result<Value, Oid4vpContractError> {
+    threshold_dcql_credential_sets(direct, &one_of_groups(groups)?)
+}
+
+#[derive(Debug)]
+pub struct DcqlThresholdGroup<'a> {
+    pub minimum: usize,
+    pub ids: Vec<&'a str>,
+}
+
+fn one_of_groups<'a>(
+    groups: &[&[&'a str]],
+) -> Result<Vec<DcqlThresholdGroup<'a>>, Oid4vpContractError> {
+    if groups.len() > MAX_QUERY_REQUIREMENTS {
+        return Err(Oid4vpContractError::InvalidQueryDocument);
+    }
+    groups
+        .iter()
+        .map(|ids| {
+            if ids.len() > MAX_QUERY_REQUIREMENTS {
+                return Err(Oid4vpContractError::InvalidQueryDocument);
+            }
+            Ok(DcqlThresholdGroup {
+                minimum: 1,
+                ids: ids.to_vec(),
+            })
+        })
+        .collect()
+}
+
+pub fn threshold_dcql_credential_sets(
+    direct: &[(&str, bool)],
+    groups: &[DcqlThresholdGroup<'_>],
+) -> Result<Value, Oid4vpContractError> {
     if groups.is_empty() {
         return Err(Oid4vpContractError::InvalidQueryDocument);
     }
     saved_dcql_sets(direct, groups)
 }
 
+// Enumerate only the minimal satisfying combinations. Bound work before
+// allocating each option, even for a combinatorially large saved policy.
+fn threshold_options<'a>(
+    group: &DcqlThresholdGroup<'a>,
+    budget: &mut usize,
+) -> Result<Vec<Vec<&'a str>>, Oid4vpContractError> {
+    let mut ids = group.ids.clone();
+    ids.sort_unstable();
+    let k = group.minimum;
+    if k == 0 || k > ids.len() {
+        return Err(Oid4vpContractError::InvalidQueryDocument);
+    }
+    let mut indices = (0..k).collect::<Vec<_>>();
+    let mut options = Vec::new();
+    loop {
+        *budget = budget
+            .checked_sub(1)
+            .ok_or(Oid4vpContractError::SizeLimit("credential_sets"))?;
+        options.push(indices.iter().map(|&i| ids[i]).collect());
+        let Some(pivot) = (0..k).rev().find(|&i| indices[i] < ids.len() - k + i) else {
+            break;
+        };
+        indices[pivot] += 1;
+        for i in pivot + 1..k {
+            indices[i] = indices[i - 1] + 1;
+        }
+    }
+    Ok(options)
+}
+
 fn saved_dcql_sets(
     requirements: &[(&str, bool)],
-    groups: &[&[&str]],
+    groups: &[DcqlThresholdGroup<'_>],
 ) -> Result<Value, Oid4vpContractError> {
     if requirements.len() > MAX_QUERY_REQUIREMENTS || groups.len() > MAX_QUERY_REQUIREMENTS {
         return Err(Oid4vpContractError::InvalidQueryDocument);
@@ -335,17 +410,15 @@ fn saved_dcql_sets(
         sets.push(serde_json::json!({"options": [required_ids], "required": true}));
     }
     let mut alternatives = Vec::new();
-    for &group in groups {
-        if group.len() < 2 || group.len() > MAX_QUERY_REQUIREMENTS {
+    let mut budget = MAX_QUERY_REQUIREMENTS - sets.len() - optional_ids.len();
+    for group in groups {
+        if group.ids.len() < 2 || group.ids.len() > MAX_QUERY_REQUIREMENTS {
             return Err(Oid4vpContractError::InvalidQueryDocument);
         }
-        let mut options = Vec::new();
-        for &id in group {
+        for &id in &group.ids {
             insert(id)?;
-            options.push([id]);
         }
-        options.sort_unstable();
-        alternatives.push(options);
+        alternatives.push(threshold_options(group, &mut budget)?);
     }
     alternatives.sort_unstable();
     for options in alternatives {
@@ -356,7 +429,12 @@ fn saved_dcql_sets(
             .into_iter()
             .map(|id| serde_json::json!({"options": [[id]], "required": false})),
     );
-    Ok(Value::Array(sets))
+    let sets = Value::Array(sets);
+    let encoded = serde_json::to_vec(&sets).map_err(|_| Oid4vpContractError::Serialization)?;
+    if encoded.len() > crate::MAX_QUERY_DOCUMENT_BYTES {
+        return Err(Oid4vpContractError::SizeLimit("credential_sets"));
+    }
+    Ok(sets)
 }
 
 fn nonempty(value: &Value) -> Result<&str, Oid4vpContractError> {
@@ -546,6 +624,60 @@ mod tests {
         assert!(independent_dcql_credential_sets(&[("employee", true)]).is_err());
         assert!(
             independent_dcql_credential_sets(&[("employee", true), ("employee", false)]).is_err()
+        );
+    }
+
+    #[test]
+    fn threshold_options_are_complete_bounded_and_policy_bound() {
+        let group = |minimum| DcqlThresholdGroup {
+            minimum,
+            ids: vec!["c", "a", "b"],
+        };
+        let sets = threshold_dcql_credential_sets(&[], &[group(2)]).unwrap();
+        assert_eq!(
+            sets,
+            json!([{"required":true,"options":[["a","b"],["a","c"],["b","c"]]}])
+        );
+        let credentials = ["a", "b", "c"].map(|id| json!({"id":id,"format":"dc+sd-jwt"}));
+        let mut query = json!({"credentials":credentials,"credential_sets":sets});
+        for raw in [
+            r#"{"a":["1"],"b":["2"]}"#,
+            r#"{"a":["1"],"c":["3"]}"#,
+            r#"{"b":["2"],"c":["3"]}"#,
+        ] {
+            let valid = transport(QueryKind::Dcql, query.clone(), raw, None);
+            let answer = valid.associate_threshold_dcql_response(&[], &[group(2)]);
+            assert_eq!(answer.unwrap().presentation_count, 2);
+        }
+        for raw in [
+            r#"{"a":["1"]}"#,
+            r#"{"a":["1","2"]}"#,
+            r#"{"a":["1"],"b":["2"],"c":["3"]}"#,
+        ] {
+            let invalid = transport(QueryKind::Dcql, query.clone(), raw, None);
+            assert!(invalid
+                .associate_threshold_dcql_response(&[], &[group(2)])
+                .is_err());
+        }
+        query["credential_sets"][0]["options"] = json!([["a", "b"]]);
+        let changed = transport(QueryKind::Dcql, query, r#"{"a":["1"],"b":["2"]}"#, None);
+        assert!(changed
+            .associate_threshold_dcql_response(&[], &[group(2)])
+            .is_err());
+        assert!(threshold_dcql_credential_sets(&[], &[group(0)]).is_err());
+        assert!(threshold_dcql_credential_sets(&[], &[group(4)]).is_err());
+        assert_eq!(
+            threshold_dcql_credential_sets(&[], &[group(3)]).unwrap(),
+            json!([{"required":true,"options":[["a","b","c"]]}])
+        );
+        let ids = (0..64).map(|i| i.to_string()).collect::<Vec<_>>();
+        let excessive = DcqlThresholdGroup {
+            minimum: 32,
+            ids: ids.iter().map(String::as_str).collect(),
+        };
+        assert_eq!(
+            threshold_dcql_credential_sets(&[], &[excessive]),
+            Err(Oid4vpContractError::SizeLimit("credential_sets"))
         );
     }
 

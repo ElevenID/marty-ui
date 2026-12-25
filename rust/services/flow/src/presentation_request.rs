@@ -270,7 +270,6 @@ pub(crate) async fn resolve_for_transport(
         if !haip
             || !policy.holder_binding_required
             || policy.prerequisite_evidence_profile.is_some()
-            || group["min_satisfied"].as_u64() != Some(1)
         {
             return Err(invalid());
         }
@@ -278,7 +277,11 @@ pub(crate) async fn resolve_for_transport(
             .as_array()
             .filter(|members| members.len() >= 2)
             .ok_or_else(invalid)?;
-        if slots.len() + members.len() > marty_oid4vp_contract::MAX_QUERY_REQUIREMENTS {
+        let minimum = group["min_satisfied"].as_u64().ok_or_else(invalid)?;
+        if minimum == 0
+            || minimum > members.len() as u64
+            || slots.len() + members.len() > marty_oid4vp_contract::MAX_QUERY_REQUIREMENTS
+        {
             return Err(invalid());
         }
         slots.extend(members);
