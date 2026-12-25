@@ -129,6 +129,8 @@ pub struct PresentationPolicyReference {
         Option<marty_oid4vp_contract::trust_authority::CredentialAuthoritySnapshotV1>,
     #[serde(default)]
     pub credential_requirements: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternative_requirements: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

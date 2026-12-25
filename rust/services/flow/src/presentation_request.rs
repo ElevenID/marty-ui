@@ -254,6 +254,13 @@ pub async fn resolve_flow_presentation_policy(
             ))
         }
     }
+    // A direct-only request would silently drop the saved group threshold.
+    // Keep this guard until request generation and Policy support the same groups.
+    if !policy.alternative_requirements.is_empty() {
+        return Err(FlowPresentationRequestError::InvalidPolicy(
+            "alternative credential groups require grouped presentation support".into(),
+        ));
+    }
     if policy.credential_requirements.is_empty() {
         return Err(FlowPresentationRequestError::InvalidPolicy(
             "policy has no credential requirements".into(),
