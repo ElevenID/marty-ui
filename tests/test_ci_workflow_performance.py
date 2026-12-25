@@ -4662,8 +4662,13 @@ def test_openbao_recovery_reuses_the_source_verified_operator_after_cache_setup(
     prepare = names.index("Prepare Rust KMS operator before scoped provisioning probes")
     restore = names.index("Restore the attested public compiler seed for OpenBao recovery")
     recovery = names.index("Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore")
-    assert prepare < restore < recovery
-    assert steps[prepare]["run"] == "bash scripts/ci/prepare-native-model-operator.sh"
+    assert restore < prepare < recovery
+    assert steps[prepare]["run"] == "bash scripts/ci/prepare-native-model-operator.sh --reuse-workspace-target"
+    assert {name: steps[prepare]["env"][name] for name in (
+        "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG",
+    )} == {name: steps[recovery]["env"][name] for name in (
+        "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG",
+    )}
     assert not steps[prepare].get("continue-on-error", False)
 
 

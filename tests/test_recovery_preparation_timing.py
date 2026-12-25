@@ -448,9 +448,24 @@ def test_workflow_retains_tiny_failure_evidence_without_weakening_recovery():
     }
     names = list(steps)
     restore = "Restore the attested public compiler seed for OpenBao recovery"
-    assert names.index("Qualify packaged plugin storage and self-host Raft behavior") < names.index(restore)
+    helper = "Prepare Rust KMS operator before scoped provisioning probes"
+    scoped = "Prove disposable self-host Keycloak secret closure and token scopes"
+    packaged = "Qualify packaged plugin storage and self-host Raft behavior"
     worker = "Install the pinned public credential worker for live Issuance signing"
-    assert names[names.index(restore) + 1] == worker
+    # Restore the attested cache before the shared-target helper can compile.
+    # All live plugin and token-scope qualifications must still precede recovery.
+    assert names.index(restore) < names.index(helper) < names.index(scoped)
+    assert names.index(scoped) < names.index(packaged) < names.index(worker)
+    assert steps[helper]["run"] == (
+        "bash scripts/ci/prepare-native-model-operator.sh --reuse-workspace-target"
+    )
+    assert steps[helper]["env"] == {
+        "CARGO_INCREMENTAL": 0,
+        "CARGO_PROFILE_DEV_DEBUG": 0,
+        "CARGO_PROFILE_TEST_DEBUG": 0,
+    }
+    for name in (helper, scoped, packaged):
+        assert not steps[name].get("continue-on-error")
     installer = "scripts/ci/install-oid4vcgo-issuer.sh"
     assert steps[worker]["run"] == f"bash {installer}"
     script = (ROOT / installer).read_text()
