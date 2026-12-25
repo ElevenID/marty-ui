@@ -264,9 +264,8 @@ pub(crate) async fn resolve_for_transport(
         }
     }
     let mut slots = policy.credential_requirements.iter().collect::<Vec<_>>();
-    let invalid = || {
-        FlowPresentationRequestError::InvalidPolicy("unsupported credential group".into())
-    };
+    let invalid =
+        || FlowPresentationRequestError::InvalidPolicy("unsupported credential group".into());
     for group in &policy.alternative_requirements {
         if !haip
             || !policy.holder_binding_required

@@ -1017,7 +1017,7 @@ impl PresentationPolicyProvider for Policies {
         &self,
         policy_id: &str,
     ) -> Result<PresentationPolicyReference, FlowProviderError> {
-        Ok(PresentationPolicyReference {
+        let mut policy = PresentationPolicyReference {
             certificate_policy_bindings: Vec::new(),
             holder_binding_required: false,
             prerequisite_evidence_profile: None,
@@ -1032,7 +1032,22 @@ impl PresentationPolicyProvider for Policies {
                 "credential_template_id": "template-1",
                 "requested_claims": [{"claim_name": "given_name", "required": true}]
             })],
-        })
+        };
+        if policy_id == "grouped" {
+            policy.holder_binding_required = true;
+            let member = &mut policy.credential_requirements[0];
+            member["required"] = json!(true);
+            member["credential_payload_format"] = json!("SD_JWT_VC");
+            let mut badge = member.clone();
+            badge["id"] = json!("badge");
+            let mut license = member.clone();
+            license["id"] = json!("license");
+            policy.alternative_requirements.push(json!({
+                "min_satisfied": 1,
+                "credential_requirements": [license, badge]
+            }));
+        }
+        Ok(policy)
     }
 
     async fn evaluate(
@@ -1875,6 +1890,45 @@ async fn configured_identity_and_haip_gates_apply_before_persistence() {
     .unwrap_err()
     .to_string()
     .contains("HAIP_DISABLED"));
+}
+
+#[tokio::test]
+async fn grouped_haip_freezes_direct_and_alternative_queries() {
+    let mut input = request(RequestTransport::RequestUri);
+    input.presentation_policy_id = Some("grouped".into());
+    input.oid4vp_profile = Oid4vpProfile::Haip;
+    let options = VerificationStartOptions {
+        haip_enabled: true,
+        ..VerificationStartOptions::default()
+    };
+    let prepared = prepare_profiled_verification_start(
+        &providers("org-1"),
+        &callbacks(),
+        input,
+        &options,
+        VerificationStartContext {
+            public_base_url: "https://verifier.example",
+            allow_http_loopback: false,
+            principal_id: "user-1",
+            now: now(),
+        },
+    )
+    .await
+    .unwrap();
+    let frozen = &prepared.instance.context[presentation_snapshot::SNAPSHOT_KEY];
+    let query = &frozen["dcql_query"];
+    assert_eq!(query["credentials"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        query["credential_sets"],
+        json!([
+            {"required":true,"options":[["member"]]},
+            {"required":true,"options":[["badge"],["license"]]}
+        ])
+    );
+    assert_eq!(
+        frozen["dcql_query_digest"],
+        marty_oid4vp_contract::digest_query_document(query).unwrap()
+    );
 }
 
 fn website_definition() -> marty_flow::FlowDefinitionRecord {

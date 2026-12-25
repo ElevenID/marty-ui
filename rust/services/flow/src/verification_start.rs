@@ -234,8 +234,7 @@ pub(crate) async fn prepare_profiled_verification_start_with_id(
             .requirements
             .iter()
             .any(|(requirement, _)| requirement["required"] == false);
-        if haip && (optional || !alternatives.is_empty())
-        {
+        if haip && (optional || !alternatives.is_empty()) {
             if !resolved.policy.holder_binding_required
                 || resolved.policy.prerequisite_evidence_profile.is_some()
                 || options.request_object.compatibility
