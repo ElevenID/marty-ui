@@ -34,6 +34,7 @@ RELEASE_FANOUT_DOCKERFILE_SHA256 = "sha256:e80c4845a87de5eb1a9e828daf3c0fb3d1898
 RELEASE_OID4VCGO_DOCKERFILE_SHA256 = "sha256:df1bbe4b95d9811facf033afd14fdc0d1e5ff8c9c2f54cd36f8af91c364381ba"
 RELEASE_CHAINED_PKI_WORKER_DOCKERFILE_SHA256 = "sha256:28c144c4bcae1fc71f8f0f43052a6c2b18c4643fc37fdaac4da3273fc40ec701"
 RELEASE_PARALLEL_PKI_WORKER_DOCKERFILE_SHA256 = "sha256:644059489c0dcb9aa966da1df53dea9e07c8fe650bcf4bd043bca47e190b8b6a"
+RELEASE_APPROVAL_SEED_DOCKERFILE_SHA256 = "sha256:74e95a1faac828d1538be5ab1b2b71f671250ee98de9a00979fabafcd5a3d1a6"
 DONOR_PIN = "release/services-image-donor.json"
 MIGRATIONS_IMAGE_PATH = "elevenid/marty-ui-oss/migrations"
 MIGRATIONS_DOCKERFILE = "services/Dockerfile.migrations"
@@ -229,7 +230,7 @@ def require_same_inputs(root: Path, old: str, new: str, dockerfile: str, path: s
     reviewed_seed_context = path == DOCKERFILE and sha256(dockerfile.encode()) in {
         RELEASE_SEED_DOCKERFILE_SHA256, RELEASE_SMOKE_DOCKERFILE_SHA256, RELEASE_FANOUT_DOCKERFILE_SHA256,
         RELEASE_OID4VCGO_DOCKERFILE_SHA256, RELEASE_CHAINED_PKI_WORKER_DOCKERFILE_SHA256,
-        RELEASE_PARALLEL_PKI_WORKER_DOCKERFILE_SHA256,
+        RELEASE_PARALLEL_PKI_WORKER_DOCKERFILE_SHA256, RELEASE_APPROVAL_SEED_DOCKERFILE_SHA256,
     }
     require(not re.search(r"(?mi)^\s*ADD\s", dockerfile)
             and (reviewed_seed_context or not has_context_mount(dockerfile)),

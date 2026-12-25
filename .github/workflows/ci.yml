@@ -127,7 +127,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@dd9b5d1e4ce6c94d9a4e81359e0792ccb2f353d6
+        uses: ElevenID/.github/.github/actions/open-source-audit@f88250bdd601c613f1d65f34befdcc851d973133
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -2809,9 +2809,7 @@ jobs:
         id: service_image_builder
         with:
           driver-opts: image=${{ env.MARTY_CI_BUILDKIT_IMAGE }}
-          # Cold protected builds fan out three Cargo invocations on four cores.
-          # Bound BuildKit scheduling without changing the Cargo feature graphs.
-          buildkitd-config: ${{ needs.changes.outputs.shared_cold_images == 'true' && '.github/buildkit-ci-service.toml' || '.github/buildkit-ci-mirror.toml' }}
+          buildkitd-config: .github/buildkit-ci-mirror.toml
       - name: Restore the signed public release compiler seed
         id: release_seed_context
         if: (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.repository == 'ElevenID/marty-ui' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main')) && needs.changes.outputs.shared_cold_images == 'true' && vars.PRIVATE_FORKS_ENABLED == 'true'

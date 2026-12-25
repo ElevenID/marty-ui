@@ -93,6 +93,8 @@ RUN --mount=type=cache,id=marty-public-cargo-registry,target=/usr/local/cargo/re
     --mount=type=secret,id=sccache_token \
     --mount=type=secret,id=sccache_url \
     --mount=type=secret,id=sccache_mode \
+    --mount=type=bind,from=marty-release-compiler-seed,source=/,target=/run/marty-release-seed,ro \
+    --mount=type=tmpfs,target=/run/marty-release-sccache \
     run-public-rust-build build-rust-service-binaries approval
 
 FROM rust-service-primary-libraries AS rust-service-delegated-use-builder
