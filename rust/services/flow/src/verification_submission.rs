@@ -343,17 +343,7 @@ pub async fn prepare_verification_submission(
         // Only the private snapshot supplies requiredness. The shared contract
         // checks the complete canonical set shape, and Policy independently
         // repeats selection against the saved policy revision.
-        let invalid = || FlowVerificationSubmissionError::InvalidPresentationSubmission;
-        let required = sets[0]["options"][0].as_array().ok_or_else(invalid)?;
-        let mut slots = Vec::new();
-        for query in frozen.dcql_query["credentials"]
-            .as_array()
-            .ok_or_else(invalid)?
-        {
-            let id = query["id"].as_str().ok_or_else(invalid)?;
-            slots.push((id, required.contains(&query["id"])));
-        }
-        oid4vp_transport.associate_independent_dcql_response(&slots)
+        associate_frozen_sets(&oid4vp_transport, sets)
     } else {
         oid4vp_transport.associate_response()
     }
@@ -992,6 +982,43 @@ fn frozen_haip_binding(
     Ok(binding)
 }
 
+fn associate_frozen_sets(
+    transport: &Oid4vpEvaluationTransportV1,
+    sets: &Value,
+) -> Result<
+    marty_oid4vp_contract::AssociatedOid4vpResponse,
+    marty_oid4vp_contract::Oid4vpContractError,
+> {
+    use marty_oid4vp_contract::Oid4vpContractError::InvalidQueryDocument;
+
+    let mut direct = Vec::new();
+    let mut groups = Vec::new();
+    for set in sets.as_array().ok_or(InvalidQueryDocument)? {
+        let required = set["required"].as_bool().ok_or(InvalidQueryDocument)?;
+        let options = set["options"].as_array().ok_or(InvalidQueryDocument)?;
+        if let [option] = options.as_slice() {
+            for id in option.as_array().ok_or(InvalidQueryDocument)? {
+                direct.push((id.as_str().ok_or(InvalidQueryDocument)?, required));
+            }
+        } else {
+            let mut group = Vec::new();
+            for option in options {
+                let [id] = option.as_array().ok_or(InvalidQueryDocument)?.as_slice() else {
+                    return Err(InvalidQueryDocument);
+                };
+                group.push(id.as_str().ok_or(InvalidQueryDocument)?);
+            }
+            groups.push(group);
+        }
+    }
+    if groups.is_empty() {
+        transport.associate_independent_dcql_response(&direct)
+    } else {
+        let groups = groups.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        transport.associate_one_of_dcql_response(&direct, &groups)
+    }
+}
+
 fn evaluation_transport(
     context: &Map<String, Value>,
     frozen: &FrozenFlowPresentationRequest,
@@ -1521,6 +1548,39 @@ mod tests {
             assert!(!is_dc_api_frozen_aggregate(&changed));
             assert!(!is_dc_api_sd_jwt(&changed));
             assert!(!is_dc_api_mdoc(&changed));
+        }
+    }
+
+    #[test]
+    fn frozen_sets_preserve_required_optional_and_alternative_slots() {
+        let sets = marty_oid4vp_contract::one_of_dcql_credential_sets(
+            &[("member", true), ("extra", false)],
+            &[&["badge", "license"]],
+        )
+        .unwrap();
+        let credentials =
+            ["member", "extra", "badge", "license"].map(|id| json!({"id":id,"format":"dc+sd-jwt"}));
+        let query = json!({"credentials":credentials,"credential_sets":sets});
+        let mut transport = Oid4vpEvaluationTransportV1 {
+            certificate_policy_bindings: Vec::new(),
+            credential_authority: None,
+            query_kind: QueryKind::Dcql,
+            query_digest: digest_query_document(&query).unwrap(),
+            query_document: query,
+            presentation_submission: None,
+            vp_token_raw: r#"{"member":["m"],"license":["l"]}"#.into(),
+            verifier_client_id: "https://verifier.example".into(),
+            request_nonce: "nonce".into(),
+        };
+        let selected = associate_frozen_sets(&transport, &sets).unwrap();
+        assert_eq!(selected.presentation_count, 2);
+        for raw in [
+            r#"{"member":["m"],"extra":["e"]}"#,
+            r#"{"badge":["b"],"license":["l"]}"#,
+            r#"{"member":["m"],"license":["l"],"extra":[]}"#,
+        ] {
+            transport.vp_token_raw = raw.into();
+            assert!(associate_frozen_sets(&transport, &sets).is_err());
         }
     }
 
