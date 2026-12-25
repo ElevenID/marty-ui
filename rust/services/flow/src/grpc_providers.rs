@@ -173,7 +173,10 @@ fn decode_policy_reference(
         alternative_requirements: if response.alternative_requirements_json.is_empty() {
             Vec::new()
         } else {
-            bounded_json(&response.alternative_requirements_json, "presentation_policy")?
+            bounded_json(
+                &response.alternative_requirements_json,
+                "presentation_policy",
+            )?
         },
         credential_requirements: bounded_json(
             &response.credential_requirements_json,
