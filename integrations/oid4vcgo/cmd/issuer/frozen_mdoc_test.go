@@ -168,6 +168,10 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 			mutate func(*frozenCredentialSetOperation)
 		}{
 			{"valid", true, nil},
+			{"singleton-on-aggregate-wire", false, func(op *frozenCredentialSetOperation) {
+				op.Items = op.Items[:1]
+				op.Query.Credentials = op.Query.Credentials[:1]
+			}},
 			{"pin-and-ca", true, func(op *frozenCredentialSetOperation) {
 				op.Items[0].RootsPEM = nil
 				op.Items[0].PinsPEM = []string{pinPEM(leaf)}
@@ -408,6 +412,24 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 				}
 			})
 		}
+		for _, tc := range []struct {
+			name string
+			root *x509.Certificate
+			pin  *x509.Certificate
+		}{
+			{"both-match", root, leaf},
+			{"only-pin-matches", otherRoot, leaf},
+			{"only-root-matches", root, otherLeafWithSameKey},
+		} {
+			t.Run(binding.ResponseMode+"/mixed-trust/"+tc.name, func(t *testing.T) {
+				op := valid
+				op.RootsPEM = []string{pinPEM(tc.root)}
+				op.PinsPEM = []string{pinPEM(tc.pin)}
+				if err := op.verify(); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
 		pinned := valid
 		pinned.RootsPEM, pinned.PinsPEM = nil, []string{pinPEM(leaf)}
 		for _, tc := range []struct {
@@ -417,7 +439,11 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 			{"valid", nil},
 			{"same-key-different-certificate", func(op *frozenMdocOperation) { op.PinsPEM = []string{pinPEM(otherLeafWithSameKey)} }},
 			{"CA-as-pin", func(op *frozenMdocOperation) { op.PinsPEM = []string{pinPEM(root)} }},
-			{"mixed-pin-and-root", func(op *frozenMdocOperation) { op.RootsPEM = []string{pinPEM(root)} }},
+			{"invalid-root-with-valid-pin", func(op *frozenMdocOperation) { op.RootsPEM = []string{pinPEM(leaf)} }},
+			{"wrong-pin-and-wrong-root", func(op *frozenMdocOperation) {
+				op.RootsPEM = []string{pinPEM(otherRoot)}
+				op.PinsPEM = []string{pinPEM(otherLeafWithSameKey)}
+			}},
 			{"malformed-pin", func(op *frozenMdocOperation) { op.PinsPEM = []string{"not a certificate"} }},
 			{"wrong-issuer", func(op *frozenMdocOperation) { op.IssuerID = "x509-sha256:wrong" }},
 			{"wrong-nonce", func(op *frozenMdocOperation) { op.Nonce = "wrong" }},
@@ -465,6 +491,9 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 			{"leaf-in-root-bundle", func(op *frozenMdocOperation) {
 				op.RootsPEM[0] += string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))
 			}},
+			{"invalid-pin-with-valid-root", func(op *frozenMdocOperation) { op.PinsPEM = []string{pinPEM(root)} }},
+			{"no-trust-source", func(op *frozenMdocOperation) { op.RootsPEM = nil }},
+			{"wrong-query", func(op *frozenMdocOperation) { op.QueryID = secondQueryID }},
 			{"malformed-root", func(op *frozenMdocOperation) { op.RootsPEM = []string{"not a certificate"} }},
 			{"doctype", func(op *frozenMdocOperation) { op.DocType = "other" }},
 			{"missing-claim", func(op *frozenMdocOperation) { op.Query.Credentials[0].Claims[0].Path = dcql.Path{dcql.PathKey(namespace), dcql.PathKey("missing")} }},

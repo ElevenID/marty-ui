@@ -972,113 +972,19 @@ type frozenMdocOperation struct {
 }
 
 func (op frozenMdocOperation) verify() error {
-	b := op.Binding
-	if op.QueryID == "" || op.DocType == "" || op.Nonce == "" ||
-		len(op.Token) > 3*1024*1024 || len(op.Query.Credentials) != 1 ||
-		op.Query.Credentials[0].ID != op.QueryID || op.Query.Credentials[0].Format != "mso_mdoc" ||
-		(len(op.RootsPEM) == 0) == (len(op.PinsPEM) == 0) || len(op.RootsPEM) > 64 || len(op.PinsPEM) > 64 {
+	if len(op.Query.Credentials) != 1 || op.Query.Credentials[0].Format != "mso_mdoc" {
 		return denied
 	}
-	binding, public, err := b.productionInputs()
-	if err != nil {
-		return denied
+	// Preserve the singleton wire contract and size limit. Use the same
+	// query-scoped issuer authorization as multi-credential presentations.
+	set := frozenCredentialSetOperation{
+		Binding: op.Binding, Query: op.Query, Nonce: op.Nonce, MaxClockSkew: op.MaxClockSkew,
+		Items: []frozenCredentialSetItem{{
+			QueryID: op.QueryID, Token: op.Token, IssuerID: op.IssuerID, DocType: op.DocType,
+			RootsPEM: op.RootsPEM, PinsPEM: op.PinsPEM,
+		}},
 	}
-	// Trust material comes only from the governed Core policy. A CA root
-	// and an exact signer pin are separate modes and never interchangeable.
-	var resolver verifier.MdocIssuerKeyResolver
-	var pin []byte
-	if len(op.RootsPEM) != 0 {
-		roots, err := frozenMdocRoots(op.RootsPEM)
-		if err != nil {
-			return denied
-		}
-		resolver = verifier.X5ChainIssuerKeyResolver{
-			Roots: roots,
-			// Core's governed certificate revocation and owner status
-			// checks cannot be replaced by worker-local network calls.
-			Revocation: certrevocation.NoCheck{},
-		}
-	} else {
-		certs, err := frozenMdocCertificates(op.PinsPEM)
-		if err != nil {
-			return denied
-		}
-		for _, leaf := range certs {
-			if leaf.IsCA {
-				return denied
-			}
-			fingerprint := sha256.Sum256(leaf.Raw)
-			if "x509-sha256:"+hex.EncodeToString(fingerprint[:]) == op.IssuerID {
-				if pin != nil && !bytes.Equal(pin, leaf.Raw) {
-					return denied
-				}
-				pin = leaf.Raw
-			}
-		}
-		if pin == nil {
-			return denied
-		}
-		binding.MdocIssuerPinDER = pin
-	}
-	result, err := verifier.VerifyFrozenHAIPResponse(context.Background(), binding, verifier.VerifyResponseRequest{
-		Query: op.Query,
-		Response: verifier.ParsedResponse{State: b.ResponseState, VPToken: map[string][]string{op.QueryID: {op.Token}}},
-		ExpectedNonce: op.Nonce,
-		Origin: b.Origin, ExpectedOrigins: b.ExpectedOrigins,
-		ResponseEncryptionPublicKey: public,
-		MdocIssuerKeys:              resolver,
-		IssuerAuthorized: func(_ context.Context, a verifier.IssuerAuthorization) error {
-			if a.Format != "mso_mdoc" || a.Type != op.DocType || a.CredentialQueryID != op.QueryID ||
-				!slices.Equal(a.MatchedTypes, []string{op.DocType}) {
-				return denied
-			}
-			if pin != nil {
-				if !bytes.Equal(a.IssuerPin, pin) || len(a.IssuerChain) != 0 || len(a.IssuerAnchor) != 0 {
-					return denied
-				}
-				return nil
-			}
-			if len(a.IssuerPin) != 0 || len(a.IssuerChain) == 0 ||
-				len(a.IssuerAnchor) == 0 || bytes.Equal(a.IssuerChain[0], a.IssuerAnchor) {
-				return denied
-			}
-			fingerprint := sha256.Sum256(a.IssuerChain[0])
-			if "x509-sha256:"+hex.EncodeToString(fingerprint[:]) != op.IssuerID {
-				return denied
-			}
-			return nil
-		},
-		MaxClockSkew: time.Duration(op.MaxClockSkew) * time.Second,
-		NoStatusCheck: true,
-	})
-	if err != nil || len(result.Credentials) != 1 || len(result.Discarded) != 0 ||
-		result.Credentials[0].CredentialQueryID != op.QueryID || result.Credentials[0].Format != "mso_mdoc" {
-		return denied
-	}
-	credential := result.Credentials[0]
-	if pin != nil && (!bytes.Equal(credential.IssuerPin, pin) || len(credential.IssuerChain) != 0 || len(credential.IssuerAnchor) != 0) {
-		return denied
-	}
-	return nil
-}
-
-func frozenMdocRoots(bundles []string) (*x509.CertPool, error) {
-	if len(bundles) == 0 || len(bundles) > 64 {
-		return nil, denied
-	}
-	certs, err := frozenMdocCertificates(bundles)
-	if err != nil {
-		return nil, denied
-	}
-	roots := x509.NewCertPool()
-	for _, root := range certs {
-		if !root.BasicConstraintsValid || !root.IsCA ||
-			(root.KeyUsage != 0 && root.KeyUsage&x509.KeyUsageCertSign == 0) {
-			return nil, denied
-		}
-		roots.AddCert(root)
-	}
-	return roots, nil
+	return set.verifyResponse(3 * 1024 * 1024)
 }
 
 func frozenMdocCertificates(bundles []string) ([]*x509.Certificate, error) {
@@ -1160,14 +1066,16 @@ func frozenMdocIssuerID(der []byte) string {
 }
 
 func (op frozenCredentialSetOperation) verify() error {
-	const maxCredentials = 64
-	// A credential-set query may select only one presentation. Preserve the
-	// aggregate-only operation for queries without credential sets.
-	minItems := 2
-	if len(op.Query.CredentialSets) != 0 {
-		minItems = 1
+	// Only a credential-set query can select a single item on this wire.
+	if len(op.Query.CredentialSets) == 0 && len(op.Items) < 2 {
+		return denied
 	}
-	if op.Nonce == "" || len(op.Items) < minItems || len(op.Items) > maxCredentials ||
+	return op.verifyResponse(262144)
+}
+
+func (op frozenCredentialSetOperation) verifyResponse(maxTokenBytes int) error {
+	const maxCredentials = 64
+	if op.Nonce == "" || len(op.Items) == 0 || len(op.Items) > maxCredentials ||
 		len(op.Query.Credentials) == 0 || len(op.Query.Credentials) > maxCredentials ||
 		op.Query.Validate() != nil {
 		return denied
@@ -1189,7 +1097,7 @@ func (op frozenCredentialSetOperation) verify() error {
 	for _, item := range op.Items {
 		query, exists := queries[item.QueryID]
 		if !exists || item.IssuerID == "" ||
-			item.Token == "" || len(item.Token) > 262144 ||
+			item.Token == "" || len(item.Token) > maxTokenBytes ||
 			len(item.RootsPEM) > 64 || len(item.PinsPEM) > 64 {
 			return denied
 		}
@@ -1351,6 +1259,16 @@ func (op frozenCredentialSetOperation) verify() error {
 	})
 	if err != nil || len(result.Discarded) != 0 || len(result.Credentials) != len(op.Items) {
 		return denied
+	}
+	if len(op.Items) == 1 && op.Items[0].DocType != "" {
+		item, credential := op.Items[0], result.Credentials[0]
+		if credential.CredentialQueryID != item.QueryID || credential.Format != "mso_mdoc" {
+			return denied
+		}
+		if pin := expected[item.QueryID][0].pin; pin != nil &&
+			(!bytes.Equal(credential.IssuerPin, pin) || len(credential.IssuerChain) != 0 || len(credential.IssuerAnchor) != 0) {
+			return denied
+		}
 	}
 	for id, items := range expected {
 		if next[id] != len(items) {

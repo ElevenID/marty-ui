@@ -326,4 +326,21 @@ checks real OpenBao custody and commit. The existing scoped OpenBao recovery tes
 
 ### Production encrypted response transport
 
-Flow uses the packaged OID4VCgo worker in `--open-haip-response` mode for both encrypted response routes. The worker validates the negotiated HAIP envelope before asking Flow to open the exact compact JWE through the tenant/flow/version-scoped Signing Keys provider. The same worker validates the authenticated JSON object, including duplicate member rejection. It has no network credentials, keys, tenant selector, or policy authority. Flow retains the exact authenticated bytes, state, origin, nonce, frozen query, and lifecycle checks. Presentation Policy still verifies credentials and applies trust, status, delegation and policy constraints; this is a transport cutover, not a replacement of those proof kernels.
+Flow uses the packaged OID4VCgo worker in `--open-haip-response` mode for both encrypted response routes. The worker validates the negotiated HAIP envelope before asking Flow to open the exact compact JWE through the tenant/flow/version-scoped Signing Keys provider. The same worker validates the authenticated JSON object, including duplicate member rejection. It has no network credentials, keys, tenant selector, or policy authority. Flow retains the exact authenticated bytes, state, origin, nonce, frozen query, and lifecycle checks. Presentation Policy applies trust, status, delegation and policy constraints.
+
+### Frozen HAIP credential proofs
+
+Policy submits the original DCQL query, verifier binding and presented tokens
+to the worker. Single mdocs and credential sets use the same OID4VCgo
+verification and issuer authorization logic. Each mdoc can have CA roots,
+exact signer pins or both. A pin must match the signer certificate and the
+selected query. Only a CA path can satisfy a query's CA restriction. Invalid
+trust material rejects the request even if another source could match.
+Core retains the governed certificate, revocation and freshness decisions.
+
+The singleton and aggregate operations have distinct replies and input
+limits. An aggregate can contain just one presentation when the saved query
+has credential sets. For a group requiring k alternatives, Flow offers every
+minimal k-member combination. The combined option limit is 64. Policy checks
+the selected credentials against the saved requirements and rejects discarded
+presentations.
