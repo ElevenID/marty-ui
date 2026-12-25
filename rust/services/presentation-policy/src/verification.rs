@@ -453,7 +453,6 @@ pub(crate) fn independent_optional_association(
         || !policy.holder_binding.required
         || policy.prerequisite_evidence_profile.is_some()
         || transport.credential_authority.is_some()
-        || !policy.alternative_requirements.is_empty()
         || transport
             .query_document
             .as_object()
@@ -462,11 +461,11 @@ pub(crate) fn independent_optional_association(
         return Err(invalid());
     }
     transport.validate_transport().map_err(|_| invalid())?;
-    let mut requirements = Vec::with_capacity(policy.credential_requirements.len());
+    let mut slots = Vec::new();
     let queries = transport.query_document["credentials"]
         .as_array()
         .ok_or_else(invalid)?;
-    for requirement in &policy.credential_requirements {
+    for requirement in requirements(policy) {
         if crate::policy_contract::is_inline_requirement(policy, requirement) {
             return Err(invalid());
         }
@@ -484,16 +483,33 @@ pub(crate) fn independent_optional_association(
         }) {
             return Err(invalid());
         }
-        requirements.push((id, requirement.required));
+        slots.push((id, requirement.required));
     }
-    let requirements = requirements
+    let direct = slots[..policy.credential_requirements.len()]
         .iter()
         .map(|(id, required)| (id.as_str(), *required))
         .collect::<Vec<_>>();
-    transport
-        .associate_independent_dcql_response(&requirements)
-        .map(Some)
-        .map_err(|_| invalid())
+    let mut members = slots[direct.len()..].iter();
+    let mut alternatives = Vec::new();
+    for group in &policy.alternative_requirements {
+        if group.min_satisfied != 1 {
+            return Err(invalid());
+        }
+        let ids = members
+            .by_ref()
+            .take(group.credential_requirements.len())
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>();
+        alternatives.push(ids);
+    }
+    let groups = alternatives.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    if groups.is_empty() {
+        transport.associate_independent_dcql_response(&direct)
+    } else {
+        transport.associate_one_of_dcql_response(&direct, &groups)
+    }
+    .map(Some)
+    .map_err(|_| invalid())
 }
 
 /// Only the full frozen worker and final owner refresh can construct this
@@ -575,9 +591,7 @@ impl AuthenticatedFrozenPolicyAggregate {
         let mut scoped_credentials = Vec::with_capacity(groups.len());
         // Preserve all policy requirements, including optional slots omitted
         // from the authenticated response. Core still evaluates each slot.
-        let template_ids = policy
-            .credential_requirements
-            .iter()
+        let template_ids = requirements(policy)
             .map(|requirement| {
                 (
                     format!("oid4vp-requirement:{}", requirement.id),
@@ -589,9 +603,7 @@ impl AuthenticatedFrozenPolicyAggregate {
             let [item] = group.as_slice() else {
                 return Err(failed("Ambiguous frozen aggregate policy authority"));
             };
-            let requirement = policy
-                .credential_requirements
-                .iter()
+            let requirement = requirements(policy)
                 .find(|requirement| requirement.id.to_string() == token.query_id)
                 .ok_or_else(|| failed("Frozen aggregate requirement missing"))?;
             let [credential] = item.material.policy_facts["credentials"]
@@ -638,7 +650,23 @@ impl AuthenticatedFrozenPolicyAggregate {
             return Err(failed("Frozen aggregate policy binding mismatch"));
         }
         let mut core_policy = crate::policy_contract::service_policy(policy);
-        let requirements = core_policy["credential_requirements"]
+        self.scope_slots(&mut core_policy)?;
+        for group in core_policy["alternative_requirements"]
+            .as_array_mut()
+            .ok_or(PresentationVerificationError::Unavailable)?
+        {
+            self.scope_slots(group)?;
+        }
+        // Do not relax this for raw facts, PE, managed prerequisites or a
+        // partially authenticated DCQL response.
+        core_policy["single_presentation"] = json!(false);
+        facts["policy"] = core_policy;
+        facts["credentials"] = json!(self.scoped_credentials);
+        Ok(())
+    }
+
+    fn scope_slots(&self, container: &mut Value) -> Result<(), PresentationVerificationError> {
+        let requirements = container["credential_requirements"]
             .as_array_mut()
             .ok_or(PresentationVerificationError::Unavailable)?;
         for requirement in requirements {
@@ -651,11 +679,6 @@ impl AuthenticatedFrozenPolicyAggregate {
             }
             requirement["credential_template_id"] = json!(selector);
         }
-        // Do not relax this for raw facts, PE, managed prerequisites or a
-        // partially authenticated DCQL response.
-        core_policy["single_presentation"] = json!(false);
-        facts["policy"] = core_policy;
-        facts["credentials"] = json!(self.scoped_credentials);
         Ok(())
     }
 
@@ -663,13 +686,29 @@ impl AuthenticatedFrozenPolicyAggregate {
         &self,
         result: &mut Value,
     ) -> Result<(), PresentationVerificationError> {
+        let mut remaining = self.template_ids.clone();
+        Self::restore_slots(result, &mut remaining)?;
+        if let Some(groups) = result.get_mut("alternative_results") {
+            for group in groups
+                .as_array_mut()
+                .ok_or(PresentationVerificationError::Unavailable)?
+            {
+                Self::restore_slots(group, &mut remaining)?;
+            }
+        }
+        if !remaining.is_empty() {
+            return Err(failed("Frozen aggregate result binding mismatch"));
+        }
+        Ok(())
+    }
+
+    fn restore_slots(
+        result: &mut Value,
+        remaining: &mut BTreeMap<String, String>,
+    ) -> Result<(), PresentationVerificationError> {
         let results = result["credential_results"]
             .as_array_mut()
             .ok_or(PresentationVerificationError::Unavailable)?;
-        if results.len() != self.template_ids.len() {
-            return Err(failed("Frozen aggregate result binding mismatch"));
-        }
-        let mut remaining = self.template_ids.clone();
         for credential in results {
             let selector = credential["credential_template_id"]
                 .as_str()
@@ -871,9 +910,7 @@ impl VerifiedFactsOrchestrator {
             let mut group = Vec::new();
             let item_profiles = if aggregate_sd_jwt || policy_aggregate {
                 let selection = selection.ok_or(PresentationVerificationError::Unavailable)?;
-                let requirement = policy
-                    .credential_requirements
-                    .iter()
+                let requirement = requirements(policy)
                     .find(|requirement| requirement.id.to_string() == selection.query_id)
                     .ok_or_else(|| failed("Aggregate query has no saved requirement"))?;
                 vec![requirement.trust_profile_id.or(policy.trust_profile_id)]
@@ -2268,7 +2305,7 @@ pub(crate) fn effective_trust_profiles(
     Ok(profiles.into_iter().collect())
 }
 
-fn requirements(
+pub(crate) fn requirements(
     policy: &PresentationPolicy,
 ) -> impl Iterator<Item = &crate::CredentialRequirement> {
     policy.credential_requirements.iter().chain(
@@ -2542,7 +2579,7 @@ fn frozen_credential_set_request(
                     .credential_requirements
                     .iter()
                     .any(|requirement| !requirement.required)))
-        || !policy.alternative_requirements.is_empty()
+        || (!optional_set && !policy.alternative_requirements.is_empty())
         || groups.len() != associated.tokens.len()
         || associated
             .tokens

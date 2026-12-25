@@ -595,7 +595,8 @@ impl SdJwtDcqlRequest {
             || transport.request_nonce.len() < MIN_NONCE_BYTES
             || transport.presentation_submission.is_some()
             || policy.status != PolicyStatus::Active
-            || !policy.alternative_requirements.is_empty()
+            || (!policy.alternative_requirements.is_empty()
+                && !crate::verification::has_dcql_credential_sets(request))
         {
             return Err(invalid());
         }
@@ -634,9 +635,7 @@ impl SdJwtDcqlRequest {
             {
                 return Err(invalid());
             }
-            let requirement = policy
-                .credential_requirements
-                .iter()
+            let requirement = crate::verification::requirements(policy)
                 .find(|requirement| requirement.id.to_string() == response.query_id)
                 .ok_or_else(invalid)?;
             if response.format == "mso_mdoc" {
