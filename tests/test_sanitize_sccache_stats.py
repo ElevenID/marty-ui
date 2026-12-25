@@ -67,5 +67,34 @@ class SanitizeSccacheStatsTest(unittest.TestCase):
         self.assertNotIn("private", missing.stderr)
 
 
+    def test_contracts_phase_capture_points_are_exact_and_safe(self):
+        root = Path(__file__).resolve().parents[1]
+        cli = [sys.executable, "scripts/ci/sanitize_sccache_stats.py"]
+        for phase in (
+            "before_contracts_workspace_compile",
+            "after_contracts_workspace_compile",
+            "after_contracts_standalone_compile",
+        ):
+            with self.subTest(phase=phase):
+                result = subprocess.run(
+                    [*cli, phase], cwd=root,
+                    input="Cache hits (Rust)  5\nCache location  secret\n",
+                    text=True, capture_output=True, check=True,
+                )
+                self.assertEqual(json.loads(result.stdout), {
+                    "schema_version": 1,
+                    "capture_point": phase,
+                    "counters": {"cache_hits_rust": 5},
+                })
+                self.assertNotIn("secret", result.stdout)
+        denied = subprocess.run(
+            [*cli, "private-path"], cwd=root, input="Cache hits  5\n",
+            text=True, capture_output=True, check=False,
+        )
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertEqual(denied.stdout, "")
+        self.assertNotIn("private-path", denied.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

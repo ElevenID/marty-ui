@@ -60,7 +60,11 @@ jobs:
           version: v0.16.0
       - name: Compile Rust service tests
         working-directory: rust
-        run: cargo test --locked --workspace --no-run
+        # The Flow graph has its own container compiler/cache lane.
+        run: cargo test --locked --workspace --no-run --exclude marty-flow-acceptance
+      - name: Warm exact standalone Contracts service binaries
+        working-directory: rust
+        run: cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins
       # Workspace-wide feature unification does not warm the three narrow
       # recovery graphs. Reuse the probe's build-only entrypoint on trusted
       # main; PR and merge-group jobs remain cache read-only.
