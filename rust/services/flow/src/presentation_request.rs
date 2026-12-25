@@ -208,6 +208,15 @@ pub async fn resolve_flow_presentation_policy(
     presentation_policy_id: &str,
     organization_id: &str,
 ) -> Result<ResolvedPresentationPolicy, FlowPresentationRequestError> {
+    resolve_for_transport(providers, presentation_policy_id, organization_id, false).await
+}
+
+pub(crate) async fn resolve_for_transport(
+    providers: &FlowProviderRegistry,
+    presentation_policy_id: &str,
+    organization_id: &str,
+    haip: bool,
+) -> Result<ResolvedPresentationPolicy, FlowPresentationRequestError> {
     if presentation_policy_id.trim().is_empty() || organization_id.trim().is_empty() {
         return Err(FlowPresentationRequestError::InvalidPolicy(
             "policy and organization are required".into(),
@@ -254,20 +263,36 @@ pub async fn resolve_flow_presentation_policy(
             ))
         }
     }
-    // A direct-only request would silently drop the saved group threshold.
-    // Keep this guard until request generation and Policy support the same groups.
-    if !policy.alternative_requirements.is_empty() {
-        return Err(FlowPresentationRequestError::InvalidPolicy(
-            "alternative credential groups require grouped presentation support".into(),
-        ));
+    let mut slots = policy.credential_requirements.iter().collect::<Vec<_>>();
+    let invalid =
+        || FlowPresentationRequestError::InvalidPolicy("unsupported credential group".into());
+    for group in &policy.alternative_requirements {
+        if !haip
+            || !policy.holder_binding_required
+            || policy.prerequisite_evidence_profile.is_some()
+        {
+            return Err(invalid());
+        }
+        let members = group["credential_requirements"]
+            .as_array()
+            .filter(|members| members.len() >= 2)
+            .ok_or_else(invalid)?;
+        let minimum = group["min_satisfied"].as_u64().ok_or_else(invalid)?;
+        if minimum == 0
+            || minimum > members.len() as u64
+            || slots.len() + members.len() > marty_oid4vp_contract::MAX_QUERY_REQUIREMENTS
+        {
+            return Err(invalid());
+        }
+        slots.extend(members);
     }
-    if policy.credential_requirements.is_empty() {
+    if slots.is_empty() {
         return Err(FlowPresentationRequestError::InvalidPolicy(
             "policy has no credential requirements".into(),
         ));
     }
-    let mut requirements = Vec::with_capacity(policy.credential_requirements.len());
-    for (index, requirement) in policy.credential_requirements.iter().enumerate() {
+    let mut requirements = Vec::with_capacity(slots.len());
+    for (index, requirement) in slots.into_iter().enumerate() {
         let object = requirement.as_object().ok_or_else(|| {
             FlowPresentationRequestError::InvalidPolicy(format!(
                 "requirement {index} must be an object"

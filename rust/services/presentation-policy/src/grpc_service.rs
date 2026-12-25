@@ -365,7 +365,12 @@ impl PresentationPolicyService for PresentationPolicyGrpcService {
         let result = evaluate_policy(self.verification.as_ref(), &policy, &evaluation)
             .await
             .map_err(http_status)?;
-        Ok(Response::new(evaluation_message(&result)?))
+        let message = if crate::verification::has_dcql_credential_sets(&evaluation) {
+            set_message(result)?
+        } else {
+            evaluation_message(&result)?
+        };
+        Ok(Response::new(message))
     }
 
     async fn health_check(
@@ -520,6 +525,27 @@ fn result_policy_revision(value: &Value) -> Result<PolicyRevision, Status> {
         version: identity.version,
         content_digest: identity.content_digest,
     })
+}
+
+/// Flow authenticates the submitted items, whereas Core also returns rows
+/// for unselected slots. Flow checks the exact set of IDs against its snapshot.
+pub(crate) fn set_message(mut value: Value) -> Result<PolicyEvaluationResponse, Status> {
+    let selected = value["credential_results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(
+            value["alternative_results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|group| group["credential_results"].as_array().into_iter().flatten()),
+        )
+        .filter(|slot| slot.get("signature_valid").is_some())
+        .cloned()
+        .collect::<Vec<_>>();
+    value["credential_results"] = Value::Array(selected);
+    evaluation_message(&value)
 }
 
 fn evaluation_message(value: &Value) -> Result<PolicyEvaluationResponse, Status> {

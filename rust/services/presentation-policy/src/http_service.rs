@@ -1420,6 +1420,8 @@ fn project_evaluation(
             });
             let status_evidence = evidence.filter(|_| status_checked == Some(true));
             json!({
+                "requirement_id": crate::verification::has_dcql_credential_sets(request)
+                    .then_some(&result["requirement_id"]),
                 "credential_template_id": result["credential_template_id"],
                 "satisfied": result["satisfied"],
                 "issuer_did": result["issuer_id"],
@@ -1440,6 +1442,41 @@ fn project_evaluation(
             })
         })
         .collect::<Vec<_>>();
+    // Preserve every scoped selector until restore_projection checks the
+    // complete inventory. Keep issuer identifiers and raw claims private.
+    let alternatives = native["alternative_results"]
+        .as_array()
+        .filter(|groups| !groups.is_empty())
+        .map(|groups| {
+            groups
+                .iter()
+                .map(|group| {
+                    let slots = group["credential_results"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|slot| {
+                            let signature = credential_evidence(verified, slot)
+                                .and_then(|item| item["signature_verified"].as_bool());
+                            json!({
+                                "signature_valid": signature,
+                                "authenticated_disclosures": authenticated_mdoc_disclosures(verified, slot),
+                                "requirement_id": slot["requirement_id"],
+                                "credential_template_id": slot["credential_template_id"],
+                                "satisfied": slot["satisfied"]
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    json!({
+                        "alternative_id": group["alternative_id"],
+                        "min_satisfied": group["min_satisfied"],
+                        "satisfied_count": group["satisfied_count"],
+                        "satisfied": group["satisfied"],
+                        "credential_results": slots
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
     let timestamp = native["evaluation_time_epoch_seconds"]
         .as_i64()
         .and_then(|seconds| marty_service_contracts::utc_timestamp::from_unix_parts(seconds, 0))
@@ -1454,6 +1491,7 @@ fn project_evaluation(
         "policy_id": native["policy_id"],
         "policy_name": native["policy_name"],
         "credential_results": credential_results,
+        "alternative_results": alternatives,
         (marty_oid4vp_contract::AUTHENTICATION_DIAGNOSTIC): bound_authentication_diagnostic(&native, request, verified, diagnostic),
         "total_requirements": native["total_requirements"],
         "satisfied_requirements": native["satisfied_requirements"],

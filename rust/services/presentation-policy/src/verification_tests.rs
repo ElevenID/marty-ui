@@ -1987,6 +1987,119 @@ mod bounded_sd_jwt_query_evidence {
             .await
             .is_err());
 
+        // One direct slot and two alternatives share a template. Only the
+        // answered member may contribute to the group's satisfied count.
+        let mut grouped = policy.clone();
+        let member = grouped.credential_requirements.pop().unwrap();
+        let mut other = member.clone();
+        other.id = Uuid::new_v4();
+        let other_id = other.id.to_string();
+        let alternative = crate::AlternativeRequirement {
+            id: Uuid::new_v4(),
+            name: "Membership".into(),
+            description: None,
+            credential_requirements: vec![member, other],
+            min_satisfied: 1,
+        };
+        grouped.alternative_requirements.push(alternative);
+        let mut grouped_request = request.clone();
+        let transport = grouped_request.oid4vp_transport.as_mut().unwrap();
+        let mut other_query = transport.query_document["credentials"][1].clone();
+        other_query["id"] = json!(other_id);
+        transport.query_document["credentials"]
+            .as_array_mut()
+            .unwrap()
+            .push(other_query);
+        transport.query_document["credential_sets"] =
+            marty_oid4vp_contract::one_of_dcql_credential_sets(
+                &[(fixture.query_id.as_str(), true)],
+                &[&[second_id.as_str(), other_id.as_str()]],
+            )
+            .unwrap();
+        transport.query_digest = digest_query_document(&transport.query_document).unwrap();
+        let material = fixture
+            .orchestrator
+            .verify_material(&grouped, &grouped_request)
+            .await
+            .unwrap();
+        assert!(crate::evaluate_verified_facts_for_policy(
+            material.policy_facts().clone(),
+            &grouped,
+            &grouped_request,
+        )
+        .is_err());
+        let result =
+            crate::evaluate_verified_material_for_policy(material, &grouped, &grouped_request)
+                .unwrap();
+        assert_eq!(result["decision"], "allow", "{result}");
+        let group = &result["alternative_results"][0];
+        assert_eq!(group["satisfied_count"], 1);
+        assert_eq!(group["credential_results"][0]["satisfied"], true);
+        assert_eq!(group["credential_results"][1]["satisfied"], false);
+        for slot in group["credential_results"].as_array().unwrap() {
+            assert_eq!(slot["credential_template_id"], "template-email");
+        }
+        grouped.alternative_requirements[0].min_satisfied = 2;
+        assert!(fixture
+            .orchestrator
+            .verify_material(&grouped, &grouped_request)
+            .await
+            .is_err());
+
+        // Move the original direct slot into the group. The same two signed
+        // presentations now satisfy exactly one of the three two-of-three options.
+        let first = grouped.credential_requirements.pop().unwrap();
+        grouped.alternative_requirements[0]
+            .credential_requirements
+            .push(first);
+        let ids = vec![
+            fixture.query_id.as_str(),
+            second_id.as_str(),
+            other_id.as_str(),
+        ];
+        let threshold = marty_oid4vp_contract::DcqlThresholdGroup { minimum: 2, ids };
+        let transport = grouped_request.oid4vp_transport.as_mut().unwrap();
+        transport.query_document["credential_sets"] =
+            marty_oid4vp_contract::threshold_dcql_credential_sets(&[], &[threshold]).unwrap();
+        transport.query_digest = digest_query_document(&transport.query_document).unwrap();
+        let material = fixture
+            .orchestrator
+            .verify_material(&grouped, &grouped_request)
+            .await
+            .unwrap();
+        let result =
+            crate::evaluate_verified_material_for_policy(material, &grouped, &grouped_request)
+                .unwrap();
+        assert_eq!(result["decision"], "allow", "{result}");
+        let group = &result["alternative_results"][0];
+        assert_eq!(group["min_satisfied"], 2);
+        assert_eq!(group["satisfied_count"], 2);
+        assert_eq!(group["credential_results"][1]["satisfied"], false);
+        assert_eq!(group["credential_results"][2]["satisfied"], true);
+        let wire = crate::grpc_service::set_message(result).unwrap();
+        let slots: Vec<Value> = serde_json::from_str(&wire.credential_results_json).unwrap();
+        assert_eq!(slots.len(), 2);
+        assert!(slots.iter().all(|slot| slot["signature_valid"] == true));
+        assert_eq!(slots[0]["requirement_id"], second_id);
+        assert_eq!(slots[1]["requirement_id"], fixture.query_id);
+
+        // Transport coverage cannot compensate for a failed member policy.
+        let mut constrained = grouped.clone();
+        let members = &mut constrained.alternative_requirements[0].credential_requirements;
+        let constraint = &mut members[0].requested_claims[0].constraints[0];
+        constraint.constraint_type = ConstraintType::Equals;
+        constraint.value = Some(json!("unmatched@example.invalid"));
+        let material = fixture
+            .orchestrator
+            .verify_material(&constrained, &grouped_request)
+            .await
+            .unwrap();
+        let result =
+            crate::evaluate_verified_material_for_policy(material, &constrained, &grouped_request)
+                .unwrap();
+        assert_ne!(result["decision"], "allow");
+        assert_eq!(result["alternative_results"][0]["satisfied_count"], 1);
+
         // Selecting a token instead of the complete raw response is never
         // sufficient at the orchestrator boundary.
         let mut selected_only = request.clone();

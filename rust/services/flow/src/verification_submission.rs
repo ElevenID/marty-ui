@@ -536,7 +536,10 @@ pub async fn prepare_verification_submission(
         ));
     }
     evaluation.validate_validity_for(&evaluation_request)?;
-    let authenticated = !evaluation.credential_results.is_empty()
+    let covers_selection = frozen.dcql_query.get("credential_sets").is_none()
+        || covers_frozen_selection(&associated, &evaluation.credential_results);
+    let authenticated = covers_selection
+        && !evaluation.credential_results.is_empty()
         && evaluation
             .credential_results
             .iter()
@@ -982,6 +985,24 @@ fn frozen_haip_binding(
     Ok(binding)
 }
 
+fn covers_frozen_selection(
+    associated: &marty_oid4vp_contract::AssociatedOid4vpResponse,
+    results: &[Value],
+) -> bool {
+    let mut remaining = associated
+        .tokens
+        .iter()
+        .map(|item| item.query_id.as_str())
+        .collect::<BTreeSet<_>>();
+    results.len() == associated.presentation_count
+        && results.iter().all(|slot| {
+            slot["requirement_id"]
+                .as_str()
+                .is_some_and(|id| remaining.remove(id))
+        })
+        && remaining.is_empty()
+}
+
 fn associate_frozen_sets(
     transport: &Oid4vpEvaluationTransportV1,
     sets: &Value,
@@ -991,31 +1012,41 @@ fn associate_frozen_sets(
 > {
     use marty_oid4vp_contract::Oid4vpContractError::InvalidQueryDocument;
 
+    let sets = sets.as_array().ok_or(InvalidQueryDocument)?;
     let mut direct = Vec::new();
     let mut groups = Vec::new();
-    for set in sets.as_array().ok_or(InvalidQueryDocument)? {
+    for (index, set) in sets.iter().enumerate() {
         let required = set["required"].as_bool().ok_or(InvalidQueryDocument)?;
         let options = set["options"].as_array().ok_or(InvalidQueryDocument)?;
-        if let [option] = options.as_slice() {
-            for id in option.as_array().ok_or(InvalidQueryDocument)? {
+        let first = options
+            .first()
+            .and_then(Value::as_array)
+            .ok_or(InvalidQueryDocument)?;
+        // The leading mandatory conjunction can also be an all-of group.
+        // Both have identical coverage. Policy checks the saved grouping.
+        if options.len() == 1 && (!required || (index == 0 && sets.len() > 1)) {
+            for id in first {
                 direct.push((id.as_str().ok_or(InvalidQueryDocument)?, required));
             }
         } else {
-            let mut group = Vec::new();
+            let mut ids = BTreeSet::new();
             for option in options {
-                let [id] = option.as_array().ok_or(InvalidQueryDocument)?.as_slice() else {
-                    return Err(InvalidQueryDocument);
-                };
-                group.push(id.as_str().ok_or(InvalidQueryDocument)?);
+                for id in option.as_array().ok_or(InvalidQueryDocument)? {
+                    ids.insert(id.as_str().ok_or(InvalidQueryDocument)?);
+                }
             }
-            groups.push(group);
+            groups.push(marty_oid4vp_contract::DcqlThresholdGroup {
+                minimum: first.len(),
+                ids: ids.into_iter().collect(),
+            });
         }
     }
+    // Rebuilding and comparing the entire canonical sets array rejects
+    // missing combinations, malformed options, and changed required flags.
     if groups.is_empty() {
         transport.associate_independent_dcql_response(&direct)
     } else {
-        let groups = groups.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        transport.associate_one_of_dcql_response(&direct, &groups)
+        transport.associate_threshold_dcql_response(&direct, &groups)
     }
 }
 
@@ -1574,6 +1605,13 @@ mod tests {
         };
         let selected = associate_frozen_sets(&transport, &sets).unwrap();
         assert_eq!(selected.presentation_count, 2);
+        let member = json!({"requirement_id":"member"});
+        let license = json!({"requirement_id":"license"});
+        let slots = [license, member.clone()];
+        assert!(covers_frozen_selection(&selected, &slots));
+        assert!(!covers_frozen_selection(&selected, &slots[..1]));
+        let repeated = [member.clone(), member];
+        assert!(!covers_frozen_selection(&selected, &repeated));
         for raw in [
             r#"{"member":["m"],"extra":["e"]}"#,
             r#"{"badge":["b"],"license":["l"]}"#,

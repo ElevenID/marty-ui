@@ -282,6 +282,14 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 					IssuerJWK: publicJWK(&sdIssuer.PublicKey), IssuerAlgorithm: "ES256", HolderAlgorithms: []string{"ES256"}},
 			},
 		}
+		twoOfThree := func(op *frozenCredentialSetOperation) {
+			third := op.Query.Credentials[1]
+			third.ID = "backup"
+			op.Query.Credentials = append(op.Query.Credentials, third)
+			op.Query.CredentialSets = []dcql.CredentialSetQuery{
+				{Options: [][]string{{queryID, sdQueryID}, {queryID, third.ID}, {sdQueryID, third.ID}}},
+			}
+		}
 		optional := false
 		for _, tc := range []struct {
 			name   string
@@ -289,6 +297,11 @@ func TestFrozenMdocProofWorker(t *testing.T) {
 			mutate func(*frozenCredentialSetOperation)
 		}{
 			{"ca-and-sd-jwt", true, nil},
+			{"mixed-two-of-three", true, twoOfThree},
+			{"missing-second-of-three", false, func(op *frozenCredentialSetOperation) {
+				twoOfThree(op)
+				op.Items = op.Items[:1]
+			}},
 			{"omit-optional-sd-jwt", true, func(op *frozenCredentialSetOperation) {
 				op.Query.CredentialSets = []dcql.CredentialSetQuery{
 					{Options: [][]string{{queryID}}},
