@@ -1248,9 +1248,26 @@ jobs:
                 "$artifacts" | tail -c 32768 >&2 || true
               exit "$status"
             }
+            # Keep the two feature graphs distinct. Record only bounded,
+            # allowlisted cumulative cache counters and wall-clock phase times.
+            record_contracts_cache() {
+              local capture_point="$1" counters
+              if [[ -n "${RUSTC_WRAPPER:-}" ]] &&
+                 counters=$(timeout 5s "$RUSTC_WRAPPER" --show-stats 2>/dev/null |
+                   python3 ../scripts/ci/sanitize_sccache_stats.py "$capture_point" 2>/dev/null); then
+                printf 'MARTY_CONTRACTS_CACHE_V1 %s\n' "$counters"
+              fi
+            }
+            record_contracts_cache before_contracts_workspace_compile
+            phase_start=$SECONDS
             cargo test --locked --workspace --no-run --exclude marty-flow-acceptance \
               --timings --message-format=json > "$artifacts" || show_compile_failure "$?"
+            printf 'MARTY_CONTRACTS_COMPILE_V1 {"phase":"workspace","duration_seconds":%d}\n' "$((SECONDS - phase_start))"
+            record_contracts_cache after_contracts_workspace_compile
+            phase_start=$SECONDS
             cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins --message-format=json >> "$artifacts" || show_compile_failure "$?"
+            printf 'MARTY_CONTRACTS_COMPILE_V1 {"phase":"standalone","duration_seconds":%d}\n' "$((SECONDS - phase_start))"
+            record_contracts_cache after_contracts_standalone_compile
           else
             echo "Unsupported Rust CI lane" >&2
             exit 2

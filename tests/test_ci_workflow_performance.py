@@ -4473,6 +4473,36 @@ def test_warm_cache_uses_the_same_rust_test_profile() -> None:
     } <= paths
 
 
+
+def test_contracts_warmer_and_phase_telemetry_keep_exact_build_graphs() -> None:
+    _, ci = _workflow(CI_PATH)
+    _, warm = _workflow(ROOT / ".github/workflows/warm-ci-caches.yml")
+    rust = ci["jobs"]["test-rust-services"]
+    script = next(
+        step["run"] for step in rust["steps"]
+        if step.get("name") == "Compile reusable Rust test executables"
+    )
+    commands = {step.get("name"): step["run"] for step in warm["jobs"]["rust"]["steps"] if "run" in step}
+    workspace = commands["Compile Rust service tests"]
+    standalone = commands["Warm exact standalone Contracts service binaries"]
+    assert workspace == "cargo test --locked --workspace --no-run --exclude marty-flow-acceptance"
+    assert standalone == (
+        "cargo build --locked -p marty-deployment-profile -p marty-compliance-profile "
+        "-p marty-verification-service --bins"
+    )
+    assert script.index("record_contracts_cache before_contracts_workspace_compile") < script.index(workspace)
+    assert script.index(workspace) < script.index("record_contracts_cache after_contracts_workspace_compile")
+    assert script.index("record_contracts_cache after_contracts_workspace_compile") < script.index(standalone)
+    assert script.index(standalone) < script.index("record_contracts_cache after_contracts_standalone_compile")
+    assert 'timeout 5s "$RUSTC_WRAPPER" --show-stats 2>/dev/null' in script
+    assert 'sanitize_sccache_stats.py "$capture_point" 2>/dev/null' in script
+    assert script.count("MARTY_CONTRACTS_COMPILE_V1") == 2
+    assert script.count('|| show_compile_failure "$?"') == 2
+    assert warm["jobs"]["rust"]["if"] == "vars.PRIVATE_FORKS_ENABLED != 'true' && (github.ref == 'refs/heads/main')"
+    assert warm["jobs"]["rust"]["env"]["SCCACHE_GHA_RW_MODE"] == "READ_WRITE"
+    assert rust["env"]["SCCACHE_GHA_RW_MODE"] == "READ_ONLY"
+
+
 def test_ephemeral_ci_reads_only_shared_python_and_browser_caches() -> None:
     _, ci = _workflow(CI_PATH)
     _, warm = _workflow(ROOT / ".github/workflows/warm-dependency-caches.yml")
