@@ -2491,11 +2491,9 @@ fn rejected_facts(
     })
 }
 
-/// Full HAIP verification admits singleton mdoc queries with either CA roots
-/// or direct issuer pins. Mixed trust sources and multiple queries retain
-/// mandatory dual proof; never represent a direct pin as an IACA. All inputs
-/// originate from trusted Flow transport or the authenticated credential and
-/// its governed profile.
+/// Bind the single mdoc to its full HAIP request. The worker keeps exact
+/// signer pins separate from CA paths even when a profile contains both.
+/// Multi-query verification uses the complete credential set below.
 fn frozen_mdoc_request(
     request: &EvaluatePresentationRequest,
     selection: Option<&marty_oid4vp_contract::AssociatedResponseToken>,
@@ -2511,8 +2509,7 @@ fn frozen_mdoc_request(
     ) else {
         return Ok(None);
     };
-    if certificate_policy.roots_pem().is_empty() == certificate_policy.pins_pem().is_empty()
-        || transport.query_kind != marty_oid4vp_contract::QueryKind::Dcql
+    if transport.query_kind != marty_oid4vp_contract::QueryKind::Dcql
         || transport.query_document["credentials"]
             .as_array()
             .is_none_or(|credentials| credentials.len() != 1)
