@@ -536,7 +536,10 @@ pub async fn prepare_verification_submission(
         ));
     }
     evaluation.validate_validity_for(&evaluation_request)?;
-    let authenticated = !evaluation.credential_results.is_empty()
+    let covers_selection = frozen.dcql_query.get("credential_sets").is_none()
+        || covers_frozen_selection(&associated, &evaluation.credential_results);
+    let authenticated = covers_selection
+        && !evaluation.credential_results.is_empty()
         && evaluation
             .credential_results
             .iter()
@@ -980,6 +983,24 @@ fn frozen_haip_binding(
         _ => return Err(invalid()),
     }
     Ok(binding)
+}
+
+fn covers_frozen_selection(
+    associated: &marty_oid4vp_contract::AssociatedOid4vpResponse,
+    results: &[Value],
+) -> bool {
+    let mut remaining = associated
+        .tokens
+        .iter()
+        .map(|item| item.query_id.as_str())
+        .collect::<BTreeSet<_>>();
+    results.len() == associated.presentation_count
+        && results.iter().all(|slot| {
+            slot["requirement_id"]
+                .as_str()
+                .is_some_and(|id| remaining.remove(id))
+        })
+        && remaining.is_empty()
 }
 
 fn associate_frozen_sets(
@@ -1584,6 +1605,13 @@ mod tests {
         };
         let selected = associate_frozen_sets(&transport, &sets).unwrap();
         assert_eq!(selected.presentation_count, 2);
+        let member = json!({"requirement_id":"member"});
+        let license = json!({"requirement_id":"license"});
+        let slots = [license, member.clone()];
+        assert!(covers_frozen_selection(&selected, &slots));
+        assert!(!covers_frozen_selection(&selected, &slots[..1]));
+        let repeated = [member.clone(), member];
+        assert!(!covers_frozen_selection(&selected, &repeated));
         for raw in [
             r#"{"member":["m"],"extra":["e"]}"#,
             r#"{"badge":["b"],"license":["l"]}"#,

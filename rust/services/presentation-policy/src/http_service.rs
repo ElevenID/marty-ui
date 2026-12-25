@@ -1420,6 +1420,8 @@ fn project_evaluation(
             });
             let status_evidence = evidence.filter(|_| status_checked == Some(true));
             json!({
+                "requirement_id": crate::verification::has_dcql_credential_sets(request)
+                    .then_some(&result["requirement_id"]),
                 "credential_template_id": result["credential_template_id"],
                 "satisfied": result["satisfied"],
                 "issuer_did": result["issuer_id"],
@@ -1454,7 +1456,11 @@ fn project_evaluation(
                         .into_iter()
                         .flatten()
                         .map(|slot| {
+                            let signature = credential_evidence(verified, slot)
+                                .and_then(|item| item["signature_verified"].as_bool());
                             json!({
+                                "signature_valid": signature,
+                                "authenticated_disclosures": authenticated_mdoc_disclosures(verified, slot),
                                 "requirement_id": slot["requirement_id"],
                                 "credential_template_id": slot["credential_template_id"],
                                 "satisfied": slot["satisfied"]

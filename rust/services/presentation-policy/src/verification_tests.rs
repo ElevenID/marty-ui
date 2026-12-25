@@ -2076,6 +2076,12 @@ mod bounded_sd_jwt_query_evidence {
         assert_eq!(group["satisfied_count"], 2);
         assert_eq!(group["credential_results"][1]["satisfied"], false);
         assert_eq!(group["credential_results"][2]["satisfied"], true);
+        let wire = crate::grpc_service::set_message(result).unwrap();
+        let slots: Vec<Value> = serde_json::from_str(&wire.credential_results_json).unwrap();
+        assert_eq!(slots.len(), 2);
+        assert!(slots.iter().all(|slot| slot["signature_valid"] == true));
+        assert_eq!(slots[0]["requirement_id"], second_id);
+        assert_eq!(slots[1]["requirement_id"], fixture.query_id);
 
         // Transport coverage cannot compensate for a failed member policy.
         let mut constrained = grouped.clone();
