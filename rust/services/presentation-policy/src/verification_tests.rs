@@ -5516,21 +5516,10 @@ mod real_mdoc_dcql_projection {
             .decode(fixture["transcript_b64"].as_str().unwrap())
             .unwrap();
         let certificate = fixture["certificate_pem"].as_str().unwrap().to_owned();
-        let authenticated = marty_verification::mdoc::verify_mdoc_presentation(
-            &response,
-            &transcript,
-            &[],
-            std::slice::from_ref(&certificate),
-        );
-        assert!(
-            authenticated.issuer_signature_valid
-                && authenticated.issuer_trusted
-                && authenticated.device_authentication_valid
-        );
-        let issuer = format!(
-            "x509-sha256:{}",
-            authenticated.document_evidence[0].issuer_certificate_sha256
-        );
+        // Pin the SHA-256 of the public fixture certificate independently of
+        // the response under test, including when a foreign anchor is supplied.
+        let issuer =
+            "x509-sha256:2ecfe9bce0e09fbf4e28845856193fc67bb4e21188d5321912570dabab00a0bf".into();
         let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).unwrap();
         let trust = Arc::new(MdocTrust {
             certificate: anchor.unwrap_or(certificate),
