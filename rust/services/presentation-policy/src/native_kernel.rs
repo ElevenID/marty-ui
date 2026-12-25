@@ -2,8 +2,6 @@ use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
 use marty_verification::credential_format::DetectedCredentialFormat;
-#[cfg(test)]
-use marty_verification::mdoc::verify_mdoc_presentation;
 use marty_verification::mdoc::{
     disclosed_claims, verify_mdoc_presentation_with_policy_at, MdocDocumentVerificationEvidence,
     MdocPresentationVerificationResult,
@@ -2928,11 +2926,13 @@ mod tests {
             "../../../../contracts/presentation-mdoc-lifecycle-behavior.json"
         ))
         .unwrap();
-        let result = verify_mdoc_presentation(
+        let foreign_pem = foreign["certificate_pem"].as_str().unwrap();
+        let foreign_policy = fixture_certificate_policy(foreign_pem);
+        let result = verify_mdoc_presentation_with_policy_at(
             &selective_bytes,
             &transcript,
-            &[],
-            &[foreign["certificate_pem"].as_str().unwrap().to_owned()],
+            &foreign_policy,
+            verification_context.verification_time,
         );
         assert!(result.issuer_signature_valid && result.device_authentication_valid);
         assert!(!result.issuer_trusted);
@@ -2968,11 +2968,11 @@ mod tests {
         documents[0].issuer_signed.issuer_auth.signature[0] ^= 1;
         corrupt.documents = Some(documents.try_into().unwrap());
         let corrupted = isomdl::cbor::to_vec(&corrupt).unwrap();
-        let result = verify_mdoc_presentation(
+        let result = verify_mdoc_presentation_with_policy_at(
             &corrupted,
             &transcript,
-            &[],
-            std::slice::from_ref(&certificate),
+            &certificate_policy,
+            verification_context.verification_time,
         );
         assert!(!result.issuer_signature_valid);
         assert!(rejected_mdoc_diagnostic(&result).is_none());
@@ -2981,8 +2981,12 @@ mod tests {
         assert!(selective_claims.get("family_name").is_none());
         let mut wrong_transcript = transcript;
         *wrong_transcript.last_mut().unwrap() ^= 1;
-        let result =
-            verify_mdoc_presentation(&selective_bytes, &wrong_transcript, &[], &[certificate]);
+        let result = verify_mdoc_presentation_with_policy_at(
+            &selective_bytes,
+            &wrong_transcript,
+            &certificate_policy,
+            verification_context.verification_time,
+        );
         assert!(result.issuer_signature_valid);
         assert!(!result.device_authentication_valid);
         let diagnostic = rejected_mdoc_diagnostic(&result).unwrap();
