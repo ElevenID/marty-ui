@@ -1440,6 +1440,37 @@ fn project_evaluation(
             })
         })
         .collect::<Vec<_>>();
+    // Preserve every scoped selector until restore_projection checks the
+    // complete inventory. Keep issuer identifiers and raw claims private.
+    let alternatives = native["alternative_results"]
+        .as_array()
+        .filter(|groups| !groups.is_empty())
+        .map(|groups| {
+            groups
+                .iter()
+                .map(|group| {
+                    let slots = group["credential_results"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|slot| {
+                            json!({
+                                "requirement_id": slot["requirement_id"],
+                                "credential_template_id": slot["credential_template_id"],
+                                "satisfied": slot["satisfied"]
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    json!({
+                        "alternative_id": group["alternative_id"],
+                        "min_satisfied": group["min_satisfied"],
+                        "satisfied_count": group["satisfied_count"],
+                        "satisfied": group["satisfied"],
+                        "credential_results": slots
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
     let timestamp = native["evaluation_time_epoch_seconds"]
         .as_i64()
         .and_then(|seconds| marty_service_contracts::utc_timestamp::from_unix_parts(seconds, 0))
@@ -1454,6 +1485,7 @@ fn project_evaluation(
         "policy_id": native["policy_id"],
         "policy_name": native["policy_name"],
         "credential_results": credential_results,
+        "alternative_results": alternatives,
         (marty_oid4vp_contract::AUTHENTICATION_DIAGNOSTIC): bound_authentication_diagnostic(&native, request, verified, diagnostic),
         "total_requirements": native["total_requirements"],
         "satisfied_requirements": native["satisfied_requirements"],
