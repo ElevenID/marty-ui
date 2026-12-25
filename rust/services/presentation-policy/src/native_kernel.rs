@@ -538,14 +538,12 @@ async fn verify_mdoc(
                 "mDoc OID4VCgo issuer or device proof rejected",
             ));
         }
-        let declared = crate::mdoc_external_status::declares_status(&mdoc_bytes);
         let (proof, status, until) = match crate::mdoc_external_status::resolve(
             &mdoc_bytes,
             &session_transcript,
             &certificate_policy,
             context.verification_time,
             started,
-            declared,
             context.external_status_fixture_transport.as_ref(),
         )
         .await
@@ -553,21 +551,16 @@ async fn verify_mdoc(
             Ok(verified) => verified,
             Err(()) => return Ok(rejected_mdoc("mDoc proof expired during status evaluation")),
         };
-        let failure = if status.not_revoked == Some(false) {
-            Some("The authenticated mdoc status is revoked")
-        } else {
-            None
-        };
         evidence.authenticated_mdoc_presentation = Some(proof);
         // A profile may require credential status from the managed owner even
         // when no external status was declared. Do not invent a second unknown
         // authority; the orchestrator applies the requirement after both lookups.
-        evidence.native_external_status = declared.then(|| status.clone());
+        evidence.status = status.clone().unwrap_or_default();
+        evidence.native_external_status = status;
         evidence.external_status_valid_until_epoch_seconds = until;
-        evidence.status = status;
-        if let Some(failure) = failure {
+        if evidence.status.not_revoked == Some(false) {
             evidence.verified = false;
-            evidence.failure_reason = Some(failure.into());
+            evidence.failure_reason = Some("The authenticated mdoc status is revoked".into());
             evidence.claims.clear();
         }
     }
@@ -2043,7 +2036,7 @@ fn invalid_native(detail: &str) -> PresentationVerificationError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ResolvedTrustProfile;
+    use crate::{certificate_policy::fixture_certificate_policy, ResolvedTrustProfile};
     use uuid::Uuid;
 
     fn sign_freshness_fixture_jwt(
@@ -2739,17 +2732,6 @@ mod tests {
         );
         bind_authenticated_jwt_credential_id(&mut without_jti, json!({}).as_object().unwrap());
         assert!(without_jti.authenticated_outer_jti.is_none());
-    }
-
-    fn fixture_certificate_policy(
-        certificate: &str,
-    ) -> marty_verification::certificate_policy::ResolvedCertificatePolicy {
-        let profile = crate::certificate_policy::public_fixture_profile(
-            json!({"trust_sources":[{"source_type":"PINNED_ISSUER","certificate_pem":certificate}]}),
-            Uuid::from_u128(1),
-            Uuid::from_u128(2),
-        );
-        crate::certificate_policy::resolve(&profile).unwrap()
     }
 
     #[test]
