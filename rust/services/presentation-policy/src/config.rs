@@ -66,6 +66,8 @@ pub enum PresentationPolicyConfigError {
 
 impl PresentationPolicyServiceConfig {
     pub fn from_env() -> Result<Self, PresentationPolicyConfigError> {
+        crate::certificate_revocation::snapshot()
+            .map_err(|_| invalid(crate::certificate_revocation::FILE_ENV))?;
         Self::from_values(std::env::vars())
     }
 

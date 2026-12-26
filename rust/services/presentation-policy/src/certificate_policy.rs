@@ -33,10 +33,15 @@ pub(crate) fn has_certificate_sources(profile: &ResolvedTrustProfile) -> bool {
 pub(crate) fn resolve(
     profile: &ResolvedTrustProfile,
 ) -> Result<ResolvedCertificatePolicy, PresentationVerificationError> {
-    let revocation = &profile.document["revocation_policy"];
-    if revocation["check_mode"] == "HARD_FAIL" && requests_certificate_revocation(profile) {
-        return Err(PresentationVerificationError::Failed("PRESENTATION_POLICY.UNSUPPORTED_CERTIFICATE_POLICY: this mdoc consumer has no provisioned certificate CRL/OCSP evidence; select a compatible TrustProfile or provision evidence support".into()));
-    }
+    let snapshot = crate::certificate_revocation::snapshot()
+        .map_err(|_| PresentationVerificationError::Unavailable)?;
+    resolve_with_snapshot(profile, snapshot)
+}
+
+pub(crate) fn resolve_with_snapshot(
+    profile: &ResolvedTrustProfile,
+    snapshot: &crate::certificate_revocation::Snapshot,
+) -> Result<ResolvedCertificatePolicy, PresentationVerificationError> {
     let document = serde_json::to_string(&profile.document)
         .map_err(|_| PresentationVerificationError::Unavailable)?;
     let digest =
@@ -45,35 +50,25 @@ pub(crate) fn resolve(
         .strip_prefix("sha256:")
         .ok_or(PresentationVerificationError::Unavailable)?
         .to_owned();
-    resolve_certificate_policy_json(&document, CertificatePolicyContext {
+    let policy = resolve_certificate_policy_json(&document, CertificatePolicyContext {
         organization_id: profile.organization_id.to_string(),
         purpose: "CREDENTIAL_ISSUER".into(),
         profile: ProfileReference { id: profile.id.to_string(), version, content_digest: digest },
-    }).map_err(|reason| PresentationVerificationError::Failed(format!("PRESENTATION_POLICY.UNSUPPORTED_CERTIFICATE_POLICY: {reason}; review and save the TrustProfile certificate rules")))
+    }).map_err(|reason| PresentationVerificationError::Failed(format!("PRESENTATION_POLICY.UNSUPPORTED_CERTIFICATE_POLICY: {reason}; review and save the TrustProfile certificate rules")))?;
+    snapshot.attach(profile, policy)
 }
 
-fn requests_certificate_revocation(profile: &ResolvedTrustProfile) -> bool {
-    let revocation = &profile.document["revocation_policy"];
-    revocation["check_crl"] == true
-        || revocation["check_ocsp"] == true
-        || profile.document["revocation_services"]["enabled_methods"]
-            .as_array()
-            .is_some_and(|methods| {
-                methods
-                    .iter()
-                    .any(|method| method == "CRL" || method == "OCSP")
-            })
-}
-
-pub(crate) fn warn_unavailable_certificate_revocation(
-    profile: &ResolvedTrustProfile,
+pub(crate) fn warn_soft_certificate_revocation(
+    policy: &ResolvedCertificatePolicy,
     evidence: &mut crate::CredentialVerificationEvidence,
 ) {
     if evidence.verified
-        && profile.document["revocation_policy"]["check_mode"] == "SOFT_FAIL"
-        && requests_certificate_revocation(profile)
+        && policy.requires_certificate_revocation_evidence()
+        && !policy.certificate_revocation_hard_fail()
     {
-        evidence.warnings.push("TrustProfile certificate revocation is unverified: this mdoc consumer has no provisioned CRL/OCSP evidence (SOFT_FAIL)".into());
+        evidence.warnings.push(
+            "TrustProfile certificate revocation uses SOFT_FAIL and may be unverified".into(),
+        );
     }
 }
 
@@ -269,12 +264,12 @@ mod tests {
             .to_string()
             .contains("no provisioned certificate CRL/OCSP evidence"));
         profile.document["revocation_policy"]["check_mode"] = json!("SOFT_FAIL");
-        assert!(resolve(&profile).is_ok());
+        let soft = resolve(&profile).unwrap();
         let mut evidence = crate::CredentialVerificationEvidence {
             verified: true,
             ..Default::default()
         };
-        warn_unavailable_certificate_revocation(&profile, &mut evidence);
+        warn_soft_certificate_revocation(&soft, &mut evidence);
         assert_eq!(evidence.warnings.len(), 1);
         profile.document["revocation_policy"]["check_mode"] = json!("HARD_FAIL");
         profile.document["revocation_services"]["enabled_methods"] = json!(["STATUS_LIST"]);
