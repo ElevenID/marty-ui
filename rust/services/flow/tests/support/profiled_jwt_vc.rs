@@ -26,6 +26,7 @@ pub fn policy(profile: JwtVcSecuringProfile) -> PresentationPolicyReference {
         holder_binding_required: true,
         prerequisite_evidence_profile: None,
         credential_authority: None,
+        alternative_requirements: Vec::new(),
         credential_requirements: vec![
             json!({"id":REQUIREMENT_ID,"credential_template_id":"template-1","required":true,"credential_payload_format":policy_credential_format(profile),"expected_securing_profile":profile,"requested_claims":[]}),
         ],

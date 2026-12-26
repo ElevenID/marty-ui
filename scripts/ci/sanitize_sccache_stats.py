@@ -29,7 +29,19 @@ def sanitize(lines: list[str]) -> dict[str, int]:
     return counters
 
 
+CAPTURE_POINTS = {
+    "after_reusable_host_compile_step",
+    "before_contracts_workspace_compile",
+    "after_contracts_workspace_compile",
+    "after_contracts_standalone_compile",
+}
+
+
 if __name__ == "__main__":
+    args = sys.argv[1:]
+    if len(args) > 1 or (args and args[0] not in CAPTURE_POINTS):
+        raise SystemExit("Unsupported cache capture point")
+    capture_point = args[0] if args else "after_reusable_host_compile_step"
     counters = sanitize(sys.stdin.readlines())
     if not counters:
         raise SystemExit("No allowlisted sccache counters available")
@@ -37,7 +49,7 @@ if __name__ == "__main__":
         json.dumps(
             {
                 "schema_version": 1,
-                "capture_point": "after_reusable_host_compile_step",
+                "capture_point": capture_point,
                 "counters": counters,
             },
             sort_keys=True,

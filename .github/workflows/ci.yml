@@ -52,6 +52,7 @@ jobs:
       early_workflow_contracts: ${{ steps.early-contracts.outputs.passed || 'false' }}
       all: ${{ steps.classify.outputs.all }}
       ui: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.ui || 'false' }}
+      ui_source_only: ${{ steps.classify.outputs.ui_source_only }}
       development_ui: ${{ steps.classify.outputs.ui }}
       website: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.website || 'false' }}
       website_only: ${{ steps.classify.outputs.website_only }}
@@ -60,6 +61,7 @@ jobs:
       python: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.python || 'false' }}
       rust: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.rust || 'false' }}
       rust_runtime: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.rust_runtime || 'false' }}
+      service_packages_only: ${{ steps.classify.outputs.service_packages_only }}
       acme_fixture_only: ${{ steps.classify.outputs.acme_fixture_only }}
       rust_matrix: ${{ steps.classify.outputs.rust_matrix }}
       openbao: ${{ steps.qualification.outputs.ready == 'true' && steps.classify.outputs.openbao || 'false' }}
@@ -94,6 +96,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           SOURCE_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
+          OID4VCGO_INTEROP: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
         run: |
           source scripts/ci/affected_components.sh
       - name: Install the pinned Rust formatter
@@ -116,7 +119,7 @@ jobs:
           set -euo pipefail
           while IFS= read -r -d '' path; do
             case "$path" in
-              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/ci/run-workspace-rust-test.sh|scripts/prepare_cold_rust_images.py|scripts/ci/cold_selfhost_image.py|tests/test_cold_selfhost_image.py|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|tests/test_private_native_workflows.py|tests/test_protected_services_artifact.py|tests/test_selfhost_release_preparation.py|.github/rust-public-cache/recipe.json|.github/rust-public-cache/release-recipe.json|docker/rust-build-base.Dockerfile|rust/Cargo.lock|scripts/ci/configure-dockerhub-mirror.sh|scripts/ci/public_rust_cache.py|tests/test_public_rust_cache.py|scripts/ci/early-workflow-contract-tests.txt)
+              .github/workflows/*|.github/actions/*|.github/scripts/private-forks.py|services/Dockerfile|services/Dockerfile.dockerignore|services/Dockerfile.migrations|services/Dockerfile.migrations.dockerignore|rust/services/Dockerfile.ci|rust/services/Dockerfile.ci.dockerignore|rust/services/*/Dockerfile|openbao/didcomm-authcrypt/Dockerfile|keycloak/openbao-provider/Dockerfile|scripts/build-rust-service-binaries.sh|docker/ui.Dockerfile|scripts/ci/install-release-ui-dependencies.sh|tests/test_common_kubernetes_image_strategy.py|scripts/ci/qualify-installer-compose-model.sh|scripts/ci/rust_contract_execution.sh|scripts/ci/run-workspace-rust-test.sh|scripts/prepare_cold_rust_images.py|scripts/ci/cold_selfhost_image.py|tests/test_cold_selfhost_image.py|scripts/ci/check_windows_custody_scope.py|scripts/package_windows_owner_source.py|tests/test_installer_compose_release_gate.py|tests/test_rust_contract_execution.py|tests/test_windows_owner_source_bundle.py|tests/test_private_native_workflows.py|tests/test_protected_services_artifact.py|tests/test_selfhost_release_preparation.py|.github/rust-public-cache/recipe.json|.github/rust-public-cache/release-recipe.json|docker/rust-build-base.Dockerfile|rust/Cargo.lock|scripts/ci/configure-dockerhub-mirror.sh|scripts/ci/public_rust_cache.py|tests/test_public_rust_cache.py|scripts/ci/affected_components.py|scripts/ci/affected_components.sh|tests/test_affected_components.py|scripts/ci/early-workflow-contract-tests.txt)
                 printf 'required=true\n' >> "$GITHUB_OUTPUT"
                 break
                 ;;
@@ -124,7 +127,7 @@ jobs:
           done < "$RUNNER_TEMP/ci-changed-paths"
       - name: Audit changed workflow policy before starting downstream jobs
         if: steps.early-policy.outputs.required == 'true'
-        uses: ElevenID/.github/.github/actions/open-source-audit@aaf415dcd5f18150741a46f70b5b9c8b0271cbb0
+        uses: ElevenID/.github/.github/actions/open-source-audit@f88250bdd601c613f1d65f34befdcc851d973133
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -202,7 +205,7 @@ jobs:
     # Preserve the existing required check identity for application/customer boundaries.
     name: Website Surface
     needs: [changes]
-    if: needs.changes.outputs.website == 'true'
+    if: needs.changes.outputs.website == 'true' && needs.changes.outputs.ui_source_only == 'false'
     runs-on: ubuntu-26.04
     timeout-minutes: 35
     defaults:
@@ -409,14 +412,22 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+          UI_SOURCE_ONLY: ${{ needs.changes.outputs.ui_source_only }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SOURCE_SHA: ${{ github.sha }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           node scripts/run-vitest-shard.mjs --plan 4 >/dev/null
 
           changed_tests=()
           if [[ -n "$BASE_SHA" ]]; then
-            git fetch --no-tags --depth=1 origin "$BASE_SHA"
-            mapfile -t changed_files < <(git diff --name-only --relative "$BASE_SHA" HEAD -- src)
+            if [[ "$UI_SOURCE_ONLY" == true ]]; then
+              [[ "$(git rev-list --parents -n 1 HEAD)" == "$SOURCE_SHA $BASE_SHA $HEAD_SHA" ]]
+            elif ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            fi
+            git diff --name-only -z --no-renames --relative "$BASE_SHA" HEAD -- src > "$RUNNER_TEMP/ui-paths"
+            mapfile -d '' -t changed_files < "$RUNNER_TEMP/ui-paths"
             for changed_file in "${changed_files[@]}"; do
               if [[ "$changed_file" =~ \.(test|spec)\.(ts|tsx)$ ]] && [[ -f "$changed_file" ]]; then
                 changed_tests+=("$changed_file")
@@ -430,6 +441,10 @@ jobs:
             done
           fi
 
+          if [[ "$UI_SOURCE_ONLY" == true && ${#changed_tests[@]} -eq 0 ]]; then
+            echo "::error::Scoped UI qualification requires a runnable test."
+            exit 1
+          fi
           bun x tsc -p tsconfig.build.json --noEmit &
           typecheck_pid=$!
           tests_pid=""
@@ -454,7 +469,7 @@ jobs:
   test-ui:
     name: UI Tests
     needs: [changes]
-    if: needs.changes.outputs.ui == 'true'
+    if: needs.changes.outputs.ui == 'true' && needs.changes.outputs.ui_source_only == 'false'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     defaults:
@@ -548,6 +563,7 @@ jobs:
             release/stack-lock.json
           cache-suffix: python-services-ubuntu26.04
       - name: Install dependencies
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
@@ -744,8 +760,17 @@ jobs:
         if: vars.PRIVATE_FORKS_ENABLED != 'true'
         shell: bash
         run: bash scripts/ci/optional-sccache-fallback.sh
+      - name: Restore the attested public compiler seed for OpenBao recovery
+        if: runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
       - name: Prepare Rust KMS operator before scoped provisioning probes
-        run: bash scripts/ci/prepare-native-model-operator.sh
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: bash scripts/ci/prepare-native-model-operator.sh --reuse-workspace-target
       - name: Prove disposable self-host Keycloak secret closure and token scopes
         shell: bash
         run: |
@@ -761,11 +786,12 @@ jobs:
           python3 scripts/probe_didcomm_openbao_file_storage.py
           python3 scripts/probe_selfhost_openbao_raft_bootstrap.py
           python3 scripts/probe_didcomm_openbao_ha.py
-      - name: Restore the attested public compiler seed for OpenBao recovery
-        if: runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Install the pinned public credential worker for live Issuance signing
+        run: bash scripts/ci/install-oid4vcgo-issuer.sh
       - name: Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore
         env:
           MARTY_OPENBAO_PROBE_IMAGE: marty-openbao-didcomm:ci
@@ -800,7 +826,7 @@ jobs:
   test-rust-services:
     name: Rust Service Tests (${{ matrix.lane }})
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -1077,6 +1103,14 @@ jobs:
           set -euo pipefail
           command -v bash
           command -v envsubst
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        if: matrix.lane != 'renewal-unit'
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Install the pinned public credential worker for Policy and Flow proof verification
+        if: matrix.lane != 'renewal-unit'
+        run: bash scripts/ci/install-oid4vcgo-issuer.sh
       - name: Restore the attested public compiler seed for Rust Contracts
         id: restore-public-rust-seed
         if: matrix.lane == 'contracts' && runner.arch == 'X64' && github.repository_id == '1140864197' && vars.PRIVATE_FORKS_ENABLED == 'true'
@@ -1215,9 +1249,26 @@ jobs:
                 "$artifacts" | tail -c 32768 >&2 || true
               exit "$status"
             }
+            # Keep the two feature graphs distinct. Record only bounded,
+            # allowlisted cumulative cache counters and wall-clock phase times.
+            record_contracts_cache() {
+              local capture_point="$1" counters
+              if [[ -n "${RUSTC_WRAPPER:-}" ]] &&
+                 counters=$(timeout 5s "$RUSTC_WRAPPER" --show-stats 2>/dev/null |
+                   python3 ../scripts/ci/sanitize_sccache_stats.py "$capture_point" 2>/dev/null); then
+                printf 'MARTY_CONTRACTS_CACHE_V1 %s\n' "$counters"
+              fi
+            }
+            record_contracts_cache before_contracts_workspace_compile
+            phase_start=$SECONDS
             cargo test --locked --workspace --no-run --exclude marty-flow-acceptance \
               --timings --message-format=json > "$artifacts" || show_compile_failure "$?"
+            printf 'MARTY_CONTRACTS_COMPILE_V1 {"phase":"workspace","duration_seconds":%d}\n' "$((SECONDS - phase_start))"
+            record_contracts_cache after_contracts_workspace_compile
+            phase_start=$SECONDS
             cargo build --locked -p marty-deployment-profile -p marty-compliance-profile -p marty-verification-service --bins --message-format=json >> "$artifacts" || show_compile_failure "$?"
+            printf 'MARTY_CONTRACTS_COMPILE_V1 {"phase":"standalone","duration_seconds":%d}\n' "$((SECONDS - phase_start))"
+            record_contracts_cache after_contracts_standalone_compile
           else
             echo "Unsupported Rust CI lane" >&2
             exit 2
@@ -1332,6 +1383,7 @@ jobs:
             exit 1
           fi
           grep -Fq 'self-signed passport signing is forbidden' <<<"$default_output"
+          node scripts/ci/check-packaged-issuer.mjs "$MARTY_SELFHOST_TEST_IMAGE"
       - name: Prove native migration and profile KMS custody on fresh databases
         if: matrix.lane == 'contracts'
         working-directory: rust
@@ -2361,7 +2413,7 @@ jobs:
   test-native-operator:
     name: Native KMS Operator (${{ matrix.arch }})
     needs: [changes]
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'
     runs-on: ${{ matrix.runner }}
     # Cold static compilation plus the required HTTPS/custody matrix exceeded
     # fifteen minutes while tests were still progressing. Keep all cases and
@@ -2404,6 +2456,11 @@ jobs:
           targets: ${{ matrix.target }}
       # Materialize private sources before the credential-free bounded target
       # fetch below. Both steps keep the same Cargo home and locked graph.
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         timeout-minutes: 5
@@ -2498,6 +2555,11 @@ jobs:
         with:
           toolchain: 1.95.0
           components: clippy
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -2539,6 +2601,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/public_rust_cache.py restore --repository "${{ github.repository }}"
       - name: Lint Rust services
+        env:
+          SERVICE_MATRIX: ${{ needs.changes.outputs.rust_matrix }}
+          SERVICE_PACKAGES_ONLY: ${{ needs.changes.outputs.service_packages_only }}
         working-directory: rust
         shell: bash
         run: |
@@ -2547,6 +2612,28 @@ jobs:
           # Clear it only in this shell; later tests retain the verified local wrapper.
           if [[ "$PRIVATE_FORKS_ENABLED" == true ]]; then
             unset RUSTC_WRAPPER
+          fi
+          if [[ "${SERVICE_PACKAGES_ONLY:-false}" == true ]]; then
+            [[ "$GITHUB_EVENT_NAME" == pull_request ]]
+            canonical=$(jq -ce 'select(type == "array" and length > 0 and . == unique and
+                  all(.[]; IN("applicant-stream", "compliance-profile", "device-registration", "notification", "revocation-profile")))' <<< "$SERVICE_MATRIX")
+            [[ "$SERVICE_MATRIX" == "$canonical" ]]
+            selected_groups=$(jq -er '.[]' <<< "$canonical")
+            # Preserve each existing group's feature resolution; do not
+            # let another group's features mask a scoped test or lint failure.
+            while IFS= read -r group; do
+              case "$group" in
+                applicant-stream) packages=(-p marty-applicant -p marty-event-stream) ;;
+                notification) packages=(-p marty-notification) ;;
+                revocation-profile) packages=(-p marty-revocation-profile) ;;
+                device-registration) packages=(-p marty-device-registration) ;;
+                compliance-profile) packages=(-p marty-compliance-profile) ;;
+                *) exit 1 ;;
+              esac
+              cargo test --locked "${packages[@]}"
+              cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
+            done <<< "$selected_groups"
+            exit 0
           fi
           cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test embedded ACME installer fixtures
@@ -3368,6 +3455,8 @@ jobs:
           done
           docker logs "$container"
           exit 1
+      - name: Check the dedicated issuer offline
+        run: node scripts/ci/check-packaged-issuer.mjs marty-issuance:ci
       - name: Smoke-test issuance image
         run: bash scripts/smoke-issuance-image.sh marty-issuance:ci
       - name: Smoke-test organization image with PostgreSQL and Redis
@@ -3659,7 +3748,7 @@ jobs:
     if: >-
       needs.changes.outputs.release == 'true' ||
       needs.changes.outputs.verification == 'true' ||
-      (needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true')
+      (needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false')
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
@@ -3690,7 +3779,7 @@ jobs:
           cache-suffix: python-services-ubuntu26.04
       - name: Install focused release policy test dependencies
         if: needs.changes.outputs.release_policy_test_only == 'true'
-        run: uv pip install --system pytest pytest-asyncio pyyaml jsonschema cryptography
+        run: uv pip install --system pytest pytest-xdist==3.8.0 pytest-asyncio pyyaml jsonschema cryptography
       - name: Install released test dependencies
         if: needs.changes.outputs.release_policy_test_only != 'true'
         shell: bash
@@ -3774,6 +3863,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true' && needs.changes.outputs.rollback_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true' && needs.changes.outputs.rollback_test_only != 'true' && needs.changes.outputs.didcomm_release_test_only != 'true'
         shell: bash
@@ -3794,7 +3888,7 @@ jobs:
       - name: Run focused release policy tests
         if: needs.changes.outputs.release_policy_test_only == 'true'
         run: >-
-          python -m pytest -q
+          python -m pytest -q -n 3 --dist=loadscope
           tests/test_ci_workflow_performance.py
           tests/test_oss_boundary.py
           tests/test_passport_supported_infra_images.py
@@ -3829,7 +3923,7 @@ jobs:
           EARLY_WORKFLOW_CONTRACTS: ${{ needs.changes.outputs.early_workflow_contracts }}
           HELM_CHART_SELECTED: ${{ needs.changes.outputs.helm_chart }}
           NATIVE_OPERATOR_SELECTED: >-
-            ${{ needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' }}
+            ${{ needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false' }}
           UI_DEPENDENCY_SECURITY_SELECTED: ${{ needs.changes.outputs.security }}
           PUBLIC_PROTOCOL_SELECTED: >-
             ${{ needs.changes.outputs.ui == 'true' ||
@@ -4191,6 +4285,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.95.0
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
       - name: Fetch locked private fork dependencies
         if: vars.PRIVATE_FORKS_ENABLED == 'true'
         shell: bash
@@ -4223,10 +4322,12 @@ jobs:
       WEBSITE_SELECTED: ${{ needs.changes.outputs.website }}
       WEBSITE_ONLY: ${{ needs.changes.outputs.website_only }}
       WEBSITE_RESULT: ${{ needs.test-website.result }}
+      UI_SOURCE_ONLY: ${{ needs.changes.outputs.ui_source_only }}
       UI_SELECTED: ${{ needs.changes.outputs.ui }}
       PYTHON_SELECTED: ${{ needs.changes.outputs.python }}
       RUST_SELECTED: ${{ needs.changes.outputs.rust }}
       RUST_RUNTIME_SELECTED: ${{ needs.changes.outputs.rust_runtime }}
+      SERVICE_PACKAGES_ONLY: ${{ needs.changes.outputs.service_packages_only }}
       ACME_FIXTURE_ONLY: ${{ needs.changes.outputs.acme_fixture_only }}
       RUST_MATRIX: ${{ needs.changes.outputs.rust_matrix }}
       OPENBAO_SELECTED: ${{ needs.changes.outputs.openbao }}
@@ -4318,12 +4419,21 @@ jobs:
           [[ "$WEBSITE_ONLY" == false ]]
           # The aggregate matrix result alone cannot prove all required lanes ran.
           # Accept only these exact plans and require the full plan in queue.
-          case "$RUST_SELECTED:$RUST_RUNTIME_SELECTED:$RUST_MATRIX" in
-            'true:true:["contracts","flow","selfhost"]'|'false:false:["contracts","flow","selfhost"]') ;;
-            'true:false:["contracts"]'|'true:false:["flow"]'|'true:false:["selfhost"]'|'true:false:["renewal-unit"]')
-              [[ "${{ github.event_name }}" == pull_request ]] ;;
-            *) echo 'Invalid Rust lane selection or matrix plan' >&2; exit 1 ;;
-          esac
+          if [[ "$SERVICE_PACKAGES_ONLY" == true ]]; then
+            [[ "${{ github.event_name }}" == pull_request &&
+               "$RUST_SELECTED" == true && "$RUST_RUNTIME_SELECTED" == false && "$ACME_FIXTURE_ONLY" == false ]]
+            canonical=$(jq -ce 'select(type == "array" and length > 0 and . == unique and
+                  all(.[]; IN("applicant-stream", "compliance-profile", "device-registration", "notification", "revocation-profile")))' <<< "$RUST_MATRIX")
+            [[ "$RUST_MATRIX" == "$canonical" ]]
+          else
+            [[ "$SERVICE_PACKAGES_ONLY" == false ]]
+            case "$RUST_SELECTED:$RUST_RUNTIME_SELECTED:$RUST_MATRIX" in
+              'true:true:["contracts","flow","selfhost"]'|'false:false:["contracts","flow","selfhost"]') ;;
+              'true:false:["contracts"]'|'true:false:["flow"]'|'true:false:["selfhost"]'|'true:false:["renewal-unit"]')
+                [[ "${{ github.event_name }}" == pull_request ]] ;;
+              *) echo 'Invalid Rust lane selection or matrix plan' >&2; exit 1 ;;
+            esac
+          fi
           if [[ "${{ github.event_name }}" == merge_group ]]; then
             [[ "$ROLLBACK_TEST_ONLY" == false && "$DIDCOMM_RELEASE_TEST_ONLY" == false ]]
             [[ "$RUST_SELECTED" == true && "$RUST_RUNTIME_SELECTED" == true &&
@@ -4339,14 +4449,22 @@ jobs:
             [[ "$private_skips" -eq "$expected_private_skips" ]]
           else
             require_result changes "$CHANGES_RESULT" success
-            require_selected test-website "$WEBSITE_RESULT" "$WEBSITE_SELECTED"
+            if [[ "$UI_SOURCE_ONLY" == true ]]; then
+              [[ "${{ github.event_name }}" == pull_request && "$UI_SELECTED" == true &&
+                 "$WEBSITE_SELECTED" == true && "$SECURITY_SELECTED" == true ]]
+              require_result test-website "$WEBSITE_RESULT" skipped
+              require_result test-ui "$UI_RESULT" skipped
+            else
+              [[ "$UI_SOURCE_ONLY" == false ]]
+              require_selected test-website "$WEBSITE_RESULT" "$WEBSITE_SELECTED"
+              require_selected test-ui "$UI_RESULT" "$UI_SELECTED"
+            fi
             require_selected fast-feedback "$FAST_FEEDBACK_RESULT" "$UI_SELECTED"
-            require_selected test-ui "$UI_RESULT" "$UI_SELECTED"
             require_selected test-credential-lifecycle-browser "$LIFECYCLE_BROWSER_RESULT" "$UI_SELECTED"
             require_selected test-services "$SERVICES_RESULT" "$PYTHON_SELECTED"
             require_selected test-rust-feature-probe "$RUST_FEATURE_RESULT" "$RUST_RUNTIME_SELECTED"
             general_rust_selected="$RUST_SELECTED"
-            if [[ "$ACME_FIXTURE_ONLY" == true ]]; then
+            if [[ "$ACME_FIXTURE_ONLY" == true || "$SERVICE_PACKAGES_ONLY" == true ]]; then
               general_rust_selected=false
             fi
             require_selected test-rust-services "$RUST_SERVICES_RESULT" "$general_rust_selected"
@@ -4362,7 +4480,7 @@ jobs:
             require_selected public-protocol-contract "$PUBLIC_PROTOCOL_RESULT" "$public_selected"
             release_selected=false
             if [[ "$RELEASE_SELECTED" == true || "$VERIFICATION_SELECTED" == true ||
-                  ( "$RUST_SELECTED" == true && "$ACME_FIXTURE_ONLY" == false ) ]]; then
+                  ( "$general_rust_selected" == true ) ]]; then
               release_selected=true
             fi
             require_selected test-release-contracts "$RELEASE_CONTRACTS_RESULT" "$release_selected"

@@ -289,3 +289,58 @@ OID4VCgo opener. Local and default limits remain 1 MiB. Flow allows
 base64url and JSON overhead only on the signing service HAIP decrypt
 response. Decoded plaintext is still limited to 1 MiB and visitor session
 controls to 4 KiB.
+
+
+### Managed SD-JWT and certificate-bearing mdoc issuance
+
+The installed `marty-oid4vcgo-issuer` worker is the sole assembly engine for
+ES256, ES384, EdDSA, RS256/384/512 and PS256/384/512 SD-JWT (both wire types) and certificate-bearing ES256/ES384 mdoc
+with P-256 device keys and nonempty claims. Native
+Issuance owns the reserved credential ID, exact issuer key version, authorization,
+status, holder proof, payload-bound grant, and credential commit. OID4VCgo owns
+the credential encoding and verifies the returned signature. The child has no
+network listener, database, private key, token or grant minter. It uses one
+bounded request, one raw signing input, one signature and one credential.
+The native caller never retries a selected operation with another engine.
+
+The same checksum-pinned worker is packaged into full, dedicated Issuance and
+acceptance images, including shared cold builds. Local prepared images require
+the separately compiled worker alongside Rust binaries:
+
+```sh
+CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o marty-oid4vcgo-issuer ./cmd/issuer
+```
+
+Managed ES256 and ES384 mdoc offers and managed SD-JWT offers without a persisted key binding must be reissued.
+Never attach the currently active key to an old offer. Missing certificates,
+device keys and empty mdoc element sets are rejected before signing. The issuer curve is independent of the P-256 device key. External providers
+use their resolved DID verification method and public key. The worker's RSA capabilities do not expand template or provider policy.
+The existing managed issuer registry admits RS256 only among RSA algorithms.
+RSA issuance requires at least 2048 bits. PSS uses a salt
+the length of the selected digest. This change leaves the verifier and
+wallet algorithm lists unchanged. Unsupported algorithms fail before signing. Rollback is a deployment rollback to the previous qualified
+release, not a second assembly attempt. The native worker integration gate
+checks the exact signed request, version-bound HTTP grant and independently
+verified output for both formats. The live wallet/transaction gate separately
+checks real OpenBao custody and commit. The existing scoped OpenBao recovery tests now exercise both workers with version-pinned, non-exportable Transit keys instead of their superseded native assembly tests; the mdoc DSC is issued over the real remote public key.
+
+### Production encrypted response transport
+
+Flow uses the packaged OID4VCgo worker in `--open-haip-response` mode for both encrypted response routes. The worker validates the negotiated HAIP envelope before asking Flow to open the exact compact JWE through the tenant/flow/version-scoped Signing Keys provider. The same worker validates the authenticated JSON object, including duplicate member rejection. It has no network credentials, keys, tenant selector, or policy authority. Flow retains the exact authenticated bytes, state, origin, nonce, frozen query, and lifecycle checks. Presentation Policy applies trust, status, delegation and policy constraints.
+
+### Frozen HAIP credential proofs
+
+Policy submits the original DCQL query, verifier binding and presented tokens
+to the worker. Single mdocs and credential sets use the same OID4VCgo
+verification and issuer authorization logic. Each mdoc can have CA roots,
+exact signer pins or both. A pin must match the signer certificate and the
+selected query. Only a CA path can satisfy a query's CA restriction. Invalid
+trust material rejects the request even if another source could match.
+Core retains the governed certificate, revocation and freshness decisions.
+
+The singleton and aggregate operations have distinct replies and input
+limits. An aggregate can contain just one presentation when the saved query
+has credential sets. For a group requiring k alternatives, Flow offers every
+minimal k-member combination. The combined option limit is 64. Policy checks
+the selected credentials against the saved requirements and rejects discarded
+presentations.

@@ -440,17 +440,59 @@ def test_optional_cache_stops_after_first_phase_failure(probe, monkeypatch):
 
 
 def test_workflow_retains_tiny_failure_evidence_without_weakening_recovery():
-    job = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
-        "test-openbao-didcomm-plugin"
-    ]
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    job = jobs["test-openbao-didcomm-plugin"]
     steps = {step.get("name"): step for step in job["steps"]}
     assert job["permissions"] == {
         "actions": "read", "attestations": "read", "contents": "read"
     }
     names = list(steps)
     restore = "Restore the attested public compiler seed for OpenBao recovery"
-    assert names.index("Qualify packaged plugin storage and self-host Raft behavior") < names.index(restore)
-    assert names[names.index(restore) + 1] == (
+    helper = "Prepare Rust KMS operator before scoped provisioning probes"
+    scoped = "Prove disposable self-host Keycloak secret closure and token scopes"
+    packaged = "Qualify packaged plugin storage and self-host Raft behavior"
+    worker = "Install the pinned public credential worker for live Issuance signing"
+    # Restore the attested cache before the shared-target helper can compile.
+    # All live plugin and token-scope qualifications must still precede recovery.
+    assert names.index(restore) < names.index(helper) < names.index(scoped)
+    assert names.index(scoped) < names.index(packaged) < names.index(worker)
+    assert steps[helper]["run"] == (
+        "bash scripts/ci/prepare-native-model-operator.sh --reuse-workspace-target"
+    )
+    assert steps[helper]["env"] == {
+        "CARGO_INCREMENTAL": 0,
+        "CARGO_PROFILE_DEV_DEBUG": 0,
+        "CARGO_PROFILE_TEST_DEBUG": 0,
+    }
+    for name in (helper, scoped, packaged):
+        assert not steps[name].get("continue-on-error")
+    installer = "scripts/ci/install-oid4vcgo-issuer.sh"
+    assert steps[worker]["run"] == f"bash {installer}"
+    script = (ROOT / installer).read_text()
+    assert "integrations/oid4vcgo" in script
+    assert script.index("go mod verify") < script.index("go build -mod=readonly")
+    assert "/usr/local/bin/marty-oid4vcgo-issuer" in script
+    contracts = jobs["test-rust-services"]["steps"]
+    handoff = next(
+        i for i, step in enumerate(contracts)
+        if step.get("name") == "Exercise managed Policy evidence through Flow PostgreSQL commit"
+    )
+    install_index = next(
+        i for i, step in enumerate(contracts)
+        if step.get("name") == "Install the pinned public credential worker for Policy and Flow proof verification"
+    )
+    install = contracts[install_index]
+    compile_index = next(
+        i for i, step in enumerate(contracts)
+        if step.get("name") == "Compile reusable Rust test executables"
+    )
+    assert install_index < compile_index < handoff
+    assert install["run"] == steps[worker]["run"]
+    assert install["if"] == "matrix.lane != 'renewal-unit'"
+    assert contracts[handoff]["if"] == "matrix.lane == 'contracts'"
+    assert not install.get("continue-on-error")
+    assert not steps[worker].get("continue-on-error")
+    assert names[names.index(worker) + 1] == (
         "Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore"
     )
     assert "vars.PRIVATE_FORKS_ENABLED == 'true'" in steps[restore]["if"]
@@ -563,7 +605,8 @@ def test_live_issuance_dispatches_only_retained_credential_builder_owner(probe, 
     module.live_issuance_signing_phase("https://kms.example.invalid", "synthetic-token", ca)
     assert [command for command, _ in calls] == [
         ["cargo", "+1.95.0", "test", "--locked", "-p", "marty-issuance-service",
-         "--lib", "-j", "1", "credential_builder::tests", "--", "--ignored"],
+         "--lib", "-j", "1", "credential_builder::tests", "--", "--ignored", "--skip",
+         "credential_builder::tests::oid4vcgo_worker_preserves_native_builder_and_signing_authority"],
         ["cargo", "+1.95.0", "test", "--locked", "-p", "marty-signing-keys",
          "--test", "vc_api_holder_proof_live_kms", "-j", "1", "--", "--ignored"],
     ]

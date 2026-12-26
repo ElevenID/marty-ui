@@ -420,15 +420,67 @@ pub struct IssuerKeyBinding {
     pub public_jwk: Value,
 }
 
+pub(super) fn issuer_key_material(key: &Value) -> Value {
+    if key["kty"] == "RSA" {
+        return serde_json::json!({"kty": "RSA", "n": key["n"], "e": key["e"]});
+    }
+    let mut public = serde_json::json!({
+        "kty": key["kty"], "crv": key["crv"], "x": key["x"]
+    });
+    if let Some(y) = key.get("y") {
+        public["y"] = y.clone();
+    }
+    public
+}
+
+/// Issuer keys accepted for each normalized worker format.
+pub(crate) enum WorkerKeyProfile {
+    Ec(&'static str, usize),
+    Ed25519,
+    Rsa,
+}
+
+pub(crate) fn worker_key_profile(algorithm: &str, format: &str) -> Option<WorkerKeyProfile> {
+    use WorkerKeyProfile::*;
+    match (algorithm, format) {
+        ("ES256", "dc+sd-jwt" | "mso_mdoc") => Some(Ec("P-256", 32)),
+        ("ES384", "dc+sd-jwt" | "mso_mdoc") => Some(Ec("P-384", 48)),
+        ("EdDSA", "dc+sd-jwt") => Some(Ed25519),
+        ("RS256" | "RS384" | "RS512" | "PS256" | "PS384" | "PS512", "dc+sd-jwt") => Some(Rsa),
+        _ => None,
+    }
+}
+
+impl WorkerKeyProfile {
+    /// Validate the stored public material and derive the wire signature size.
+    pub(super) fn signature_size(&self, key: &Value) -> Option<usize> {
+        let fields = key.as_object()?.len();
+        let decode = |name: &str| URL_SAFE_NO_PAD.decode(key[name].as_str()?).ok();
+        match *self {
+            Self::Ec(curve, width) if fields == 4 && key["kty"] == "EC" && key["crv"] == curve => {
+                (decode("x")?.len() == width && decode("y")?.len() == width).then_some(2 * width)
+            }
+            Self::Ed25519 if fields == 3 && key["kty"] == "OKP" && key["crv"] == "Ed25519" => {
+                (decode("x")?.len() == 32).then_some(64)
+            }
+            Self::Rsa if fields == 3 && key["kty"] == "RSA" => {
+                let n = decode("n")?;
+                let e = decode("e")?;
+                let bits = 8 * n.len() - n.first()?.leading_zeros() as usize;
+                (bits >= 2048 && n[0] != 0 && e.first()? != &0 && e.last()? & 1 == 1 && e != [1])
+                    .then_some(n.len())
+            }
+            _ => None,
+        }
+    }
+}
+
 impl IssuerKeyBinding {
-    fn capture(
+    pub(super) fn capture(
         issuer: &IssuerContext,
         format: &str,
     ) -> Result<Option<Self>, CredentialIssuanceError> {
-        if issuer.signing_service_id != "managed-openbao-transit"
-            || issuer.algorithm != "ES256"
-            || !matches!(format, "mso_mdoc" | "dc+sd-jwt")
-        {
+        if !issuer.requires_issuance_binding(format) {
             return Ok(None);
         }
         let invalid =
@@ -443,55 +495,41 @@ impl IssuerKeyBinding {
         if marty_key_material_policy::contains_private_key(key) {
             return Err(invalid());
         }
-        let public_jwk = serde_json::json!({
-            "kty": key["kty"], "crv": key["crv"], "x": key["x"], "y": key["y"]
-        });
+        let public_jwk = issuer_key_material(key);
         let binding = Self {
             key_reference,
             verification_method_id,
             version,
             public_jwk,
         };
-        if !binding.valid_public_key() {
+        if !binding.valid_public_key(&issuer.algorithm, format) {
             return Err(invalid());
         }
         Ok(Some(binding))
     }
 
-    fn valid_public_key(&self) -> bool {
+    fn valid_public_key(&self, algorithm: &str, format: &str) -> bool {
         !self.key_reference.trim().is_empty()
             && !self.verification_method_id.trim().is_empty()
             && self.version > 0
-            && self
-                .public_jwk
-                .as_object()
-                .is_some_and(|key| key.len() == 4)
-            && self.public_jwk["kty"] == "EC"
-            && self.public_jwk["crv"] == "P-256"
-            && ["x", "y"].iter().all(|name| {
-                self.public_jwk[*name].as_str().is_some_and(|value| {
-                    URL_SAFE_NO_PAD
-                        .decode(value)
-                        .is_ok_and(|point| point.len() == 32)
-                })
-            })
+            && worker_key_profile(algorithm, format)
+                .and_then(|profile| profile.signature_size(&self.public_jwk))
+                .is_some()
             && marty_crypto::jwk::PublicJwk::from_json(&self.public_jwk.to_string()).is_ok()
     }
 
     fn validate(&self, transaction: &CredentialTransaction) -> Result<(), CredentialIssuanceError> {
-        if !self.valid_public_key()
+        let algorithm = transaction.issuer_algorithm.as_deref().unwrap_or_default();
+        let format = remote_credential_format(&transaction.credential_payload_format)
+            .map_err(|_| CredentialIssuanceError::InvalidTransactionState)?;
+        if !self.valid_public_key(algorithm, &format)
             || transaction
                 .issuer_profile_id
                 .as_deref()
                 .is_none_or(str::is_empty)
             || transaction.issuer_did.as_deref().is_none_or(str::is_empty)
             || transaction.issuer_mode != "org_managed"
-            || transaction.issuer_algorithm.as_deref() != Some("ES256")
             || transaction.signing_service_id.as_deref() != Some("managed-openbao-transit")
-            || !matches!(
-                remote_credential_format(&transaction.credential_payload_format).as_deref(),
-                Ok("mso_mdoc" | "dc+sd-jwt")
-            )
         {
             return Err(CredentialIssuanceError::InvalidTransactionState);
         }
@@ -500,7 +538,7 @@ impl IssuerKeyBinding {
 }
 
 /// Bind a newly prepared offer before its atomic reservation. Existing
-/// unbound transactions continue through the legacy native issuer path.
+/// unbound managed worker offers require replacement before signing.
 pub(crate) fn bind_issuer_context(
     transaction: &mut CredentialTransaction,
     issuer: &IssuerContext,
@@ -519,8 +557,11 @@ pub(crate) fn validate_bound_issuer(
     transaction: &CredentialTransaction,
     issuer: &IssuerContext,
 ) -> Result<(), CredentialIssuanceError> {
+    let format = remote_credential_format(&transaction.credential_payload_format)?;
+    if transaction.issuer_key_binding.is_none() && issuer.requires_issuance_binding(&format) {
+        return Err(CredentialIssuanceError::InvalidTransactionState);
+    }
     if let Some(expected) = &transaction.issuer_key_binding {
-        let format = remote_credential_format(&transaction.credential_payload_format)?;
         if IssuerKeyBinding::capture(issuer, &format)?.as_ref() != Some(expected)
             || transaction.issuer_profile_id.as_deref() != Some(issuer.issuer_profile_id.as_str())
             || transaction.issuer_did.as_deref() != Some(issuer.issuer_did.as_str())
@@ -536,8 +577,15 @@ pub(crate) fn validate_bound_issuer(
 }
 
 impl IssuerContext {
+    pub(crate) fn requires_issuance_binding(&self, format: &str) -> bool {
+        self.signing_service_id == "managed-openbao-transit"
+            && worker_key_profile(&self.algorithm, format).is_some()
+    }
+
     pub(crate) fn managed_key_version(&self) -> Option<u64> {
-        if self.signing_service_id != "managed-openbao-transit" || self.algorithm != "ES256" {
+        if self.signing_service_id != "managed-openbao-transit"
+            || worker_key_profile(&self.algorithm, "dc+sd-jwt").is_none()
+        {
             return None;
         }
         self.raw_context
@@ -609,6 +657,7 @@ pub enum CredentialBuilderKind {
 
 #[derive(Clone, PartialEq)]
 pub struct CredentialBuildRequest {
+    pub issuer_key_binding: Option<IssuerKeyBinding>,
     pub organization_id: String,
     pub kind: CredentialBuilderKind,
     pub response_format: String,
@@ -1252,6 +1301,7 @@ pub(crate) async fn materialize_credential(
         transaction.selective_disclosure_claims.clone()
     };
     let build_request = CredentialBuildRequest {
+        issuer_key_binding: transaction.issuer_key_binding.clone(),
         organization_id: transaction.organization_id.clone(),
         kind: policy.kind,
         response_format: policy.response_format.clone(),
@@ -1946,6 +1996,41 @@ mod tests {
     }
 
     #[test]
+    fn unbound_managed_offers_require_reissue_before_proof_consumption() {
+        let mut offer = transaction();
+        let mut issuer = IssuerContext {
+            issuer_profile_id: "profile".into(),
+            issuer_did: "did:web:issuer.example".into(),
+            signing_service_id: "managed-openbao-transit".into(),
+            algorithm: "ES256".into(),
+            verification_method_id: None,
+            public_jwk: None,
+            certificate_chain: vec![],
+            raw_context: json!({}),
+        };
+        for (algorithm, format) in [
+            ("ES256", "w3c_vcdm_v2_sd_jwt"),
+            ("ES384", "w3c_vcdm_v2_sd_jwt"),
+            ("EdDSA", "w3c_vcdm_v2_sd_jwt"),
+            ("RS256", "w3c_vcdm_v2_sd_jwt"),
+            ("PS512", "w3c_vcdm_v2_sd_jwt"),
+            ("ES256", "mso_mdoc"),
+            ("ES384", "mso_mdoc"),
+        ] {
+            issuer.algorithm = algorithm.into();
+            offer.credential_payload_format = format.into();
+            assert_eq!(
+                super::validate_profile_issuer(&offer, &issuer),
+                Err(super::CredentialIssuanceError::InvalidTransactionState)
+            );
+        }
+        assert!(super::worker_key_profile("ES512", "dc+sd-jwt").is_none());
+        assert!(super::worker_key_profile("EdDSA", "mso_mdoc").is_none());
+        offer.credential_payload_format = "jwt_vc_json".into();
+        assert!(super::validate_profile_issuer(&offer, &issuer).is_ok());
+    }
+
+    #[test]
     fn credential_pipeline_debug_output_is_stable_and_fully_redacted() {
         fn canary_object(key: &str, value: &str) -> Value {
             Value::Object(Map::from_iter([(
@@ -2057,6 +2142,7 @@ mod tests {
             "request-issuer-jwk-k-canary",
         ];
         let request = CredentialBuildRequest {
+            issuer_key_binding: None,
             jwt_vc_signing_timing: None,
 
             organization_id: REQUEST_CANARIES[0].to_owned(),

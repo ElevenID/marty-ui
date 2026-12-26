@@ -20,6 +20,10 @@ on:
       - rust/services/signing-keys/src/registry.rs
       - rust/services/signing-keys/src/kms.rs
       - rust/services/issuance/src/credential*.rs
+      - rust/services/issuance/src/oid4vcgo_issuer.rs
+      - rust/crates/mdoc-status-binding/**
+      - services/Dockerfile
+      - rust/services/Dockerfile.ci
       - rust/services/issuance/src/initiation*.rs
       - rust/services/issuance/src/token*.rs
       - rust/services/issuance/src/proof_nonce.rs
@@ -29,6 +33,8 @@ on:
       - rust/services/presentation-policy/src/control_plane.rs
       - rust/services/presentation-policy/src/grpc_service.rs
       - rust/services/presentation-policy/src/native_kernel.rs
+      - rust/services/presentation-policy/src/sd_jwt_query.rs
+      - rust/services/presentation-policy/src/oid4vcgo_proof.rs
       - rust/services/presentation-policy/src/verification.rs
       - scripts/with_disposable_policy_owner_kms.py
       - rust/services/flow/src/callback_delivery.rs
@@ -76,6 +82,7 @@ jobs:
           tar -C "$work" -xzf "$work/bao.tgz" bao
           go mod download
           go mod verify
+          go test -mod=readonly -race ./cmd/issuer
           go test -mod=readonly github.com/idfoundry/oid4vcgo/openbao
           go test -mod=readonly -race -c -o "$work/transit" github.com/idfoundry/oid4vcgo/openbao/testdata
           env -i PATH="$work:$PATH" HOME="$work" "$work/transit" -test.v -test.timeout=90s
@@ -123,6 +130,8 @@ jobs:
           set -euo pipefail
           cargo test --locked --no-run -p marty-flow-acceptance --test public_demo_signing_live_kms --message-format=json-render-diagnostics |
             jq -r 'select(.target.name == "public_demo_signing_live_kms" and .executable != null) | .executable' > "$RUNNER_TEMP/acceptance-path"
+      - name: Install the packaged OID4VCgo worker for live Flow and Issuance tests
+        run: bash scripts/ci/install-oid4vcgo-issuer.sh
       - name: Verify wallet responses through Gateway, Flow and Signing Keys
         working-directory: integrations/oid4vcgo
         env:
@@ -141,6 +150,14 @@ jobs:
           go mod verify
           go vet -mod=readonly -tags=openbao_live ./...
           PATH="$work:$PATH" bash live.sh "$executable"
+      - name: Exercise the native Issuance builder with the packaged worker
+        env:
+          GOTOOLCHAIN: local
+          CARGO_NET_OFFLINE: ${{ vars.PRIVATE_FORKS_ENABLED == 'true' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          cd rust
+          cargo test --locked -p marty-issuance-service --lib credential_builder::tests::oid4vcgo_worker_preserves_native_builder_and_signing_authority -- --ignored --exact
       - name: Check request metadata, state, wallet errors, size limits and routing
         working-directory: rust
         env:

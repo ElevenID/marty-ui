@@ -13,11 +13,10 @@ use crate::{
         build_resolved_flow_presentation_request, freeze_flow_presentation_request,
     },
     request_object::resolve_oid4vp_client_identity,
-    resolve_flow_presentation_policy, FlowApiError, FlowInstanceRecord,
-    FlowPresentationRequestError, FlowProviderError, FlowProviderRegistry, FlowRequestObjectError,
-    Oid4vpProfile, RequestObjectOptions, RequestTransport, RequestUriMethod,
-    StartVerificationFlowRequest, VerificationRequestResponse, VerificationResponseType,
-    REQUEST_ALGORITHM, REQUEST_FORMAT, REQUEST_PURPOSE,
+    FlowApiError, FlowInstanceRecord, FlowPresentationRequestError, FlowProviderError,
+    FlowProviderRegistry, FlowRequestObjectError, Oid4vpProfile, RequestObjectOptions,
+    RequestTransport, RequestUriMethod, StartVerificationFlowRequest, VerificationRequestResponse,
+    VerificationResponseType, REQUEST_ALGORITHM, REQUEST_FORMAT, REQUEST_PURPOSE,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,13 +217,86 @@ pub(crate) async fn prepare_profiled_verification_start_with_id(
             .ok_or(FlowVerificationStartError::InvalidPolicy)?;
         // Resolve this graph once. Every retrieval uses this exact policy
         // revision and these Core artifacts, including generated query IDs.
-        let resolved =
-            resolve_flow_presentation_policy(providers, policy_id, &request.organization_id)
-                .await
-                .map_err(start_presentation_error)?;
-        let artifacts = build_resolved_flow_presentation_request(providers, &resolved)
+        let haip = request.oid4vp_profile == Oid4vpProfile::Haip;
+        let resolved = crate::presentation_request::resolve_for_transport(
+            providers,
+            policy_id,
+            &request.organization_id,
+            haip,
+        )
+        .await
+        .map_err(start_presentation_error)?;
+        let mut artifacts = build_resolved_flow_presentation_request(providers, &resolved)
             .await
             .map_err(start_presentation_error)?;
+        let alternatives = &resolved.policy.alternative_requirements;
+        let optional = resolved
+            .requirements
+            .iter()
+            .any(|(requirement, _)| requirement["required"] == false);
+        if haip && (optional || !alternatives.is_empty()) {
+            if !resolved.policy.holder_binding_required
+                || resolved.policy.prerequisite_evidence_profile.is_some()
+                || options.request_object.compatibility
+                    != crate::RequestObjectCompatibility::Standard
+            {
+                return Err(FlowVerificationStartError::InvalidPolicyReference);
+            }
+            let invalid = || FlowVerificationStartError::InvalidPolicyReference;
+            let queries = artifacts.dcql_query["credentials"]
+                .as_array()
+                .ok_or_else(invalid)?;
+            if queries.len() != resolved.requirements.len() {
+                return Err(invalid());
+            }
+            let mut slots = Vec::new();
+            for (requirement, _) in &resolved.requirements {
+                let id = requirement["id"].as_str().ok_or_else(invalid)?;
+                let required = requirement["required"].as_bool().ok_or_else(invalid)?;
+                let family = requirement["credential_payload_format"]
+                    .as_str()
+                    .ok_or_else(invalid)?;
+                let family = marty_verification::policy::canonical_credential_format(family);
+                let format = match family.as_str() {
+                    "SD_JWT_VC" => "dc+sd-jwt",
+                    "MDOC" => "mso_mdoc",
+                    _ => return Err(invalid()),
+                };
+                if !queries
+                    .iter()
+                    .any(|query| query["id"] == id && query["format"] == format)
+                {
+                    return Err(invalid());
+                }
+                slots.push((id, required));
+            }
+            let direct = &slots[..resolved.policy.credential_requirements.len()];
+            let mut groups = Vec::new();
+            for group in alternatives {
+                let members = group["credential_requirements"]
+                    .as_array()
+                    .ok_or_else(invalid)?;
+                let mut ids = Vec::new();
+                for member in members {
+                    ids.push(member["id"].as_str().ok_or_else(invalid)?);
+                }
+                let minimum = group["min_satisfied"]
+                    .as_u64()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .ok_or_else(invalid)?;
+                groups.push(marty_oid4vp_contract::DcqlThresholdGroup { minimum, ids });
+            }
+            artifacts.dcql_query["credential_sets"] = if groups.is_empty() {
+                marty_oid4vp_contract::independent_dcql_credential_sets(direct)
+            } else {
+                marty_oid4vp_contract::threshold_dcql_credential_sets(direct, &groups)
+            }
+            .map_err(|_| invalid())?;
+            let encoded = serde_json::to_vec(&artifacts.dcql_query).map_err(|_| invalid())?;
+            if encoded.len() > marty_oid4vp_contract::MAX_QUERY_DOCUMENT_BYTES {
+                return Err(invalid());
+            }
+        }
         certificate_policy_bindings = resolved.policy.certificate_policy_bindings.clone();
         if let Some(authority) = resolved.policy.credential_authority.as_ref() {
             if request

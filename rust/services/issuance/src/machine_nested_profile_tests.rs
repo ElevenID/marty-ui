@@ -29,6 +29,7 @@ impl DidSigner for ProfileSigner {
 fn input(jwk: Value) -> CredentialBuildRequest {
     let subject = format!("did:jwk:{}", URL_SAFE_NO_PAD.encode(jwk.to_string()));
     CredentialBuildRequest {
+        issuer_key_binding: None,
         organization_id: "profile-contract-organization".into(),
         kind: CredentialBuilderKind::JwtVcJson,
         response_format: "jwt_vc_json".into(),

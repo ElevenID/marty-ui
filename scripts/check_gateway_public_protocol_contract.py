@@ -581,9 +581,12 @@ def _assert_full_workspace_ci_owner(workflow: str) -> None:
         and "python3 scripts/ci/affected_components.py emit\n" in classifier
         and re.search(r"(?m)^    needs: \[changes\]$", service)
         and "acme_fixture_only=false" in classifier
+        and "service_packages_only=false" in classifier
+        and "      service_packages_only: ${{ steps.classify.outputs.service_packages_only }}\n" in changes
+        and '      SERVICE_PACKAGES_ONLY: ${{ needs.changes.outputs.service_packages_only }}\n' in gate
         and (
             "if: needs.changes.outputs.rust == 'true' && "
-            "needs.changes.outputs.acme_fixture_only != 'true'"
+            "needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'"
         ) in service
         and matrix_body == diagnostic_matrix
         and "cargo test --locked --workspace --no-run" in service
@@ -600,7 +603,7 @@ def _assert_full_workspace_ci_owner(workflow: str) -> None:
         and '"$RUST_MATRIX" == \'["contracts","flow","selfhost"]\' ]]' in gate
         and (
             '            general_rust_selected="$RUST_SELECTED"\n'
-            '            if [[ "$ACME_FIXTURE_ONLY" == true ]]; then\n'
+            '            if [[ "$ACME_FIXTURE_ONLY" == true || "$SERVICE_PACKAGES_ONLY" == true ]]; then\n'
             '              general_rust_selected=false\n'
             '            fi\n'
             '            require_selected test-rust-services "$RUST_SERVICES_RESULT" "$general_rust_selected"'

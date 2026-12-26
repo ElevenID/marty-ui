@@ -91,6 +91,7 @@ impl PresentationPolicyProvider for FixtureProviders {
             id: policy.into(),
             organization_id: "org-1".into(),
             status: "active".into(),
+            alternative_requirements: Vec::new(),
             credential_requirements: vec![
                 json!({"id":"member", "credential_template_id":"template-1",
                 "requested_claims":[{"claim_name":"given_name","required":true}]}),

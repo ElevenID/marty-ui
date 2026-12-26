@@ -101,6 +101,8 @@ pub struct VerifiedPolicyMaterial {
     pub(crate) authenticated_sd_jwt_query: Option<crate::AuthenticatedSdJwtQueryEvidence>,
     pub(crate) authenticated_sd_jwt_presentation:
         Option<crate::AuthenticatedSdJwtPresentationEvidence>,
+    pub(crate) authenticated_frozen_aggregate:
+        Option<crate::verification::AuthenticatedFrozenPolicyAggregate>,
     pub(crate) managed_credential_authority: Option<crate::VerifiedManagedCredentialAuthority>,
     /// Retained only from a live native external-status proof. It is neither a
     /// caller fact nor a serialized authority constructor.
@@ -116,6 +118,7 @@ impl VerifiedPolicyMaterial {
             authenticated_issuer: None,
             authenticated_sd_jwt_query: None,
             authenticated_sd_jwt_presentation: None,
+            authenticated_frozen_aggregate: None,
             managed_credential_authority: None,
             external_status_valid_until_epoch_micros: None,
         }
@@ -639,9 +642,19 @@ pub fn evaluate_verified_material_for_policy(
         authenticated_issuer,
         authenticated_sd_jwt_query,
         authenticated_sd_jwt_presentation,
+        authenticated_frozen_aggregate,
         managed_credential_authority,
         external_status_valid_until_epoch_micros,
     } = material;
+    // A credential-set response must not authorize through caller-supplied
+    // facts, including the case where only one required credential was selected.
+    if crate::verification::has_dcql_credential_sets(request)
+        && authenticated_frozen_aggregate.is_none()
+    {
+        return Err(bad_request(
+            "PRESENTATION_POLICY.FROZEN_CREDENTIAL_SET_PROOF_REQUIRED",
+        ));
+    }
     if managed_credential_authority
         .as_ref()
         .is_some_and(|authority| {
@@ -715,6 +728,11 @@ pub fn evaluate_verified_material_for_policy(
     let authentication_diagnostic =
         object.remove(crate::verification::MDOC_AUTHENTICATION_DIAGNOSTIC);
     object.insert("policy".into(), service_policy(policy));
+    if let Some(aggregate) = authenticated_frozen_aggregate.as_ref() {
+        aggregate
+            .scope_for_core(policy, request, &mut policy_facts)
+            .map_err(verification_error)?;
+    }
     let output = evaluate_verified_facts_json(&policy_facts.to_string()).map_err(domain_error)?;
     let native: Value = serde_json::from_str(&output)
         .map_err(|_| service_unavailable("PRESENTATION_POLICY.INVALID_NATIVE_RESULT"))?;
@@ -738,6 +756,11 @@ pub fn evaluate_verified_material_for_policy(
         authenticated_outer_jti.as_deref(),
         authenticated_issuer.as_ref(),
     );
+    if let Some(aggregate) = authenticated_frozen_aggregate.as_ref() {
+        aggregate
+            .restore_projection(&mut result)
+            .map_err(verification_error)?;
+    }
     if let Some(query) = authenticated_sd_jwt_query.as_ref() {
         // Keep the precise observation from the sealed native query. The
         // adjacent facts/result JSON cannot supply or relabel this clock.
@@ -1397,6 +1420,8 @@ fn project_evaluation(
             });
             let status_evidence = evidence.filter(|_| status_checked == Some(true));
             json!({
+                "requirement_id": crate::verification::has_dcql_credential_sets(request)
+                    .then_some(&result["requirement_id"]),
                 "credential_template_id": result["credential_template_id"],
                 "satisfied": result["satisfied"],
                 "issuer_did": result["issuer_id"],
@@ -1417,6 +1442,41 @@ fn project_evaluation(
             })
         })
         .collect::<Vec<_>>();
+    // Preserve every scoped selector until restore_projection checks the
+    // complete inventory. Keep issuer identifiers and raw claims private.
+    let alternatives = native["alternative_results"]
+        .as_array()
+        .filter(|groups| !groups.is_empty())
+        .map(|groups| {
+            groups
+                .iter()
+                .map(|group| {
+                    let slots = group["credential_results"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|slot| {
+                            let signature = credential_evidence(verified, slot)
+                                .and_then(|item| item["signature_verified"].as_bool());
+                            json!({
+                                "signature_valid": signature,
+                                "authenticated_disclosures": authenticated_mdoc_disclosures(verified, slot),
+                                "requirement_id": slot["requirement_id"],
+                                "credential_template_id": slot["credential_template_id"],
+                                "satisfied": slot["satisfied"]
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    json!({
+                        "alternative_id": group["alternative_id"],
+                        "min_satisfied": group["min_satisfied"],
+                        "satisfied_count": group["satisfied_count"],
+                        "satisfied": group["satisfied"],
+                        "credential_results": slots
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
     let timestamp = native["evaluation_time_epoch_seconds"]
         .as_i64()
         .and_then(|seconds| marty_service_contracts::utc_timestamp::from_unix_parts(seconds, 0))
@@ -1431,6 +1491,7 @@ fn project_evaluation(
         "policy_id": native["policy_id"],
         "policy_name": native["policy_name"],
         "credential_results": credential_results,
+        "alternative_results": alternatives,
         (marty_oid4vp_contract::AUTHENTICATION_DIAGNOSTIC): bound_authentication_diagnostic(&native, request, verified, diagnostic),
         "total_requirements": native["total_requirements"],
         "satisfied_requirements": native["satisfied_requirements"],

@@ -129,6 +129,8 @@ pub struct PresentationPolicyReference {
         Option<marty_oid4vp_contract::trust_authority::CredentialAuthoritySnapshotV1>,
     #[serde(default)]
     pub credential_requirements: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternative_requirements: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -529,6 +531,19 @@ pub trait FlowKeyEnvelopeProvider: Send + Sync {
         Err(FlowProviderError::Unavailable {
             provider: "flow_key_envelope",
         })
+    }
+
+    /// Open a response for the frozen recipient. OID4VCgo validates the
+    /// envelope and authenticated JSON before the caller receives any data.
+    /// The provider retains exclusive custody of the decryption operation.
+    async fn open_haip_response(
+        &self,
+        organization_id: &str,
+        flow_instance_id: &str,
+        version: &str,
+        jwe: &str,
+    ) -> Result<Value, crate::FlowVerificationSubmissionError> {
+        crate::oid4vcgo_response::open(self, organization_id, flow_instance_id, version, jwe).await
     }
 
     async fn decrypt_haip_response(

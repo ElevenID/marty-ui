@@ -111,7 +111,7 @@ def test_draft_sources_have_preflight_without_satisfying_the_required_ci_gate() 
     assert feedback["if"] == "needs.changes.outputs.development_ui == 'true'"
     assert "secrets." not in yaml.safe_dump(feedback)
     assert not feedback.get("environment")
-    assert jobs["test-ui"]["if"] == "needs.changes.outputs.ui == 'true'"
+    assert jobs["test-ui"]["if"] == "needs.changes.outputs.ui == 'true' && needs.changes.outputs.ui_source_only == 'false'"
     assert jobs["test-credential-lifecycle-browser"]["if"] == "needs.changes.outputs.ui == 'true'"
 
     gate = jobs["ci-gate"]
@@ -127,7 +127,7 @@ def test_installed_operator_reuses_required_native_build_when_selected() -> None
     jobs = workflow["jobs"]
     native = jobs["test-native-operator"]
     assert native["if"] == (
-        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true'"
+        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'"
     )
     assert native["strategy"]["matrix"]["include"] == [
         {
@@ -891,12 +891,12 @@ done < "$SYNTHETIC_PATHS_FILE"
                 line.split("=", 1) for line in output.read_text().splitlines()
             )
             if (
-                key not in {"website", "website_only", "entrypoint_docs_only", "plan", "helm_chart"}
+                key not in {"ui_source_only", "website", "website_only", "entrypoint_docs_only", "plan", "helm_chart"}
                 and (include_rust_plan or key not in {"rust_runtime", "rust_matrix"})
                 and (include_rollback_plan or key != "rollback_test_only")
                 and (include_k8s_plan or key != "k8s_policy_test_only")
                 and (include_didcomm_plan or key != "didcomm_release_test_only")
-                and key not in {"release_policy_test_only", "acme_fixture_only"}
+                and key not in {"release_policy_test_only", "acme_fixture_only", "service_packages_only"}
             )
         }
         for output in (
@@ -1179,7 +1179,7 @@ def test_verified_contract_test_sources_select_contracts_only_on_pr(
     assert on_main["rust_matrix"] == '["contracts","flow","selfhost"]'
     jobs = _workflow(CI_PATH)[1]["jobs"]
     assert jobs["test-rust-services"]["if"] == (
-        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true'"
+        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'"
     )
     contract_steps = jobs["test-rust-services"]["steps"]
     [workspace_owner] = [
@@ -1545,6 +1545,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "all",
         "ui",
         "development_ui",
+        "ui_source_only",
         "website",
         "website_only",
         "entrypoint_docs_only",
@@ -1552,6 +1553,7 @@ def test_pull_request_classifier_is_conservative_and_merge_queue_is_complete() -
         "python",
         "rust",
         "rust_runtime",
+        "service_packages_only",
         "acme_fixture_only",
         "rust_matrix",
         "openbao",
@@ -1663,7 +1665,9 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
             selector = "development_ui" if name == "fast-feedback" else flag
             expected = f"needs.changes.outputs.{selector} == 'true'"
             if name in {"test-rust-services", "test-native-operator"}:
-                expected += " && needs.changes.outputs.acme_fixture_only != 'true'"
+                expected += " && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'"
+            if name in {"test-ui", "test-website"}:
+                expected += " && needs.changes.outputs.ui_source_only == 'false'"
             assert jobs[name]["if"] == expected
     assert set(gate["needs"]) == {
         "changes",
@@ -1736,12 +1740,14 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         for flag, names in groups.items():
             if flag in selected:
                 active.update(names)
-        if "acme_fixture_only" in selected:
+        if "ui_source_only" in selected:
+            active.difference_update({"test-ui", "test-website"})
+        if {"acme_fixture_only", "service_packages_only"} & selected:
             active.difference_update({"test-rust-services", "test-native-operator"})
         if selected & {"ui", "python", "rust", "release"}:
             active.add("public-protocol-contract")
         if selected & {"release", "verification"} or (
-            "rust" in selected and "acme_fixture_only" not in selected
+            "rust" in selected and not {"acme_fixture_only", "service_packages_only"} & selected
         ):
             active.add("test-release-contracts")
         results = {
@@ -1757,10 +1763,12 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
         )
         environment.update(selection_overrides or {})
         environment.setdefault("WEBSITE_ONLY", "false")
+        environment["SERVICE_PACKAGES_ONLY"] = str("service_packages_only" in selected).lower()
         environment["ACME_FIXTURE_ONLY"] = str("acme_fixture_only" in selected).lower()
         environment.setdefault("SHARED_SELFHOST_SELECTED", "false")
         environment.setdefault("SHARED_SELFHOST_RESULT", "skipped")
         environment["REPOSITORY_PRIVATE"] = str(repository_private).lower()
+        environment["UI_SOURCE_ONLY"] = str("ui_source_only" in selected).lower()
         environment["ENTRYPOINT_DOCS_ONLY"] = str(entrypoint_docs_only).lower()
         environment.setdefault("ROLLBACK_TEST_ONLY", "false")
         environment.setdefault("DIDCOMM_RELEASE_TEST_ONLY", "false")
@@ -1799,8 +1807,35 @@ def test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups()
     ):
         result = exercise(flags)
         assert result.returncode == 0, (flags, result.stdout, result.stderr)
+    paired = ("ui", "security", "ui_source_only")
+    assert exercise(paired).returncode == 0
+    assert exercise(paired, event="merge_group").returncode != 0
+    for name in ("fast-feedback", "test-credential-lifecycle-browser", "security", "public-protocol-contract"):
+        assert exercise(paired, {name: "skipped"}).returncode != 0
+    for name in ("test-ui", "test-website"):
+        assert exercise(("ui", "security"), {name: "skipped"}).returncode != 0
     assert exercise(("rust",), {"test-rust-services": "skipped"}).returncode != 0
     assert exercise(("rust",), leaf_only=True).returncode == 0
+    paired_flags = ("rust", "service_packages_only")
+    for scope_groups in (["applicant-stream"], ["notification"], ["revocation-profile"],
+                   ["device-registration"], ["compliance-profile"],
+                   ["applicant-stream", "device-registration"],
+                   ["applicant-stream", "compliance-profile", "device-registration", "notification", "revocation-profile"]):
+        paired_matrix = {"RUST_MATRIX": json.dumps(scope_groups, separators=(",", ":"))}
+        def paired_result(**kwargs):
+            return exercise(paired_flags, leaf_only=True, selection_overrides=paired_matrix, **kwargs)
+        assert paired_result().returncode == 0
+        assert paired_result(event="merge_group").returncode != 0
+        assert exercise(("rust",), leaf_only=True, selection_overrides=paired_matrix).returncode != 0
+        for job in ("rust-lint-policy", "rust-supply-chain", "public-protocol-contract"):
+            assert paired_result(overrides={job: "skipped"}).returncode != 0
+    assert exercise(paired_flags, leaf_only=True).returncode != 0
+    for invalid_matrix in ('[]', '["unknown"]', '["notification","notification"]',
+                           '["notification","applicant-stream"]', '["notification", "revocation-profile"]',
+                           '["notification","contracts"]'):
+        assert exercise(paired_flags, leaf_only=True, selection_overrides={
+            "RUST_MATRIX": invalid_matrix,
+        }).returncode != 0
     acme_flags = ("rust", "acme_fixture_only")
     assert exercise(acme_flags, leaf_only=True).returncode == 0
     assert exercise(acme_flags, leaf_only=True, overrides={"rust-lint-policy": "skipped"}).returncode != 0
@@ -2052,7 +2087,7 @@ def test_independent_rust_lanes_remain_required_without_transferring_builds() ->
     assert probe["needs"] == ["changes"]
     assert probe["if"] == "needs.changes.outputs.rust_runtime == 'true'"
     assert jobs["test-rust-services"]["if"] == (
-        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true'"
+        "needs.changes.outputs.rust == 'true' && needs.changes.outputs.acme_fixture_only != 'true' && needs.changes.outputs.service_packages_only == 'false'"
     )
     lint = jobs["rust-lint-policy"]
     assert lint["if"] == "needs.changes.outputs.rust == 'true'"
@@ -2168,8 +2203,15 @@ def test_native_operator_acquires_locked_targets_before_single_offline_execution
     fetch = next(step for step in steps if step.get("name") == "Fetch locked native operator dependencies")
     exercise = next(step for step in steps if step.get("name") == "Exercise the static native operator against real HTTPS")
     position = steps.index(fetch)
-    assert steps[position - 2]["uses"] == "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8"
-    assert steps[position - 2]["with"] == {"toolchain": "1.95.0", "targets": "${{ matrix.target }}"}
+    assert steps[position - 3]["uses"] == "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8"
+    assert steps[position - 3]["with"] == {"toolchain": "1.95.0", "targets": "${{ matrix.target }}"}
+    assert steps[position - 2] == {
+        "name": "Seed exact Application public PKI Git objects",
+        "if": "vars.PRIVATE_FORKS_ENABLED == 'true'",
+        "shell": "bash",
+        "working-directory": "${{ github.workspace }}",
+        "run": "python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock",
+    }
     assert steps[position - 1] == {
         "name": "Fetch locked private fork dependencies",
         "if": "vars.PRIVATE_FORKS_ENABLED == 'true'",
@@ -3408,8 +3450,9 @@ def test_focused_release_policy_tests_keep_the_full_protected_path() -> None:
     steps = {step.get("name"): step for step in release["steps"]}
     for name in ("Install focused release policy test dependencies", "Run focused release policy tests"):
         assert steps[name]["if"] == "needs.changes.outputs.release_policy_test_only == 'true'"
+    assert "pytest-xdist==3.8.0" in steps["Install focused release policy test dependencies"]["run"].split()
     assert steps["Run focused release policy tests"]["run"].split() == [
-        "python", "-m", "pytest", "-q",
+        "python", "-m", "pytest", "-q", "-n", "3", "--dist=loadscope",
         "tests/test_ci_workflow_performance.py",
         "tests/test_oss_boundary.py",
         "tests/test_passport_supported_infra_images.py",
@@ -4147,7 +4190,7 @@ def test_ui_timing_refresh_checks_actual_reports(tmp_path: Path, scenario: str) 
         )
 
 
-def test_advanced_codeql_keeps_full_merge_and_scheduled_coverage() -> None:
+def test_codeql_is_manual_only_and_keeps_full_analysis() -> None:
     rust_source, rust_workflow = _workflow(
         ROOT / ".github" / "workflows" / "codeql-rust.yml"
     )
@@ -4166,15 +4209,11 @@ def test_advanced_codeql_keeps_full_merge_and_scheduled_coverage() -> None:
         (ROOT / ".github" / "stack-tag-policy.json").read_text(encoding="utf-8")
     )
 
-    assert "merge_group:" in rust_source
-    assert "merge_group:" in actions_source
-    assert "schedule:" in rust_source
-    assert "schedule:" in actions_source
-    assert "github.event_name == 'schedule'" in rust_source
     rust_events = rust_workflow.get("on") or rust_workflow[True]
     actions_events = actions_workflow.get("on") or actions_workflow[True]
-    assert rust_events["pull_request"] == {"branches": ["main"]}
-    assert actions_events["pull_request"] == {"branches": ["main"]}
+    # No PR, merge queue, push, or scheduled CodeQL runner expenditure.
+    assert rust_events == {"workflow_dispatch": None}
+    assert actions_events == {"workflow_dispatch": None}
     rust_job = rust_workflow["jobs"]["analyze-rust"]
     actions_job = actions_workflow["jobs"]["analyze-actions"]
     for job in (rust_job, actions_job):
@@ -4206,6 +4245,15 @@ def test_advanced_codeql_keeps_full_merge_and_scheduled_coverage() -> None:
             assert proof["if"] == "steps.scope.outputs.test_only_candidate == 'true'"
             assert "--emit-verified-flow-tests" in proof["with"]["script"]
             assert "--emit-verified-selfhost-tests" in proof["with"]["script"]
+            assert "--emit-reviewed-service-tests" in proof["with"]["script"]
+            assert "--emit-verified-leaves" in proof["with"]["script"]
+            assert proof["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+            assert proof["env"]["SOURCE_SHA"] == "${{ github.sha }}"
+            assert proof["env"]["BASE_SHA"] == "${{ github.event.pull_request.base.sha || '' }}"
+            assert proof["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha || github.sha }}"
+            reader = next(step for step in job["steps"] if step.get("name") == "Fetch locked private fork dependencies")
+            assert job["steps"].index(proof) < job["steps"].index(reader)
+            assert "steps.test_only.outputs.skip != 'true'" in reader["if"]
             init = next(
                 step for step in job["steps"]
                 if step.get("name") == "Initialize production-focused analysis"
@@ -4230,14 +4278,8 @@ def test_advanced_codeql_keeps_full_merge_and_scheduled_coverage() -> None:
     assert "rust/third_party/**" in production["paths-ignore"]
     assert full["paths"] == ["rust/**"]
     required = policy["required_workflows"]
-    assert {
-        "path": ".github/workflows/codeql-rust.yml",
-        "event": "merge_group",
-    } in required
-    assert {
-        "path": ".github/workflows/codeql-actions.yml",
-        "event": "merge_group",
-    } in required
+    assert all(item["path"] != ".github/workflows/codeql-rust.yml" for item in required)
+    assert all(item["path"] != ".github/workflows/codeql-actions.yml" for item in required)
     assert {
         "path": "dynamic/github-code-scanning/codeql",
         "event": "dynamic",
@@ -4263,6 +4305,9 @@ def test_rust_codeql_test_only_scope_fails_closed() -> None:
     selfhost = "rust/crates/selfhost-acceptance/tests/support/selfhost_runtime_sidecar.rs"
     service_acceptance = "rust/crates/service-acceptance/tests/gateway_signing_acceptance.rs"
     signing_csca = "rust/services/signing-keys/tests/csca_lifecycle_behavior.rs"
+    device_test = "rust/services/device-registration/tests/behavior.rs"
+    compliance_test = "rust/services/compliance-profile/tests/service_behavior.rs"
+    oid4vp = "rust/crates/oid4vp-contract/tests/contract_vectors.rs"
     proofs = {
         "--emit-verified-flow-tests": {
             "status": 0,
@@ -4273,6 +4318,8 @@ def test_rust_codeql_test_only_scope_fails_closed() -> None:
             "status": 0,
             "stdout": service_acceptance + "\0" + signing_csca + "\0",
         },
+        "--emit-reviewed-service-tests": {"status": 0, "stdout": device_test + "\0" + compliance_test + "\0"},
+        "--emit-verified-leaves": {"status": 0, "stdout": oid4vp + "\0"},
     }
     harness = r"""
       const fs = require('node:fs');
@@ -4337,6 +4384,34 @@ def test_rust_codeql_test_only_scope_fails_closed() -> None:
     assert classify(exact)["skip"] == "true"
     assert classify([{"filename": service_acceptance, "status": "modified"}])["skip"] == "true"
     assert classify([{"filename": signing_csca, "status": "modified"}])["skip"] == "true"
+    for path in (device_test, compliance_test, oid4vp):
+        new_test = [{"filename": path, "status": "modified"}]
+        assert classify(new_test)["skip"] == "true"
+        assert "skip" not in classify(new_test, event="merge_group")
+        assert "skip" not in classify(new_test, codeql_config=config + "# changed\n")
+        assert "skip" not in classify(new_test + exact)
+        for status in ("added", "changed", "renamed"):
+            assert "skip" not in classify([{"filename": path, "status": status}])
+    failed_service_target = {**proofs, "--emit-reviewed-service-tests": {
+        "status": 1, "stdout": "", "stderr": "unreviewed target",
+    }}
+    assert "skip" not in classify([{"filename": device_test, "status": "modified"}],
+                                  proof_results=failed_service_target)
+    failed_oid4vp = {**proofs, "--emit-verified-leaves": {
+        "status": 1, "stdout": "", "stderr": "ownership changed",
+    }}
+    assert "skip" not in classify([{"filename": oid4vp, "status": "modified"}],
+                                  proof_results=failed_oid4vp)
+    assert "skip" not in classify([{
+        "filename": "rust/services/device-registration/tests/unreviewed.rs", "status": "modified",
+    }])
+    # Unrelated acceptance proofs no longer block a complete selected proof.
+    irrelevant_failure = {**proofs, "--emit-verified-flow-tests": {
+        "status": 1, "stdout": "", "stderr": "unrelated proof failed",
+    }}
+    assert classify([{"filename": device_test, "status": "modified"}],
+                    proof_results=irrelevant_failure)["skip"] == "true"
+    assert classify(exact, proof_results=irrelevant_failure)["skip"] == "true"
     assert classify([
         {"filename": service_acceptance, "status": "modified"},
         {"filename": selfhost, "status": "modified"},
@@ -4410,6 +4485,36 @@ def test_warm_cache_uses_the_same_rust_test_profile() -> None:
         "scripts/build-rust-service-binaries.sh",
         "scripts/ci/run-public-rust-build.sh",
     } <= paths
+
+
+
+def test_contracts_warmer_and_phase_telemetry_keep_exact_build_graphs() -> None:
+    _, ci = _workflow(CI_PATH)
+    _, warm = _workflow(ROOT / ".github/workflows/warm-ci-caches.yml")
+    rust = ci["jobs"]["test-rust-services"]
+    script = next(
+        step["run"] for step in rust["steps"]
+        if step.get("name") == "Compile reusable Rust test executables"
+    )
+    commands = {step.get("name"): step["run"] for step in warm["jobs"]["rust"]["steps"] if "run" in step}
+    workspace = commands["Compile Rust service tests"]
+    standalone = commands["Warm exact standalone Contracts service binaries"]
+    assert workspace == "cargo test --locked --workspace --no-run --exclude marty-flow-acceptance"
+    assert standalone == (
+        "cargo build --locked -p marty-deployment-profile -p marty-compliance-profile "
+        "-p marty-verification-service --bins"
+    )
+    assert script.index("record_contracts_cache before_contracts_workspace_compile") < script.index(workspace)
+    assert script.index(workspace) < script.index("record_contracts_cache after_contracts_workspace_compile")
+    assert script.index("record_contracts_cache after_contracts_workspace_compile") < script.index(standalone)
+    assert script.index(standalone) < script.index("record_contracts_cache after_contracts_standalone_compile")
+    assert 'timeout 5s "$RUSTC_WRAPPER" --show-stats 2>/dev/null' in script
+    assert 'sanitize_sccache_stats.py "$capture_point" 2>/dev/null' in script
+    assert script.count("MARTY_CONTRACTS_COMPILE_V1") == 2
+    assert script.count('|| show_compile_failure "$?"') == 2
+    assert warm["jobs"]["rust"]["if"] == "vars.PRIVATE_FORKS_ENABLED != 'true' && (github.ref == 'refs/heads/main')"
+    assert warm["jobs"]["rust"]["env"]["SCCACHE_GHA_RW_MODE"] == "READ_WRITE"
+    assert rust["env"]["SCCACHE_GHA_RW_MODE"] == "READ_ONLY"
 
 
 def test_ephemeral_ci_reads_only_shared_python_and_browser_caches() -> None:
@@ -4601,8 +4706,13 @@ def test_openbao_recovery_reuses_the_source_verified_operator_after_cache_setup(
     prepare = names.index("Prepare Rust KMS operator before scoped provisioning probes")
     restore = names.index("Restore the attested public compiler seed for OpenBao recovery")
     recovery = names.index("Qualify Rust integration-secret recovery with coordinated PostgreSQL and Raft restore")
-    assert prepare < restore < recovery
-    assert steps[prepare]["run"] == "bash scripts/ci/prepare-native-model-operator.sh"
+    assert restore < prepare < recovery
+    assert steps[prepare]["run"] == "bash scripts/ci/prepare-native-model-operator.sh --reuse-workspace-target"
+    assert {name: steps[prepare]["env"][name] for name in (
+        "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG",
+    )} == {name: steps[recovery]["env"][name] for name in (
+        "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG",
+    )}
     assert not steps[prepare].get("continue-on-error", False)
 
 
@@ -5695,6 +5805,9 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
         "tests/test_selfhost_release_preparation.py::test_stable_image_source_labels_use_the_validated_transaction",
         "tests/test_selfhost_release_preparation.py::test_stable_release_builds_and_authenticates_each_image_independently",
         "tests/test_ci_workflow_performance.py::test_ubuntu_compile_keeps_exact_offline_platform_targets",
+        "tests/test_affected_components.py::test_service_package_scope",
+        "tests/test_ci_workflow_performance.py::test_service_package_commands_fail_closed",
+        "tests/test_ci_workflow_performance.py::test_ci_gate_accepts_only_planned_pr_skips_and_all_successful_merge_groups",
     }.issubset(roster)
     selector = next(step for step in changes["steps"] if step.get("id") == "early-policy")
     assert selector["if"] == (
@@ -5714,5 +5827,100 @@ def test_workflow_contracts_execute_before_fan_out_and_keep_the_release_fallback
         "tests/test_private_native_workflows.py",
         "tests/test_protected_services_artifact.py",
         "tests/test_selfhost_release_preparation.py",
+        "scripts/ci/affected_components.py",
+        "scripts/ci/affected_components.sh",
+        "tests/test_affected_components.py",
     ):
         assert f"|{contract_input}|" in selector["run"]
+
+
+def test_fast_feedback_executes_paired_tests_from_the_exact_merge(tmp_path):
+    jobs = _workflow(CI_PATH)[1]["jobs"]
+    step = next(s for s in jobs["fast-feedback"]["steps"]
+                if s.get("name") == "Validate shard completeness and run fast checks")
+    assert step["env"]["UI_SOURCE_ONLY"] == "${{ needs.changes.outputs.ui_source_only }}"
+    assert step["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+    assert step["env"]["SOURCE_SHA"] == "${{ github.sha }}"
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "CI fixture")
+    git("config", "user.email", "ci@example.invalid")
+    src = tmp_path / "ui/src"
+    src.mkdir(parents=True)
+    module = src / "example.js"
+    module.write_text("before")
+    (src / "example.test.ts").write_text("test")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    module.write_text("after")
+    git("commit", "-qam", "source")
+    head = git("rev-parse", "HEAD")
+    merge = git("commit-tree", "HEAD^{tree}", "-p", base, "-p", head, "-m", "merge")
+    git("reset", "--hard", merge)
+    env = dict(os.environ, BASE_SHA=base, HEAD_SHA=head, SOURCE_SHA=merge,
+               UI_SOURCE_ONLY="true", RUNNER_TEMP=str(tmp_path))
+    script = 'node() { echo "node $*"; }\nbun() { echo "bun $*"; }\n' + step["run"]
+    def run():
+        return subprocess.run(["bash", "-c", script], cwd=src.parent, env=env,
+                              capture_output=True, text=True)
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert "run --bail=1 src/example.test.ts" in result.stdout
+    assert "tsc -p tsconfig.build.json --noEmit" in result.stdout
+    env["HEAD_SHA"] = base
+    assert run().returncode != 0
+
+
+@pytest.mark.parametrize("groups,packages", [
+    (["applicant-stream"], ["-p marty-applicant -p marty-event-stream"]),
+    (["notification"], ["-p marty-notification"]),
+    (["revocation-profile"], ["-p marty-revocation-profile"]),
+    (["device-registration"], ["-p marty-device-registration"]),
+    (["compliance-profile"], ["-p marty-compliance-profile"]),
+    (["applicant-stream", "device-registration"], [
+        "-p marty-applicant -p marty-event-stream", "-p marty-device-registration",
+    ]),
+])
+def test_service_package_commands_fail_closed(groups, packages):
+    jobs = _workflow(CI_PATH)[1]["jobs"]
+    step = next(s for s in jobs["rust-lint-policy"]["steps"] if s.get("name") == "Lint Rust services")
+    assert step["env"]["SERVICE_PACKAGES_ONLY"] == "${{ needs.changes.outputs.service_packages_only }}"
+    assert step["env"]["SERVICE_MATRIX"] == "${{ needs.changes.outputs.rust_matrix }}"
+    assert step["working-directory"] == "rust"
+    assert not step.get("continue-on-error")
+    for failure in ("none", "test", "clippy", "unknown"):
+        result = subprocess.run(
+            ["bash", "-c", 'cargo() { echo "$*"; [[ "$1" != "$FAIL" ]]; }\n' + step["run"]],
+            env={**os.environ, "PRIVATE_FORKS_ENABLED": "true", "FAIL": failure,
+                 "SERVICE_PACKAGES_ONLY": "true", "GITHUB_EVENT_NAME": "pull_request",
+                 "SERVICE_MATRIX": json.dumps(groups if failure != "unknown" else ["unknown"], separators=(",", ":"))},
+            capture_output=True, text=True,
+        )
+        expected = [command for package in packages for command in (
+            f"test --locked {package}", f"clippy --locked {package} --all-targets -- -D warnings",
+        )]
+        limit = {"test": 1, "clippy": 2, "unknown": 0}.get(failure, len(expected))
+        assert result.stdout.splitlines() == expected[:limit]
+        assert (result.returncode == 0) == (failure == "none")
+    for invalid_matrix in ('[]', '["notification","notification"]',
+                           '["notification","applicant-stream"]', '["notification","contracts"]'):
+        result = subprocess.run(
+            ["bash", "-c", 'cargo() { echo "unexpected cargo"; }\n' + step["run"]],
+            env={**os.environ, "PRIVATE_FORKS_ENABLED": "true", "SERVICE_PACKAGES_ONLY": "true",
+                 "GITHUB_EVENT_NAME": "pull_request", "SERVICE_MATRIX": invalid_matrix},
+            capture_output=True, text=True,
+        )
+        assert result.returncode != 0 and not result.stdout
+    if len(groups) > 1:
+        result = subprocess.run(
+            ["bash", "-c", 'cargo() { echo "$*"; [[ "$*" != "test --locked -p marty-device-registration" ]]; }\n' + step["run"]],
+            env={**os.environ, "PRIVATE_FORKS_ENABLED": "true", "SERVICE_PACKAGES_ONLY": "true",
+                 "GITHUB_EVENT_NAME": "pull_request", "SERVICE_MATRIX": json.dumps(groups, separators=(",", ":"))},
+            capture_output=True, text=True,
+        )
+        assert result.returncode != 0
+        assert result.stdout.splitlines() == expected[:3]

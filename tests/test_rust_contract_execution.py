@@ -463,7 +463,9 @@ def test_library_unit_selection_allows_new_ordinary_cases_but_not_unowned_ignore
     expected = set(INVENTORY.LIBRARY_UNIT_REQUIRED_CASES) | {"new_module::new_ordinary_case"}
     ignored = set(INVENTORY.LIBRARY_UNIT_IGNORED_OWNERS)
     INVENTORY.verify_library_unit_roster(["--test-threads=4"], expected, ignored)
-    assert len(ignored) == 12
+    assert len(ignored) == 13
+    worker = "credential_builder::tests::oid4vcgo_worker_preserves_native_builder_and_signing_authority"
+    assert INVENTORY.LIBRARY_UNIT_IGNORED_OWNERS[worker] == ".github/workflows/oid4vcgo-interop.yml"
     assert INVENTORY.obligation("issuance_library_unit")[:2] == ("marty-issuance-service", "marty_issuance_service")
     for arguments, selected, excluded in (
         (["retired_worker_prefix", "--test-threads=4"], expected, ignored),

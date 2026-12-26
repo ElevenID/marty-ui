@@ -2,8 +2,6 @@ use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
 use marty_verification::credential_format::DetectedCredentialFormat;
-#[cfg(test)]
-use marty_verification::mdoc::verify_mdoc_presentation;
 use marty_verification::mdoc::{
     disclosed_claims, verify_mdoc_presentation_with_policy_at, MdocDocumentVerificationEvidence,
     MdocPresentationVerificationResult,
@@ -488,9 +486,11 @@ async fn verify_mdoc(
             "mdoc verifier audience does not match request state",
         ));
     }
-    if !crate::mdoc_external_status::bounded_presentation(&mdoc_bytes, &session_transcript) {
+    let Some(issuer_leaf) =
+        crate::mdoc_external_status::bounded_issuer_leaf(&mdoc_bytes, &session_transcript)
+    else {
         return Ok(rejected_mdoc("mDoc presentation exceeds supported bounds"));
-    }
+    };
     let profile = context
         .trust_profile
         .as_ref()
@@ -522,14 +522,28 @@ async fn verify_mdoc(
     let mut evidence = project_mdoc_result(&mdoc_bytes, result, context, &certificate_policy)?;
     crate::certificate_policy::warn_unavailable_certificate_revocation(profile, &mut evidence);
     if evidence.verified {
-        let declared = crate::mdoc_external_status::declares_status(&mdoc_bytes);
+        // The exact issuer and device proof must also pass OID4VCgo. Core's
+        // existing certificate trust and sealed status APIs remain required
+        // until their distinct authority boundary is migrated.
+        if !crate::oid4vcgo_proof::verify_mdoc(
+            &mdoc_bytes,
+            &session_transcript,
+            &issuer_leaf,
+            context.verification_time,
+            certificate_policy.max_clock_skew_seconds(),
+        )
+        .await?
+        {
+            return Ok(rejected_mdoc(
+                "mDoc OID4VCgo issuer or device proof rejected",
+            ));
+        }
         let (proof, status, until) = match crate::mdoc_external_status::resolve(
             &mdoc_bytes,
             &session_transcript,
             &certificate_policy,
             context.verification_time,
             started,
-            declared,
             context.external_status_fixture_transport.as_ref(),
         )
         .await
@@ -537,21 +551,16 @@ async fn verify_mdoc(
             Ok(verified) => verified,
             Err(()) => return Ok(rejected_mdoc("mDoc proof expired during status evaluation")),
         };
-        let failure = if status.not_revoked == Some(false) {
-            Some("The authenticated mdoc status is revoked")
-        } else {
-            None
-        };
         evidence.authenticated_mdoc_presentation = Some(proof);
         // A profile may require credential status from the managed owner even
         // when no external status was declared. Do not invent a second unknown
         // authority; the orchestrator applies the requirement after both lookups.
-        evidence.native_external_status = declared.then(|| status.clone());
+        evidence.status = status.clone().unwrap_or_default();
+        evidence.native_external_status = status;
         evidence.external_status_valid_until_epoch_seconds = until;
-        evidence.status = status;
-        if let Some(failure) = failure {
+        if evidence.status.not_revoked == Some(false) {
             evidence.verified = false;
-            evidence.failure_reason = Some(failure.into());
+            evidence.failure_reason = Some("The authenticated mdoc status is revoked".into());
             evidence.claims.clear();
         }
     }
@@ -708,53 +717,6 @@ fn authenticated_mdoc_document(
         && !document.revocation_checked
         && document.not_revoked.is_none())
     .then_some(document)
-}
-
-#[cfg(test)]
-fn mdoc_trust_certificates(context: &CredentialVerificationContext) -> (Vec<String>, Vec<String>) {
-    let Some(sources) = context
-        .trust_profile
-        .as_ref()
-        .and_then(|profile| profile.document.get("trust_sources"))
-        .and_then(Value::as_array)
-    else {
-        return (Vec::new(), Vec::new());
-    };
-    let mut roots = Vec::new();
-    let mut pinned_issuers = Vec::new();
-    for source in sources.iter().filter_map(Value::as_object) {
-        if source.get("enabled") == Some(&Value::Bool(false)) {
-            continue;
-        }
-        let target = match source
-            .get("source_type")
-            .and_then(Value::as_str)
-            .map(str::to_ascii_uppercase)
-            .as_deref()
-        {
-            Some("ROOT_CA") => &mut roots,
-            Some("PINNED_ISSUER") => &mut pinned_issuers,
-            _ => continue,
-        };
-        for candidate in source
-            .get("certificate_pem")
-            .into_iter()
-            .chain(
-                source
-                    .get("pinned_certificates")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten(),
-            )
-            .filter_map(Value::as_str)
-            .filter(|pem| pem.contains("-----BEGIN CERTIFICATE-----"))
-        {
-            if !target.iter().any(|existing| existing == candidate) {
-                target.push(candidate.to_owned());
-            }
-        }
-    }
-    (roots, pinned_issuers)
 }
 
 fn decode_mdoc_token(token: &str) -> Result<Vec<u8>, &'static str> {
@@ -1264,7 +1226,10 @@ async fn verify_sd_jwt(
     };
     let (claims, authenticated_sd_jwt_query, authenticated_sd_jwt_presentation) =
         if let Some(query) = &context.sd_jwt_dcql {
-            match query.verify(&issuer_key, token, &allowed_algorithms) {
+            match query
+                .verify(&issuer_key, token, &allowed_algorithms)
+                .await?
+            {
                 Ok((
                     claims,
                     crate::sd_jwt_query::VerifiedSdJwtDcqlEvidence::SubjectBound(evidence),
@@ -1356,6 +1321,7 @@ async fn verify_sd_jwt(
                 &sd_jwt_allowed_algorithms(context)
                     .map_err(|_| invalid_native("SD-JWT algorithm policy changed"))?,
             )
+            .await?
             .is_ok()
     } else {
         let policy = marty_oid4vci::formats::sd_jwt::SdJwtVerificationPolicy {
@@ -2071,7 +2037,7 @@ fn invalid_native(detail: &str) -> PresentationVerificationError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ResolvedTrustProfile;
+    use crate::{certificate_policy::fixture_certificate_policy, ResolvedTrustProfile};
     use uuid::Uuid;
 
     fn sign_freshness_fixture_jwt(
@@ -2862,17 +2828,6 @@ mod tests {
         assert!(without_jti.authenticated_outer_jti.is_none());
     }
 
-    fn fixture_certificate_policy(
-        certificate: &str,
-    ) -> marty_verification::certificate_policy::ResolvedCertificatePolicy {
-        let profile = crate::certificate_policy::public_fixture_profile(
-            json!({"trust_sources":[{"source_type":"PINNED_ISSUER","certificate_pem":certificate}]}),
-            Uuid::from_u128(1),
-            Uuid::from_u128(2),
-        );
-        crate::certificate_policy::resolve(&profile).unwrap()
-    }
-
     #[test]
     fn mdoc_adapter_projects_only_complete_authenticated_evidence() {
         let contract = mdoc_contract();
@@ -2946,8 +2901,9 @@ mod tests {
         assert!(authenticated_mdoc_document(&incomplete).is_none());
     }
 
-    #[test]
-    fn authenticated_mdoc_signed_fixture_preserves_status_identity_after_selective_disclosure() {
+    #[tokio::test]
+    async fn authenticated_mdoc_signed_fixture_preserves_status_identity_after_selective_disclosure(
+    ) {
         use isomdl::definitions::{device_response::DeviceResponse, helpers::NonEmptyVec};
         use marty_mdoc_status_binding::MdocStatusReference;
         let fixture: Value = serde_json::from_str(include_str!(
@@ -2982,6 +2938,29 @@ mod tests {
         let mut verification_context = context(Value::Null);
         verification_context.format = DetectedCredentialFormat::Mdoc;
         for bytes in [&full_bytes, &selective_bytes] {
+            let leaf = crate::mdoc_external_status::bounded_issuer_leaf(bytes, &transcript)
+                .expect("bounded signed fixture leaf");
+            assert!(
+                crate::oid4vcgo_proof::verify_mdoc(
+                    bytes,
+                    &transcript,
+                    &leaf,
+                    verification_context.verification_time,
+                    certificate_policy.max_clock_skew_seconds(),
+                )
+                .await
+                .expect("installed production proof worker"),
+                "OID4VCgo must accept the real independently signed Rust fixture"
+            );
+            assert!(!crate::oid4vcgo_proof::verify_mdoc(
+                bytes,
+                b"wrong transcript",
+                &leaf,
+                verification_context.verification_time,
+                certificate_policy.max_clock_skew_seconds(),
+            )
+            .await
+            .expect("installed production proof worker"));
             let result = verify_mdoc_presentation_with_policy_at(
                 bytes,
                 &transcript,
@@ -3023,11 +3002,13 @@ mod tests {
             "../../../../contracts/presentation-mdoc-lifecycle-behavior.json"
         ))
         .unwrap();
-        let result = verify_mdoc_presentation(
+        let foreign_pem = foreign["certificate_pem"].as_str().unwrap();
+        let foreign_policy = fixture_certificate_policy(foreign_pem);
+        let result = verify_mdoc_presentation_with_policy_at(
             &selective_bytes,
             &transcript,
-            &[],
-            &[foreign["certificate_pem"].as_str().unwrap().to_owned()],
+            &foreign_policy,
+            verification_context.verification_time,
         );
         assert!(result.issuer_signature_valid && result.device_authentication_valid);
         assert!(!result.issuer_trusted);
@@ -3063,11 +3044,11 @@ mod tests {
         documents[0].issuer_signed.issuer_auth.signature[0] ^= 1;
         corrupt.documents = Some(documents.try_into().unwrap());
         let corrupted = isomdl::cbor::to_vec(&corrupt).unwrap();
-        let result = verify_mdoc_presentation(
+        let result = verify_mdoc_presentation_with_policy_at(
             &corrupted,
             &transcript,
-            &[],
-            std::slice::from_ref(&certificate),
+            &certificate_policy,
+            verification_context.verification_time,
         );
         assert!(!result.issuer_signature_valid);
         assert!(rejected_mdoc_diagnostic(&result).is_none());
@@ -3076,8 +3057,12 @@ mod tests {
         assert!(selective_claims.get("family_name").is_none());
         let mut wrong_transcript = transcript;
         *wrong_transcript.last_mut().unwrap() ^= 1;
-        let result =
-            verify_mdoc_presentation(&selective_bytes, &wrong_transcript, &[], &[certificate]);
+        let result = verify_mdoc_presentation_with_policy_at(
+            &selective_bytes,
+            &wrong_transcript,
+            &certificate_policy,
+            verification_context.verification_time,
+        );
         assert!(result.issuer_signature_valid);
         assert!(!result.device_authentication_valid);
         let diagnostic = rejected_mdoc_diagnostic(&result).unwrap();
@@ -3092,18 +3077,6 @@ mod tests {
         .unwrap();
         assert!(!denied.verified);
         assert!(denied.credential_status_ids.is_empty());
-    }
-
-    #[test]
-    fn mdoc_trust_material_preserves_root_and_direct_pin_semantics() {
-        let contract = mdoc_contract();
-        let mut verification_context = context(contract["trust_profile"].clone());
-        verification_context.format = DetectedCredentialFormat::Mdoc;
-        let (roots, pinned) = mdoc_trust_certificates(&verification_context);
-        assert_eq!(roots.len(), 1);
-        assert!(roots[0].contains("cm9vdA=="));
-        assert_eq!(pinned.len(), 1);
-        assert!(pinned[0].contains("cGlubmVk"));
     }
 
     #[test]

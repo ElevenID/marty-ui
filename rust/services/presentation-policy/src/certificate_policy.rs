@@ -154,6 +154,16 @@ pub(crate) fn enforce_credential_status(
 }
 
 #[cfg(test)]
+pub(crate) fn fixture_certificate_policy(certificate: &str) -> ResolvedCertificatePolicy {
+    let profile = public_fixture_profile(
+        serde_json::json!({"trust_sources":[{"source_type":"PINNED_ISSUER","certificate_pem":certificate}]}),
+        uuid::Uuid::from_u128(1),
+        uuid::Uuid::from_u128(2),
+    );
+    resolve(&profile).unwrap()
+}
+
+#[cfg(test)]
 pub(crate) fn public_fixture_profile(
     mut document: Value,
     id: uuid::Uuid,

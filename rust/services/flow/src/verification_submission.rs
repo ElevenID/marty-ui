@@ -103,8 +103,6 @@ pub async fn decrypt_verification_response(
     instance: &FlowInstanceRecord,
     compact_jwe: &str,
 ) -> Result<Value, FlowVerificationSubmissionError> {
-    marty_verification::jwk::validate_haip_response_header(compact_jwe)
-        .map_err(|_| FlowVerificationSubmissionError::InvalidEncryptedResponse)?;
     let provider = providers
         .flow_key_envelope
         .as_ref()
@@ -113,20 +111,14 @@ pub async fn decrypt_verification_response(
         })?;
     let (_, version, _) = crate::request_object::stored_haip_key(instance)
         .ok_or(FlowVerificationSubmissionError::InvalidEncryptedResponse)?;
-    let plaintext = provider
-        .decrypt_haip_response(
+    provider
+        .open_haip_response(
             &instance.organization_id,
             &instance.id,
             version,
             compact_jwe,
         )
-        .await?;
-    let value: Value = serde_json::from_slice(&plaintext)
-        .map_err(|_| FlowVerificationSubmissionError::InvalidEncryptedResponse)?;
-    if !value.is_object() {
-        return Err(FlowVerificationSubmissionError::InvalidEncryptedResponse);
-    }
-    Ok(value)
+        .await
 }
 
 /// Accept only a fresh error response for the exact emitted direct-post request.
@@ -308,9 +300,54 @@ pub async fn prepare_verification_submission(
             "public_presentation_request",
         ));
     }
-    let associated = oid4vp_transport
-        .associate_response()
-        .map_err(|_| FlowVerificationSubmissionError::InvalidPresentationSubmission)?;
+    let mut evaluation_context = BTreeMap::new();
+    if let Some(leaf) = crate::request_object::frozen_verifier_certificate(
+        context,
+        &oid4vp_transport.verifier_client_id,
+    )
+    .map_err(|_| FlowVerificationSubmissionError::InvalidContext("verifier_certificate"))?
+    {
+        evaluation_context.insert(
+            crate::request_object::FROZEN_VERIFIER_CERTIFICATE.into(),
+            json!(leaf),
+        );
+        let payload = &instance.context["mip_messages"]["presentation_request"]["payload"];
+        if matches!(
+            payload["response_mode"].as_str(),
+            Some("direct_post.jwt" | "dc_api.jwt")
+        ) {
+            let (_, _, public_key) = crate::request_object::stored_haip_key(&instance).ok_or(
+                FlowVerificationSubmissionError::InvalidContext("haip_public_key"),
+            )?;
+            evaluation_context.insert(
+                "oid4vp_frozen_haip_binding".into(),
+                frozen_haip_binding(
+                    context,
+                    payload,
+                    &instance.id,
+                    &oid4vp_transport.verifier_client_id,
+                    leaf,
+                    public_key,
+                    input.state.as_deref(),
+                    input.audience_override.as_deref(),
+                )?,
+            );
+        }
+    }
+    let associated = if let Some(sets) = frozen.dcql_query.get("credential_sets") {
+        if !evaluation_context.contains_key("oid4vp_frozen_haip_binding") {
+            return Err(FlowVerificationSubmissionError::InvalidContext(
+                "frozen_haip_binding",
+            ));
+        }
+        // Only the private snapshot supplies requiredness. The shared contract
+        // checks the complete canonical set shape, and Policy independently
+        // repeats selection against the saved policy revision.
+        associate_frozen_sets(&oid4vp_transport, sets)
+    } else {
+        oid4vp_transport.associate_response()
+    }
+    .map_err(|_| FlowVerificationSubmissionError::InvalidPresentationSubmission)?;
     // Keep the full response for the verifier. A scalar is used only when the
     // complete association proves there is exactly one actual response item.
     let vp_token = if associated.presentation_count == 1 {
@@ -318,7 +355,6 @@ pub async fn prepare_verification_submission(
     } else {
         raw_vp_token.clone()
     };
-    let mut evaluation_context = BTreeMap::new();
     if expected_policy_digest
         .as_deref()
         .is_some_and(|digest| digest != frozen.policy_revision.content_digest)
@@ -334,7 +370,14 @@ pub async fn prepare_verification_submission(
         evaluation_context.insert("replay_check_verified".into(), json!(true));
     }
     let mut policy_audience = audience.clone();
-    if is_dc_api_mdl(&instance.context) {
+    if is_dc_api_frozen_aggregate(&instance.context)
+        && !evaluation_context.contains_key("oid4vp_frozen_haip_binding")
+    {
+        return Err(FlowVerificationSubmissionError::InvalidContext(
+            "frozen_haip_binding",
+        ));
+    }
+    if is_dc_api_mdoc(&instance.context) {
         // The signed verifier identifies the Policy request. The browser
         // origin belongs in DeviceAuth and the persisted Flow audience.
         let transcript = dc_api_transcript(context, input.audience_override.as_deref(), &nonce)?;
@@ -344,6 +387,17 @@ pub async fn prepare_verification_submission(
             "mdoc_session_transcript_b64url".into(),
             json!(URL_SAFE_NO_PAD.encode(transcript)),
         );
+    } else if is_dc_api_sd_jwt(&instance.context) {
+        // Policy authenticates the signed verifier; the full SD-JWT verifier
+        // binds the holder's KB-JWT to the observed browser origin instead.
+        bound_dc_api_origin(context, input.audience_override.as_deref())?;
+        if !evaluation_context.contains_key("oid4vp_frozen_haip_binding") {
+            return Err(FlowVerificationSubmissionError::InvalidContext(
+                "frozen_haip_binding",
+            ));
+        }
+        policy_audience.clone_from(&oid4vp_transport.verifier_client_id);
+        evaluation_context.insert("oid4vp_client_id".into(), json!(policy_audience));
     } else if let (Some(client_id), Some(response_uri)) = (
         context.get("oid4vp_client_id").and_then(Value::as_str),
         context.get("oid4vp_response_uri").and_then(Value::as_str),
@@ -482,7 +536,10 @@ pub async fn prepare_verification_submission(
         ));
     }
     evaluation.validate_validity_for(&evaluation_request)?;
-    let authenticated = !evaluation.credential_results.is_empty()
+    let covers_selection = frozen.dcql_query.get("credential_sets").is_none()
+        || covers_frozen_selection(&associated, &evaluation.credential_results);
+    let authenticated = covers_selection
+        && !evaluation.credential_results.is_empty()
         && evaluation
             .credential_results
             .iter()
@@ -753,21 +810,60 @@ fn parse_presentation_submission(
     Ok(Some(parsed))
 }
 
-pub(crate) fn is_dc_api_mdl(context: &Value) -> bool {
+// The aggregate worker admits only mandatory mdoc and SD-JWT DCQL queries.
+// This routing predicate tightens transport requirements; it is not proof
+// that the query is authorized or that any credential is valid.
+fn is_dc_api_frozen_aggregate(context: &Value) -> bool {
     let payload = &context["mip_messages"]["presentation_request"]["payload"];
+    let query = &payload["dcql_query"];
     payload["response_mode"] == "dc_api.jwt"
-        && matches!(
-            payload["dcql_query"]["credentials"].as_array().map(Vec::as_slice),
-            Some([item]) if item["format"] == "mso_mdoc"
-                && item["meta"]["doctype_value"] == "org.iso.18013.5.1.mDL"
-        )
+        && payload["client_id"]
+            .as_str()
+            .is_some_and(|client_id| client_id.starts_with("x509_hash:"))
+        && query.as_object().is_some_and(|object| object.len() == 1)
+        && query["credentials"].as_array().is_some_and(|credentials| {
+            credentials.len() > 1
+                && credentials.len() <= marty_oid4vp_contract::MAX_QUERY_REQUIREMENTS
+                && credentials
+                    .iter()
+                    .all(|item| matches!(item["format"].as_str(), Some("mso_mdoc" | "dc+sd-jwt")))
+        })
 }
 
-fn dc_api_transcript(
-    context: &Map<String, Value>,
+pub(crate) fn is_dc_api_mdoc(context: &Value) -> bool {
+    let payload = &context["mip_messages"]["presentation_request"]["payload"];
+    let Some(credentials) = payload["dcql_query"]["credentials"].as_array() else {
+        return false;
+    };
+    payload["response_mode"] == "dc_api.jwt"
+        && (matches!(
+            credentials.as_slice(),
+            [item] if item["format"] == "mso_mdoc"
+                && item["meta"]["doctype_value"] == "org.iso.18013.5.1.mDL"
+        ) || (is_dc_api_frozen_aggregate(context)
+            && credentials.iter().any(|item| item["format"] == "mso_mdoc")))
+}
+
+pub(crate) fn is_dc_api_sd_jwt(context: &Value) -> bool {
+    let payload = &context["mip_messages"]["presentation_request"]["payload"];
+    let Some(credentials) = payload["dcql_query"]["credentials"].as_array() else {
+        return false;
+    };
+    payload["response_mode"] == "dc_api.jwt"
+        && payload["client_id"]
+            .as_str()
+            .is_some_and(|client_id| client_id.starts_with("x509_hash:"))
+        && (matches!(
+            credentials.as_slice(),
+            [item] if item["format"] == "dc+sd-jwt"
+        ) || (is_dc_api_frozen_aggregate(context)
+            && credentials.iter().any(|item| item["format"] == "dc+sd-jwt")))
+}
+
+fn bound_dc_api_origin<'a>(
+    context: &'a Map<String, Value>,
     audience: Option<&str>,
-    nonce: &str,
-) -> Result<Vec<u8>, FlowVerificationSubmissionError> {
+) -> Result<&'a str, FlowVerificationSubmissionError> {
     let invalid = || FlowVerificationSubmissionError::InvalidContext("dc_api_handover");
     let origin = required_context_string(context, "dc_api_last_origin")?;
     let url = url::Url::parse(origin).map_err(|_| invalid())?;
@@ -787,6 +883,16 @@ fn dc_api_transcript(
     {
         return Err(invalid());
     }
+    Ok(origin)
+}
+
+fn dc_api_transcript(
+    context: &Map<String, Value>,
+    audience: Option<&str>,
+    nonce: &str,
+) -> Result<Vec<u8>, FlowVerificationSubmissionError> {
+    let invalid = || FlowVerificationSubmissionError::InvalidContext("dc_api_handover");
+    let origin = bound_dc_api_origin(context, audience)?;
     let key = context
         .get("oid4vp_response_encryption_jwk")
         .ok_or_else(invalid)?;
@@ -806,6 +912,147 @@ fn dc_api_transcript(
     bytes.clear();
     ciborium::into_writer(&transcript, &mut bytes).map_err(|_| invalid())?;
     Ok(bytes)
+}
+
+/// Public-only input for the signer-independent production verifier. The
+/// caller has already established the exact certificate binding and resolved
+/// the Flow-scoped response key. Neither the wallet nor Policy chooses these
+/// fields, and the original query and nonce travel in Oid4vpEvaluationTransportV1.
+#[allow(clippy::too_many_arguments)]
+fn frozen_haip_binding(
+    context: &Map<String, Value>,
+    payload: &Value,
+    instance_id: &str,
+    client_id: &str,
+    certificate: &str,
+    public_key: &Value,
+    response_state: Option<&str>,
+    audience: Option<&str>,
+) -> Result<Value, FlowVerificationSubmissionError> {
+    let invalid = || FlowVerificationSubmissionError::InvalidContext("frozen_haip_binding");
+    if context.get("oid4vp_response_encryption_jwk") != Some(public_key)
+        || context.get("haip_response_encryption_public_jwk") != Some(public_key)
+        || payload["client_id"].as_str() != Some(client_id)
+        || payload["mip_flow_instance_id"].as_str() != Some(instance_id)
+    {
+        return Err(invalid());
+    }
+    let mut binding = json!({
+        "client_certificate_b64": certificate,
+        "client_id": client_id,
+        "response_encryption_public_jwk": public_key,
+    });
+    match payload["response_mode"].as_str() {
+        Some("direct_post.jwt") => {
+            let response_uri = required_context_string(context, "oid4vp_response_uri")?;
+            if url::Url::parse(response_uri)
+                .map_err(|_| invalid())?
+                .scheme()
+                != "https"
+                || payload["response_uri"].as_str() != Some(response_uri)
+                || context.get("haip_response_mode").and_then(Value::as_str)
+                    != Some("direct_post.jwt")
+            {
+                return Err(invalid());
+            }
+            let expected_state = required_context_string(context, "oid4vp_expected_state")?;
+            if !constant_time_equal(expected_state, instance_id)
+                || response_state.is_none_or(|state| !constant_time_equal(state, expected_state))
+            {
+                return Err(FlowVerificationSubmissionError::StateMismatch);
+            }
+            binding["response_mode"] = json!("direct_post.jwt");
+            binding["response_uri"] = json!(response_uri);
+            binding["state"] = json!(expected_state);
+            binding["response_state"] = json!(response_state);
+        }
+        Some("dc_api.jwt") => {
+            let origin = bound_dc_api_origin(context, audience)?;
+            if response_state.is_some()
+                || !payload["response_uri"].is_null()
+                || context
+                    .get("oid4vp_expected_state")
+                    .is_some_and(|state| !state.is_null())
+            {
+                return Err(invalid());
+            }
+            let origins = context
+                .get("dc_api_expected_origins")
+                .and_then(Value::as_array)
+                .filter(|origins| origins.iter().all(Value::is_string))
+                .ok_or_else(invalid)?;
+            binding["response_mode"] = json!("dc_api.jwt");
+            binding["origin"] = json!(origin);
+            binding["expected_origins"] = json!(origins);
+        }
+        _ => return Err(invalid()),
+    }
+    Ok(binding)
+}
+
+fn covers_frozen_selection(
+    associated: &marty_oid4vp_contract::AssociatedOid4vpResponse,
+    results: &[Value],
+) -> bool {
+    let mut remaining = associated
+        .tokens
+        .iter()
+        .map(|item| item.query_id.as_str())
+        .collect::<BTreeSet<_>>();
+    results.len() == associated.presentation_count
+        && results.iter().all(|slot| {
+            slot["requirement_id"]
+                .as_str()
+                .is_some_and(|id| remaining.remove(id))
+        })
+        && remaining.is_empty()
+}
+
+fn associate_frozen_sets(
+    transport: &Oid4vpEvaluationTransportV1,
+    sets: &Value,
+) -> Result<
+    marty_oid4vp_contract::AssociatedOid4vpResponse,
+    marty_oid4vp_contract::Oid4vpContractError,
+> {
+    use marty_oid4vp_contract::Oid4vpContractError::InvalidQueryDocument;
+
+    let sets = sets.as_array().ok_or(InvalidQueryDocument)?;
+    let mut direct = Vec::new();
+    let mut groups = Vec::new();
+    for (index, set) in sets.iter().enumerate() {
+        let required = set["required"].as_bool().ok_or(InvalidQueryDocument)?;
+        let options = set["options"].as_array().ok_or(InvalidQueryDocument)?;
+        let first = options
+            .first()
+            .and_then(Value::as_array)
+            .ok_or(InvalidQueryDocument)?;
+        // The leading mandatory conjunction can also be an all-of group.
+        // Both have identical coverage. Policy checks the saved grouping.
+        if options.len() == 1 && (!required || (index == 0 && sets.len() > 1)) {
+            for id in first {
+                direct.push((id.as_str().ok_or(InvalidQueryDocument)?, required));
+            }
+        } else {
+            let mut ids = BTreeSet::new();
+            for option in options {
+                for id in option.as_array().ok_or(InvalidQueryDocument)? {
+                    ids.insert(id.as_str().ok_or(InvalidQueryDocument)?);
+                }
+            }
+            groups.push(marty_oid4vp_contract::DcqlThresholdGroup {
+                minimum: first.len(),
+                ids: ids.into_iter().collect(),
+            });
+        }
+    }
+    // Rebuilding and comparing the entire canonical sets array rejects
+    // missing combinations, malformed options, and changed required flags.
+    if groups.is_empty() {
+        transport.associate_independent_dcql_response(&direct)
+    } else {
+        transport.associate_threshold_dcql_response(&direct, &groups)
+    }
 }
 
 fn evaluation_transport(
@@ -1289,6 +1536,171 @@ mod tests {
             changed.insert(name.into(), value);
             assert!(dc_api_transcript(&changed, audience, &nonce).is_err());
         }
+    }
+
+    #[test]
+    fn signed_dc_api_aggregate_requires_frozen_x509_and_supported_formats() {
+        let mut context = json!({
+            "mip_messages": {"presentation_request": {"payload": {
+                "response_mode": "dc_api.jwt",
+                "client_id": "x509_hash:fixture",
+                "dcql_query": {"credentials": [{"id":"email","format":"dc+sd-jwt"}]},
+            }}},
+        });
+        assert!(is_dc_api_sd_jwt(&context));
+        assert!(!is_dc_api_mdoc(&context));
+        let payload = &mut context["mip_messages"]["presentation_request"]["payload"];
+        payload["client_id"] = json!("did:web:verifier.example");
+        assert!(!is_dc_api_sd_jwt(&context));
+        let payload = &mut context["mip_messages"]["presentation_request"]["payload"];
+        payload["client_id"] = json!("x509_hash:fixture");
+        payload["dcql_query"]["credentials"] = json!([
+            {"id":"email","format":"dc+sd-jwt"},
+            {"id":"mdl","format":"mso_mdoc"}
+        ]);
+        assert!(is_dc_api_frozen_aggregate(&context));
+        assert!(is_dc_api_sd_jwt(&context));
+        assert!(is_dc_api_mdoc(&context));
+
+        let mut sd_only = context.clone();
+        sd_only["mip_messages"]["presentation_request"]["payload"]["dcql_query"]["credentials"]
+            [1]["format"] = json!("dc+sd-jwt");
+        assert!(is_dc_api_sd_jwt(&sd_only));
+        assert!(!is_dc_api_mdoc(&sd_only));
+
+        let mut unsupported = context.clone();
+        unsupported["mip_messages"]["presentation_request"]["payload"]["dcql_query"]
+            ["credentials"][1]["format"] = json!("jwt_vc_json");
+        assert!(!is_dc_api_frozen_aggregate(&unsupported));
+        assert!(!is_dc_api_sd_jwt(&unsupported));
+        assert!(!is_dc_api_mdoc(&unsupported));
+
+        for (field, value) in [
+            ("response_mode", json!("direct_post.jwt")),
+            ("client_id", json!("did:web:verifier.example")),
+        ] {
+            let mut changed = context.clone();
+            changed["mip_messages"]["presentation_request"]["payload"][field] = value;
+            assert!(!is_dc_api_frozen_aggregate(&changed));
+            assert!(!is_dc_api_sd_jwt(&changed));
+            assert!(!is_dc_api_mdoc(&changed));
+        }
+    }
+
+    #[test]
+    fn frozen_sets_preserve_required_optional_and_alternative_slots() {
+        let sets = marty_oid4vp_contract::one_of_dcql_credential_sets(
+            &[("member", true), ("extra", false)],
+            &[&["badge", "license"]],
+        )
+        .unwrap();
+        let credentials =
+            ["member", "extra", "badge", "license"].map(|id| json!({"id":id,"format":"dc+sd-jwt"}));
+        let query = json!({"credentials":credentials,"credential_sets":sets});
+        let mut transport = Oid4vpEvaluationTransportV1 {
+            certificate_policy_bindings: Vec::new(),
+            credential_authority: None,
+            query_kind: QueryKind::Dcql,
+            query_digest: digest_query_document(&query).unwrap(),
+            query_document: query,
+            presentation_submission: None,
+            vp_token_raw: r#"{"member":["m"],"license":["l"]}"#.into(),
+            verifier_client_id: "https://verifier.example".into(),
+            request_nonce: "nonce".into(),
+        };
+        let selected = associate_frozen_sets(&transport, &sets).unwrap();
+        assert_eq!(selected.presentation_count, 2);
+        let member = json!({"requirement_id":"member"});
+        let license = json!({"requirement_id":"license"});
+        let slots = [license, member.clone()];
+        assert!(covers_frozen_selection(&selected, &slots));
+        assert!(!covers_frozen_selection(&selected, &slots[..1]));
+        let repeated = [member.clone(), member];
+        assert!(!covers_frozen_selection(&selected, &repeated));
+        for raw in [
+            r#"{"member":["m"],"extra":["e"]}"#,
+            r#"{"badge":["b"],"license":["l"]}"#,
+            r#"{"member":["m"],"license":["l"],"extra":[]}"#,
+        ] {
+            transport.vp_token_raw = raw.into();
+            assert!(associate_frozen_sets(&transport, &sets).is_err());
+        }
+    }
+
+    #[test]
+    fn frozen_haip_handoff_keeps_redirect_and_dc_api_routes_distinct() {
+        let key = json!({"kty":"EC","crv":"P-256","x":"x","y":"y"});
+        let client_id = "x509_hash:fixture";
+        let certificate = "public-leaf";
+        let instance_id = "instance";
+        let origin = "https://verifier.example";
+        let response_uri = "https://verifier.example/submit";
+        let redirect = json!({
+            "oid4vp_response_uri": response_uri,
+            "oid4vp_expected_state": instance_id,
+            "haip_response_mode": "direct_post.jwt",
+            "oid4vp_response_encryption_jwk": key,
+            "haip_response_encryption_public_jwk": key,
+        });
+        let redirect_payload = json!({
+            "client_id": client_id,
+            "mip_flow_instance_id": instance_id,
+            "response_mode": "direct_post.jwt",
+            "response_uri": response_uri,
+        });
+        let make =
+            |context: &Value, payload: &Value, state: Option<&str>, audience: Option<&str>| {
+                frozen_haip_binding(
+                    context.as_object().unwrap(),
+                    payload,
+                    instance_id,
+                    client_id,
+                    certificate,
+                    &key,
+                    state,
+                    audience,
+                )
+            };
+        let bound = make(&redirect, &redirect_payload, Some(instance_id), None).unwrap();
+        assert_eq!(bound["client_certificate_b64"], certificate);
+        assert_eq!(bound["response_encryption_public_jwk"], key);
+        assert_eq!(bound["response_uri"], response_uri);
+        assert_eq!(bound["state"], instance_id);
+        assert_eq!(bound["response_state"], instance_id);
+        assert!(bound.get("expected_origins").is_none());
+        assert!(make(&redirect, &redirect_payload, Some("wrong"), None).is_err());
+        let mut altered = redirect.clone();
+        altered["oid4vp_response_encryption_jwk"]["x"] = json!("changed");
+        assert!(make(&altered, &redirect_payload, Some(instance_id), None).is_err());
+        let mut wrong_uri = redirect.clone();
+        wrong_uri["oid4vp_response_uri"] = json!("https://other.example/submit");
+        assert!(make(&wrong_uri, &redirect_payload, Some(instance_id), None).is_err());
+
+        let dc_api = json!({
+            "dc_api_last_origin": origin, "dc_api_expected_origins": [origin],
+            "dc_api_protocol": "openid4vp-v1-signed", "dc_api_response_mode": "dc_api.jwt",
+            "dc_api_last_response_mode": "dc_api.jwt",
+            "oid4vp_response_encryption_jwk": key, "haip_response_encryption_public_jwk": key,
+        });
+        let dc_api_payload = json!({
+            "client_id": client_id, "mip_flow_instance_id": instance_id,
+            "response_mode": "dc_api.jwt", "response_uri": null,
+        });
+        let audience = "origin:https://verifier.example";
+        let bound = make(&dc_api, &dc_api_payload, None, Some(audience)).unwrap();
+        assert_eq!(bound["origin"], origin);
+        assert_eq!(bound["expected_origins"], json!([origin]));
+        assert!(bound.get("response_uri").is_none());
+        assert!(bound.get("state").is_none());
+        assert!(bound.get("response_state").is_none());
+        assert!(make(&dc_api, &dc_api_payload, Some(instance_id), Some(audience)).is_err());
+        assert!(make(
+            &dc_api,
+            &dc_api_payload,
+            None,
+            Some("origin:https://other.example")
+        )
+        .is_err());
     }
 
     #[test]

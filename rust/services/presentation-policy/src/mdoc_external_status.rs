@@ -84,21 +84,16 @@ impl AuthenticatedMdocPresentationEvidence {
 
 /// Resource-only parsing before any issuer/holder cryptography. No reference or
 /// certificate encountered here is granted authority or network permission.
-pub(crate) fn bounded_presentation(bytes: &[u8], transcript: &[u8]) -> bool {
+pub(crate) fn bounded_issuer_leaf(bytes: &[u8], transcript: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() > 2 * 1024 * 1024 || transcript.len() > 64 * 1024 {
-        return false;
+        return None;
     }
-    let Ok(response) =
+    let response =
         isomdl::cbor::from_slice::<isomdl::definitions::device_response::DeviceResponse>(bytes)
-    else {
-        return false;
-    };
-    let Some(documents) = response.documents else {
-        return false;
-    };
-    let documents = documents.into_inner();
+            .ok()?;
+    let documents = response.documents?.into_inner();
     if documents.len() != 1 {
-        return false;
+        return None;
     }
     let auth = &documents[0].issuer_signed.issuer_auth;
     let chains: Vec<_> = auth
@@ -110,26 +105,30 @@ pub(crate) fn bounded_presentation(bytes: &[u8], transcript: &[u8]) -> bool {
         .filter(|(label, _)| label == &Label::Int(33))
         .collect();
     if chains.len() != 1 {
-        return false;
+        return None;
     }
     match &chains[0].1 {
-        coset::cbor::value::Value::Bytes(der) => !der.is_empty() && der.len() <= 65536,
-        coset::cbor::value::Value::Array(certificates) => {
-            !certificates.is_empty()
+        coset::cbor::value::Value::Bytes(der) if !der.is_empty() && der.len() <= 65536 => {
+            Some(der.clone())
+        }
+        coset::cbor::value::Value::Array(certificates)
+            if !certificates.is_empty()
                 && certificates.len() <= 8
                 && certificates.iter().all(|certificate| {
                     certificate
                         .as_bytes()
                         .is_some_and(|der| !der.is_empty() && der.len() <= 65536)
-                })
+                }) =>
+        {
+            certificates.first()?.as_bytes().map(|der| der.to_vec())
         }
-        _ => false,
+        _ => None,
     }
 }
 
 /// Inspect only the exact already-authenticated MSO. Explicit null/empty or
 /// unsupported status declarations must not collapse into missing status.
-pub(crate) fn declares_status(bytes: &[u8]) -> bool {
+fn declares_status(bytes: &[u8]) -> bool {
     let result = (|| {
         let response: isomdl::definitions::device_response::DeviceResponse =
             isomdl::cbor::from_slice(bytes).ok()?;
@@ -159,12 +158,11 @@ pub(crate) async fn resolve(
     policy: &marty_verification::certificate_policy::ResolvedCertificatePolicy,
     initial_time: OffsetDateTime,
     started: std::time::Instant,
-    declared: bool,
     fixture: Option<&ExternalStatusFixtureTransport>,
 ) -> Result<
     (
         AuthenticatedMdocPresentationEvidence,
-        CredentialStatusEvidence,
+        Option<CredentialStatusEvidence>,
         Option<u64>,
     ),
     (),
@@ -175,9 +173,15 @@ pub(crate) async fn resolve(
             time::Duration::try_from(started.elapsed()).unwrap_or(time::Duration::MAX),
         )
     };
-    let requests =
+    // Preparing sealed fetch requests authenticates the entire presentation
+    // again. Skip it only for an unambiguously absent status declaration.
+    let declared = declares_status(bytes);
+    let requests = if declared {
         prepare_mdoc_status_requests_with_policy_at(bytes, transcript, policy, initial_time)
-            .unwrap_or_default();
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let proof = AuthenticatedMdocPresentationEvidence {
         bytes: Arc::from(bytes),
         transcript: Arc::from(transcript),
@@ -185,8 +189,8 @@ pub(crate) async fn resolve(
         requests: Arc::new(requests),
     };
     let checked = u64::try_from(initial_time.unix_timestamp()).map_err(|_| ())?;
-    let outcome = if !declared {
-        (CredentialStatusEvidence::default(), None)
+    let (status, until) = if !declared {
+        (None, None)
     } else {
         // Keep every independently authenticated observation. A later failure
         // or timeout cannot erase an already observed, still-current denial.
@@ -225,11 +229,13 @@ pub(crate) async fn resolve(
         .await
         .is_ok();
         let now = u64::try_from(clock().unix_timestamp()).map_err(|_| ())?;
-        summarize_status(proof.requests.len(), &observations, completed, now, checked)
+        let (status, until) =
+            summarize_status(proof.requests.len(), &observations, completed, now, checked);
+        (Some(status), until)
     };
     // Even a failed fetch must not extend the original presentation lifetime.
     proof.revalidate_exact(clock())?;
-    Ok((proof, outcome.0, outcome.1))
+    Ok((proof, status, until))
 }
 
 fn summarize_status(
@@ -342,6 +348,11 @@ mod tests {
 
     #[test]
     fn every_declared_mechanism_must_clear_and_current_denial_survives_failures() {
+        // An unsupported declaration yields no usable requests, never a pass.
+        let (status, until) = summarize_status(0, &[], true, 90, 70);
+        assert_eq!(status.credential_status.as_deref(), Some("UNKNOWN"));
+        assert_eq!(status.not_revoked, None);
+        assert_eq!(until, None);
         let (status, until) = summarize_status(2, &[Some((true, 100, 80)), None], false, 90, 70);
         assert_eq!(status.not_revoked, Some(false));
         assert_eq!(until, Some(100));
@@ -372,13 +383,8 @@ mod tests {
     #[tokio::test]
     async fn retained_native_proof_is_not_json_promotable_or_extended_by_status_absence() {
         let (bytes, transcript, certificate) = public_fixture();
-        let profile = crate::certificate_policy::public_fixture_profile(
-            json!({"trust_sources":[{"source_type":"PINNED_ISSUER","certificate_pem":certificate}]}),
-            uuid::Uuid::from_u128(1),
-            uuid::Uuid::from_u128(2),
-        );
-        let policy = crate::certificate_policy::resolve(&profile).unwrap();
-        assert!(bounded_presentation(&bytes, &transcript));
+        let policy = crate::certificate_policy::fixture_certificate_policy(&certificate);
+        assert!(bounded_issuer_leaf(&bytes, &transcript).is_some());
         assert!(!declares_status(&bytes));
         let (proof, status, until) = resolve(
             &bytes,
@@ -386,12 +392,12 @@ mod tests {
             &policy,
             OffsetDateTime::now_utc(),
             std::time::Instant::now(),
-            false,
             None,
         )
         .await
         .unwrap();
-        assert_eq!(status, CredentialStatusEvidence::default());
+        assert!(proof.requests.is_empty());
+        assert!(status.is_none());
         assert_eq!(until, None);
         assert!(proof.revalidate_at(253402300798).is_err());
         let evidence = crate::CredentialVerificationEvidence {
@@ -413,7 +419,6 @@ mod tests {
             &policy,
             OffsetDateTime::now_utc(),
             std::time::Instant::now(),
-            false,
             None
         )
         .await
@@ -422,12 +427,9 @@ mod tests {
 
     #[test]
     fn unsupported_status_presence_and_resource_bounds_do_not_authorize_fetching() {
-        let (bytes, transcript, _) = public_fixture();
-        assert!(!bounded_presentation(
-            &vec![0; 2 * 1024 * 1024 + 1],
-            &transcript
-        ));
-        assert!(!bounded_presentation(&bytes, &vec![0; 64 * 1024 + 1]));
+        let (bytes, transcript, certificate) = public_fixture();
+        assert!(bounded_issuer_leaf(&vec![0; 2 * 1024 * 1024 + 1], &transcript).is_none());
+        assert!(bounded_issuer_leaf(&bytes, &vec![0; 64 * 1024 + 1]).is_none());
         let mut response: isomdl::definitions::device_response::DeviceResponse =
             isomdl::cbor::from_slice(&bytes).unwrap();
         let mut documents = response.documents.take().unwrap().into_inner();
@@ -447,11 +449,11 @@ mod tests {
         assert!(declares_status(&unsigned_mutation));
         // Presence detection grants no proof: this deliberately invalid issuer
         // signature must still fail before any URI can acquire authority.
-        let verified = marty_verification::mdoc::verify_mdoc_presentation(
+        let verified = verify_mdoc_presentation_with_policy_at(
             &unsigned_mutation,
             &transcript,
-            &[],
-            &[],
+            &crate::certificate_policy::fixture_certificate_policy(&certificate),
+            OffsetDateTime::now_utc(),
         );
         assert!(!verified.issuer_signature_valid);
     }

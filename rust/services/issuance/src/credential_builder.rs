@@ -4,16 +4,9 @@ use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use marty_key_material_policy::private_jwk_members;
 use marty_oid4vci::{
-    formats::{
-        jwt_vc::{assemble_jwt_vc, validate_open_badge_v3_criteria},
-        mdoc::assemble_mdoc,
-        sd_jwt::assemble_sd_jwt,
-    },
+    formats::jwt_vc::{assemble_jwt_vc, validate_open_badge_v3_criteria},
     jose::normalize_ecdsa_signature,
-    remote_credential::{
-        prepare_remote_jwt_vc, prepare_remote_mdoc, prepare_remote_sd_jwt, RemoteJwtVcRequest,
-        RemoteMdocRequest, RemoteSdJwtRequest,
-    },
+    remote_credential::{prepare_remote_jwt_vc, RemoteJwtVcRequest},
     types::{CredentialClaims, CredentialPayloadFormat, SignedCredential},
     Oid4vciError,
 };
@@ -27,6 +20,9 @@ use crate::credential::{
     BuiltCredential, CredentialBuildRequest, CredentialBuilder, CredentialBuilderKind,
     CredentialIssuanceError,
 };
+
+#[path = "oid4vcgo_issuer.rs"]
+mod oid4vcgo_issuer;
 
 const VCDM_CONTEXT: &str = "https://www.w3.org/ns/credentials/v2";
 const VCDM_PROTECTED_TERMS: &[&str] = &[
@@ -136,7 +132,7 @@ impl HttpCredentialBuilder {
         let response = self
             .signer
             .sign(SignRequest {
-                expected_key_version: request.issuer.managed_key_version(),
+                expected_key_version: request.issuer_key_binding.as_ref().map(|key| key.version),
                 organization_id: request.organization_id.clone(),
                 operation_id: request.credential_id.clone(),
                 issuer_did: request.issuer.issuer_did.clone(),
@@ -170,41 +166,22 @@ impl HttpCredentialBuilder {
         request: &CredentialBuildRequest,
         claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
-        let prepared = prepare_remote_sd_jwt(RemoteSdJwtRequest {
-            issuer_id: request.issuer.issuer_did.clone(),
-            verification_method_id: verification_method(request)?.to_owned(),
-            algorithm: request.issuer.algorithm.clone(),
-            issuer_public_jwk: issuer_public_jwk_json(request)?,
-            subject_id: request.subject_did.clone(),
-            credential_type: request.credential_type.clone(),
-            claims,
-            expiration_seconds: Some(request.validity_seconds),
-            selective_disclosure_claims: request.selective_disclosure_claims.clone(),
-            credential_format: Some(request.response_format.clone()),
-            credential_id: Some(request.credential_id.clone()),
-            holder_jwk: request.holder_jwk.clone(),
-            issuer_certificate_chain: request.issuer.certificate_chain.clone(),
-        })
-        .map_err(native_error)?;
-        let signature = self
-            .sign(
-                request,
-                prepared.signing_input().as_bytes(),
-                &request.issuer.algorithm,
-            )
-            .await?;
-        match assemble_sd_jwt(prepared, &signature).map_err(native_error)? {
-            SignedCredential::SdJwt {
-                compact,
-                credential_id,
-            } => Ok(BuiltCredential {
-                credential_id,
-                credential: compact,
-            }),
-            _ => Err(signing_error(
-                "Native SD-JWT assembly returned a different format",
-            )),
+        if request
+            .holder_jwk
+            .as_ref()
+            .and_then(Value::as_object)
+            .is_some_and(|holder| private_jwk_members(holder).next().is_some())
+        {
+            return Err(signing_error("holder JWK must not contain private members"));
         }
+        if !matches!(request.response_format.as_str(), "dc+sd-jwt" | "vc+sd-jwt")
+            || request.remote_credential_format != "dc+sd-jwt"
+        {
+            return Err(CredentialIssuanceError::UnsupportedFormat(
+                request.response_format.clone(),
+            ));
+        }
+        self.build_oid4vcgo_credential(request, claims, None).await
     }
 
     async fn build_jwt_vc(
@@ -346,53 +323,28 @@ impl HttpCredentialBuilder {
         mut claims: HashMap<String, Value>,
     ) -> Result<BuiltCredential, CredentialIssuanceError> {
         claims.remove("_mdoc_x5c");
-        if !request.issuer.certificate_chain.is_empty() {
-            claims.insert(
-                "_mdoc_x5c".to_owned(),
-                json!(request.issuer.certificate_chain),
-            );
+        if request.issuer.certificate_chain.is_empty() || claims.is_empty() {
+            return Err(CredentialIssuanceError::InvalidCredentialRequest(
+                "mdoc requires an issuer certificate and namespace elements".into(),
+            ));
         }
-        let prepared = prepare_remote_mdoc(RemoteMdocRequest {
-            issuer_id: request.issuer.issuer_did.clone(),
-            verification_method_id: verification_method(request)?.to_owned(),
-            algorithm: request.issuer.algorithm.clone(),
-            issuer_public_jwk: issuer_public_jwk_json(request)?,
-            credential_type: request.credential_type.clone(),
-            namespace: marty_oid4vci::discovery::mdoc_namespace(&request.credential_type)
-                .ok_or_else(|| {
-                    signing_error(format!(
-                        "Unsupported mdoc credential namespace for {}",
-                        request.credential_type
-                    ))
-                })?
-                .to_owned(),
-            claims,
-            expiration_seconds: Some(request.validity_seconds),
-            credential_id: Some(request.credential_id.clone()),
-            holder_jwk: request.holder_jwk.clone(),
-        })
-        .map_err(native_error)?;
-        let signature = self
-            .sign(
-                request,
-                prepared.signing_payload(),
-                &request.issuer.algorithm,
-            )
-            .await?;
-        let signature = normalize_ecdsa_signature(&signature, &request.issuer.algorithm)
-            .map_err(native_error)?;
-        match assemble_mdoc(prepared, &signature).map_err(native_error)? {
-            SignedCredential::MsoMdoc {
-                issuer_signed_b64,
-                credential_id,
-            } => Ok(BuiltCredential {
-                credential_id,
-                credential: issuer_signed_b64,
-            }),
-            _ => Err(signing_error(
-                "Native mdoc assembly returned a different format",
-            )),
+        let holder = request
+            .holder_jwk
+            .as_ref()
+            .ok_or(CredentialIssuanceError::MdocHolderKeyRequired)?;
+        let namespace = marty_oid4vci::discovery::mdoc_namespace(&request.credential_type)
+            .ok_or_else(|| signing_error("Unsupported mdoc credential namespace"))?;
+        if request.response_format != "mso_mdoc"
+            || request.remote_credential_format != "mso_mdoc"
+            || holder["kty"] != "EC"
+            || holder["crv"] != "P-256"
+        {
+            return Err(CredentialIssuanceError::InvalidCredentialRequest(
+                "mdoc requires mso_mdoc and a P-256 device key".into(),
+            ));
         }
+        self.build_oid4vcgo_credential(request, claims, Some(namespace))
+            .await
     }
 
     async fn build_data_integrity(
@@ -1239,7 +1191,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::*;
-    use crate::credential::IssuerContext;
+    use crate::credential::{IssuerContext, IssuerKeyBinding};
 
     #[derive(Debug)]
     struct RecordingSigner {
@@ -1291,8 +1243,20 @@ mod tests {
                     request.key_purpose.clone(),
                     request.payload.clone(),
                 ));
-            let body = if request.algorithm == "EdDSA" {
+            let mut body = if request.algorithm == "EdDSA" {
                 json!({"input": STANDARD.encode(&request.payload), "prehashed": false})
+            } else if request.algorithm.ends_with("512") {
+                json!({
+                    "input": STANDARD.encode(sha2::Sha512::digest(&request.payload)),
+                    "prehashed": true,
+                    "hash_algorithm": "sha2-512",
+                })
+            } else if request.algorithm.ends_with("384") {
+                json!({
+                    "input": STANDARD.encode(sha2::Sha384::digest(&request.payload)),
+                    "prehashed": true,
+                    "hash_algorithm": "sha2-384",
+                })
             } else {
                 let digest = Sha256::digest(&request.payload);
                 json!({
@@ -1301,6 +1265,15 @@ mod tests {
                     "hash_algorithm": "sha2-256",
                 })
             };
+            if request.algorithm.starts_with("RS") {
+                body["signature_algorithm"] = json!("pkcs1v15");
+            } else if request.algorithm.starts_with("PS") {
+                body["signature_algorithm"] = json!("pss");
+                body["salt_length"] = json!("hash");
+            }
+            if let Some(version) = request.expected_key_version {
+                body["key_version"] = json!(version);
+            }
             let response = self
                 .client
                 .post(
@@ -1318,17 +1291,23 @@ mod tests {
                 .json::<Value>()
                 .await
                 .map_err(|error| signing_error(error.to_string()))?;
-            let encoded = response["data"]["signature"]
+            let tagged = response["data"]["signature"]
                 .as_str()
-                .and_then(|value| value.split(':').nth(2))
+                .ok_or_else(|| signing_error("OpenBao returned no signature"))?;
+            if let Some(version) = request.expected_key_version {
+                assert!(tagged.starts_with(&format!("vault:v{version}:")));
+            }
+            let encoded = tagged
+                .split(':')
+                .nth(2)
                 .ok_or_else(|| signing_error("OpenBao returned no signature"))?;
             let signature = STANDARD
                 .decode(encoded)
                 .map_err(|error| signing_error(error.to_string()))?;
-            let signature = if request.algorithm == "EdDSA" {
-                signature
+            let signature = if request.algorithm.starts_with("ES") {
+                normalize_ecdsa_signature(&signature, &request.algorithm).map_err(native_error)?
             } else {
-                normalize_ecdsa_signature(&signature, "ES256").map_err(native_error)?
+                signature
             };
             Ok(SignResponse {
                 signature_b64: URL_SAFE_NO_PAD.encode(signature),
@@ -1362,7 +1341,9 @@ mod tests {
         let key_name = format!("{key_prefix}-test-{}", uuid::Uuid::new_v4().simple());
         let key_type = match algorithm {
             "ES256" => "ecdsa-p256",
+            "ES384" => "ecdsa-p384",
             "EdDSA" => "ed25519",
+            "RS256" | "RS384" | "RS512" | "PS256" | "PS384" | "PS512" => "rsa-2048",
             _ => panic!("unsupported disposable key algorithm"),
         };
         let ca_file = std::env::var("BAO_CACERT").expect("disposable public OpenBao CA");
@@ -1425,6 +1406,22 @@ mod tests {
         (signer, public_jwk)
     }
 
+    fn bind_disposable_issuer(
+        request: &mut CredentialBuildRequest,
+        signer: &DisposableTransitSigner,
+        public_jwk: Value,
+    ) {
+        request.issuer.public_jwk = Some(public_jwk);
+        request.issuer.signing_service_id = "managed-openbao-transit".into();
+        let key_reference = format!("transit/keys/{}", signer.key_name);
+        request.issuer.raw_context = json!({
+            "key_version": 1,
+            "signing_key_reference": key_reference
+        });
+        request.issuer_key_binding =
+            IssuerKeyBinding::capture(&request.issuer, &request.remote_credential_format).unwrap();
+    }
+
     #[test]
     fn signer_debug_output_redacts_payloads_and_signatures() {
         let payload_secret = "private-signing-payload";
@@ -1457,25 +1454,20 @@ mod tests {
     }
 
     fn request(kind: CredentialBuilderKind) -> CredentialBuildRequest {
+        let format = match kind {
+            CredentialBuilderKind::SdJwt => "dc+sd-jwt",
+            CredentialBuilderKind::JwtVcJson => "jwt_vc_json",
+            CredentialBuilderKind::DataIntegrity => "ldp_vc",
+            CredentialBuilderKind::Mdoc => "mso_mdoc",
+        };
         CredentialBuildRequest {
+            issuer_key_binding: None,
             jwt_vc_signing_timing: None,
 
             organization_id: "org-a".to_owned(),
             kind,
-            response_format: match kind {
-                CredentialBuilderKind::SdJwt => "dc+sd-jwt",
-                CredentialBuilderKind::JwtVcJson => "jwt_vc_json",
-                CredentialBuilderKind::DataIntegrity => "ldp_vc",
-                CredentialBuilderKind::Mdoc => "mso_mdoc",
-            }
-            .to_owned(),
-            remote_credential_format: match kind {
-                CredentialBuilderKind::SdJwt => "dc+sd-jwt",
-                CredentialBuilderKind::JwtVcJson => "jwt_vc_json",
-                CredentialBuilderKind::DataIntegrity => "ldp_vc",
-                CredentialBuilderKind::Mdoc => "mso_mdoc",
-            }
-            .to_owned(),
+            response_format: format.to_owned(),
+            remote_credential_format: format.to_owned(),
             credential_id: "urn:uuid:00000000-0000-0000-0000-000000000123".to_owned(),
             credential_type: if kind == CredentialBuilderKind::Mdoc {
                 "org.iso.18013.5.1.mDL"
@@ -1552,18 +1544,30 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires disposable loopback OpenBao with scoped managed-signing token"]
-    async fn sd_jwt_signs_exact_native_input_with_public_holder_key() {
-        let (signer, public_jwk) = disposable_transit_signer("vc_jwt_issuer", "ES256").await;
+    async fn sd_jwt_worker_signs_exact_input_with_live_openbao_key() {
+        for algorithm in [
+            "ES256", "ES384", "EdDSA", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512",
+        ] {
+            check_sd_jwt_worker(algorithm).await;
+        }
+    }
+
+    async fn check_sd_jwt_worker(algorithm: &str) {
+        let (signer, public_jwk) = disposable_transit_signer("vc_jwt_issuer", algorithm).await;
         let builder = HttpCredentialBuilder::with_signer(signer.clone());
         let mut request = request(CredentialBuilderKind::SdJwt);
-        request.issuer.public_jwk = Some(public_jwk);
+        request.issuer.algorithm = algorithm.into();
+        bind_disposable_issuer(&mut request, &signer, public_jwk);
         request.holder_jwk = Some(json!({
             "kty":"EC", "crv":"P-256",
             "x":"UadYCDOJjqGxg8vXNQpAmQeMbvHB4Y6XDNdoMDXyXn0",
             "y":"ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE"
         }));
 
-        let built = builder.build(&request).await.expect("SD-JWT build");
+        let built = builder
+            .build(&request)
+            .await
+            .expect("SD-JWT worker with live OpenBao key");
 
         assert_eq!(built.credential_id, request.credential_id);
         let signed_input = built
@@ -1579,7 +1583,14 @@ mod tests {
         assert_eq!(recorded[0].2, signed_input.as_bytes());
         assert_eq!(recorded[0].0, "org-a");
         assert_eq!(recorded[0].1, "vc_jwt_issuer");
-        let payload_segment = signed_input.split('.').nth(1).expect("payload segment");
+        let (header_segment, payload_segment) = signed_input.split_once('.').expect("issuer JWT");
+        let header: Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(header_segment)
+                .expect("base64 header"),
+        )
+        .expect("JWT header");
+        assert_eq!(header["alg"], algorithm);
         let payload: Value = serde_json::from_slice(
             &URL_SAFE_NO_PAD
                 .decode(payload_segment)
@@ -1588,6 +1599,219 @@ mod tests {
         .expect("JWT payload");
         assert!(payload["cnf"]["jwk"].get("d").is_none());
         assert_eq!(payload["credentialStatus"]["statusListIndex"], "7");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the installed OID4VCgo worker binary"]
+    async fn oid4vcgo_worker_preserves_native_builder_and_signing_authority() {
+        // Exercise the installed worker and the real native HTTP signing
+        // envelope. Only the loopback owner and grant signature are fixtures.
+        use marty_signing_grant::{payload_digest, GrantEnvelope};
+
+        struct TestOwner {
+            key: Arc<dyn rustls::sign::SigningKey>,
+            requests: Mutex<Vec<(GrantEnvelope, Value)>>,
+        }
+
+        async fn sign(
+            State(owner): State<Arc<TestOwner>>,
+            headers: HeaderMap,
+            Json(body): Json<Value>,
+        ) -> Json<Value> {
+            let grant =
+                GrantEnvelope::from_header_value(headers[HEADER_NAME].to_str().unwrap()).unwrap();
+            let payload = URL_SAFE_NO_PAD
+                .decode(body["payload_b64"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(grant.claims.origin, SigningOrigin::IssuanceCredential);
+            assert_eq!(grant.claims.route, "/internal/compat/issuer-dids/sign");
+            assert_eq!(body["organization_id"], grant.claims.organization_id);
+            assert_eq!(body["key_purpose"], grant.claims.key_purpose);
+            assert_eq!(body["algorithm"], grant.claims.algorithm);
+            assert_eq!(
+                grant.claims.key_reference.as_deref(),
+                body["key_reference"].as_str()
+            );
+            assert_eq!(
+                grant.claims.issuer_did.as_deref(),
+                body["issuer_did"].as_str()
+            );
+            assert_eq!(grant.claims.payload_sha256_b64, payload_digest(&payload));
+            assert_eq!(body["expected_key_version"], 3);
+            assert!(body.get("issuer_profile_id").is_none());
+            let signature = owner
+                .key
+                .choose_scheme(&[rustls::SignatureScheme::ECDSA_NISTP256_SHA256])
+                .unwrap()
+                .sign(&payload)
+                .unwrap();
+            let response = json!({
+                "ok": true,
+                "issuer_did": body["issuer_did"],
+                "algorithm": body["algorithm"],
+                "verification_method_id": body["verification_method_id"],
+                "key_version": 3,
+                "signature_b64": URL_SAFE_NO_PAD.encode(signature)
+            });
+            owner.requests.lock().unwrap().push((grant, body));
+            Json(response)
+        }
+
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let point = key.public_key_raw();
+        assert_eq!(point.len(), 65);
+        assert_eq!(point[0], 4);
+        let public_jwk = json!({
+            "kty":"EC", "crv":"P-256",
+            "x":URL_SAFE_NO_PAD.encode(&point[1..33]),
+            "y":URL_SAFE_NO_PAD.encode(&point[33..65])
+        });
+        let certificate = rcgen::CertificateParams::new(Vec::<String>::new())
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let private_key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()),
+        );
+        let owner = Arc::new(TestOwner {
+            key: rustls::crypto::aws_lc_rs::sign::any_supported_type(&private_key).unwrap(),
+            requests: Mutex::new(Vec::new()),
+        });
+        let router = Router::new()
+            .route("/internal/compat/issuer-dids/sign", post(sign))
+            .with_state(owner.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        // The public native-owner constructor still requires HTTPS; only this
+        // test selects its native request shape over a private loopback port.
+        let mut signer = HttpDidSigner::new(
+            format!("http://{address}/internal/compat").parse().unwrap(),
+            None,
+            Duration::from_secs(2),
+        )
+        .unwrap()
+        .with_grant_minter(
+            SigningOrigin::IssuanceCredential,
+            crate::signing_grant_config::ContractGrantMinter(SigningOrigin::IssuanceCredential),
+        );
+        signer.native_owner = true;
+        let builder = HttpCredentialBuilder::with_signer(Arc::new(signer));
+        let mut mdoc_request = request(CredentialBuilderKind::Mdoc);
+        let mut request = request(CredentialBuilderKind::SdJwt);
+        request.issuer.public_jwk = Some(public_jwk.clone());
+        request.issuer.signing_service_id = "managed-openbao-transit".into();
+        request.issuer.raw_context["key_version"] = json!(3);
+        request.issuer_key_binding =
+            IssuerKeyBinding::capture(&request.issuer, &request.remote_credential_format).unwrap();
+        request.holder_jwk = Some(json!({
+            "kty":"EC", "crv":"P-256",
+            "x":"UadYCDOJjqGxg8vXNQpAmQeMbvHB4Y6XDNdoMDXyXn0",
+            "y":"ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE"
+        }));
+
+        let built = builder
+            .build(&request)
+            .await
+            .expect("real worker credential");
+        assert_eq!(built.credential_id, request.credential_id);
+        let mut parts = built.credential.split('~');
+        let jwt = parts.next().unwrap();
+        let signed_input = jwt.rsplit_once('.').unwrap().0;
+        let payload: Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(jwt.split('.').nth(1).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload["jti"], request.credential_id);
+        assert_eq!(payload["sub"], request.subject_did.as_deref().unwrap());
+        assert_eq!(payload["cnf"]["jwk"], json!(request.holder_jwk));
+        assert_eq!(payload["credentialStatus"]["statusListIndex"], "7");
+        assert!(payload.get("name").is_none());
+        let disclosure: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts.next().unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(disclosure[1], "name");
+        assert_eq!(disclosure[2], "Alice");
+        assert_eq!(parts.next(), Some(""));
+        assert_eq!(parts.next(), None);
+
+        {
+            let recorded = owner.requests.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            let (grant, body) = &recorded[0];
+            assert_eq!(body["payload_b64"], URL_SAFE_NO_PAD.encode(signed_input));
+            assert_eq!(body["expected_key_version"], 3);
+            assert_eq!(body["expected_public_jwk"], public_jwk);
+            assert_eq!(grant.claims.operation_id, request.credential_id);
+            assert_eq!(grant.claims.organization_id, "org-a");
+            assert_eq!(grant.claims.key_purpose, "vc_jwt_issuer");
+        }
+        mdoc_request.issuer = request.issuer.clone();
+        mdoc_request.issuer.certificate_chain =
+            vec![base64::engine::general_purpose::STANDARD.encode(certificate.der().as_ref())];
+        mdoc_request.issuer_key_binding = request.issuer_key_binding.clone();
+        mdoc_request.holder_jwk = request.holder_jwk.clone();
+        mdoc_request
+            .claims
+            .insert("birth_date".into(), json!("2001-02-03"));
+        let mdoc = builder
+            .build(&mdoc_request)
+            .await
+            .expect("real mdoc worker");
+        assert_eq!(mdoc.credential_id, mdoc_request.credential_id);
+        assert!(
+            marty_mdoc_status_binding::MdocStatusReference::from_issuer_signed_base64(
+                &mdoc.credential
+            )
+            .is_ok()
+        );
+        {
+            let recorded = owner.requests.lock().unwrap();
+            assert_eq!(recorded.len(), 2);
+            let (grant, body) = &recorded[1];
+            assert_eq!(body["expected_key_version"], 3);
+            assert_eq!(grant.claims.operation_id, mdoc_request.credential_id);
+            assert_eq!(grant.claims.key_purpose, "mdoc_dsc");
+            assert_eq!(body["credential_format"], "mso_mdoc");
+        }
+        // A P-256 key must never sign an ES384 request, even with a matching version.
+        mdoc_request.issuer.algorithm = "ES384".into();
+        assert!(builder.build(&mdoc_request).await.is_err());
+        mdoc_request.issuer_key_binding = None;
+        assert!(matches!(
+            builder.build(&mdoc_request).await,
+            Err(CredentialIssuanceError::InvalidTransactionState)
+        ));
+        // Retargeting the transaction's frozen key cannot trigger another sign.
+        request.issuer_key_binding.as_mut().unwrap().version = 4;
+        assert!(builder.build(&request).await.is_err());
+        assert_eq!(owner.requests.lock().unwrap().len(), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn retired_issuance_profiles_never_sign() {
+        let signer = RecordingSigner::fixed();
+        let builder = HttpCredentialBuilder::with_signer(signer.clone());
+        let mut sd = request(CredentialBuilderKind::SdJwt);
+        sd.issuer.signing_service_id = "managed-openbao-transit".into();
+        assert!(matches!(
+            builder.build(&sd).await,
+            Err(CredentialIssuanceError::InvalidTransactionState)
+        ));
+        let mut mdoc = request(CredentialBuilderKind::Mdoc);
+        assert!(matches!(
+            builder.build(&mdoc).await,
+            Err(CredentialIssuanceError::InvalidCredentialRequest(_))
+        ));
+        mdoc.issuer.certificate_chain.push("synthetic".into());
+        assert!(matches!(
+            builder.build(&mdoc).await,
+            Err(CredentialIssuanceError::MdocHolderKeyRequired)
+        ));
+        assert!(signer.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1899,11 +2123,54 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires disposable loopback OpenBao with scoped managed-signing token"]
-    async fn mdoc_ignores_request_controlled_certificate_chain() {
-        let (signer, public_jwk) = disposable_transit_signer("mdoc_dsc", "ES256").await;
+    async fn mdoc_worker_ignores_request_controlled_certificate_chain() {
+        for algorithm in ["ES256", "ES384"] {
+            check_mdoc_worker(algorithm).await;
+        }
+    }
+
+    async fn check_mdoc_worker(algorithm: &str) {
+        let (signer, public_jwk) = disposable_transit_signer("mdoc_dsc", algorithm).await;
         let builder = HttpCredentialBuilder::with_signer(signer.clone());
         let mut request = request(CredentialBuilderKind::Mdoc);
-        request.issuer.public_jwk = Some(public_jwk);
+        request.issuer.algorithm = algorithm.into();
+        // The DSC contains only the disposable Transit key's public point.
+        // Its private key remains non-exportable in OpenBao.
+        struct RemotePublicPoint(Vec<u8>);
+        impl rcgen::PublicKeyData for RemotePublicPoint {
+            fn der_bytes(&self) -> &[u8] {
+                &self.0
+            }
+
+            fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+                if self.0.len() == 97 {
+                    &rcgen::PKCS_ECDSA_P384_SHA384
+                } else {
+                    &rcgen::PKCS_ECDSA_P256_SHA256
+                }
+            }
+        }
+        let mut point = vec![4];
+        for coordinate in ["x", "y"] {
+            let bytes = URL_SAFE_NO_PAD
+                .decode(public_jwk[coordinate].as_str().unwrap())
+                .unwrap();
+            assert_eq!(bytes.len(), if algorithm == "ES384" { 48 } else { 32 });
+            point.extend(bytes);
+        }
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = rcgen::CertifiedIssuer::self_signed(
+            ca_params,
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap(),
+        )
+        .unwrap();
+        let certificate = rcgen::CertificateParams::new(Vec::<String>::new())
+            .unwrap()
+            .signed_by(&RemotePublicPoint(point), &ca)
+            .unwrap();
+        request.issuer.certificate_chain = vec![STANDARD.encode(certificate.der().as_ref())];
+        bind_disposable_issuer(&mut request, &signer, public_jwk);
         request.claims.insert(
             "_mdoc_x5c".to_owned(),
             json!(["attacker-selected-certificate"]),
@@ -1917,7 +2184,12 @@ mod tests {
         let built = builder.build(&request).await.expect("mdoc build");
 
         assert_eq!(built.credential_id, request.credential_id);
-        assert!(!built.credential.is_empty());
+        assert!(
+            marty_mdoc_status_binding::MdocStatusReference::from_issuer_signed_base64(
+                &built.credential
+            )
+            .is_ok()
+        );
         assert_eq!(
             signer.requests.lock().expect("remote signer request lock")[0].1,
             "mdoc_dsc"

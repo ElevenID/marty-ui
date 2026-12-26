@@ -42,6 +42,7 @@ mod instance_execution;
 mod instance_side_effects;
 mod issuance_prerequisite;
 mod migration;
+mod oid4vcgo_response;
 mod oidc_authentication;
 mod oidc_credential;
 mod oidc_issuer;

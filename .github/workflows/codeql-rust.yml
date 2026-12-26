@@ -1,12 +1,7 @@
 name: CodeQL Rust
 
+# On-demand diagnostics only; never consume a PR or merge-queue runner.
 on:
-  pull_request:
-    branches: [main]
-  merge_group:
-    types: [checks_requested]
-  schedule:
-    - cron: "23 8 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -76,7 +71,11 @@ jobs:
             const testOnlyCandidate = files.length > 0 && files.every(
               ({ filename, status, previous_filename }) =>
                 status === 'modified' && !previous_filename &&
-                /^(?:rust\/crates\/(?:flow|selfhost|service)-acceptance|rust\/services\/signing-keys)\/tests\/[a-z0-9_/-]+\.rs$/.test(filename)
+                (
+                  /^(?:rust\/crates\/(?:flow|selfhost|service)-acceptance|rust\/services\/signing-keys)\/tests\/[a-z0-9_/-]+\.rs$/.test(filename) ||
+                  /^rust\/crates\/oid4vp-contract\/tests\/(?:contract_vectors|transport_metadata)\.rs$/.test(filename) ||
+                  /^rust\/services\/(?:applicant|notification|revocation-profile|device-registration|compliance-profile)\/tests\/[a-z0-9_]+\.rs$/.test(filename)
+                )
             );
             core.info(analyze
               ? 'Rust-relevant changes require CodeQL analysis.'
@@ -97,6 +96,10 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           CANDIDATE_PATHS: ${{ steps.scope.outputs.candidate_paths }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
         with:
           script: |
             const { readFileSync } = require('node:fs');
@@ -136,18 +139,34 @@ jobs:
             const candidates = JSON.parse(Buffer.from(
               process.env.CANDIDATE_PATHS, 'base64'
             ).toString('utf8'));
+            // Prove only cohorts that actually changed. Mixed new and legacy
+            // cohorts retain full analysis until they have a joint proof.
+            if (!Array.isArray(candidates) || !candidates.length ||
+                new Set(candidates).size !== candidates.length) return;
+            const service = path => /^rust\/services\/(?:applicant|notification|revocation-profile|device-registration|compliance-profile)\/tests\/[a-z0-9_]+\.rs$/.test(path);
+            const oid4vp = path => /^rust\/crates\/oid4vp-contract\/tests\/(?:contract_vectors|transport_metadata)\.rs$/.test(path);
+            const flow = path => /^rust\/crates\/flow-acceptance\/tests\//.test(path);
+            const selfhost = path => /^rust\/crates\/selfhost-acceptance\/tests\//.test(path);
+            const contracts = path => /^(?:rust\/crates\/service-acceptance|rust\/services\/signing-keys)\/tests\//.test(path);
+            let commands = [];
+            const dockerProof = flag => ['tests/test_rust_test_only_docker_context.py', flag];
+            if (candidates.every(service)) {
+              commands = [['scripts/ci/codeql_test_targets.py', '--emit-reviewed-service-tests']];
+            } else if (candidates.every(oid4vp)) {
+              commands = [dockerProof('--emit-verified-leaves')];
+            } else if (candidates.every(path => flow(path) || selfhost(path) || contracts(path))) {
+              if (candidates.some(flow)) commands.push(dockerProof('--emit-verified-flow-tests'));
+              if (candidates.some(selfhost)) commands.push(dockerProof('--emit-verified-selfhost-tests'));
+              if (candidates.some(contracts)) commands.push(dockerProof('--emit-verified-contract-tests'));
+            } else {
+              return;
+            }
             const verified = new Set();
-            for (const flag of [
-              '--emit-verified-flow-tests',
-              '--emit-verified-selfhost-tests',
-              '--emit-verified-contract-tests',
-            ]) {
-              const result = spawnSync('python3', [
-                'tests/test_rust_test_only_docker_context.py', flag,
-              ], { encoding: 'utf8' });
+            for (const command of commands) {
+              const result = spawnSync('python3', command, { encoding: 'utf8' });
               if (result.status !== 0 || result.stderr ||
                   !result.stdout.endsWith('\0')) {
-                core.info(`${flag} proof unavailable; retaining Rust analysis.`);
+                core.info(`${command[1]} proof unavailable; retaining Rust analysis.`);
                 return;
               }
               for (const path of result.stdout.slice(0, -1).split('\0')) {

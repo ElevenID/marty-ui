@@ -127,6 +127,29 @@ def test_docker_reader_mount_only_fetches_and_never_reaches_compilation():
                 subprocess.run(["sh", "-n", "-c", command], check=True, capture_output=True)
 
 
+def test_native_operator_and_release_contracts_seed_public_inputs_before_private_reader():
+    jobs = workflow("ci.yml")["jobs"]
+    for name in ("test-native-operator", "test-release-contracts"):
+        steps = jobs[name]["steps"]
+        fetch_index = next(
+            i for i, step in enumerate(steps)
+            if step.get("name") == "Fetch locked private fork dependencies"
+        )
+        reader = steps[fetch_index]
+        seed = steps[fetch_index - 1]
+        assert steps[fetch_index - 2]["uses"].startswith("dtolnay/rust-toolchain@")
+        assert steps[fetch_index - 2]["with"]["toolchain"] == "1.95.0"
+        assert seed == {
+            "name": "Seed exact Application public PKI Git objects",
+            "if": reader["if"],
+            "shell": "bash",
+            "working-directory": "${{ github.workspace }}",
+            "run": "python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock",
+        }
+        assert "PRIVATE_FORKS_READ_TOKEN" not in str(seed)
+        assert reader["env"] == {"PRIVATE_FORKS_READ_TOKEN": "${{ secrets.PRIVATE_FORKS_READ_TOKEN }}"}
+
+
 def test_frozen_probe_and_release_core_graphs_are_fetched_separately():
     ci = workflow("ci.yml")["jobs"]
     for name in ("test-rust-feature-probe", "rust-lint-policy"):

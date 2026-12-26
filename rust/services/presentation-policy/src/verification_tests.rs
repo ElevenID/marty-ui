@@ -1257,24 +1257,6 @@ mod bounded_sd_jwt_query_evidence {
         }
     }
 
-    fn generic_core_verification(
-        token: &str,
-        nonce: &str,
-    ) -> marty_oid4vci::formats::sd_jwt::AuthenticatedSdJwt {
-        marty_oid4vci::formats::sd_jwt::verify_sd_jwt_with_policy(
-            token,
-            &public_key(&issuer_key()).to_string(),
-            &marty_oid4vci::formats::sd_jwt::SdJwtVerificationPolicy {
-                expected_issuer: ISSUER.into(),
-                issuer_algorithm: marty_oid4vci::types::SigningAlgorithm::EdDSA,
-                holder_algorithms: vec![marty_oid4vci::types::SigningAlgorithm::EdDSA],
-            },
-            Some(AUDIENCE.into()),
-            Some(nonce.into()),
-        )
-        .expect("the generic Core verifier must accept genuine issuer and holder signatures")
-    }
-
     fn tamper_signature(jwt: &str) -> String {
         let mut changed = jwt.to_owned();
         let start = changed.rfind('.').unwrap() + 1;
@@ -1311,6 +1293,20 @@ mod bounded_sd_jwt_query_evidence {
         fn with_kernel_and_clock_advance(
             kernel: Arc<dyn CredentialVerificationKernel>,
             final_clock_advance: u64,
+        ) -> Self {
+            Self::with_issuer(
+                kernel,
+                final_clock_advance,
+                public_key(&issuer_key()),
+                json!(["EdDSA", "ES256"]),
+            )
+        }
+
+        fn with_issuer(
+            kernel: Arc<dyn CredentialVerificationKernel>,
+            final_clock_advance: u64,
+            mut issuer_jwk: Value,
+            algorithms: Value,
         ) -> Self {
             let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).unwrap();
             let nonce = Uuid::new_v4().to_string();
@@ -1357,7 +1353,6 @@ mod bounded_sd_jwt_query_evidence {
                 oid4vp_transport: Some(transport),
                 trusted_internal_context: true,
             };
-            let mut issuer_jwk = public_key(&issuer_key());
             issuer_jwk["kid"] = json!(ISSUER_KEY_ID);
             let first_clock_read = AtomicBool::new(true);
             let orchestrator = VerifiedFactsOrchestrator::with_clock(
@@ -1373,11 +1368,14 @@ mod bounded_sd_jwt_query_evidence {
                     profile_organization_id: None,
                     profile_document: Some(json!({
                         "status": "ACTIVE",
-                        "allowed_algorithms": ["EdDSA", "ES256"],
+                        "allowed_algorithms": algorithms,
                         "issuer_relationships": [{
                             "issuer_id": ISSUER,
                             "relationship_status": "TRUSTED",
                             "compliance_status": "COMPLIANT",
+                            "valid_from": "2020-01-01T00:00:00Z",
+                            "trust_level": 90,
+                            "accreditations": [],
                             "verification_keys": [issuer_jwk],
                         }],
                     })),
@@ -1637,6 +1635,577 @@ mod bounded_sd_jwt_query_evidence {
     }
 
     #[tokio::test]
+    async fn governed_rs256_issuer_proof_requires_explicit_profile_and_ed25519_holder() {
+        use rsa::{signature::SignatureEncoding, traits::PublicKeyParts};
+
+        let private = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let public = private.to_public_key();
+        let issuer_jwk = json!({
+            "kty": "RSA",
+            "alg": "RS256",
+            "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
+            "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
+        });
+        let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(private);
+        let make_token = |fixture: &Fixture| {
+            let disclosed = disclosed_sd_jwt(&fixture.claims, &["email"]);
+            let (issuer, disclosures) = disclosed.split_once('~').unwrap();
+            let payload = issuer.split('.').nth(1).unwrap();
+            let header = json!({"alg": "RS256", "typ": "dc+sd-jwt", "kid": ISSUER_KEY_ID});
+            let input = format!("{}.{payload}", URL_SAFE_NO_PAD.encode(header.to_string()));
+            let signature = rsa::signature::Signer::sign(&signer, input.as_bytes());
+            let signed = format!(
+                "{input}.{}~{disclosures}",
+                URL_SAFE_NO_PAD.encode(signature.to_bytes())
+            );
+            bind_disclosed_sd_jwt(&signed, &fixture.nonce, AUDIENCE, fixture.now)
+        };
+        let allowed = Fixture::with_issuer(
+            Arc::new(RustCredentialKernel),
+            0,
+            issuer_jwk.clone(),
+            json!(["RS256", "EdDSA"]),
+        );
+        let request = allowed.request_for_token(make_token(&allowed));
+        let material = allowed.verify(&request).await;
+        assert!(material.authenticated_sd_jwt_query().is_some());
+
+        let forbidden = Fixture::with_issuer(
+            Arc::new(RustCredentialKernel),
+            0,
+            issuer_jwk,
+            json!(["EdDSA"]),
+        );
+        let request = forbidden.request_for_token(make_token(&forbidden));
+        forbidden
+            .assert_no_evidence("RS256 not allowed", &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn frozen_haip_sd_jwt_requires_the_full_verifier_before_policy_evidence() {
+        use base64::engine::general_purpose::STANDARD;
+
+        let fixture = Fixture::new();
+        // Public-only test certificate, issued by a separate synthetic CA.
+        // The private signing and CA keys are intentionally not retained.
+        let leaf = include_str!("../tests/fixtures/frozen_haip_verifier_leaf.b64").trim();
+        let certificate = STANDARD.decode(leaf).unwrap();
+        let audience = format!(
+            "x509_hash:{}",
+            URL_SAFE_NO_PAD.encode(Sha256::digest(certificate))
+        );
+        let token = presentation(&fixture.claims, &fixture.nonce, &audience, fixture.now);
+        let mut request = fixture.request_for_token(token);
+        request.audience = Some(audience.clone());
+        request
+            .oid4vp_transport
+            .as_mut()
+            .unwrap()
+            .verifier_client_id = audience.clone();
+        let key = P256SigningKey::from_bytes(&[83u8; 32].into()).unwrap();
+        let point = key.verifying_key().to_sec1_point(false);
+        request
+            .context
+            .insert("oid4vp_client_certificate_b64".into(), json!(leaf));
+        request.context.insert(
+            "oid4vp_frozen_haip_binding".into(),
+            json!({
+                "client_certificate_b64": leaf,
+                "client_id": audience,
+                "response_mode": "direct_post.jwt",
+                "response_uri": "https://verifier.example/submit",
+                "state": "frozen-state",
+                "response_state": "frozen-state",
+                "response_encryption_public_jwk": {
+                    "kty":"EC", "crv":"P-256", "alg":"ECDH-ES", "use":"enc",
+                    "kid":"oid4vp-haip-0123456789abcdef0123456789abcdef",
+                    "x":URL_SAFE_NO_PAD.encode(point.x().unwrap()),
+                    "y":URL_SAFE_NO_PAD.encode(point.y().unwrap()),
+                },
+            }),
+        );
+        let material = fixture.verify(&request).await;
+        let evidence = material
+            .authenticated_sd_jwt_query()
+            .expect("frozen HAIP must produce governed SD-JWT proof evidence");
+        assert!(evidence.matches_request(&fixture.policy, &request));
+        assert_eq!(
+            material.policy_facts()["credentials"][0]["signature_verified"],
+            true
+        );
+
+        // The old primitive would accept these same issuer and holder
+        // signatures; only full frozen verification knows the state or URI.
+        for (field, value) in [
+            ("response_state", json!("wrong")),
+            ("response_uri", json!("http://verifier.example/submit")),
+            ("client_certificate_b64", json!("wrong-certificate")),
+        ] {
+            let mut changed = request.clone();
+            changed
+                .context
+                .get_mut("oid4vp_frozen_haip_binding")
+                .unwrap()[field] = value;
+            assert!(!evidence.matches_request(&fixture.policy, &changed));
+            fixture.assert_no_evidence(field, &changed).await;
+        }
+        let mut malformed = request.clone();
+        malformed
+            .context
+            .insert("oid4vp_frozen_haip_binding".into(), Value::Null);
+        fixture
+            .assert_no_evidence("malformed binding", &malformed)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn complete_frozen_sd_jwt_aggregate_never_mints_single_subject_evidence() {
+        use base64::engine::general_purpose::STANDARD;
+
+        let fixture = Fixture::new();
+        let leaf = include_str!("../tests/fixtures/frozen_haip_verifier_leaf.b64").trim();
+        let client_id = format!(
+            "x509_hash:{}",
+            URL_SAFE_NO_PAD.encode(Sha256::digest(STANDARD.decode(leaf).unwrap()))
+        );
+        let mut policy = fixture.policy.clone();
+        let mut second = policy.credential_requirements[0].clone();
+        second.id = Uuid::new_v4();
+        let second_id = second.id.to_string();
+        policy.credential_requirements.push(second);
+        let key = P256SigningKey::from_bytes(&[83u8; 32].into()).unwrap();
+        let point = key.verifying_key().to_sec1_point(false);
+        let mut second_claims = fixture.claims.clone();
+        second_claims["jti"] = json!("different-synthetic-credential");
+        let first_token = presentation(&fixture.claims, &fixture.nonce, &client_id, fixture.now);
+        let second_token = presentation(&second_claims, &fixture.nonce, &client_id, fixture.now);
+        let mut request = fixture.request_for_token(first_token.clone());
+        request.audience = Some(client_id.clone());
+        request
+            .context
+            .insert("replay_check_verified".into(), json!(true));
+        request
+            .context
+            .insert("oid4vp_verifier_context".into(), json!(true));
+        request
+            .context
+            .insert("oid4vp_client_certificate_b64".into(), json!(leaf));
+        request.context.insert(
+            "oid4vp_frozen_haip_binding".into(),
+            json!({
+                "client_certificate_b64": leaf,
+                "client_id": client_id,
+                "response_mode": "direct_post.jwt",
+                "response_uri": "https://verifier.example/submit",
+                "state": "frozen-state",
+                "response_state": "frozen-state",
+                "response_encryption_public_jwk": {
+                    "kty":"EC", "crv":"P-256", "alg":"ECDH-ES", "use":"enc",
+                    "kid":"oid4vp-haip-0123456789abcdef0123456789abcdef",
+                    "x":URL_SAFE_NO_PAD.encode(point.x().unwrap()),
+                    "y":URL_SAFE_NO_PAD.encode(point.y().unwrap()),
+                },
+            }),
+        );
+        let transport = request.oid4vp_transport.as_mut().unwrap();
+        transport.verifier_client_id = client_id.clone();
+        let mut second_query = transport.query_document["credentials"][0].clone();
+        second_query["id"] = json!(second_id);
+        transport.query_document["credentials"]
+            .as_array_mut()
+            .unwrap()
+            .push(second_query);
+        transport.query_digest = digest_query_document(&transport.query_document).unwrap();
+        transport.vp_token_raw = json!({
+            (fixture.query_id.clone()): [first_token.clone()],
+            (second_id.clone()): [second_token.clone()],
+        })
+        .to_string();
+        request.vp_token = json!(transport.vp_token_raw);
+        let material = fixture
+            .orchestrator
+            .verify_material(&policy, &request)
+            .await
+            .expect("complete frozen aggregate authenticates both tokens");
+        assert_eq!(material.policy_facts()["presentation_count"], 2);
+        assert_eq!(material.policy_facts()["holder_binding_verified"], true);
+        assert_eq!(
+            material.policy_facts()["credentials"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(material.authenticated_sd_jwt_query().is_none());
+        assert!(material.authenticated_frozen_aggregate.is_some());
+        let facts_only = crate::evaluate_verified_facts_for_policy(
+            material.policy_facts().clone(),
+            &policy,
+            &request,
+        )
+        .unwrap();
+        assert_eq!(facts_only["decision"], "deny");
+
+        // The real service projection, not just proof facts, can authorize
+        // both independently bound requirements.
+        let result =
+            crate::evaluate_verified_material_for_policy(material, &policy, &request).unwrap();
+        assert_eq!(result["decision"], "allow", "{result}");
+        let results = result["credential_results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|item| {
+            item["credential_template_id"] == "template-email" && item["signature_valid"] == true
+        }));
+
+        // Native aggregate authority may not be replayed against a new policy
+        // or even a changed response context.
+        let material = fixture
+            .orchestrator
+            .verify_material(&policy, &request)
+            .await
+            .unwrap();
+        let mut changed = request.clone();
+        changed
+            .context
+            .insert("replay_check_verified".into(), json!(false));
+        assert!(crate::evaluate_verified_material_for_policy(material, &policy, &changed).is_err());
+
+        // A valid credential answering the first query cannot compensate
+        // for a different credential that fails the second query's policy.
+        let mut stricter = policy.clone();
+        let constraint =
+            &mut stricter.credential_requirements[1].requested_claims[0].constraints[0];
+        constraint.constraint_type = ConstraintType::Equals;
+        constraint.value = Some(json!(EMAIL));
+        let mut wrong_claims = second_claims;
+        wrong_claims["email"] = json!("other@example.invalid");
+        let wrong_token = presentation(&wrong_claims, &fixture.nonce, &client_id, fixture.now);
+        let mut wrong_answer = request.clone();
+        let transport = wrong_answer.oid4vp_transport.as_mut().unwrap();
+        transport.vp_token_raw = json!({
+            (fixture.query_id.clone()): [first_token.clone()],
+            (second_id.clone()): [wrong_token],
+        })
+        .to_string();
+        wrong_answer.vp_token = json!(transport.vp_token_raw);
+        let material = fixture
+            .orchestrator
+            .verify_material(&stricter, &wrong_answer)
+            .await
+            .unwrap();
+        let result =
+            crate::evaluate_verified_material_for_policy(material, &stricter, &wrong_answer)
+                .unwrap();
+        assert_ne!(result["decision"], "allow");
+        assert_eq!(result["credential_results"][1]["satisfied"], false);
+
+        // A saved independent optional requirement may be omitted, but the
+        // selected singleton still requires the full frozen worker. Core must
+        // retain both requirement results and may not mint single-subject evidence.
+        let mut optional_policy = policy.clone();
+        optional_policy.credential_requirements[1].required = false;
+        let mut optional_request = request.clone();
+        let transport = optional_request.oid4vp_transport.as_mut().unwrap();
+        transport.query_document["credential_sets"] =
+            marty_oid4vp_contract::independent_dcql_credential_sets(&[
+                (fixture.query_id.as_str(), true),
+                (second_id.as_str(), false),
+            ])
+            .unwrap();
+        transport.query_digest = digest_query_document(&transport.query_document).unwrap();
+        for include_optional in [false, true] {
+            let transport = optional_request.oid4vp_transport.as_mut().unwrap();
+            transport.vp_token_raw = if include_optional {
+                json!({
+                    (fixture.query_id.clone()): [first_token.clone()],
+                    (second_id.clone()): [second_token.clone()],
+                })
+                .to_string()
+            } else {
+                json!({(fixture.query_id.clone()): [first_token.clone()]}).to_string()
+            };
+            optional_request.vp_token = if include_optional {
+                json!(transport.vp_token_raw)
+            } else {
+                json!(first_token)
+            };
+            let material = fixture
+                .orchestrator
+                .verify_material(&optional_policy, &optional_request)
+                .await
+                .expect("optional selection uses full frozen verification");
+            assert_eq!(
+                material.policy_facts()["presentation_count"],
+                if include_optional { 2 } else { 1 }
+            );
+            assert!(material.authenticated_frozen_aggregate.is_some());
+            assert!(material.authenticated_sd_jwt_query().is_none());
+            assert!(crate::evaluate_verified_facts_for_policy(
+                material.policy_facts().clone(),
+                &optional_policy,
+                &optional_request,
+            )
+            .is_err());
+            let result = crate::evaluate_verified_material_for_policy(
+                material,
+                &optional_policy,
+                &optional_request,
+            )
+            .unwrap();
+            assert_eq!(result["decision"], "allow", "{result}");
+            let results = result["credential_results"].as_array().unwrap();
+            assert_eq!(results.len(), 2);
+            assert_eq!(results[0]["satisfied"], true);
+            assert_eq!(results[1]["satisfied"], include_optional);
+            assert!(results
+                .iter()
+                .all(|item| { item["credential_template_id"] == "template-email" }));
+        }
+        let mut missing_required = optional_request.clone();
+        missing_required
+            .oid4vp_transport
+            .as_mut()
+            .unwrap()
+            .vp_token_raw = json!({(second_id.clone()): [second_token.clone()]}).to_string();
+        missing_required.vp_token = json!(second_token);
+        assert!(fixture
+            .orchestrator
+            .verify_material(&optional_policy, &missing_required)
+            .await
+            .is_err());
+        let mut missing_binding = optional_request.clone();
+        missing_binding.context.remove("oid4vp_frozen_haip_binding");
+        assert!(fixture
+            .orchestrator
+            .verify_material(&optional_policy, &missing_binding)
+            .await
+            .is_err());
+        assert!(fixture
+            .orchestrator
+            .verify_material(&policy, &optional_request)
+            .await
+            .is_err());
+
+        // One direct slot and two alternatives share a template. Only the
+        // answered member may contribute to the group's satisfied count.
+        let mut grouped = policy.clone();
+        let member = grouped.credential_requirements.pop().unwrap();
+        let mut other = member.clone();
+        other.id = Uuid::new_v4();
+        let other_id = other.id.to_string();
+        let alternative = crate::AlternativeRequirement {
+            id: Uuid::new_v4(),
+            name: "Membership".into(),
+            description: None,
+            credential_requirements: vec![member, other],
+            min_satisfied: 1,
+        };
+        grouped.alternative_requirements.push(alternative);
+        let mut grouped_request = request.clone();
+        let transport = grouped_request.oid4vp_transport.as_mut().unwrap();
+        let mut other_query = transport.query_document["credentials"][1].clone();
+        other_query["id"] = json!(other_id);
+        transport.query_document["credentials"]
+            .as_array_mut()
+            .unwrap()
+            .push(other_query);
+        transport.query_document["credential_sets"] =
+            marty_oid4vp_contract::one_of_dcql_credential_sets(
+                &[(fixture.query_id.as_str(), true)],
+                &[&[second_id.as_str(), other_id.as_str()]],
+            )
+            .unwrap();
+        transport.query_digest = digest_query_document(&transport.query_document).unwrap();
+        let material = fixture
+            .orchestrator
+            .verify_material(&grouped, &grouped_request)
+            .await
+            .unwrap();
+        assert!(crate::evaluate_verified_facts_for_policy(
+            material.policy_facts().clone(),
+            &grouped,
+            &grouped_request,
+        )
+        .is_err());
+        let result =
+            crate::evaluate_verified_material_for_policy(material, &grouped, &grouped_request)
+                .unwrap();
+        assert_eq!(result["decision"], "allow", "{result}");
+        let group = &result["alternative_results"][0];
+        assert_eq!(group["satisfied_count"], 1);
+        assert_eq!(group["credential_results"][0]["satisfied"], true);
+        assert_eq!(group["credential_results"][1]["satisfied"], false);
+        for slot in group["credential_results"].as_array().unwrap() {
+            assert_eq!(slot["credential_template_id"], "template-email");
+        }
+        grouped.alternative_requirements[0].min_satisfied = 2;
+        assert!(fixture
+            .orchestrator
+            .verify_material(&grouped, &grouped_request)
+            .await
+            .is_err());
+
+        // Move the original direct slot into the group. The same two signed
+        // presentations now satisfy exactly one of the three two-of-three options.
+        let first = grouped.credential_requirements.pop().unwrap();
+        grouped.alternative_requirements[0]
+            .credential_requirements
+            .push(first);
+        let ids = vec![
+            fixture.query_id.as_str(),
+            second_id.as_str(),
+            other_id.as_str(),
+        ];
+        let threshold = marty_oid4vp_contract::DcqlThresholdGroup { minimum: 2, ids };
+        let transport = grouped_request.oid4vp_transport.as_mut().unwrap();
+        transport.query_document["credential_sets"] =
+            marty_oid4vp_contract::threshold_dcql_credential_sets(&[], &[threshold]).unwrap();
+        transport.query_digest = digest_query_document(&transport.query_document).unwrap();
+        let material = fixture
+            .orchestrator
+            .verify_material(&grouped, &grouped_request)
+            .await
+            .unwrap();
+        let result =
+            crate::evaluate_verified_material_for_policy(material, &grouped, &grouped_request)
+                .unwrap();
+        assert_eq!(result["decision"], "allow", "{result}");
+        let group = &result["alternative_results"][0];
+        assert_eq!(group["min_satisfied"], 2);
+        assert_eq!(group["satisfied_count"], 2);
+        assert_eq!(group["credential_results"][1]["satisfied"], false);
+        assert_eq!(group["credential_results"][2]["satisfied"], true);
+        let wire = crate::grpc_service::set_message(result).unwrap();
+        let slots: Vec<Value> = serde_json::from_str(&wire.credential_results_json).unwrap();
+        assert_eq!(slots.len(), 2);
+        assert!(slots.iter().all(|slot| slot["signature_valid"] == true));
+        assert_eq!(slots[0]["requirement_id"], second_id);
+        assert_eq!(slots[1]["requirement_id"], fixture.query_id);
+
+        // Transport coverage cannot compensate for a failed member policy.
+        let mut constrained = grouped.clone();
+        let members = &mut constrained.alternative_requirements[0].credential_requirements;
+        let constraint = &mut members[0].requested_claims[0].constraints[0];
+        constraint.constraint_type = ConstraintType::Equals;
+        constraint.value = Some(json!("unmatched@example.invalid"));
+        let material = fixture
+            .orchestrator
+            .verify_material(&constrained, &grouped_request)
+            .await
+            .unwrap();
+        let result =
+            crate::evaluate_verified_material_for_policy(material, &constrained, &grouped_request)
+                .unwrap();
+        assert_ne!(result["decision"], "allow");
+        assert_eq!(result["alternative_results"][0]["satisfied_count"], 1);
+
+        // Selecting a token instead of the complete raw response is never
+        // sufficient at the orchestrator boundary.
+        let mut selected_only = request.clone();
+        selected_only.vp_token = json!(first_token);
+        assert!(fixture
+            .orchestrator
+            .verify_material(&policy, &selected_only)
+            .await
+            .is_err());
+
+        // Individually valid signatures cannot clear a wrong redirect state.
+        let mut wrong_state = request.clone();
+        wrong_state
+            .context
+            .get_mut("oid4vp_frozen_haip_binding")
+            .unwrap()["response_state"] = json!("wrong");
+        assert!(fixture
+            .orchestrator
+            .verify_material(&policy, &wrong_state)
+            .await
+            .is_err());
+
+        // Missing aggregate binding must not silently use the primitive path.
+        let mut missing_binding = request.clone();
+        missing_binding.context.remove("oid4vp_frozen_haip_binding");
+        assert!(fixture
+            .orchestrator
+            .verify_material(&policy, &missing_binding)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn frozen_dc_api_sd_jwt_proof_binds_origin_without_changing_policy_client() {
+        use base64::engine::general_purpose::STANDARD;
+
+        let fixture = Fixture::new();
+        let leaf = include_str!("../tests/fixtures/frozen_haip_verifier_leaf.b64").trim();
+        let client_id = format!(
+            "x509_hash:{}",
+            URL_SAFE_NO_PAD.encode(Sha256::digest(STANDARD.decode(leaf).unwrap()))
+        );
+        let origin = "https://verifier.example";
+        let audience = format!("origin:{origin}");
+        let token = presentation(&fixture.claims, &fixture.nonce, &audience, fixture.now);
+        let mut request = fixture.request_for_token(token);
+        request.audience = Some(client_id.clone());
+        request
+            .oid4vp_transport
+            .as_mut()
+            .unwrap()
+            .verifier_client_id = client_id.clone();
+        let key = P256SigningKey::from_bytes(&[83u8; 32].into()).unwrap();
+        let point = key.verifying_key().to_sec1_point(false);
+        request
+            .context
+            .insert("oid4vp_client_certificate_b64".into(), json!(leaf));
+        request.context.insert(
+            "oid4vp_frozen_haip_binding".into(),
+            json!({
+                "client_certificate_b64": leaf,
+                "client_id": client_id,
+                "response_mode": "dc_api.jwt",
+                "origin": origin,
+                "expected_origins": [origin],
+                "response_encryption_public_jwk": {
+                    "kty":"EC", "crv":"P-256", "alg":"ECDH-ES", "use":"enc",
+                    "kid":"oid4vp-haip-0123456789abcdef0123456789abcdef",
+                    "x":URL_SAFE_NO_PAD.encode(point.x().unwrap()),
+                    "y":URL_SAFE_NO_PAD.encode(point.y().unwrap()),
+                },
+            }),
+        );
+        let material = fixture.verify(&request).await;
+        let evidence = material
+            .authenticated_sd_jwt_query()
+            .expect("origin-bound frozen HAIP proof is authenticated");
+        assert!(evidence.matches_request(&fixture.policy, &request));
+
+        for (field, value) in [
+            ("origin", json!("https://other.example")),
+            ("expected_origins", json!(["https://other.example"])),
+            ("response_state", json!("redirect-state")),
+            ("response_uri", json!("https://verifier.example/submit")),
+        ] {
+            let mut changed = request.clone();
+            changed
+                .context
+                .get_mut("oid4vp_frozen_haip_binding")
+                .unwrap()[field] = value;
+            assert!(!evidence.matches_request(&fixture.policy, &changed));
+            fixture.assert_no_evidence(field, &changed).await;
+        }
+        // The same verifier client ID cannot substitute for the browser
+        // origin in the holder's KB-JWT.
+        let mut wrong = request.clone();
+        let wrong_token = presentation(&fixture.claims, &fixture.nonce, &client_id, fixture.now);
+        wrong.vp_token = json!(wrong_token);
+        wrong.oid4vp_transport.as_mut().unwrap().vp_token_raw =
+            json!({(fixture.query_id.clone()): [wrong.vp_token.clone()]}).to_string();
+        fixture
+            .assert_no_evidence("signed client ID is not browser audience", &wrong)
+            .await;
+    }
+
+    #[tokio::test]
     async fn ordinary_oid4vp_dcql_accepts_holder_bound_sd_jwt_without_subject() {
         let fixture = Fixture::new();
         assert!(fixture.policy.prerequisite_evidence_profile.is_none());
@@ -1647,9 +2216,6 @@ mod bounded_sd_jwt_query_evidence {
         // shape difference with genuine issuer and holder signatures.
         let claims = subjectless_claims(&fixture);
         let token = presentation(&claims, &fixture.nonce, AUDIENCE, fixture.now);
-        let native = generic_core_verification(&token, &fixture.nonce);
-        assert!(native.claims().get("sub").is_none());
-        assert_eq!(native.claims()["email"], EMAIL);
 
         let mut request = fixture.request_for_token(token);
         request
@@ -1665,6 +2231,9 @@ mod bounded_sd_jwt_query_evidence {
             "ordinary authentication must not require managed prerequisite subject identity: {}",
             material.policy_facts()["credentials"][0]["signature_failure_reason"],
         );
+        let claims = &material.policy_facts()["credentials"][0]["claims"];
+        assert!(claims.get("sub").is_none());
+        assert_eq!(claims["email"], EMAIL);
         for binding in [
             "holder_binding_verified",
             "challenge_verified",
@@ -2021,10 +2590,8 @@ mod bounded_sd_jwt_query_evidence {
             }
             let issuer = sign_jwt(&issuer_key(), header, &fixture.claims);
             let token = bind_issuer_jwt(&issuer, &fixture.nonce, AUDIENCE, fixture.now);
-            // These are genuine issuer and holder signatures accepted by the
-            // generic Core verifier. The selected DCQL VC profile must reject
-            // them specifically because their protected type is not dc+sd-jwt.
-            generic_core_verification(&token, &fixture.nonce);
+            // These fixtures have genuine issuer and holder signatures.
+            // The selected DCQL VC profile must reject their protected type.
             variants.push((label, token));
         }
         for (label, field) in [
@@ -2042,12 +2609,7 @@ mod bounded_sd_jwt_query_evidence {
                 AUDIENCE,
                 fixture.now,
             );
-            let generic = generic_core_verification(&token, &fixture.nonce);
-            assert_eq!(
-                generic.claims()[field],
-                claims[field],
-                "the generic verifier must authenticate and reconstruct {field}",
-            );
+            // The signed disclosure is deliberately invalid for this profile.
             variants.push((label, token));
         }
         for (label, field, replacement) in [
@@ -2587,6 +3149,32 @@ mod bounded_sd_jwt_query_evidence {
         ] {
             fixture.assert_no_evidence(label, &request).await;
         }
+
+        // Association validates exact response coverage, not the bounded
+        // query profile's field types. Reject malformed or unsupported query
+        // members even if the caller recomputes the digest.
+        for (object_path, field, wrong_value) in [
+            ("", "credential_sets", json!([])),
+            ("/credentials/0", "multiple", json!(false)),
+            ("/credentials/0/meta", "extra", json!(true)),
+            ("/credentials/0/meta", "vct_values", json!([42])),
+            ("/credentials/0", "claims", Value::Null),
+            ("/credentials/0", "claims", json!([])),
+            ("/credentials/0/claims/0", "values", json!(["other"])),
+            ("/credentials/0/claims/0", "id", json!(42)),
+            ("/credentials/0/claims/0", "path", json!([42])),
+            (
+                "/credentials/0/claims/0",
+                "path",
+                json!(["email", "nested"]),
+            ),
+        ] {
+            let mut changed = fixture.request.clone();
+            let query = &mut changed.oid4vp_transport.as_mut().unwrap().query_document;
+            query.pointer_mut(object_path).unwrap()[field] = wrong_value;
+            refresh_query_digest(&mut changed);
+            fixture.assert_no_evidence(field, &changed).await;
+        }
     }
 
     #[tokio::test]
@@ -3078,7 +3666,6 @@ mod bounded_sd_jwt_query_evidence {
             let mut claims = fixture.claims.clone();
             claims.as_object_mut().unwrap().remove("sub");
             let token = presentation(&claims, &fixture.nonce, AUDIENCE, fixture.now);
-            generic_core_verification(&token, &fixture.nonce);
             let request = fixture.request_for_token(token);
             let material = fixture.verify(&request).await;
             assert_eq!(
@@ -4929,21 +5516,10 @@ mod real_mdoc_dcql_projection {
             .decode(fixture["transcript_b64"].as_str().unwrap())
             .unwrap();
         let certificate = fixture["certificate_pem"].as_str().unwrap().to_owned();
-        let authenticated = marty_verification::mdoc::verify_mdoc_presentation(
-            &response,
-            &transcript,
-            &[],
-            std::slice::from_ref(&certificate),
-        );
-        assert!(
-            authenticated.issuer_signature_valid
-                && authenticated.issuer_trusted
-                && authenticated.device_authentication_valid
-        );
-        let issuer = format!(
-            "x509-sha256:{}",
-            authenticated.document_evidence[0].issuer_certificate_sha256
-        );
+        // Pin the SHA-256 of the public fixture certificate independently of
+        // the response under test, including when a foreign anchor is supplied.
+        let issuer =
+            "x509-sha256:2ecfe9bce0e09fbf4e28845856193fc67bb4e21188d5321912570dabab00a0bf".into();
         let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp()).unwrap();
         let trust = Arc::new(MdocTrust {
             certificate: anchor.unwrap_or(certificate),

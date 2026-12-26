@@ -4,6 +4,7 @@ set -euo pipefail
 
 all=false
 ui=false
+ui_source_only=false
 website=false
 # Reserved false-only field in the v1 plan; marketing has a separate repository.
 website_only=false
@@ -11,6 +12,7 @@ entrypoint_docs_only=false
 python=false
 rust=false
 rust_runtime=false
+service_packages_only=false
 acme_fixture_only=false
 rust_matrix='["contracts","flow","selfhost"]'
 openbao=false
@@ -61,6 +63,97 @@ fi
 if [[ "$EVENT_NAME" != pull_request ]]; then
   all=true
 else
+  # Only narrow a proven merge of ordinary edits with directly runnable tests.
+  # Additions, removals, mode changes and unpaired modules retain full UI coverage.
+  if (( ${#changed_files[@]} > 0 )) &&
+     [[ "$(git rev-list --parents -n 1 HEAD)" == "$SOURCE_SHA $BASE_SHA $HEAD_SHA" ]]; then
+    ui_source_only=true
+    for path in "${changed_files[@]}"; do
+      if [[ ! "$path" =~ ^ui/src/([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.[jt]sx?$ ||
+            "$path" == *.d.ts ||
+            "$(git ls-tree "$BASE_SHA" -- "$path")" != '100644 blob '* ||
+            "$(git ls-tree HEAD -- "$path")" != '100644 blob '* ]]; then
+        ui_source_only=false
+        break
+      fi
+      if [[ "$path" =~ \.(test|spec)\.tsx?$ ]]; then
+        continue
+      fi
+      paired=false
+      for suffix in test.ts test.tsx spec.ts spec.tsx; do
+        candidate="${path%.*}.$suffix"
+        if [[ -f "$candidate" && ! -L "$candidate" ]]; then
+          paired=true
+          break
+        fi
+      done
+      if [[ "$paired" != true ]]; then
+        ui_source_only=false
+        break
+      fi
+    done
+  fi
+
+  # Applicant consumes Event Stream. Test both packages together; the other
+  # scoped services have no production reverse dependency outside their group.
+  # Protected plans still run all acceptance suites. Unknown history and
+  # structural edits stay broad.
+  if (( ${#changed_files[@]} > 0 )) &&
+     [[ "$(git rev-list --parents -n 1 HEAD)" == "$SOURCE_SHA $BASE_SHA $HEAD_SHA" ]]; then
+    service_packages_only=true
+    declare -A service_groups=()
+    for path in "${changed_files[@]}"; do
+      if [[ ! "$path" =~ ^rust/services/(applicant|event-stream|notification|revocation-profile|device-registration|compliance-profile)/(src|tests)/[a-zA-Z0-9_]+\.rs$ ||
+            "$(git ls-tree "$BASE_SHA" -- "$path")" != '100644 blob '* ||
+            "$(git ls-tree HEAD -- "$path")" != '100644 blob '* ]]; then
+        service_packages_only=false
+        break
+      fi
+      case "$path" in
+        rust/services/applicant/*|rust/services/event-stream/*) group=applicant-stream ;;
+        rust/services/notification/*) group=notification ;;
+        rust/services/revocation-profile/*) group=revocation-profile ;;
+        rust/services/device-registration/*) group=device-registration ;;
+        rust/services/compliance-profile/*) group=compliance-profile ;;
+        *) service_packages_only=false; break ;;
+      esac
+      service_groups["$group"]=1
+    done
+    # Every selected group must independently retain its closed reverse graph.
+    # A missing or invalid lock, or a new production consumer, stays broad.
+    if [[ "$service_packages_only" == true ]]; then
+      mapfile -t service_group_list < <(printf '%s\n' "${!service_groups[@]}" | LC_ALL=C sort)
+      for service_group in "${service_group_list[@]}"; do
+        if ! python3 scripts/ci/affected_components.py service-package-graph --service-group "$service_group"; then
+          service_packages_only=false
+          break
+        fi
+      done
+    fi
+  fi
+
+  # The interop workflow exercises these files against OpenBao and Gateway.
+  # Neither image recipe copies the Go pilot or the worker's test source.
+  interop_only=false
+  if [[ "${OID4VCGO_INTEROP:-}" == true && ${#changed_files[@]} -gt 0 &&
+        "$(git rev-list --parents -n 1 HEAD)" == "$SOURCE_SHA $BASE_SHA $HEAD_SHA" ]]; then
+    interop_only=true
+    for path in "${changed_files[@]}"; do
+      case "$path" in
+        integrations/oid4vcgo/recipient.go|integrations/oid4vcgo/gateway_test.go|\
+        integrations/oid4vcgo/live_test.go|integrations/oid4vcgo/registered_test.go|\
+        integrations/oid4vcgo/cmd/issuer/main_test.go)
+          if [[ "$(git ls-tree "$BASE_SHA" -- "$path")" == '100644 blob '* &&
+                "$(git ls-tree HEAD -- "$path")" == '100644 blob '* ]]; then
+            continue
+          fi
+          ;;
+      esac
+      interop_only=false
+      break
+    done
+  fi
+
   # Both root entry points are outside the Windows owner source package.
   # Require regular Markdown files on both sides of the exact PR comparison.
   if (( ${#changed_files[@]} > 0 )); then
@@ -254,6 +347,14 @@ else
         rust=true
         ;;
       *.md|docs/*|.github/ISSUE_TEMPLATE/*)
+        ;;
+      integrations/oid4vcgo/*)
+        if [[ "$interop_only" == true ]]; then
+          release=true
+          security=true
+        else
+          all=true
+        fi
         ;;
       ui/index.html)
         # The native installer validation embeds the entry document.
@@ -546,7 +647,11 @@ fi
 
 if [[ "$rust" == true ]]; then
   rust_runtime=true
-  if [[ "${flow_test_only:-false}" == true && "$all" == false &&
+  if [[ "$service_packages_only" == true ]]; then
+    rust_runtime=false
+    printf -v rust_matrix '"%s",' "${service_group_list[@]}"
+    rust_matrix="[${rust_matrix%,}]"
+  elif [[ "${flow_test_only:-false}" == true && "$all" == false &&
           "$EVENT_NAME" == pull_request ]]; then
     rust_runtime=false
     rust_matrix='["flow"]'
@@ -572,6 +677,7 @@ fi
 
 {
   printf 'all=%s\n' "$all"
+  printf 'ui_source_only=%s\n' "$ui_source_only"
   printf 'ui=%s\n' "$ui"
   printf 'website=%s\n' "$website"
   printf 'website_only=%s\n' "$website_only"
@@ -579,6 +685,7 @@ fi
   printf 'python=%s\n' "$python"
   printf 'rust=%s\n' "$rust"
   printf 'rust_runtime=%s\n' "$rust_runtime"
+  printf 'service_packages_only=%s\n' "$service_packages_only"
   printf 'acme_fixture_only=%s\n' "$acme_fixture_only"
   printf 'rust_matrix=%s\n' "$rust_matrix"
   printf 'openbao=%s\n' "$openbao"

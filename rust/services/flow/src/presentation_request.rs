@@ -75,7 +75,8 @@ impl FrozenFlowPresentationRequest {
         match kind {
             marty_oid4vp_contract::QueryKind::Dcql => query == &self.dcql_query,
             marty_oid4vp_contract::QueryKind::PresentationExchange => {
-                matches!(profiled_jwt_vc_query(&self.dcql_query), Ok(None))
+                self.dcql_query.get("credential_sets").is_none()
+                    && matches!(profiled_jwt_vc_query(&self.dcql_query), Ok(None))
                     && query == &self.presentation_definition
             }
         }
@@ -207,6 +208,15 @@ pub async fn resolve_flow_presentation_policy(
     presentation_policy_id: &str,
     organization_id: &str,
 ) -> Result<ResolvedPresentationPolicy, FlowPresentationRequestError> {
+    resolve_for_transport(providers, presentation_policy_id, organization_id, false).await
+}
+
+pub(crate) async fn resolve_for_transport(
+    providers: &FlowProviderRegistry,
+    presentation_policy_id: &str,
+    organization_id: &str,
+    haip: bool,
+) -> Result<ResolvedPresentationPolicy, FlowPresentationRequestError> {
     if presentation_policy_id.trim().is_empty() || organization_id.trim().is_empty() {
         return Err(FlowPresentationRequestError::InvalidPolicy(
             "policy and organization are required".into(),
@@ -253,13 +263,36 @@ pub async fn resolve_flow_presentation_policy(
             ))
         }
     }
-    if policy.credential_requirements.is_empty() {
+    let mut slots = policy.credential_requirements.iter().collect::<Vec<_>>();
+    let invalid =
+        || FlowPresentationRequestError::InvalidPolicy("unsupported credential group".into());
+    for group in &policy.alternative_requirements {
+        if !haip
+            || !policy.holder_binding_required
+            || policy.prerequisite_evidence_profile.is_some()
+        {
+            return Err(invalid());
+        }
+        let members = group["credential_requirements"]
+            .as_array()
+            .filter(|members| members.len() >= 2)
+            .ok_or_else(invalid)?;
+        let minimum = group["min_satisfied"].as_u64().ok_or_else(invalid)?;
+        if minimum == 0
+            || minimum > members.len() as u64
+            || slots.len() + members.len() > marty_oid4vp_contract::MAX_QUERY_REQUIREMENTS
+        {
+            return Err(invalid());
+        }
+        slots.extend(members);
+    }
+    if slots.is_empty() {
         return Err(FlowPresentationRequestError::InvalidPolicy(
             "policy has no credential requirements".into(),
         ));
     }
-    let mut requirements = Vec::with_capacity(policy.credential_requirements.len());
-    for (index, requirement) in policy.credential_requirements.iter().enumerate() {
+    let mut requirements = Vec::with_capacity(slots.len());
+    for (index, requirement) in slots.into_iter().enumerate() {
         let object = requirement.as_object().ok_or_else(|| {
             FlowPresentationRequestError::InvalidPolicy(format!(
                 "requirement {index} must be an object"
@@ -333,22 +366,7 @@ pub(crate) async fn build_resolved_flow_presentation_request(
             credential_type: nonempty(&template.credential_type),
             credential_vct: nonempty(&template.vct),
             credential_doctype: nonempty(&template.doctype),
-            supported_formats: template
-                .supported_formats
-                .iter()
-                .map(|format| {
-                    // Credential Template's owner adapter uses VC_JWT for
-                    // legacy nested JWT credentials. Core's OID4VP builder
-                    // accepts the protocol name jwt_vc_json instead. Keep this
-                    // exact alias local to the legacy builder: direct JWT
-                    // capabilities must never become legacy nested JWTs.
-                    if format == "VC_JWT" {
-                        "jwt_vc_json".to_owned()
-                    } else {
-                        format.clone()
-                    }
-                })
-                .collect(),
+            supported_formats: requirement_supported_formats(requirement, template)?,
             requested_claims: requested_claims(object.get("requested_claims"), index)?,
             mdoc_claims: template
                 .claims
@@ -375,6 +393,47 @@ pub(crate) async fn build_resolved_flow_presentation_request(
         wallet_formats,
     })
     .map_err(|error| FlowPresentationRequestError::Native(error.to_string()))
+}
+
+// The saved policy owns the required format. The native builder chooses the
+// first advertised template family, so restrict that input for explicit HAIP
+// credentials rather than allowing a template's preference to change the
+// frozen query. Keep the other legacy format families unchanged.
+fn requirement_supported_formats(
+    requirement: &Value,
+    template: &CredentialTemplateReference,
+) -> Result<Vec<String>, FlowPresentationRequestError> {
+    use marty_verification::policy::canonical_credential_format;
+    let requested = requirement["credential_payload_format"]
+        .as_str()
+        .map(canonical_credential_format);
+    if let Some(format @ ("SD_JWT_VC" | "MDOC")) = requested.as_deref() {
+        if !template
+            .supported_formats
+            .iter()
+            .any(|supported| canonical_credential_format(supported) == format)
+        {
+            return Err(FlowPresentationRequestError::InvalidPolicy(
+                "saved credential format is not supported by the template".into(),
+            ));
+        }
+        // The Core builder supports both canonical family names; its wallet
+        // registry intersection still decides which wire representation is usable.
+        return Ok(vec![format.to_owned()]);
+    }
+    Ok(template
+        .supported_formats
+        .iter()
+        .map(|format| {
+            // Preserve the exact legacy alias; direct JWT capabilities must
+            // never become legacy nested JWTs.
+            if format == "VC_JWT" {
+                "jwt_vc_json".to_owned()
+            } else {
+                format.clone()
+            }
+        })
+        .collect())
 }
 
 fn build_profiled_request(
