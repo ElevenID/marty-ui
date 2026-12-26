@@ -1,15 +1,14 @@
 """Render native passkey integration without replacing the branded login options."""
-import hashlib
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import urllib.request
 import urllib.parse
 
 import pytest
 
 from tests import test_keycloak_email_layout as email_contract
+from tests.keycloak_freemarker import load_login_template
 
 email_renderer = email_contract.renderer
 
@@ -29,18 +28,11 @@ def passkey_renderer(email_renderer):
     parent.mkdir()
     # Use the real upstream macro, pinned by tag AND bytes. It remains inherited
     # at runtime, so this test catches changes in its required attributes.
-    opener = urllib.request.build_opener(email_contract.NoRedirect())
-    with opener.open(PARENT_URL, timeout=30) as response:
-        assert response.status == 200 and response.url == PARENT_URL
-        data = response.read(65537)
-    assert len(data) <= 65536 and hashlib.sha256(data).hexdigest() == PARENT_SHA256
+    data = load_login_template(PARENT_URL, PARENT_SHA256)
     (parent / "passkeys.ftl").write_bytes(data)
     empty = working / "no-passkey-parent"
     empty.mkdir()
-    with opener.open(ERROR_URL, timeout=30) as response:
-        assert response.status == 200 and response.url == ERROR_URL
-        error_template = response.read(65537)
-    assert hashlib.sha256(error_template).hexdigest() == ERROR_SHA256
+    error_template = load_login_template(ERROR_URL, ERROR_SHA256)
     for directory in (parent, empty):
         (directory / "error.ftl").write_bytes(error_template)
     subprocess.run([shutil.which("javac"), "-J-Xmx128m", "-encoding", "UTF-8", "-cp", classpath,

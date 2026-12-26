@@ -242,3 +242,22 @@ def test_invalid_first_override_never_uses_email_or_network(network, monkeypatch
     with pytest.raises(FileNotFoundError if invalid == "missing" else ValueError):
         dependency.load_freemarker_jar(LOGIN_OVERRIDE, EMAIL_OVERRIDE)
     assert opener.handlers == [] and opener.calls == []
+
+
+def test_login_template_retries_transient_failures_at_the_same_url(network):
+    url = "https://example.invalid/error.ftl"
+    response = Response(VALID, url)
+    opener = network(http_error(503), TimeoutError(), response)
+    assert dependency.load_login_template(url, hashlib.sha256(VALID).hexdigest()) == VALID
+    assert opener.calls == [(url, 30)] * 3
+    assert opener.sleeps == [1, 2]
+    assert response.read_limits == [65537]
+
+
+@pytest.mark.parametrize("failure", [http_error(404), b"corrupt", b"x" * 65537])
+def test_login_template_rejects_missing_or_invalid_content_without_retry(network, failure):
+    opener = network(failure, VALID)
+    with pytest.raises((urllib.error.HTTPError, ValueError)):
+        dependency.load_login_template("https://example.invalid/error.ftl", hashlib.sha256(VALID).hexdigest())
+    assert len(opener.calls) == 1
+    assert opener.sleeps == []
