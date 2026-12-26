@@ -2997,7 +2997,9 @@ mod bounded_sd_jwt_query_evidence {
                 "aud": AUDIENCE,
                 "nonce": &expired_holder.nonce,
                 "iat": expired_holder.now,
-                "exp": expired_holder.now + 1,
+                // Leave time for the real worker to authenticate the proof
+                // before the simulated final observation advances by 120s.
+                "exp": expired_holder.now + 30,
                 "nbf": expired_holder.now - 1,
             }),
         ));
