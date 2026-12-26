@@ -35,6 +35,13 @@ const PHYSICAL_START_EXTENSION_ROUTE_COUNT: usize = 1;
 #[cfg(test)]
 const FLOW_APPLICATION_BINDING_ROUTE_COUNT: usize = 1;
 #[cfg(test)]
+const IDENTITY_LIFECYCLE_ROUTE_COUNT: usize = 9;
+#[cfg(test)]
+const AUTHENTICATION_APPROVAL_ROUTE_COUNT: usize = 6;
+// The member identity-link collection exposes both GET and POST.
+#[cfg(test)]
+const IDENTITY_LIFECYCLE_OPERATION_COUNT: usize = IDENTITY_LIFECYCLE_ROUTE_COUNT + 1;
+#[cfg(test)]
 const REGISTERED_VERIFICATION_ROUTE_COUNT: usize = 2;
 #[cfg(test)]
 const REGISTERED_VERIFICATION_OPERATION_COUNT: usize = 3;
@@ -405,6 +412,8 @@ impl GatewayContract {
                 tags: BTreeSet::from(["native-extension".into(), "proxied".into()]),
             })?;
         }
+        crate::identity_lifecycle::add_routes(&mut table)?;
+        crate::authentication_approval::add_routes(&mut table)?;
         Ok(table)
     }
 
@@ -847,6 +856,8 @@ impl GatewayContract {
                 json!({"post":crate::external_association::operation(&path,access)}),
             );
         }
+        crate::identity_lifecycle::add_openapi_paths(&mut paths);
+        crate::authentication_approval::add_openapi_paths(&mut paths);
         json!({
             "openapi": "3.1.0",
             "info": {
@@ -1484,6 +1495,8 @@ mod tests {
                 + issuance_native::NATIVE_EXTENSION_ROUTE_COUNT
                 + PHYSICAL_START_EXTENSION_ROUTE_COUNT
                 + FLOW_APPLICATION_BINDING_ROUTE_COUNT
+                + IDENTITY_LIFECYCLE_ROUTE_COUNT
+                + AUTHENTICATION_APPROVAL_ROUTE_COUNT
                 + REGISTERED_VERIFICATION_ROUTE_COUNT
                 + crate::public_verification::ROUTES.len()
                 + MDOC_CERTIFICATE_PATHS.len()
@@ -1615,6 +1628,8 @@ mod tests {
                 .count()
                 + 42
                 + 2 * FLOW_APPLICATION_BINDING_ROUTE_COUNT
+                + IDENTITY_LIFECYCLE_OPERATION_COUNT
+                + AUTHENTICATION_APPROVAL_ROUTE_COUNT
                 + REGISTERED_VERIFICATION_OPERATION_COUNT
         );
         for operation in [
@@ -1842,6 +1857,8 @@ mod tests {
                 + issuance_native::NATIVE_EXTENSION_ROUTE_COUNT
                 + PHYSICAL_START_EXTENSION_ROUTE_COUNT
                 + FLOW_APPLICATION_BINDING_ROUTE_COUNT
+                + IDENTITY_LIFECYCLE_ROUTE_COUNT
+                + AUTHENTICATION_APPROVAL_ROUTE_COUNT
                 + REGISTERED_VERIFICATION_ROUTE_COUNT
                 + crate::public_verification::ROUTES.len()
                 + MDOC_CERTIFICATE_PATHS.len()
@@ -1858,6 +1875,8 @@ mod tests {
                 + issuance_native::NATIVE_EXTENSION_ROUTE_COUNT
                 + PHYSICAL_START_EXTENSION_ROUTE_COUNT
                 + FLOW_APPLICATION_BINDING_ROUTE_COUNT
+                + IDENTITY_LIFECYCLE_ROUTE_COUNT
+                + AUTHENTICATION_APPROVAL_ROUTE_COUNT
                 + REGISTERED_VERIFICATION_ROUTE_COUNT
                 + crate::public_verification::ROUTES.len()
                 + MDOC_CERTIFICATE_PATHS.len()
@@ -1872,6 +1891,8 @@ mod tests {
                 + issuance_native::NATIVE_EXTENSION_ROUTE_COUNT
                 + PHYSICAL_START_EXTENSION_ROUTE_COUNT
                 + FLOW_APPLICATION_BINDING_ROUTE_COUNT
+                + IDENTITY_LIFECYCLE_ROUTE_COUNT
+                + AUTHENTICATION_APPROVAL_ROUTE_COUNT
                 + REGISTERED_VERIFICATION_ROUTE_COUNT
                 + crate::public_verification::ROUTES.len()
                 + MDOC_CERTIFICATE_PATHS.len()

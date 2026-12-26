@@ -3,7 +3,7 @@ use serde_json::Value;
 use url::Url;
 use uuid::Uuid;
 
-use crate::{OidcConfig, OidcMaxAge, OidcProviderMode, OidcValidatedIdentity, PortError};
+use crate::{OidcConfig, OidcMaxAge, OidcValidatedIdentity, PortError};
 
 /// Public configuration, never a service-role or management key.
 #[derive(Clone, Debug)]
@@ -22,7 +22,7 @@ impl SupabaseNativeConfig {
             .publishable_key
             .strip_prefix("sb_publishable_")
             .ok_or_else(invalid)?;
-        if oidc.provider_mode != OidcProviderMode::External
+        if oidc.clone().validate_external().is_err()
             || !oidc.external_issuer_url.ends_with("/auth/v1")
             || oidc.max_age != OidcMaxAge::Seconds(0)
             || oidc.allowed_algorithms != ["ES256"]
@@ -240,12 +240,17 @@ impl NativeAuthenticationEvidence {
             }
             Ok(stamp)
         };
+        let password_authenticated_at = event(&["password"])?;
+        let factor_authenticated_at = event(&["totp", "mfa/totp"])?;
+        if factor_authenticated_at < password_authenticated_at {
+            return Err(invalid());
+        }
         Ok(Self {
             issuer: issuer.into(),
             subject: subject.into(),
             provider_session_id: session.into(),
-            password_authenticated_at: event(&["password"])?,
-            factor_authenticated_at: event(&["totp", "mfa/totp"])?,
+            password_authenticated_at,
+            factor_authenticated_at,
         })
     }
 }

@@ -36,6 +36,13 @@ mod feature_postgres;
 mod feature_producer;
 #[path = "installer_compose_generation.rs"]
 mod generation;
+#[path = "installer_compose_managed_auth_job.rs"]
+mod managed_auth_job;
+#[path = "installer_compose_managed_auth_status.rs"]
+mod managed_auth_status;
+pub(crate) use managed_auth_job::{
+    managed_auth_job_evidence_names, validate_managed_auth_job_completion,
+};
 #[cfg(test)]
 #[path = "installer_compose_recovery_tests.rs"]
 mod recovery_tests;
@@ -315,6 +322,34 @@ mod tests {
         ];
         let selected = BTreeSet::from(["openbao".into()]);
         assert!(completed_selected(&resources, &rows, Some(&selected)));
+        let model = json!({"services": {
+            "openbao": {"depends_on": {"setup": {"condition": "service_completed_successfully"}}},
+            "setup": {"labels": {(SETUP_LABEL): "setup"}},
+            "app": {},
+        }});
+        let owner_with_setup = BTreeSet::from(["openbao".into(), "setup".into()]);
+        assert!(completed_startup_selection(
+            &model,
+            &resources,
+            &rows,
+            Some(&owner_with_setup),
+        ));
+        let mut no_setup = resources.clone();
+        no_setup.containers.remove("setup");
+        assert!(!completed_startup_selection(
+            &model,
+            &no_setup,
+            &rows[..2],
+            Some(&owner_with_setup),
+        ));
+        let mut unnamed_setup = model.clone();
+        unnamed_setup["services"]["setup"] = json!({});
+        assert!(!completed_startup_selection(
+            &unnamed_setup,
+            &resources,
+            &rows,
+            Some(&owner_with_setup),
+        ));
         assert!(!completed(&resources, &rows));
         assert!(!completed_selected(
             &resources,
@@ -334,7 +369,28 @@ mod tests {
             let mut invalid = rows.clone();
             invalid[row][field] = value;
             assert!(!completed_selected(&resources, &invalid, Some(&selected)));
+            assert!(!completed_startup_selection(
+                &model,
+                &resources,
+                &invalid,
+                Some(&owner_with_setup),
+            ));
         }
+        let mut restarted_setup = resources.clone();
+        restarted_setup
+            .containers
+            .get_mut("setup")
+            .unwrap()
+            .setup_execution
+            .as_mut()
+            .unwrap()
+            .completed_without_restart = false;
+        assert!(!completed_startup_selection(
+            &model,
+            &restarted_setup,
+            &rows,
+            Some(&owner_with_setup),
+        ));
         assert!(!completed_selected(&resources, &rows[..2], Some(&selected)));
         let mut duplicate = rows.clone();
         duplicate[1] = rows[0].clone();
@@ -1934,6 +1990,25 @@ fn canonical_repo_digest(reference: &str) -> Option<String> {
 
 /// Bind inspected image identity and repository digest, accounting only for
 /// Docker Hub's omitted default registry/namespace in RepoDigests output.
+pub(crate) fn require_reviewed_image_ids(docker: &DockerRunner, reviewed: &Value) -> Result<()> {
+    let images = reviewed
+        .as_object()
+        .filter(|entries| !entries.is_empty())
+        .ok_or(REFUSED)?;
+    for (reference, expected_id) in images {
+        let output = docker.run_checked(&[
+            "image",
+            "inspect",
+            "--format",
+            "{\"id\":{{json .Id}},\"os\":{{json .Os}},\"arch\":{{json .Architecture}}}",
+            reference,
+        ])?;
+        let found: Value = crate::installer_json::decode(output.as_bytes()).map_err(|_| REFUSED)?;
+        require(&found["id"] == expected_id && found["os"] == "linux" && found["arch"] == "amd64")?;
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_image_digest(image: &Value, reference: &str) -> Result<()> {
     let expected = canonical_repo_digest(reference).ok_or(REFUSED)?;
     require(
@@ -2543,6 +2618,39 @@ fn completed(resources: &ProjectResources, status: &[Value]) -> bool {
     completed_selected(resources, status, None)
 }
 
+fn completed_startup_selection(
+    model: &Value,
+    resources: &ProjectResources,
+    status: &[Value],
+    selected: Option<&BTreeSet<String>>,
+) -> bool {
+    let Some(services) = model["services"].as_object() else {
+        return false;
+    };
+    let Some(selected) = selected else {
+        return services
+            .keys()
+            .all(|role| resources.containers.contains_key(role))
+            && completed(resources, status);
+    };
+    let mut runtime = BTreeSet::new();
+    for role in selected {
+        let (Some(service), Some(container)) = (services.get(role), resources.containers.get(role))
+        else {
+            return false;
+        };
+        if container.setup != (service["labels"][SETUP_LABEL] == "setup") {
+            return false;
+        }
+        if !container.setup {
+            runtime.insert(role.clone());
+        }
+    }
+    // The startup dependency closure includes finite setup jobs. Validate their
+    // retained exit and restart evidence while requiring the live roles' health.
+    completed_selected(resources, status, Some(&runtime))
+}
+
 /// A cold-start infrastructure phase must not require application health before
 /// recovering its credentials. Identity and completed setup custody still cover
 /// every retained container; only the selected runtime's health gates this step.
@@ -3067,11 +3175,26 @@ impl ComposeSession {
         let features = crate::installer_features::for_inputs(&inputs)?;
         // The larger closed ceiling is available only after the exact retained
         // feature selection and its input bindings have been authenticated.
-        require(input_counts_allowed(
-            inputs.files.len(),
-            inputs.bound_inputs.len(),
-            features.is_some(),
-        ))?;
+        let managed_auth = crate::installer_managed_auth::validate_inputs(&inputs)?;
+        let registry = crate::installer_oidc_registry::selected(&inputs)?;
+        let inspected = crate::installer_managed_auth::validate_inspection_inputs(&inputs)?;
+        require(if managed_auth {
+            features.is_none()
+                && registry
+                && inspected
+                && inputs.files.len() <= MAX_COMPOSE_FILES + 3
+                && inputs.bound_inputs.len() <= MAX_BOUND_INPUTS + 13
+        } else if registry {
+            features.is_none()
+                && inputs.files.len() <= MAX_COMPOSE_FILES + 1 + usize::from(inspected)
+                && inputs.bound_inputs.len() <= MAX_BOUND_INPUTS + 4 + if inspected { 2 } else { 0 }
+        } else {
+            input_counts_allowed(
+                inputs.files.len(),
+                inputs.bound_inputs.len(),
+                features.is_some(),
+            )
+        })?;
         for root in inputs
             .writable_bind_roots
             .iter()
@@ -3841,6 +3964,52 @@ impl ComposeSession {
         operation: &str,
         timeout: Duration,
     ) -> Result<ComposeReceipt> {
+        self.up_wait_selection(state, operation, timeout, None)
+    }
+
+    /// Fresh managed-login startup is split at its reviewed owner boundary.
+    /// The selector is recomputed from the authenticated native model; callers
+    /// cannot provide a broader service list or replay a retained setup job.
+    pub(crate) fn up_wait_managed_auth(
+        &self,
+        state: &mut InstallerState,
+        public: bool,
+        qualification: Option<&crate::installer_managed_auth::QualificationLoginStart<'_>>,
+        timeout: Duration,
+    ) -> Result<ComposeReceipt> {
+        if let Some(login) = qualification {
+            login.verify_images(&self.docker)?;
+        }
+        let selected = crate::installer_managed_auth::admit_runtime_start(
+            state,
+            &self.inputs,
+            &self.model,
+            public,
+            qualification,
+        )?;
+        let receipt = self.up_wait_selection(
+            state,
+            if public {
+                "managed-auth-public-up"
+            } else {
+                "managed-auth-owners-up"
+            },
+            timeout,
+            Some(&selected),
+        )?;
+        if let Some(login) = qualification {
+            login.verify_images(&self.docker)?;
+        }
+        Ok(receipt)
+    }
+
+    fn up_wait_selection(
+        &self,
+        state: &mut InstallerState,
+        operation: &str,
+        timeout: Duration,
+        selected: Option<&BTreeSet<String>>,
+    ) -> Result<ComposeReceipt> {
         require(!self.cleanup_only)?;
         let mut state = Evidence::Install(state);
         require(timeout.as_secs() > 0 && timeout.as_secs() <= MAX_WAIT)?;
@@ -3869,11 +4038,7 @@ impl ComposeSession {
         let status = self.status();
         let complete = match (&resources, &status) {
             (Ok(resources), Ok(status)) => {
-                self.model["services"].as_object().is_some_and(|services| {
-                    services
-                        .keys()
-                        .all(|role| resources.containers.contains_key(role))
-                }) && completed(resources, status)
+                completed_startup_selection(&self.model, resources, status, selected)
             }
             _ => false,
         };

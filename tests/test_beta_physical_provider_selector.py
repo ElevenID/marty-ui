@@ -53,6 +53,7 @@ def model(tmp_path: Path) -> dict:
         "issuance_workload_server_cert", "issuance_tls_kms_token",
         "dev_integration_secret_ca", "dev_integration_secret_server_cert",
         "signing_keys_tls_kms_token",
+        "keycloak_flow_service_token",
     )
     secrets = {}
     for index, name in enumerate(secret_names):
@@ -89,7 +90,8 @@ def model(tmp_path: Path) -> dict:
             "volumes": grant_volumes("flow"), "secrets": [
             "flow_workload_client_cert", "flow_client_tls_kms_token",
             "flow_workload_server_cert", "flow_server_tls_kms_token",
-            "openbao_tls_ca_cert", "workload_identity_ca_cert"], "environment": {
+            "openbao_tls_ca_cert", "workload_identity_ca_cert",
+            "keycloak_flow_service_token"], "environment": {
             "PASSPORT_NATIVE_FLOW_ENABLED": "true",
             "PASSPORT_INTERNAL_SERVICE_AUTH_ENABLED": "true",
             "ISSUANCE_NATIVE_SERVICE_URL": "http://issuance-native:8005",
@@ -368,6 +370,8 @@ def test_physical_mode_plan_only_blocks_live_deploy_and_restore() -> None:
     lambda candidate: candidate["services"].update(auth={
         "networks": {"marty-network": {}},
         "environment": {"SIGNING_KEYS_DSC_ISSUE_GATEWAY_KEY": DSC}}),
+    lambda candidate: candidate["services"]["flow"]["secrets"].remove(
+        "keycloak_flow_service_token"),
     lambda candidate: candidate["services"]["flow"]["environment"].update(
         GRPC_SERVICE_TOKEN="wrong-token"),
     lambda candidate: candidate["services"]["gateway"]["environment"].update(
@@ -512,7 +516,7 @@ def test_full_beta_compose_render_matches_physical_validator(tmp_path: Path) -> 
         "KEYCLOAK_SIGNING_KMS_TOKEN_FILE", "KEYCLOAK_MASTER_RS256_CERT_FILE",
         "KEYCLOAK_11ID_RS256_CERT_FILE", "KEYCLOAK_MASTER_COOKIE_TOKEN_FILE",
         "KEYCLOAK_MASTER_CIBA_TOKEN_FILE", "KEYCLOAK_11ID_COOKIE_TOKEN_FILE",
-        "KEYCLOAK_11ID_CIBA_TOKEN_FILE",
+        "KEYCLOAK_11ID_CIBA_TOKEN_FILE", "KEYCLOAK_FLOW_SERVICE_TOKEN_FILE",
         "TOKEN_HMAC_KEY", "CORS_ORIGINS",
     )
     env.update({name: "sha256:" + "a" * 64 for name in digest_names})
@@ -575,7 +579,7 @@ def test_full_beta_compose_render_matches_physical_validator(tmp_path: Path) -> 
     env.update({name: str(synthetic_file) for name in required_names
                 if name.endswith("_FILE")})
     for name in required_names:
-        if name.startswith("KEYCLOAK_") and name.endswith("_FILE"):
+        if (name.startswith("KEYCLOAK_") and name.endswith("_FILE")) or name == "MARTY_WORKLOAD_IDENTITY_CA_CERT_FILE":
             path = tmp_path / name.lower()
             path.write_text(f"synthetic-distinct-{name}", encoding="utf-8")
             env[name] = str(path)

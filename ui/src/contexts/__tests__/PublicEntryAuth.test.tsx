@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AuthContext, AuthProvider } from '../AuthContext';
-import { getCurrentUser, getUserOrganizations, initiateLogin, initiateRegister, initiateLogout, updateProfilePicture } from '../../services/authApi';
+import { getCurrentUser, getUserOrganizations, initiateLogin, initiateLogout, updateProfilePicture } from '../../services/authApi';
 import * as handoff from '../../application/routing/appHandoff';
 
 const alias = 'https://203.0.113.10:8443';
@@ -45,13 +45,11 @@ describe('public entry authentication', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('sends login and registration actions to DNS and never posts alias logout', () => {
+  it('sends login to DNS and never posts alias logout', () => {
     const navigate = vi.spyOn(handoff, 'redirectBrowser').mockReturnValue(true);
     const submit = vi.spyOn(HTMLFormElement.prototype, 'submit');
     initiateLogin('/console', 'en');
     expect(navigate).toHaveBeenLastCalledWith(`${canonical}/v1/auth/login?redirect_uri=%2Fconsole&ui_locales=en`, { replace: false });
-    initiateRegister('/console/org/setup');
-    expect(navigate).toHaveBeenLastCalledWith(`${canonical}/v1/auth/register?redirect_uri=%2Fconsole%2Forg%2Fsetup`, { replace: false });
     initiateLogout();
     expect(navigate).toHaveBeenLastCalledWith(`${canonical}/`);
     expect(submit).not.toHaveBeenCalled();

@@ -26,6 +26,9 @@ def model(tmp_path):
             "keycloak": {
                 "image": IMAGE,
                 "environment": {
+                    "KEYCLOAK_FLOW_URL": "https://flow:8443",
+                    "KEYCLOAK_FLOW_CA_CERT_FILE": "/run/secrets/workload_identity_ca_cert",
+                    "KEYCLOAK_FLOW_SERVICE_TOKEN_FILE": "/run/secrets/keycloak_flow_service_token",
                     "BAO_ADDR": "https://openbao:8200",
                     "BAO_CACERT": "/run/secrets/openbao_tls_ca_cert",
                     "BAO_TOKEN_FILE": "/run/secrets/keycloak_signing_kms_token",
@@ -53,6 +56,7 @@ def test_beta_keycloak_accepts_public_certs_and_distinct_scoped_tokens(tmp_path)
 @pytest.mark.parametrize("mutation", [
     "stock_image", "mismatched_configurator", "http_kms", "root_token",
     "missing_signing_token", "private_cert", "duplicate_token",
+    "http_flow", "missing_flow_token", "duplicate_bridge_token", "raw_bridge_token",
 ])
 def test_beta_keycloak_rejects_local_or_incomplete_custody(tmp_path, mutation):
     candidate = deepcopy(model(tmp_path))
@@ -76,5 +80,16 @@ def test_beta_keycloak_rejects_local_or_incomplete_custody(tmp_path, mutation):
         (tmp_path / "keycloak_11id_cookie_token").write_bytes(
             (tmp_path / "keycloak_master_cookie_token").read_bytes()
         )
+    elif mutation == "http_flow":
+        keycloak["environment"]["KEYCLOAK_FLOW_URL"] = "http://flow:8443"
+    elif mutation == "missing_flow_token":
+        keycloak["secrets"] = [item for item in keycloak["secrets"]
+                               if item["source"] != "keycloak_flow_service_token"]
+    elif mutation == "duplicate_bridge_token":
+        (tmp_path / "keycloak_flow_service_token").write_bytes(
+            (tmp_path / "keycloak_signing_kms_token").read_bytes()
+        )
+    elif mutation == "raw_bridge_token":
+        keycloak["environment"]["KEYCLOAK_FLOW_SERVICE_TOKEN"] = "synthetic-private-token"
     with pytest.raises(KeycloakKmsError):
         validate_model(candidate, check_files=True)

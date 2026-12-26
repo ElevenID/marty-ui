@@ -624,6 +624,11 @@ pub async fn prepare_verification_submission(
     if !audience.is_empty() {
         context.insert("verification_audience".into(), json!(audience));
     }
+    // Seal the same completion timestamp that PostgreSQL returns during owner
+    // receipt recovery. PostgreSQL stores timestamps to microseconds.
+    let now = now
+        .replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
+        .map_err(|_| FlowVerificationSubmissionError::InvalidClock)?;
     if instance.status == FlowInstanceStatus::AwaitingWallet {
         transition(
             &mut instance,

@@ -916,6 +916,7 @@ async fn verify_vc_jwt(
     evidence.validity_checked = true;
     evidence.is_expired = Some(false);
     if let Some((_, proof_epoch_seconds)) = signed_inner {
+        evidence.authenticated_open_badge_jwt = open_badge_v3;
         evidence.proof_epoch_seconds = Some(proof_epoch_seconds);
         evidence.presentation_verified = true;
         evidence.holder_binding_verified = true;
@@ -2087,6 +2088,7 @@ mod tests {
             "credentialSubject": {"id": holder, "email": "member@example.test"}
         });
         if open_badge_v3 {
+            credential["credentialSubject"]["sub"] = json!("existing-organization-member");
             credential["@context"] = json!([
                 "https://www.w3.org/ns/credentials/v2",
                 marty_oid4vci::formats::jwt_vc::OPEN_BADGES_V3_CONTEXT
@@ -2184,6 +2186,98 @@ mod tests {
         request["presentation_count"] = json!(evidence.presentation_count);
         serde_json::from_str(&crate::evaluate_verified_facts_json(&request.to_string()).unwrap())
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn holder_bound_open_badge_satisfies_the_saved_jwt_template_format() {
+        use crate::verification::verified_policy_format;
+
+        let now = time::OffsetDateTime::now_utc();
+        let mut credential =
+            signed_vc_jwt_freshness_context(true, now.unix_timestamp(), now.unix_timestamp() - 2);
+        let evidence = verify_vc_jwt(&credential, true).await.unwrap();
+        assert!(evidence.verified && evidence.holder_binding_verified);
+        assert_eq!(evidence.claims["sub"], "existing-organization-member");
+        let mut policy = crate::http_service::build_policy_from_transport(
+            json!({
+                "organization_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Authenticate an OpenBadge member",
+                "holder_binding": {
+                    "required": true,
+                    "binding_methods": ["DEVICE_KEY"],
+                    "proof_profiles": ["OID4VP_VERIFIABLE_PRESENTATION"],
+                    "proof_freshness": {
+                        "challenge_required": true,
+                        "audience_binding_required": true,
+                        "replay_detection_required": true
+                    }
+                },
+                "credential_requirements": [{
+                    "credential_template_id": "openbadge-template",
+                    "credential_payload_format": "jwt_vc",
+                    "requested_claims": [{"claim_name": "sub", "selective_disclosure": false, "accept_derived": false}]
+                }]
+            }),
+            now,
+        )
+        .unwrap();
+        let format = DetectedCredentialFormat::OpenbadgeV3;
+        let matched_templates = ["openbadge-template".to_owned()];
+        let projected = verified_policy_format(&policy, format, &evidence, &matched_templates);
+        assert_eq!(projected, "VC_JWT");
+
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/vectors/presentation_policy_service.json"
+        ))
+        .unwrap();
+        let mut request = fixture["request"].clone();
+        request["policy"] = crate::policy_contract::service_policy(&policy);
+        request["evaluation_time_epoch_seconds"] = json!(now.unix_timestamp());
+        request["credentials"][0]["credential_template_ids"] = json!(matched_templates);
+        request["credentials"][0]["credential_format"] = json!(projected);
+        request["credentials"][0]["claims"] = json!(evidence.claims);
+        request["credentials"][0]["signature_verified"] = json!(evidence.verified);
+        request["presentation_verified"] = json!(evidence.presentation_verified);
+        request["holder_binding_verified"] = json!(evidence.holder_binding_verified);
+        request["holder_binding_method"] = json!(evidence.holder_binding_method);
+        request["proof_profile"] = json!(evidence.proof_profile);
+        request["challenge_verified"] = json!(evidence.challenge_verified);
+        request["audience_verified"] = json!(evidence.audience_verified);
+        request["replay_check_verified"] = json!(true);
+        request["proof_epoch_seconds"] = json!(evidence.proof_epoch_seconds);
+        let result: Value = serde_json::from_str(
+            &crate::evaluate_verified_facts_json(&request.to_string()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["decision"], "allow", "{result}");
+        assert_eq!(
+            result["verified_claims"]["sub"],
+            "existing-organization-member"
+        );
+
+        assert_eq!(
+            verified_policy_format(&policy, format, &evidence, &[]),
+            format.as_str()
+        );
+        credential.nonce = Some("a-different-transaction-nonce".into());
+        let denied = verify_vc_jwt(&credential, true).await.unwrap();
+        assert!(!denied.verified);
+        assert_eq!(
+            verified_policy_format(&policy, format, &denied, &matched_templates),
+            format.as_str()
+        );
+
+        let mut other_envelope = evidence.clone();
+        other_envelope.authenticated_open_badge_jwt = false;
+        assert_eq!(
+            verified_policy_format(&policy, format, &other_envelope, &matched_templates),
+            format.as_str()
+        );
+        policy.credential_requirements[0].credential_payload_format = "openbadge-v3".into();
+        assert_eq!(
+            verified_policy_format(&policy, format, &evidence, &matched_templates),
+            format.as_str()
+        );
     }
 
     #[tokio::test]

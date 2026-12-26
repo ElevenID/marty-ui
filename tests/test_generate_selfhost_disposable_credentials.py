@@ -22,7 +22,7 @@ from generate_selfhost_disposable_credentials import (  # noqa: E402
 EXPECTED = {
     "device_registration_gateway_key", "device_registration_signing_keys_key",
     "flow_application_event_hmac_key", "flow_webhook_secret", "grpc_service_token",
-    "issuance_api_key", "keycloak_admin_password", "keycloak_db_password",
+    "issuance_api_key", "keycloak_admin_password", "keycloak_db_password", "keycloak_flow_service_token",
     "marty_api_client_secret", "marty_db_password",
     "notification_applicant_event_token", "notification_webhook_secret",
     "postgres_password", "signing_keys_integration_secret_key",

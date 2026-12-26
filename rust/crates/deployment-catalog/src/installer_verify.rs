@@ -47,7 +47,7 @@ struct VerificationKey {
     policy: [&'static str; 9],
 }
 
-fn file_digest(path: &Path, limit: u64, executable: bool) -> Result<(String, u64)> {
+pub(crate) fn file_digest(path: &Path, limit: u64, executable: bool) -> Result<(String, u64)> {
     if !executable {
         crate::installer_runtime::private_parent(
             path.parent().ok_or("verification parent missing")?,
@@ -154,6 +154,9 @@ pub(crate) fn check_private_asset(path: &Path, expected_sha: &str, size: u64) ->
     Ok(())
 }
 
+const MANAGED_AUTH_STAGE_WORKFLOW: &str =
+    ".github/workflows/installer-managed-auth-qualification.yml";
+
 /// One acquisition transaction's pinned standard tools and successful checks.
 /// Reuse this instance through selection and preparation; never persist or
 /// reconstruct its cache from an installation receipt.
@@ -209,6 +212,9 @@ impl VerificationTools {
         run: u64,
         attempt: u64,
     ) -> Result<String> {
+        if producer.1 == MANAGED_AUTH_STAGE_WORKFLOW {
+            return Err("managed authentication staging requires its scoped verifier".into());
+        }
         self.check_tools()?;
         self.verify_with(
             subject,
@@ -216,6 +222,23 @@ impl VerificationTools {
             source,
             run,
             attempt,
+            crate::installer_runtime::run_installer_verifier,
+        )
+    }
+
+    pub(crate) fn verify_managed_auth_stage(
+        &self,
+        subject: &Path,
+        source: &str,
+        run: u64,
+    ) -> Result<String> {
+        self.check_tools()?;
+        self.verify_with(
+            subject,
+            (REPOSITORY, MANAGED_AUTH_STAGE_WORKFLOW),
+            source,
+            run,
+            1,
             crate::installer_runtime::run_installer_verifier,
         )
     }
@@ -239,8 +262,10 @@ impl VerificationTools {
                 ".github/workflows/cd.yml",
                 ".github/workflows/installer-promote.yml",
                 crate::installer_release::ACCEPTANCE_WORKFLOW,
+                MANAGED_AUTH_STAGE_WORKFLOW,
             ]
             .contains(&workflow)
+            || workflow == MANAGED_AUTH_STAGE_WORKFLOW && attempt != 1
             || !regex::Regex::new(r"\A[0-9a-f]{40}\z")
                 .unwrap()
                 .is_match(source)
@@ -343,6 +368,62 @@ mod tests {
 
     const WORKFLOW: &str = ".github/workflows/nightly-release.yml";
     const SOURCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    #[test]
+    fn disposable_stage_workflow_is_not_accepted_by_generic_verification() {
+        let tools = VerificationTools {
+            cosign: "/unopened/cosign".into(),
+            gh: "/unopened/gh".into(),
+            staging: "/unopened".into(),
+            verified: RefCell::new(BTreeSet::new()),
+        };
+        assert_eq!(
+            tools
+                .verify(
+                    Path::new("/unopened/managed-auth-stage-permit.json"),
+                    MANAGED_AUTH_STAGE_WORKFLOW,
+                    SOURCE,
+                    42,
+                    1,
+                )
+                .unwrap_err(),
+            "managed authentication staging requires its scoped verifier"
+        );
+    }
+
+    #[test]
+    fn disposable_stage_verification_binds_the_protected_workflow_and_first_attempt() {
+        let (_dir, subject, tools) = fixture();
+        let producer = (REPOSITORY, MANAGED_AUTH_STAGE_WORKFLOW);
+        let verified_output = certificate()
+            .replace(WORKFLOW, MANAGED_AUTH_STAGE_WORKFLOW)
+            .replace("/attempts/2", "/attempts/1");
+
+        let refusal = tools.verify_with(&subject, producer, SOURCE, 42, 2, |_, _, _| {
+            panic!("a stage rerun must be refused before invoking the tools")
+        });
+        assert!(refusal.is_err());
+        assert!(tools
+            .verify_with(&subject, producer, SOURCE, 42, 1, |_, _, _| Ok(
+                certificate()
+            ))
+            .is_err());
+        let digest = tools
+            .verify_with(&subject, producer, SOURCE, 42, 1, |path, args, _| {
+                let signer = format!("{REPOSITORY}/{MANAGED_AUTH_STAGE_WORKFLOW}");
+                if path == tools.cosign.as_path() {
+                    let identity = format!("https://github.com/{signer}@refs/heads/main");
+                    assert!(args.contains(&identity.as_str()));
+                } else {
+                    assert_eq!(path, tools.gh.as_path());
+                    assert!(args.contains(&signer.as_str()));
+                    assert!(args.contains(&SOURCE));
+                }
+                Ok(verified_output.clone())
+            })
+            .unwrap();
+        assert_eq!(digest, crate::installer_release::sha256(b"artifact"));
+    }
 
     fn write_private(path: &Path, bytes: &[u8]) {
         std::fs::write(path, bytes).unwrap();

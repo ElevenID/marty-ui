@@ -78,7 +78,15 @@ def main():
         if gateway_contract:
             environment.update(CARGO_TARGET_DIR=str(Path.home()/'.cache/codex-application-ownership/native-target'),CARGO_BUILD_JOBS='2',CARGO_INCREMENTAL='0')
             environment.pop('RUSTFLAGS',None)
-        metadata=subprocess.run(['cargo','metadata','--offline','--format-version','1'],cwd=directory,env=environment,text=True,capture_output=True)
+        # The fixture executes on this target. Avoid fetching archives for other
+        # platforms while resolving its lockfile from the preloaded cache.
+        target_triple = environment.get('CARGO_BUILD_TARGET') or subprocess.check_output(
+            ['rustc', '--print', 'host-tuple'], cwd=directory, env=environment, text=True,
+        ).strip()
+        metadata = subprocess.run(
+            ['cargo', 'metadata', '--offline', '--format-version', '1', '--filter-platform', target_triple],
+            cwd=directory, env=environment, text=True, capture_output=True,
+        )
         if metadata.returncode:
             print(metadata.stderr[-8000:],file=sys.stderr)
             metadata.check_returncode()

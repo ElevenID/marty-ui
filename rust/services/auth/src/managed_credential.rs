@@ -63,6 +63,18 @@ impl ManagedCredentialFlowBinding {
 /// must never infer the principal from email or enroll a new member here.
 #[async_trait]
 pub trait ManagedCredentialPrincipalResolver: Send + Sync {
+    /// Resolve only an explicitly authorized link for this organization and
+    /// exact verified issuer/subject. A raw provider subject or email is not a
+    /// canonical member ID. Providers without a link authority remain denied.
+    async fn resolve_external_subject(
+        &self,
+        _organization_id: &str,
+        _issuer: &str,
+        _subject: &str,
+    ) -> Result<Option<String>, PortError> {
+        Ok(None)
+    }
+
     async fn resolve_existing_principal(
         &self,
         organization_id: &str,

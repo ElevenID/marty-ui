@@ -112,6 +112,11 @@ def probe(*, pull: bool = False) -> dict:
             'add_header Vary Origin always; '
             'return 200 \'{"fixture":"backend","uri":"$request_uri",'
             '"key":"$http_x_api_key"}\'; } }\n', encoding="utf-8")
+        (state / "ui.conf").write_text(
+            'server { listen 80; location / { default_type text/html; '
+            'add_header Cache-Control no-store; return 200 "UI fixture"; } }\n',
+            encoding="utf-8",
+        )
 
         def create(role: str, *arguments: str) -> str:
             identity = docker("create", "--pull=never", "--platform", "linux/amd64",
@@ -128,12 +133,18 @@ def probe(*, pull: bool = False) -> dict:
             "--entrypoint", "nginx", image, "-g", "daemon off;",
         )
         docker("start", backend)
+        ui = create(
+            "ui", "--network-alias", "ui", "--mount",
+            f"type=bind,source={state / 'ui.conf'},target=/etc/nginx/conf.d/default.conf,readonly",
+            "--entrypoint", "nginx", image, "-g", "daemon off;",
+        )
+        docker("start", ui)
 
         def edge(role: str, enabled: str | None) -> tuple[str, str]:
             environment = {
                 "PUBLIC_DOMAIN": "probe.example.invalid", "GATEWAY_UPSTREAM": "backend:80",
                 "FLOW_UPSTREAM": "backend:80", "KEYCLOAK_UPSTREAM": "backend:80",
-                "UI_UPSTREAM": "backend:80" if enabled is None else "absent-ui:80",
+                "UI_UPSTREAM": "ui:80" if enabled is None else "absent-ui:80",
             }
             if enabled is not None:
                 environment["SELFHOST_CONSOLE_ENABLED"] = enabled
@@ -165,6 +176,7 @@ def probe(*, pull: bool = False) -> dict:
 
         _, base = edge("disabled", "false")
         for path in ("/ready", "/v1/api-keys?organization_id=fixture", "/openapi.json",
+                     "/auth/provider", "/v1/auth/continuation",
                      "/docs", "/redoc", "/.well-known/openid-credential-issuer", "/credentials/example"):
             status, body, _ = request(base, path)
             if status != 200 or json.loads(body) != {
@@ -175,12 +187,16 @@ def probe(*, pull: bool = False) -> dict:
         require_openapi_cors(base)
         if request(base, "/health/ready")[0] != 503:
             raise RuntimeError("Edge concealed failed upstream readiness")
-        for path in ("/", "/console", "/console/org", "/canvas/lti/experience", "/.well-known/ai-plugin.json"):
+        for path in ("/", "/console", "/console/org", "/auth/continue",
+                     "/canvas/lti/experience", "/.well-known/ai-plugin.json"):
             if request(base, path)[0] != 404:
                 raise RuntimeError("Console-disabled route attempted UI fallback: " + path)
         _, enabled = edge("default", None)
         if request(enabled, "/")[0] != 200:
             raise RuntimeError("Default console routing regressed")
+        status, body, headers = request(enabled, "/auth/continue")
+        if status != 200 or body != "UI fixture" or headers.get("cache-control") != ["no-store"]:
+            raise RuntimeError("Browser continuation did not reach the uncached UI shell")
         require_openapi_cors(enabled)
         edge("invalid", "invalid")
         edge("empty", "")

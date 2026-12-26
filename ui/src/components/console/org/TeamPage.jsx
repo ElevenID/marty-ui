@@ -37,6 +37,7 @@ import EditIcon from '@mui/icons-material/Edit';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import PeopleIcon from '@mui/icons-material/People';
 import SendIcon from '@mui/icons-material/Send';
+import VpnKeyIcon from '@mui/icons-material/VpnKey';
 import { formatDistanceToNow } from 'date-fns';
 
 import { ResourcePage } from '../../common';
@@ -51,6 +52,8 @@ import { useNotifications } from '../../../hooks/useNotifications';
 import { usePermissions } from '../../../hooks/usePermissions';
 import teamApi from '../../../services/teamApi';
 import { listRoles, setMemberRoles } from '../../../services/rbacApi';
+import { isIdentityMember, isIdentityVerificationId } from '../../../services/identityLinksApi';
+import IdentityLinksDialog from './IdentityLinksDialog';
 
 const MARTY_ORG_ID = '00000000-0000-0000-0000-000000000001';
 
@@ -88,6 +91,10 @@ function getRoleColor(roleName) {
 
 function getDisplayName(member) {
   return member?.name || member?.email || member?.user_id || member?.id || 'Unknown member';
+}
+
+function isOwnerMember(member) {
+  return member?.is_owner === true || (Array.isArray(member?.roles) && member.roles.some((role) => role.name === 'owner'));
 }
 
 function memberForDisplay(member, currentUser) {
@@ -155,8 +162,9 @@ function TeamContent({ organizationId, currentUser, reconcileMembershipRemoval }
   const [searchParams, setSearchParams] = useSearchParams();
   const inviteDialog = useDialog();
   const roleDialog = useDialog();
+  const identityDialog = useDialog();
   const { showNotification } = useNotifications();
-  const { hasPermission, isLoading: permissionsLoading, error: permissionError, refresh: refreshPermissions } = usePermissions();
+  const { hasPermission, roles: actorRoles, isLoading: permissionsLoading, error: permissionError, refresh: refreshPermissions } = usePermissions();
   const removalPending = useRef(false);
   const [removing, setRemoving] = useState(false);
 
@@ -166,6 +174,8 @@ function TeamContent({ organizationId, currentUser, reconcileMembershipRemoval }
   const currentRoleDialog = useRef(null);
   const currentInviteDialog = useRef(null);
   const inviteSequence = useRef(0);
+  const identitySequence = useRef(0);
+  const handledIdentityReturn = useRef(null);
   const active = useRef(false);
   useLayoutEffect(() => {
     active.current = true;
@@ -178,6 +188,8 @@ function TeamContent({ organizationId, currentUser, reconcileMembershipRemoval }
   const canViewRoles = canView && currentPermission('role', 'view');
   const canInvite = canView && currentPermission('team', 'invite');
   const canManage = canView && !isMartyOrg && currentPermission('team', 'manage');
+  const canManageIdentities = canView && currentPermission('team', 'manage');
+  const identityActorIsOwner = Array.isArray(actorRoles) && actorRoles.some((role) => role.name === 'owner');
   const canAssignRoles = canView && currentPermission('role', 'assign');
   const canViewRequests = canView;
   const currentAccess = useRef({ canView });
@@ -217,6 +229,47 @@ function TeamContent({ organizationId, currentUser, reconcileMembershipRemoval }
   const inviteRequested = searchParams.get('invite') === '1';
   const { open: openInvite, close: closeInvite } = inviteDialog;
   const { close: closeRole } = roleDialog;
+  const { open: openIdentity, close: closeIdentity } = identityDialog;
+  const identityMember = identityDialog.data?.organizationId === effectiveOrgId
+    ? [...members, ...remainingMemberships].find((member) => member.id === identityDialog.data?.memberId
+      && isIdentityMember(member, effectiveOrgId)) : null;
+  const identityOwnerProtected = Boolean(identityMember && isOwnerMember(identityMember) && !identityActorIsOwner);
+  const identityReturnMember = searchParams.get('identity_member_id');
+  const identityReturnVerification = searchParams.get('identity_verification');
+
+  const handleOpenIdentities = (member) => {
+    if (!canView || !teamReady || !isIdentityMember(member, effectiveOrgId)) return;
+    openIdentity({ organizationId: effectiveOrgId, memberId: member.id, generation: ++identitySequence.current });
+  };
+
+  useEffect(() => {
+    if ((!identityReturnMember && !identityReturnVerification) || !teamReady || permissionsLoading || !canView) return;
+    const returnKey = JSON.stringify([effectiveOrgId, identityReturnMember, identityReturnVerification]);
+    if (handledIdentityReturn.current === returnKey) return;
+    handledIdentityReturn.current = returnKey;
+    const memberValues = searchParams.getAll('identity_member_id');
+    const proofValues = searchParams.getAll('identity_verification');
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('identity_member_id');
+    nextParams.delete('identity_verification');
+    setSearchParams(nextParams, { replace: true });
+    const returnedMember = [...teamMembers, ...otherMemberships].find((member) => member.id === identityReturnMember
+      && isIdentityMember(member, effectiveOrgId));
+    if (memberValues.length !== 1 || proofValues.length !== 1 || !isIdentityVerificationId(identityReturnVerification) || !returnedMember) {
+      showNotification?.('This account verification return does not identify an available member in the selected organization. Start verification again from that member.', 'error');
+      return;
+    }
+    // A provider return opens review only. The dialog verifies the current
+    // session result and requires an explicit user action before any mutation.
+    openIdentity({ organizationId: effectiveOrgId, memberId: returnedMember.id,
+      verificationId: identityReturnVerification, generation: ++identitySequence.current });
+  }, [identityReturnMember, identityReturnVerification, teamReady, permissionsLoading, canView, effectiveOrgId,
+    searchParams, setSearchParams, teamMembers, otherMemberships, openIdentity, showNotification]);
+
+  useEffect(() => {
+    if (identityDialog.isOpen && (!canView || identityDialog.data?.organizationId !== effectiveOrgId
+      || (teamReady && !identityMember))) closeIdentity();
+  }, [identityDialog.isOpen, identityDialog.data, canView, effectiveOrgId, teamReady, identityMember, closeIdentity]);
 
   useEffect(() => {
     if (!inviteRequested || !teamReady || permissionsLoading || (canInvite && canViewRoles && !rolesReady)) return;
@@ -435,12 +488,14 @@ function TeamContent({ organizationId, currentUser, reconcileMembershipRemoval }
                             : '-'}
                         </TableCell>
                         <TableCell align="right">
-                          {!member.is_owner && (canManage || (canAssignRoles && canViewRoles)) && teamReady && (
+                          {teamReady && (isIdentityMember(member, effectiveOrgId)
+                            || (!isOwnerMember(member) && (canManage || (canAssignRoles && canViewRoles)))) && (
                             <MemberActionsMenu
                               disabled={removing}
-                              onChangeRole={canAssignRoles && canViewRoles ? () => roleDialog.open({ member, organizationId: effectiveOrgId }) : undefined}
+                              onIdentityLinks={isIdentityMember(member, effectiveOrgId) ? () => handleOpenIdentities(member) : undefined}
+                              onChangeRole={!isOwnerMember(member) && canAssignRoles && canViewRoles ? () => roleDialog.open({ member, organizationId: effectiveOrgId }) : undefined}
                               roleDisabled={!rolesReady}
-                              onRemove={canManage ? () => handleRemoveMember(member.id, member.email || getDisplayName(member)) : undefined}
+                              onRemove={!isOwnerMember(member) && canManage ? () => handleRemoveMember(member.id, member.email || getDisplayName(member)) : undefined}
                             />
                           )}
                         </TableCell>
@@ -523,6 +578,7 @@ function TeamContent({ organizationId, currentUser, reconcileMembershipRemoval }
                       <TableCell>{t('org.team.members.tableHeaders.email')}</TableCell>
                       <TableCell>{t('org.team.members.tableHeaders.role')}</TableCell>
                       <TableCell>{t('org.team.memberships.status')}</TableCell>
+                      <TableCell align="right">{t('org.team.members.tableHeaders.actions')}</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
@@ -539,6 +595,9 @@ function TeamContent({ organizationId, currentUser, reconcileMembershipRemoval }
                             color={member.status === 'pending' ? 'warning' : 'default'}
                           />
                         </TableCell>
+                        <TableCell align="right">
+                          {teamReady && isIdentityMember(member, effectiveOrgId) && <Button size="small" onClick={() => handleOpenIdentities(member)}>Sign-in identities</Button>}
+                        </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -548,6 +607,19 @@ function TeamContent({ organizationId, currentUser, reconcileMembershipRemoval }
           )}
         </>
       )}
+
+      <IdentityLinksDialog
+        key={`${effectiveOrgId}:${identityDialog.data?.generation || 0}`}
+        open={identityDialog.isOpen && canView && teamReady && Boolean(identityMember)}
+        organizationId={effectiveOrgId}
+        member={identityMember}
+        currentPrincipalId={currentUser?.user_id || currentUser?.sub || currentUser?.id}
+        canView={canView}
+        canManage={canManageIdentities && !identityOwnerProtected}
+        ownerProtected={identityOwnerProtected}
+        verificationId={identityDialog.data?.verificationId || null}
+        onClose={closeIdentity}
+      />
 
       <InviteMemberDialog
         key={`${effectiveOrgId}:${inviteDialog.data?.generation || 0}:${inviteDialog.isOpen}`}
@@ -572,7 +644,7 @@ function TeamContent({ organizationId, currentUser, reconcileMembershipRemoval }
   );
 }
 
-function MemberActionsMenu({ onChangeRole, roleDisabled, onRemove, disabled = false }) {
+function MemberActionsMenu({ onIdentityLinks, onChangeRole, roleDisabled, onRemove, disabled = false }) {
   const { t } = useTranslation('console');
   const [anchorEl, setAnchorEl] = useState(null);
   const open = Boolean(anchorEl);
@@ -583,6 +655,11 @@ function MemberActionsMenu({ onChangeRole, roleDisabled, onRemove, disabled = fa
         <MoreVertIcon />
       </IconButton>
       <Menu anchorEl={anchorEl} open={open} onClose={() => setAnchorEl(null)}>
+        {onIdentityLinks && <MenuItem disabled={disabled} onClick={() => { setAnchorEl(null); onIdentityLinks(); }}>
+          <ListItemIcon><VpnKeyIcon fontSize="small" /></ListItemIcon>
+          <ListItemText>Sign-in identities</ListItemText>
+        </MenuItem>}
+        {onIdentityLinks && (onChangeRole || onRemove) && <Divider />}
         {onChangeRole && <MenuItem
           disabled={disabled || roleDisabled}
           onClick={() => {

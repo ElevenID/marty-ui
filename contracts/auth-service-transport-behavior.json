@@ -17,42 +17,6 @@
     "static_policy_override": false,
     "active_existing_principal_required": true
   },
-  "organization_provisioning": {
-    "ensure_rpc": "AddMember",
-    "context_rpcs": [
-      "GetMember",
-      "GetOrganization"
-    ],
-    "already_exists_is_success": true,
-    "member_not_found_is_absent": true,
-    "organization_detail_failure_preserves_membership": true
-  },
-  "applicant_profile": {
-    "method": "PATCH",
-    "path": "/v1/me/applicant-profile",
-    "required_headers": [
-      "content-type",
-      "x-user-id",
-      "x-user-email",
-      "x-organization-id"
-    ],
-    "body_fields": [
-      "email",
-      "given_name",
-      "family_name"
-    ],
-    "jit_patch_field": "vetting_data_patch",
-    "maximum_response_bytes": 65536,
-    "canvas_failure_mode": "best_effort_at_application_boundary",
-    "jit_failure_mode": "fail_closed",
-    "identity_keys": [
-      "oidc_subject",
-      "email"
-    ],
-    "preserve_existing_names_when_claims_missing": true,
-    "merge_vetting_data": true,
-    "fail_on_split_identity": true
-  },
   "auth_events": {
     "topic": "auth.events",
     "delivery_guarantee": "at_least_once",
@@ -62,5 +26,23 @@
       "logout",
       "session_revoked"
     ]
+  },
+  "managed_oidc_authentication": {
+    "rpc": "ConsumeBoundOidcAuthentication",
+    "request_fields": [
+      "organization_id",
+      "application_id",
+      "client_id",
+      "nonce",
+      "subject"
+    ],
+    "selection": "completed_organization_application_binding",
+    "consume_once": true,
+    "identity_source": "canonical_keycloak_id_token",
+    "membership_rpc": "GetMember",
+    "active_existing_principal_required": true,
+    "email_linking": false,
+    "jit_account_creation": false,
+    "provider_roles_authoritative": false
   }
 }

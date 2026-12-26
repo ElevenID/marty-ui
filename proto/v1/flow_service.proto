@@ -105,6 +105,26 @@ service FlowService {
   // Internal Auth workload entry point. Application selection is outside the
   // public Flow definition schema; no caller-supplied policy or issuer is used.
   rpc StartBoundVerification(StartBoundVerificationRequest) returns (BoundVerificationResponse);
+  // Auth consumes the completed organization-managed Keycloak authentication
+  // only after its canonical verifier has checked the ID token and nonce.
+  rpc ConsumeBoundOidcAuthentication(ConsumeBoundOidcAuthenticationRequest) returns (BoundOidcAuthenticationResponse);
+  // Only the Auth workload may admit its registered external issuer and
+  // attest verified, explicitly linked evidence. Neither RPC has an HTTP route.
+  rpc StartBoundExternalOidcAuthentication(StartBoundExternalOidcAuthenticationRequest) returns (BoundOidcAuthenticationResponse);
+  rpc CompleteBoundExternalOidcAuthentication(CompleteBoundExternalOidcAuthenticationRequest) returns (BoundOidcAuthenticationResponse);
+  // Read-only policy check for a trusted, previously consumed OIDC receipt.
+  // This does not consume or extend an authentication transaction.
+  rpc ValidateBoundOidcAuthentication(ValidateBoundOidcAuthenticationRequest) returns (ValidateBoundOidcAuthenticationResponse);
+  // Resolve the deployment registration selected by the exact live application
+  // binding. Auth workload only; this route never accepts an issuer URL.
+  rpc ResolveBoundOidcProvider(ResolveBoundOidcProviderRequest) returns (ResolveBoundOidcProviderResponse);
+  // Auth alone runs the separately selected relying-party composition after
+  // consuming the provider result. No session may precede final consumption.
+  rpc StartBoundOidcComposition(BoundOidcCompositionRequest) returns (BoundOidcCompositionProgress);
+  rpc GetBoundOidcComposition(BoundOidcCompositionRequest) returns (BoundOidcCompositionProgress);
+  rpc AdvanceBoundOidcComposition(BoundOidcCompositionRequest) returns (BoundOidcCompositionProgress);
+  rpc ConsumeBoundOidcComposition(BoundOidcCompositionRequest) returns (BoundOidcAuthenticationResponse);
+  rpc CancelBoundOidcComposition(BoundOidcCompositionRequest) returns (BoundOidcCompositionProgress);
 
   // -- Webhook --
 
@@ -135,6 +155,135 @@ message StartBoundVerificationRequest {
   string application_id = 2;
   string callback_url = 3;
   string external_reference = 4;
+}
+
+message ConsumeBoundOidcAuthenticationRequest {
+  string organization_id = 1;
+  string application_id = 2;
+  string client_id = 3;
+  string nonce = 4;
+  string subject = 5;
+  OidcRelyingPartyAssuranceEvidence assurance_evidence = 6;
+}
+
+message OidcProviderRegistrationReference {
+  string id = 1;
+  uint64 revision = 2;
+  string configuration_digest = 3;
+}
+
+message ResolveBoundOidcProviderRequest {
+  string organization_id = 1;
+  string application_id = 2;
+}
+
+message ResolveBoundOidcProviderResponse {
+  OidcProviderRegistrationReference provider_registration = 1;
+  string organization_id = 2;
+  string application_id = 3;
+  string client_id = 4;
+  string external_issuer = 5;
+  uint64 binding_revision = 6;
+  OidcRelyingPartyAssuranceRequirements assurance = 7;
+  OidcCompositionReference composition = 8;
+}
+
+message OidcCompositionReference {
+  string flow_definition_id = 1;
+  uint32 flow_definition_version = 2;
+}
+
+message BoundOidcCompositionRequest {
+  BoundOidcAuthenticationResponse authentication = 1;
+  string client_id = 2;
+  string external_issuer = 3;
+  string nonce = 4;
+  string principal_id = 5;
+  // Empty for Start; exact server-returned instance for every continuation.
+  string composition_instance_id = 6;
+}
+
+message BoundOidcCompositionProgress {
+  string instance_id = 1;
+  // awaiting_credential, awaiting_approval, completed, consumed, rejected,
+  // cancelled or expired. GET never advances or consumes a stage.
+  string status = 2;
+  string flow_definition_id = 3;
+  uint32 flow_definition_version = 4;
+  string expires_at = 5;
+  VerificationRequestResponse credential = 6;
+}
+
+message OidcRelyingPartyAssuranceRequirements {
+  uint32 schema_version = 1;
+  bool fresh_authentication = 2;
+  bool native_password_totp = 3;
+  uint32 maximum_clock_skew_seconds = 4;
+}
+
+message OidcNativePasswordTotpEvidence {
+  string provider_session_id = 1;
+  int64 password_authenticated_at = 2;
+  int64 factor_authenticated_at = 3;
+}
+
+// An Auth-workload attestation, never accepted from a browser or public Flow
+// submission. All timestamps are Unix seconds from verified signed claims or
+// server-owned challenge state; provider access tokens are never transported.
+message OidcRelyingPartyAssuranceEvidence {
+  uint32 schema_version = 1;
+  string issuer = 2;
+  string subject = 3;
+  string nonce_digest = 4;
+  int64 authentication_started_at = 5;
+  int64 authentication_verified_at = 6;
+  int64 authenticated_at = 7;
+  OidcNativePasswordTotpEvidence native_password_totp = 8;
+}
+
+message StartBoundExternalOidcAuthenticationRequest {
+  string organization_id = 1;
+  string application_id = 2;
+  string client_id = 3;
+  string issuer = 4;
+  string authentication_session_id = 5;
+  string nonce = 6;
+}
+
+message CompleteBoundExternalOidcAuthenticationRequest {
+  string instance_id = 1;
+  string organization_id = 2;
+  string application_id = 3;
+  string client_id = 4;
+  string issuer = 5;
+  string authentication_session_id = 6;
+  string nonce = 7;
+  string external_subject = 8;
+  string principal_id = 9;
+  OidcRelyingPartyAssuranceEvidence assurance_evidence = 10;
+}
+
+message BoundOidcAuthenticationResponse {
+  string instance_id = 1;
+  string flow_definition_id = 2;
+  uint32 flow_definition_version = 3;
+  uint64 binding_revision = 4;
+  string organization_id = 5;
+  string application_id = 6;
+  string composition_instance_id = 7;
+  string composition_definition_id = 8;
+  uint32 composition_definition_version = 9;
+}
+
+message ValidateBoundOidcAuthenticationRequest {
+  BoundOidcAuthenticationResponse authentication = 1;
+  string client_id = 2;
+  // Empty for a managed Keycloak binding; exact issuer for external OIDC.
+  string external_issuer = 3;
+}
+
+message ValidateBoundOidcAuthenticationResponse {
+  bool current = 1;
 }
 
 message BoundVerificationResponse {

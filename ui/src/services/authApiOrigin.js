@@ -36,7 +36,7 @@ export function navigateToAuthApi(destination, apiOrigin, location = window.loca
   const target = new URL(destination, location.href);
   if (target.origin !== base.origin
     || target.username || target.password || target.hash
-    || !['/v1/auth/login', '/v1/auth/register'].includes(target.pathname)) {
+    || target.pathname !== '/v1/auth/login') {
     throw Object.assign(new Error('Authentication navigation must use the configured API endpoint.'),
       { code: 'AUTH_CONFIGURATION' });
   }

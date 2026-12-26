@@ -217,6 +217,9 @@ pub struct CredentialVerificationEvidence {
     pub authenticated_mdoc_presentation: Option<crate::AuthenticatedMdocPresentationEvidence>,
     #[serde(skip)]
     pub authenticated_profiled_jwt_vc: Option<crate::AuthenticatedProfiledJwtVcEvidence>,
+    /// Set by the native kernel only after verifying an OpenBadge JWT and its bound presentation.
+    #[serde(skip)]
+    pub(crate) authenticated_open_badge_jwt: bool,
     /// Native query/subject/key evidence has no JSON promotion path.
     #[serde(skip)]
     pub authenticated_sd_jwt_query: Option<crate::AuthenticatedSdJwtQueryEvidence>,
@@ -1799,15 +1802,7 @@ impl VerifiedFactsOrchestrator {
         };
         let retained_profiled_jwt_vc = evidence.authenticated_profiled_jwt_vc.clone();
         let native_external_status_deadline = evidence.external_status_valid_until_epoch_seconds;
-        let policy_format = evidence
-            .authenticated_profiled_jwt_vc
-            .as_ref()
-            .map(|proof| {
-                marty_oid4vp_contract::jwt_vc_profile::policy_credential_format(
-                    proof.binding().securing_profile(),
-                )
-            })
-            .unwrap_or(format.as_str());
+        let policy_format = verified_policy_format(policy, format, &evidence, &matched_templates);
         // This records an applied, authenticated certificate policy. A planned
         // profile resolution on a rejected kernel result is not proof evidence.
         let certificate_policy_bindings = if evidence.verified {
@@ -2127,6 +2122,41 @@ fn cedar_credential_format(format: DetectedCredentialFormat) -> &'static str {
         DetectedCredentialFormat::Mdoc => "MDOC",
         DetectedCredentialFormat::OpenbadgeV3 => "OPEN_BADGES_V3",
         DetectedCredentialFormat::Unknown => "UNKNOWN",
+    }
+}
+
+pub(crate) fn verified_policy_format(
+    policy: &PresentationPolicy,
+    format: DetectedCredentialFormat,
+    evidence: &CredentialVerificationEvidence,
+    matched_templates: &[String],
+) -> &'static str {
+    if let Some(proof) = evidence.authenticated_profiled_jwt_vc.as_ref() {
+        return marty_oid4vp_contract::jwt_vc_profile::policy_credential_format(
+            proof.binding().securing_profile(),
+        );
+    }
+    // The saved template records the JWT transport. Honor that for a verified
+    // OpenBadge in a single-template policy without relabeling JSON-LD badges
+    // or changing matching for policies that ask for the OpenBadge format.
+    let [requirement] = policy.credential_requirements.as_slice() else {
+        return format.as_str();
+    };
+    if format == DetectedCredentialFormat::OpenbadgeV3
+        && evidence.authenticated_open_badge_jwt
+        && evidence.verified
+        && evidence.authenticated_issuer.is_some()
+        && evidence.holder_binding_verified
+        && policy.alternative_requirements.is_empty()
+        && requirement.required
+        && requirement.expected_securing_profile.is_none()
+        && crate::domain::normalize_credential_format(&requirement.credential_payload_format)
+            == "VC_JWT"
+        && matches!(matched_templates, [template] if template == &requirement.credential_template_id)
+    {
+        "VC_JWT"
+    } else {
+        format.as_str()
     }
 }
 

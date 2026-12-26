@@ -2,7 +2,7 @@
 //! Service topology, limits and lifecycle dependencies live in verified YAML.
 #![cfg(target_os = "linux")]
 use crate::{
-    installer_application_env::{self, ApplicationParameters},
+    installer_application_env::{self, ApplicationImages, ApplicationParameters},
     installer_compose::{
         BoundFile, ComposeInputs, ComposeReceipt, ComposeSession, RuntimeCleanupPlan,
         RUNTIME_CLEANUP_PLAN,
@@ -358,6 +358,35 @@ pub fn start(
         images,
         bootstrap,
         Some(prior),
+        None,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Owner startup retains exact inspected runtime inputs."
+)]
+pub(crate) fn start_owner_review(
+    docker_path: &Path,
+    installation: &Path,
+    bundle: &Path,
+    state: &mut InstallerState,
+    bao: &OpenBaoInventory,
+    images: &BTreeMap<String, String>,
+    bootstrap: &ComposeInputs,
+    prior: ComposeReceipt,
+    package_version: &str,
+) -> Result<()> {
+    start_inner(
+        docker_path,
+        installation,
+        bundle,
+        state,
+        Some(bao),
+        images,
+        bootstrap,
+        Some(prior),
+        Some(package_version),
     )
 }
 
@@ -378,6 +407,7 @@ pub(crate) fn start_aws(
         images,
         bootstrap,
         None,
+        None,
     )
 }
 
@@ -394,6 +424,7 @@ fn start_inner(
     images: &BTreeMap<String, String>,
     bootstrap: &ComposeInputs,
     prior: Option<ComposeReceipt>,
+    owner_package_version: Option<&str>,
 ) -> Result<()> {
     state.require_live_phase(Phase::Provisioning)?;
     let foundation = state.with_inspection(crate::installer_foundation::load)?;
@@ -401,6 +432,20 @@ fn start_inner(
     let external_postgres = state.with_inspection(crate::installer_postgres::load)?;
     let features = state.with_inspection(crate::installer_features::load)?;
     let hosting = state.with_inspection(crate::installer_hosting::resolve)?;
+    let owner_review = matches!(
+        state.journal().execution_scope(),
+        crate::installer_state::ExecutionScope::ManagedAuthOwnerReview(_)
+    );
+    if owner_review != owner_package_version.is_some()
+        || (owner_review
+            && (external_oidc.is_none()
+                || foundation.is_some()
+                || external_postgres.is_some()
+                || features.is_some()
+                || hosting.is_recorded()))
+    {
+        return Err("managed Auth owner startup requires the reviewed local runtime".into());
+    }
     if let Some(selection) = &features {
         state.with_inspection(|view| {
             let values =
@@ -459,7 +504,9 @@ fn start_inner(
     let parameters = ApplicationParameters {
         installation: installation.into(),
         applicant_container_group: group,
-        version: state.journal().identity().release_tag.clone(),
+        version: owner_package_version
+            .unwrap_or(&state.journal().identity().release_tag)
+            .into(),
         origin: origin.clone(),
         https_listener_port: ports[0],
         gateway_port: ports[1],
@@ -479,7 +526,11 @@ fn start_inner(
         &bundle_text(bundle, "docker-compose.yml", 262144)?,
         std::str::from_utf8(&tls).map_err(|_| "invalid TLS environment fragment")?,
         &parameters,
-        images,
+        if owner_review {
+            ApplicationImages::ManagedAuthQualification(images)
+        } else {
+            ApplicationImages::Released(images)
+        },
         foundation.as_ref(),
         Some(&hosting),
         state
@@ -608,6 +659,19 @@ fn start_inner(
     if let Some(selection) = &features {
         selection.append_environment(&mut source_env, installation, images)?;
     }
+    let registry = if external_oidc.is_some() {
+        let organization = std::str::from_utf8(&source_env)
+            .map_err(|_| "invalid application environment")?
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("MARTY_ORG_ID='")
+                    .and_then(|value| value.strip_suffix('\''))
+            })
+            .ok_or("managed login requires its canonical organization")?;
+        crate::installer_oidc_registry::stage(state, organization, &origin)?
+    } else {
+        false
+    };
     state.write_evidence("application-source.env", &source_env)?;
     let mut inputs = bootstrap.clone();
     inputs.prior = prior;
@@ -649,7 +713,9 @@ fn start_inner(
     if let Some(layer) = external_application_layer {
         inputs.files.push(bundle_bound(bundle, layer)?);
     }
-    if external_oidc.is_some() {
+    if registry {
+        crate::installer_oidc_registry::bind(&mut inputs, bundle)?;
+    } else if external_oidc.is_some() {
         inputs
             .files
             .push(bundle_bound(bundle, crate::installer_oidc::LAYER)?);
@@ -723,9 +789,11 @@ fn start_inner(
     if let Some(layer) = external_application_layer {
         maintenance_inputs.files.push(bundle_bound(bundle, layer)?);
     }
-    if external_oidc.is_some() {
-        // The runtime layer restores managed provider readiness dependencies.
-        // Apply the selected external provider only after that native merge.
+    // Apply the chosen external provider layer after runtime restores the
+    // managed Keycloak dependencies. The registry layer owns all its resets.
+    if registry {
+        crate::installer_oidc_registry::bind(&mut maintenance_inputs, bundle)?;
+    } else if external_oidc.is_some() {
         maintenance_inputs
             .files
             .push(bundle_bound(bundle, crate::installer_oidc::LAYER)?);
@@ -778,19 +846,50 @@ fn start_inner(
     inputs.bound_inputs.push(bound(
         installation.join("evidence").join(RUNTIME_CLEANUP_PLAN),
     )?);
-    let application = ComposeSession::new(docker_path, &binding, inputs)?;
-    application.pull()?;
+    if registry {
+        inputs.services = crate::installer_managed_auth::owner_services(application.model())?;
+    }
+    let application = ComposeSession::new_generation(docker_path, &binding, inputs)?;
+    if !owner_review {
+        application.pull()?;
+    }
+    if owner_review && !registry {
+        return Err("managed Auth owner startup requires the shared provider registry".into());
+    }
     drop(reservations);
-    let started = application.up_wait(state, "application-up", Duration::from_secs(720))?;
+    let started = if registry {
+        application.up_wait_managed_auth(state, false, None, Duration::from_secs(720))?
+    } else {
+        application.up_wait(state, "application-up", Duration::from_secs(720))?
+    };
     // The maintenance union includes every retained setup role, but is resolved
     // and observed only. It is never used to start or replay initialization.
     maintenance_inputs.prior = Some(started);
     let maintenance = ComposeSession::new(docker_path, &binding, maintenance_inputs.clone())?;
     let receipt = maintenance.checkpoint(state, "maintenance-checkpoint")?;
     maintenance_inputs.prior = Some(receipt.clone());
-    state.write_evidence("compose-session.json",&serde_json::to_vec(&json!({
-        "schema":"elevenid.installer-compose-session/v1","installation_id":state.journal().installation_id(),
-        "inputs":maintenance_inputs,"model":maintenance.model(),"configuration_sha256":maintenance.configuration_sha256(),"receipt":receipt,
-    })).map_err(|_| "cannot record maintenance session")?)?;
+    let mut saved = crate::installer_doctor::SavedSession {
+        schema: "elevenid.installer-compose-session/v1".into(),
+        installation_id: state.journal().installation_id().to_string(),
+        inputs: maintenance_inputs,
+        model: maintenance.model().clone(),
+        configuration_sha256: maintenance.configuration_sha256().into(),
+        receipt,
+    };
+    if registry {
+        saved = crate::installer_managed_auth::inspect_owner(
+            docker_path,
+            installation,
+            bundle,
+            state,
+            bao.ok_or("managed authentication requires its retained OpenBao owner")?,
+            images,
+            saved,
+        )?;
+    }
+    state.write_evidence(
+        "compose-session.json",
+        &serde_json::to_vec(&saved).map_err(|_| "cannot record maintenance session")?,
+    )?;
     Ok(())
 }

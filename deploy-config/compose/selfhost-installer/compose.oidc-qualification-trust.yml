@@ -1,0 +1,11 @@
+# Selected only for a disposable owner review with a signed issuer CA.
+services:
+  auth:
+    environment:
+      SSL_CERT_FILE: /etc/marty/oidc-reviewed-issuer-ca.pem
+    volumes:
+      - type: bind
+        source: ${MARTY_INSTALLATION_DIR:?installation required}/auth-provider-inputs/reviewed-issuer-ca.pem
+        target: /etc/marty/oidc-reviewed-issuer-ca.pem
+        read_only: true
+        bind: {create_host_path: false}

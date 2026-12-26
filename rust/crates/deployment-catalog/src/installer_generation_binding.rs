@@ -2,7 +2,7 @@
 #![cfg(target_os = "linux")]
 use crate::{
     installer_generation_maintenance::{GenerationMaterial, GenerationPlan, PlanSource},
-    installer_state::{InstallerState, Phase},
+    installer_state::{ExecutionScope, InstallerState, Phase},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -78,6 +78,86 @@ pub(crate) struct SuccessorBinding {
     pub native_operation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) oidc_secret_rotation_sha256: Option<String>,
+}
+
+/// Read-only compatibility for generations produced before direct external
+/// login was retired. This cannot stage a request or activate its secret.
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct HistoricalOidcRotation {
+    schema: String,
+    installation_id: String,
+    engine_id: String,
+    sequence: u64,
+    parent_binding_sha256: String,
+    provider_selection_sha256: String,
+    previous_secret_sha256: String,
+    secret_sha256: String,
+    secret_size: usize,
+}
+
+pub(crate) fn historical_oidc_rotation(
+    installation: &Path,
+    parent: &GenerationBinding,
+    expected: Option<&str>,
+) -> Result<Option<Vec<u8>>> {
+    let sequence = parent.sequence().checked_add(1).ok_or(REFUSED)?;
+    let evidence = installation.join("evidence");
+    let path = evidence.join(format!("generation-oidc-{sequence:020}-request.json"));
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            require(expected.is_none())?;
+            return Ok(None);
+        }
+        Ok(_) => {}
+        Err(_) => return Err(REFUSED.into()),
+    }
+    let expected = expected.ok_or(crate::installer_oidc_command::MIGRATION_REQUIRED)?;
+    let raw = crate::installer_verify::read_private_bytes(&path, 65536)?;
+    let request: HistoricalOidcRotation =
+        serde_json::from_value(crate::installer_json::decode(&raw).map_err(|_| REFUSED)?)
+            .map_err(|_| REFUSED)?;
+    let bytes = crate::installer_verify::read_private_bytes(
+        &evidence.join(format!("generation-oidc-{sequence:020}-secret")),
+        65536,
+    )?;
+    crate::installer_oidc::validate_secret_bytes(&bytes)?;
+    require(
+        !parent.imported_foundation() && (parent.managed_ingress() || parent.public_ingress()),
+    )?;
+    let (selection, provider) = crate::installer_oidc::record(
+        installation,
+        uuid::Uuid::parse_str(&parent.installation_id).map_err(|_| REFUSED)?,
+    )?
+    .ok_or(REFUSED)?;
+    let previous = parent
+        .files
+        .get("external_oidc_client_secret")
+        .ok_or(REFUSED)?;
+    require(
+        provider
+            .configuration
+            .external_oidc
+            .client_secret_file
+            .is_some()
+            && previous.size > 0
+            && request
+                == HistoricalOidcRotation {
+                    schema: "elevenid.installer-external-oidc-secret-rotation/v1".into(),
+                    installation_id: parent.installation_id.clone(),
+                    engine_id: parent.engine_id.clone(),
+                    sequence,
+                    parent_binding_sha256: parent.sha256()?,
+                    provider_selection_sha256: digest(&selection),
+                    previous_secret_sha256: previous.sha256.clone(),
+                    secret_sha256: digest(&bytes),
+                    secret_size: bytes.len(),
+                }
+            && request.secret_sha256 != request.previous_secret_sha256
+            && serde_json::to_vec(&request).map_err(|_| REFUSED)? == raw
+            && digest(&raw) == expected,
+    )?;
+    Ok(Some(bytes))
 }
 
 /// In-memory evidence for the immediately preceding generation in one forward
@@ -632,6 +712,59 @@ type CandidateProvenance = (Vec<u8>, CandidateFiles, Option<GenerationPlan>);
 fn candidate(installation: &Path, id: &str, engine: &str) -> Result<CandidateProvenance> {
     candidate_at(installation, id, engine, None)
 }
+fn require_generation_image(
+    installation: &Path,
+    evidence: &File,
+    id: &str,
+    engine: &str,
+    image: &str,
+    initial: bool,
+) -> Result<()> {
+    if image
+        .strip_prefix("ghcr.io/elevenid/marty-ui-oss/services@sha256:")
+        .is_some_and(hex)
+    {
+        return Ok(());
+    }
+    require(
+        initial
+            && image
+                .strip_prefix(crate::installer_application_env::QUALIFICATION_SERVICES_PREFIX)
+                .is_some_and(hex),
+    )?;
+    let journal = InstallerState::inspect(installation)?;
+    let ExecutionScope::ManagedAuthOwnerReview(scope) = journal.execution_scope() else {
+        return Err(REFUSED.into());
+    };
+    require(
+        journal.installation_id().to_string() == id
+            && journal.phase() == Phase::Provisioning
+            && journal
+                .runtime()
+                .is_some_and(|runtime| runtime.engine_id == engine),
+    )?;
+    let bytes = read(evidence, "managed-auth-qualification-inputs.json", true)?.0;
+    require(digest(&bytes) == scope.qualification_inputs_sha256)?;
+    let inputs = crate::installer_json::decode(&bytes).map_err(|_| REFUSED)?;
+    let lock = read(evidence, "prepared-selfhost-images.json", true)?.0;
+    require(
+        inputs["source_sha"] == journal.identity().source_sha
+            && inputs["observed_staged_runtime"]["image_lock_sha256"] == digest(&lock)
+            && inputs["observed_staged_runtime"]["images"]
+                .get(image)
+                .and_then(serde_json::Value::as_str)
+                .and_then(|id| id.strip_prefix("sha256:"))
+                .is_some_and(hex),
+    )?;
+    let (_, images) = crate::installer_bundle::qualification_image_selection(&lock)?;
+    require(
+        images.get("gateway").is_some_and(|value| value == image)
+            && images
+                .get("signing-keys")
+                .is_some_and(|value| value == image),
+    )
+}
+
 fn candidate_at(
     installation: &Path,
     id: &str,
@@ -679,6 +812,14 @@ fn candidate_with_parent(
     );
     let bytes = read(&evidence, &record_name, true)?.0;
     let r: Receipt = serde_json::from_slice(&bytes).map_err(|_| REFUSED)?;
+    require_generation_image(
+        installation,
+        &evidence,
+        id,
+        engine,
+        &r.image,
+        successor.is_none(),
+    )?;
     let managed_successor = r.schema == "elevenid.installer-generation-host/v5";
     let managed_ingress = r.schema == "elevenid.installer-generation-host/v3" || managed_successor;
     let public_ingress = r.schema == "elevenid.installer-generation-host/v4";
@@ -708,9 +849,6 @@ fn candidate_with_parent(
                     id.replace('-', "")
                 )
             && hex(&r.network_id)
-            && r.image
-                .strip_prefix("ghcr.io/elevenid/marty-ui-oss/services@sha256:")
-                .is_some_and(hex)
             && !r.root_retired
             && r.ingress_renewal == (managed_ingress || public_ingress)
             && r.ingress.is_some() == managed_ingress
@@ -924,9 +1062,22 @@ fn candidate_with_parent(
         for (name, bytes) in current {
             require(parent.binding.read(installation, &name)? == bytes)?;
         }
-        if let Some(secret) =
-            crate::installer_oidc_rotation::candidate(installation, &parent.binding, next)?
-        {
+        if let Some(secret) = historical_oidc_rotation(
+            installation,
+            &parent.binding,
+            next.oidc_secret_rotation_sha256.as_deref(),
+        )? {
+            let scope = crate::installer_generation_maintenance::attempt::Attempt::new(
+                next.sequence,
+                next.attempt,
+            );
+            let intent = read(&evidence, &scope.record("intent"), true)?.0;
+            let intent = crate::installer_json::decode(&intent).map_err(|_| REFUSED)?;
+            require(
+                intent["oidc_secret_rotation_sha256"]
+                    == next.oidc_secret_rotation_sha256.as_deref().ok_or(REFUSED)?
+                    && intent["parent_binding_sha256"] == next.parent_binding_sha256,
+            )?;
             require(
                 outputs
                     .insert("external_oidc_client_secret".into(), secret)
@@ -1615,6 +1766,95 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
     const ID: &str = "2e052c77-efe8-44c6-9421-9ef15fe8ee7c";
+    #[test]
+    fn qualification_generation_requires_the_exact_initial_helper_image() {
+        use crate::installer_state::{
+            Identity, ManagedAuthOwnerScope, RuntimeBinding, RuntimeProfile,
+        };
+
+        let uid = unsafe { libc::geteuid() };
+        if uid == 0 {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), PermissionsExt::from_mode(0o700)).unwrap();
+        let installation = root.path().join("owner-review");
+        let id = uuid::Uuid::new_v4();
+        let source = "a".repeat(40);
+        let prefix = crate::installer_application_env::QUALIFICATION_SERVICES_PREFIX;
+        let image = format!("{prefix}{}", "b".repeat(64));
+        let other = format!("{prefix}{}", "c".repeat(64));
+        let lock = serde_json::to_vec(&json!({
+            "schema": "marty.selfhost-image-lock/v1", "release": "marty-ui@1.2.3",
+            "openbao_didcomm_image": "unused-in-generation",
+            "services": {"gateway": image, "signing-keys": image}
+        }))
+        .unwrap();
+        let inputs = serde_json::to_vec(&json!({
+            "source_sha": source,
+            "observed_staged_runtime": {
+                "image_lock_sha256": digest(&lock),
+                "images": {(&image): format!("sha256:{}", "d".repeat(64)),
+                           (&other): format!("sha256:{}", "e".repeat(64))}
+            }
+        }))
+        .unwrap();
+        let scope = ManagedAuthOwnerScope {
+            permit_sha256: "1".repeat(64),
+            controller_consumption_sha256: "2".repeat(64),
+            context_sha256: "3".repeat(64),
+            qualification_inputs_sha256: digest(&inputs),
+            guest_consumption_sha256: "4".repeat(64),
+        };
+        let engine = "01234567-89ab-cdef";
+        let mut state = InstallerState::create_managed_auth_owner_review(
+            &installation,
+            Identity {
+                release_tag: format!("qualification-{source}"),
+                source_sha: source,
+                inventory_sha256: format!("sha256:{}", scope.qualification_inputs_sha256),
+            },
+            RuntimeBinding {
+                docker_host: format!("unix:///run/user/{uid}/docker.sock"),
+                engine_id: engine.into(),
+                openbao_port: 18200,
+                profile: RuntimeProfile::Rootless,
+            },
+            scope,
+            id,
+        )
+        .unwrap();
+        state.advance(Phase::Verified).unwrap();
+        state.advance(Phase::Provisioning).unwrap();
+        state.create_private_directory("evidence").unwrap();
+        state
+            .write_evidence("managed-auth-qualification-inputs.json", &inputs)
+            .unwrap();
+        state
+            .write_evidence("prepared-selfhost-images.json", &lock)
+            .unwrap();
+        let evidence = directory(&installation.join("evidence")).unwrap();
+        let id = id.to_string();
+        assert!(
+            require_generation_image(&installation, &evidence, &id, engine, &image, true).is_ok()
+        );
+        assert!(
+            require_generation_image(&installation, &evidence, &id, engine, &other, true).is_err()
+        );
+        assert!(
+            require_generation_image(&installation, &evidence, &id, engine, &image, false).is_err()
+        );
+        assert!(require_generation_image(
+            &installation,
+            &evidence,
+            &id,
+            "other-engine",
+            &image,
+            true
+        )
+        .is_err());
+    }
+
     fn fixture() -> (GenerationBinding, serde_json::Value) {
         let renewable = crate::installer_renewal_bootstrap::current_inputs();
         let mut files = BTreeMap::new();

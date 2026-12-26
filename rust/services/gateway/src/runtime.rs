@@ -3266,7 +3266,11 @@ fn proxy_overrides(
                 .insert("x-service-token".into(), service_token.clone());
         }
     }
-    let trusted_organization = if owner.service == "organizations" {
+    // Identity lifecycle routes bind the organization in the path. Their list
+    // endpoint accepts only pagination parameters in the upstream query.
+    let trusted_organization = if owner.service == "organizations"
+        && !crate::identity_lifecycle::is_management_path(path)
+    {
         extract_org_id(path).map(str::to_owned).or_else(|| {
             path.starts_with("/v1/policy-sets")
                 .then(|| identity.organization_id.clone())
@@ -4418,6 +4422,24 @@ pub async fn authorize_tenant_request(
     identity: Option<&GatewayIdentity>,
     memberships: &dyn OrganizationMembershipProvider,
 ) -> TenantAuthorizationOutcome {
+    if crate::authentication_approval::is_review_path(path)
+        && !identity.is_some_and(|actor| {
+            actor.source == AuthenticationSource::Session && actor.api_key_id.is_none()
+        })
+    {
+        return TenantAuthorizationOutcome::Denied(TenantAuthorizationError {
+            status: 401,
+            detail: "Authentication review requires a current user session".into(),
+        });
+    }
+    if crate::identity_lifecycle::is_management_path(path)
+        && !identity.is_some_and(|actor| actor.source == AuthenticationSource::Session)
+    {
+        return TenantAuthorizationOutcome::Denied(TenantAuthorizationError {
+            status: 401,
+            detail: "Identity management requires a current session".into(),
+        });
+    }
     if skips_tenant_authorization(path) {
         return TenantAuthorizationOutcome::Bypass;
     }

@@ -202,7 +202,12 @@ pub fn start_openbao(
         "image":plugin_image,"automatic_retry":false})).map_err(|_| "OpenBao intent encode failed")?)?;
     inputs.services = vec!["openbao-tls-init".into()];
     let tls = ComposeSession::new(docker_path, binding, inputs.clone())?;
-    tls.pull()?;
+    if !matches!(
+        journal.execution_scope(),
+        crate::installer_state::ExecutionScope::ManagedAuthOwnerReview(_)
+    ) {
+        tls.pull()?;
+    }
     let mut receipt = tls.run_setup_job(state, "openbao-tls-init")?;
     let resources = receipt
         .resources
