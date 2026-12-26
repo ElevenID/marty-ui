@@ -520,7 +520,7 @@ async fn verify_mdoc(
         error_kind,
     );
     let mut evidence = project_mdoc_result(&mdoc_bytes, result, context, &certificate_policy)?;
-    crate::certificate_policy::warn_unavailable_certificate_revocation(profile, &mut evidence);
+    crate::certificate_policy::warn_soft_certificate_revocation(&certificate_policy, &mut evidence);
     if evidence.verified {
         // The exact issuer and device proof must also pass OID4VCgo. Core's
         // existing certificate trust and sealed status APIs remain required
