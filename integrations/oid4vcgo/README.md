@@ -379,3 +379,23 @@ Provision refreshed evidence before expiry and restart all Policy replicas
 with the same file. Changes to applicable evidence change the frozen material
 digest, so start a new Flow session if the binding changed. The service does
 not fetch certificate evidence from wallet-provided endpoints.
+
+For an operator-managed Compose stack, append
+`-f deploy-config/compose/policy-revocation.yml` to the existing Compose file
+list. Set both variables in the invoking shell before rendering the stack.
+
+```sh
+export MARTY_POLICY_REVOCATION_SOURCE="$PWD/evidence.json"
+export MARTY_POLICY_REVOCATION_SHA256="$(sha256sum "$MARTY_POLICY_REVOCATION_SOURCE" | cut -d ' ' -f 1)"
+```
+
+Keep the file readable by the Policy container user. Recreate
+`presentation-policy` with the updated pair on rotation. The overlay is
+for direct Compose use. The managed installer's fixed mount list excludes it.
+For Kubernetes use the [Helm instructions](../../deploy/helm/marty/README.md#optional-certificate-revocation-evidence).
+
+Both integrations set `PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256`
+to the lowercase hex digest of the exact mounted bytes. Direct file-only
+configurations remain supported. A digest without a file, a changed byte
+or malformed evidence fails startup. Core still verifies signatures,
+freshness and issuer scope before applying any revocation decision.

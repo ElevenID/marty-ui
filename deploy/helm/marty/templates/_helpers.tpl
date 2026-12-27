@@ -153,6 +153,11 @@ false
 {{- end -}}
 
 {{- define "marty.configData" -}}
+{{- range $key := list "PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE" "PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256" -}}
+{{- if hasKey $.Values.config $key -}}
+{{- fail (printf "config.%s is reserved for policyRevocation" $key) -}}
+{{- end -}}
+{{- end -}}
 {{- $host := include "marty.publicHost" . -}}
 {{- $email := required "organization.adminEmail must identify the installation operator" .Values.organization.adminEmail -}}
 {{- $origin := include "marty.publicOrigin" . -}}

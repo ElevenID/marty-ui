@@ -124,6 +124,25 @@
         "type": "string"
       }
     },
+    "policyRevocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "configMapName": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "dependencies": {
+        "configMapName": ["sha256"],
+        "sha256": ["configMapName"]
+      }
+    },
     "apps": {
       "type": "object",
       "properties": {

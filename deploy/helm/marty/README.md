@@ -313,6 +313,19 @@ Core-owned identity and application authority through direct database access.
 Unsupported workflows stay disabled with owned TODOs until their public contracts
 are implemented. See the [schema boundary](../../../docs/architecture/issuance-schema-boundary.md).
 
+## Optional certificate revocation evidence
+
+Prepare the [scoped CRL and OCSP JSON](../../../integrations/oid4vcgo/README.md#provisioning-mdoc-certificate-revocation-evidence) from public issuer evidence. Create a dedicated ConfigMap in the release namespace. Keep its data within the [Kubernetes ConfigMap limit of 1 MiB](https://kubernetes.io/docs/concepts/configuration/configmap/).
+
+```sh
+digest=$(sha256sum evidence.json | cut -d ' ' -f 1)
+name="policy-evidence-$(printf '%.16s' "$digest")"
+kubectl -n "$namespace" create configmap "$name" --from-file=evidence.json
+printf 'policyRevocation:\n  configMapName: %s\n  sha256: "%s"\n' "$name" "$digest"
+```
+
+Add the printed block to the installation values. Helm projects only `evidence.json` into Presentation Policy. Keep the ConfigMap and file digest paired. Provision a new name for each rotation, upgrade the release with the new pair, then confirm every Policy replica is ready before retiring the previous ConfigMap. The digest changes the Policy pod template. A missing key or mismatched file prevents the new replica from serving requests. Keep the prior pair available for rollback.
+
 ## Direct issuance and persistence acceptance
 
 The runner below uses the existing managed-Keycloak password login flow. It does
