@@ -1,17 +1,19 @@
 //! Operator-provisioned public evidence. No wallet or TrustProfile field
 //! supplies a file name, network destination or revocation decision.
-use std::{collections::BTreeMap, fs::File, io::Read, sync::OnceLock};
+use std::{collections::BTreeMap, ffi::OsString, fs::File, io::Read, sync::OnceLock};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use der::Decode;
 use marty_verification::certificate_policy::ResolvedCertificatePolicy;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use x509_cert::crl::CertificateList;
 
 use crate::{PresentationVerificationError, ResolvedTrustProfile};
 
 pub(crate) const FILE_ENV: &str = "PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE";
+const SHA256_ENV: &str = "PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256";
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -42,8 +44,15 @@ pub(crate) fn snapshot() -> Result<&'static Snapshot, ()> {
 }
 
 fn load() -> Result<Snapshot, ()> {
-    let Some(path) = std::env::var_os(FILE_ENV) else {
-        return Ok(Snapshot::default());
+    load_from(std::env::var_os(FILE_ENV), std::env::var_os(SHA256_ENV))
+}
+
+fn load_from(path: Option<OsString>, digest: Option<OsString>) -> Result<Snapshot, ()> {
+    let Some(path) = path else {
+        return match digest {
+            None => Ok(Snapshot::default()),
+            Some(_) => Err(()),
+        };
     };
     let file = File::open(path).map_err(|_| ())?;
     if !file.metadata().map_err(|_| ())?.is_file() {
@@ -53,6 +62,13 @@ fn load() -> Result<Snapshot, ()> {
     file.take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| ())?;
+    // Hash exactly the bytes we parse. A replacement between two opens must
+    // never allow a different snapshot into a replica during rotation.
+    if let Some(expected) = digest {
+        if expected.to_str().ok_or(())? != hex::encode(Sha256::digest(&bytes)) {
+            return Err(());
+        }
+    }
     parse(&bytes)
 }
 
@@ -235,6 +251,31 @@ mod tests {
         let skipped = resolve(&profile, &entry).unwrap();
         let empty = resolve_with_snapshot(&profile, &Snapshot::default()).unwrap();
         assert_eq!(binding(&skipped).unwrap(), binding(&empty).unwrap());
+    }
+
+    #[test]
+    fn pinned_file_load_checks_the_same_bytes_used_for_policy() {
+        use std::io::Write;
+        let (_, profile, entry) = fixture("ocsp");
+        let bytes = serde_json::to_vec(&[entry]).unwrap();
+        let digest = OsString::from(hex::encode(Sha256::digest(&bytes)));
+        let path = std::env::temp_dir().join(format!("evidence-{}.json", Uuid::new_v4()));
+        let mut file = File::create_new(&path).unwrap();
+        file.write_all(&bytes).unwrap();
+        let read = |hash| load_from(Some(path.clone().into_os_string()), hash);
+        let snapshot = read(Some(digest.clone())).unwrap();
+        assert!(resolve_with_snapshot(&profile, &snapshot).is_ok());
+        assert!(read(None).is_ok());
+        assert!(read(Some(OsString::new())).is_err());
+        assert!(load_from(None, Some(digest.clone())).is_err());
+        file.write_all(b" ").unwrap();
+        drop(file);
+        // Still valid JSON, but no longer the selected deployment artifact.
+        assert!(read(Some(digest.clone())).is_err());
+        assert!(read(None).is_ok());
+        std::fs::remove_file(&path).unwrap();
+        assert!(read(Some(digest)).is_err());
+        assert!(load_from(None, None).is_ok());
     }
 
     #[test]

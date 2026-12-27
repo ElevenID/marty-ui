@@ -7,6 +7,7 @@
 {{- $resources := mergeOverwrite (deepCopy $root.Values.apps.resources) ($override.resources | default dict) }}
 {{- $externalAuth := and (eq $name "auth") (eq (include "marty.authProvider" $root) "external") -}}
 {{- $oidcSecret := dict -}}
+{{- $revocation := and (eq $name "presentation-policy") $root.Values.policyRevocation -}}
 {{- $env := $workload.env -}}
 {{- if $externalAuth -}}
 {{- $oidcSecret = $root.Values.auth.external.clientSecret | default dict -}}
@@ -87,6 +88,12 @@ spec:
               value: /etc/marty/trust/ca-certificates.crt
             - name: SERVICE_NAME
               value: {{ $workload.serviceName | quote }}
+            {{- with $revocation }}
+            - name: PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE
+              value: /etc/marty/revocation/evidence.json
+            - name: PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256
+              value: {{ required "policyRevocation.sha256 is required" .sha256 | quote }}
+            {{- end }}
             {{- include "marty.env" (dict "root" $root "env" $env) | nindent 12 }}
           {{- with $workload.ports }}
           ports:
@@ -98,6 +105,11 @@ spec:
             - name: redis-trust
               mountPath: /etc/marty/trust
               readOnly: true
+            {{- if $revocation }}
+            - name: policy-revocation
+              mountPath: /etc/marty/revocation
+              readOnly: true
+            {{- end }}
             {{- with $workload.volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -125,6 +137,15 @@ spec:
           {{- end }}
       volumes:
         {{- include "marty.redisTrustVolumes" (dict "root" $root "withSigningCa" (eq $name "flow")) | nindent 8 }}
+        {{- with $revocation }}
+        - name: policy-revocation
+          configMap:
+            name: {{ required "policyRevocation.configMapName is required" .configMapName | quote }}
+            optional: false
+            items:
+              - key: evidence.json
+                path: evidence.json
+        {{- end }}
         {{- with $workload.volumes }}
         {{- include "marty.volumes" (dict "root" $root "volumes" .) | nindent 8 }}
         {{- end }}
