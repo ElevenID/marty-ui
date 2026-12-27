@@ -437,7 +437,7 @@ pub(crate) fn has_dcql_credential_sets(request: &EvaluatePresentationRequest) ->
     })
 }
 
-pub(crate) fn independent_optional_association(
+fn independent_optional_association(
     policy: &PresentationPolicy,
     request: &EvaluatePresentationRequest,
 ) -> Result<Option<marty_oid4vp_contract::AssociatedOid4vpResponse>, PresentationVerificationError>
@@ -511,17 +511,49 @@ pub(crate) fn independent_optional_association(
     .map_err(|_| invalid())
 }
 
-/// Only the full frozen worker and final owner refresh can construct this
-/// capability. Scope the canonical Core evaluator to the exact query member
-/// rather than allowing a matching template to satisfy a different requirement.
-pub(crate) struct AuthenticatedFrozenPolicyAggregate {
-    binding_digest: String,
-    scoped_credentials: Vec<Value>,
-    template_ids: BTreeMap<String, String>,
+/// One duplicate-aware association for this evaluation. Never serialized or
+/// shared between requests. Association alone does not authenticate a token.
+pub(crate) struct PolicyAssociation {
+    response: marty_oid4vp_contract::AssociatedOid4vpResponse,
+    credential_sets: bool,
+    policy_aggregate: bool,
 }
 
-impl AuthenticatedFrozenPolicyAggregate {
-    fn candidate(
+impl PolicyAssociation {
+    pub(crate) fn resolve(
+        policy: &PresentationPolicy,
+        request: &EvaluatePresentationRequest,
+    ) -> Result<Self, PresentationVerificationError> {
+        if let Some(response) = independent_optional_association(policy, request)? {
+            return Ok(Self {
+                response,
+                credential_sets: true,
+                policy_aggregate: true,
+            });
+        }
+        let transport = request
+            .oid4vp_transport
+            .as_ref()
+            .ok_or(PresentationVerificationError::Unavailable)?;
+        let response = transport
+            .associate_response()
+            .map_err(|_| failed("OID4VP response does not completely match the frozen query"))?;
+        Ok(Self {
+            policy_aggregate: Self::required_aggregate(policy, request, &response),
+            credential_sets: false,
+            response,
+        })
+    }
+
+    pub(crate) fn response(&self) -> &marty_oid4vp_contract::AssociatedOid4vpResponse {
+        &self.response
+    }
+
+    fn singleton(&self) -> bool {
+        !self.credential_sets && self.response.tokens.len() == 1
+    }
+
+    fn required_aggregate(
         policy: &PresentationPolicy,
         request: &EvaluatePresentationRequest,
         associated: &marty_oid4vp_contract::AssociatedOid4vpResponse,
@@ -529,10 +561,6 @@ impl AuthenticatedFrozenPolicyAggregate {
         let Some(transport) = request.oid4vp_transport.as_ref() else {
             return false;
         };
-        if has_dcql_credential_sets(request) {
-            return independent_optional_association(policy, request)
-                .is_ok_and(|response| response.as_ref() == Some(associated));
-        }
         transport.query_kind == marty_oid4vp_contract::QueryKind::Dcql
             && request.trusted_internal_context
             && request.context.contains_key("oid4vp_frozen_haip_binding")
@@ -554,7 +582,18 @@ impl AuthenticatedFrozenPolicyAggregate {
                         == 1
             })
     }
+}
 
+/// Only the full frozen worker and final owner refresh can construct this
+/// capability. Scope the canonical Core evaluator to the exact query member
+/// rather than allowing a matching template to satisfy a different requirement.
+pub(crate) struct AuthenticatedFrozenPolicyAggregate {
+    binding_digest: String,
+    scoped_credentials: Vec<Value>,
+    template_ids: BTreeMap<String, String>,
+}
+
+impl AuthenticatedFrozenPolicyAggregate {
     fn digest(
         policy: &PresentationPolicy,
         request: &EvaluatePresentationRequest,
@@ -580,11 +619,11 @@ impl AuthenticatedFrozenPolicyAggregate {
     fn from_verified(
         policy: &PresentationPolicy,
         request: &EvaluatePresentationRequest,
-        associated: &marty_oid4vp_contract::AssociatedOid4vpResponse,
+        association: &PolicyAssociation,
         groups: &[Vec<VerifiedItem>],
     ) -> Result<Self, PresentationVerificationError> {
-        if !Self::candidate(policy, request, associated) || groups.len() != associated.tokens.len()
-        {
+        let associated = association.response();
+        if !association.policy_aggregate || groups.len() != associated.tokens.len() {
             return Err(failed("Frozen aggregate policy binding mismatch"));
         }
         let mut scoped_credentials = Vec::with_capacity(groups.len());
@@ -798,7 +837,7 @@ impl VerifiedFactsOrchestrator {
         crate::policy_contract::validate_policy(policy)
             .map_err(|error| failed(&error.to_string()))?;
         let profiles = effective_trust_profiles(policy, request)?;
-        let associated = request
+        let association = request
             .oid4vp_transport
             .as_ref()
             .map(|transport| {
@@ -814,17 +853,11 @@ impl VerifiedFactsOrchestrator {
                         "OID4VP transport does not match the trusted verifier binding",
                     ));
                 }
-                if let Some(response) = independent_optional_association(policy, request)? {
-                    Ok(response)
-                } else {
-                    transport.associate_response().map_err(|_| {
-                        failed("OID4VP response does not completely match the frozen query")
-                    })
-                }
+                PolicyAssociation::resolve(policy, request)
             })
             .transpose()?;
-        if let (Some(response), Some(transport)) = (&associated, request.oid4vp_transport.as_ref())
-        {
+        let associated = association.as_ref().map(PolicyAssociation::response);
+        if let (Some(response), Some(transport)) = (associated, request.oid4vp_transport.as_ref()) {
             // Check the original input before expanding it into per-item
             // requests, preserving the native producer's selection fence.
             let selected = if response.presentation_count == 1 {
@@ -852,26 +885,17 @@ impl VerifiedFactsOrchestrator {
             transport.query_kind == marty_oid4vp_contract::QueryKind::Dcql
         });
         let aggregate_sd_jwt = is_dcql
-            && associated.as_ref().is_some_and(|response| {
+            && associated.is_some_and(|response| {
                 response.tokens.len() > 1
                     && response
                         .tokens
                         .iter()
                         .any(|token| token.format == "dc+sd-jwt")
             });
-        let policy_aggregate = associated.as_ref().is_some_and(|response| {
-            AuthenticatedFrozenPolicyAggregate::candidate(policy, request, response)
-        });
-        let optional_set = has_dcql_credential_sets(request);
-        if optional_set && !policy_aggregate {
-            return Err(failed(
-                "Frozen optional credential-set policy binding mismatch",
-            ));
-        }
+        let policy_aggregate = association.as_ref().is_some_and(|a| a.policy_aggregate);
+        let optional_set = association.as_ref().is_some_and(|a| a.credential_sets);
         if aggregate_sd_jwt && !optional_set {
-            let response = associated
-                .as_ref()
-                .ok_or(PresentationVerificationError::Unavailable)?;
+            let response = associated.ok_or(PresentationVerificationError::Unavailable)?;
             let expected: BTreeSet<_> = policy
                 .credential_requirements
                 .iter()
@@ -888,7 +912,7 @@ impl VerifiedFactsOrchestrator {
                 ));
             }
         }
-        let items: Vec<_> = match &associated {
+        let items: Vec<_> = match associated {
             Some(response) => response
                 .tokens
                 .iter()
@@ -923,6 +947,7 @@ impl VerifiedFactsOrchestrator {
                         &item_request,
                         *profile_id,
                         selection,
+                        association.as_ref(),
                         &mut templates,
                     )
                     .await?,
@@ -930,10 +955,8 @@ impl VerifiedFactsOrchestrator {
             }
             groups.push(group);
         }
-        let presentation_count = associated
-            .as_ref()
-            .map(|response| response.presentation_count);
-        let frozen_set = associated
+        let presentation_count = associated.map(|response| response.presentation_count);
+        let frozen_set = association
             .as_ref()
             .map(|response| frozen_credential_set_request(policy, request, response, &groups))
             .transpose()?
@@ -955,7 +978,7 @@ impl VerifiedFactsOrchestrator {
             Some(AuthenticatedFrozenPolicyAggregate::from_verified(
                 policy,
                 request,
-                associated
+                association
                     .as_ref()
                     .ok_or(PresentationVerificationError::Unavailable)?,
                 &groups,
@@ -1226,6 +1249,7 @@ impl VerifiedFactsOrchestrator {
         request: &EvaluatePresentationRequest,
         profile_id: Option<Uuid>,
         selection: Option<&marty_oid4vp_contract::AssociatedResponseToken>,
+        association: Option<&PolicyAssociation>,
         templates: &mut BTreeMap<String, ResolvedCredentialTemplate>,
     ) -> Result<VerifiedItem, PresentationVerificationError> {
         let token = canonical_token(&request.vp_token)?;
@@ -1260,7 +1284,8 @@ impl VerifiedFactsOrchestrator {
             });
         }
 
-        let sd_jwt_dcql = crate::SdJwtDcqlRequest::prepare(policy, request, format, prepared_at)?;
+        let sd_jwt_dcql =
+            crate::SdJwtDcqlRequest::prepare(policy, request, format, prepared_at, association)?;
         let presentation_only = is_presentation_only(policy);
         let trust_profile = match profile_id {
             Some(profile_id) if policy.prerequisite_evidence_profile.is_some() => {
@@ -1358,10 +1383,12 @@ impl VerifiedFactsOrchestrator {
             }
         }
         let mut evidence = self.kernel.verify(&context).await?;
+        // A saved credential set always goes through the complete set verifier,
+        // including a selection with only one token.
         let frozen_mdoc = if evidence.verified && format == DetectedCredentialFormat::Mdoc {
             frozen_mdoc_request(
                 request,
-                selection,
+                selection.filter(|_| association.is_some_and(PolicyAssociation::singleton)),
                 resolved_certificate_policy.as_ref(),
                 &evidence,
                 &token,
@@ -2513,9 +2540,6 @@ fn frozen_mdoc_request(
         || transport.query_document["credentials"]
             .as_array()
             .is_none_or(|credentials| credentials.len() != 1)
-        || !transport
-            .associate_response()
-            .is_ok_and(|response| response.tokens.len() == 1)
     {
         return Ok(None);
     }
@@ -2555,7 +2579,7 @@ fn frozen_mdoc_request(
 fn frozen_credential_set_request(
     policy: &PresentationPolicy,
     request: &EvaluatePresentationRequest,
-    associated: &marty_oid4vp_contract::AssociatedOid4vpResponse,
+    association: &PolicyAssociation,
     groups: &[Vec<VerifiedItem>],
 ) -> Result<Option<Value>, PresentationVerificationError> {
     let (Some(binding), Some(transport)) = (
@@ -2564,10 +2588,9 @@ fn frozen_credential_set_request(
     ) else {
         return Ok(None);
     };
-    let optional_set = has_dcql_credential_sets(request);
+    let associated = association.response();
+    let optional_set = association.credential_sets;
     if transport.query_kind != marty_oid4vp_contract::QueryKind::Dcql
-        || (optional_set
-            && !AuthenticatedFrozenPolicyAggregate::candidate(policy, request, associated))
         || (!optional_set
             && (associated.tokens.len() < 2
                 || policy
@@ -2998,7 +3021,7 @@ mod combined_mdoc_finalization_tests {
         let (verifier, policy, request, _) = fixture(false, false, false, None);
         let mut templates = BTreeMap::new();
         let mdoc = verifier
-            .verified_item(&policy, &request, Some(FIRST), None, &mut templates)
+            .verified_item(&policy, &request, Some(FIRST), None, None, &mut templates)
             .await
             .unwrap();
         assert!(mdoc.mdoc.is_some());
