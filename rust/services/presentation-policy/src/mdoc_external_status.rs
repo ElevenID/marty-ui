@@ -459,7 +459,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires owned HTTPS fixture with fresh non-exportable MSO/CWT/CRL signatures"]
+    #[ignore = "run via integrations/oid4vcgo/mdoc-status.sh with disposable OpenBao"]
     async fn live_native_mdoc_https_status_and_owner_freshness() {
         use crate::{
             CredentialStatusResolver, IssuerTrustEvidence, PresentationTrustResolver,
@@ -666,7 +666,7 @@ mod tests {
                 let facts = material.policy_facts();
                 assert_eq!(facts["credentials"][0]["signature_verified"], true);
                 assert_eq!(facts["credentials"][0]["trust_profile_verified"], true);
-                assert_eq!(facts["credentials"][0]["not_revoked"], expected);
+                assert_eq!(facts["credentials"][0]["not_revoked"], expected, "{kind}");
                 assert_eq!(
                     status.0.load(Ordering::SeqCst),
                     1,
@@ -678,10 +678,15 @@ mod tests {
                     "current owner snapshot must be checked"
                 );
             } else {
-                assert!(
-                    matches!(result,Err(PresentationVerificationError::Failed(reason))
-                    if reason==if changed {"PRESENTATION_POLICY.MDOC_AUTHORITY_CHANGED"}else{"PRESENTATION_POLICY.MDOC_PROOF_EXPIRED"})
-                );
+                let expected_reason = if changed {
+                    "PRESENTATION_POLICY.MDOC_AUTHORITY_CHANGED"
+                } else {
+                    "PRESENTATION_POLICY.MDOC_PROOF_EXPIRED"
+                };
+                let Err(PresentationVerificationError::Failed(reason)) = result else {
+                    panic!("expected {expected_reason}");
+                };
+                assert_eq!(reason, expected_reason);
             }
         }
     }
