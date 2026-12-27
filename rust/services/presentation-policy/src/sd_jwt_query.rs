@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::verification::VerificationObservation;
+use crate::verification::{PolicyAssociation, VerificationObservation};
 use crate::{
     normalize_credential_format, policy_revision, EvaluatePresentationRequest, PolicyStatus,
     PresentationPolicy, PresentationVerificationError, ResolvedIssuerKey,
@@ -157,6 +157,7 @@ impl AuthenticatedSdJwtPresentationEvidence {
             request,
             DetectedCredentialFormat::SdJwt,
             self.request.observed_at,
+            None,
         )
         .ok()
         .flatten()
@@ -490,6 +491,7 @@ impl AuthenticatedSdJwtQueryEvidence {
             request,
             DetectedCredentialFormat::SdJwt,
             self.observed_at,
+            None,
         )
         .ok()
         .flatten()
@@ -528,6 +530,7 @@ impl SdJwtDcqlRequest {
         request: &EvaluatePresentationRequest,
         format: DetectedCredentialFormat,
         observed_at: VerificationObservation,
+        association: Option<&PolicyAssociation>,
     ) -> Result<Option<Self>, PresentationVerificationError> {
         if policy.prerequisite_evidence_profile.is_some()
             && request
@@ -603,12 +606,16 @@ impl SdJwtDcqlRequest {
         // Never narrow or reconstruct the frozen transport. Select the exact
         // token from the duplicate-aware original response. Aggregate proofs
         // are admitted only for supported saved mdoc/SD-JWT requirements.
-        let optional = crate::verification::independent_optional_association(policy, request)?;
-        let optional_set = optional.is_some();
-        let associated = match optional {
-            Some(response) => response,
-            None => transport.associate_response().map_err(|_| invalid())?,
+        // Evidence matched against a later request must establish its own association.
+        let fresh;
+        let associated = match association {
+            Some(current) => current.response(),
+            None => {
+                fresh = PolicyAssociation::resolve(policy, request)?;
+                fresh.response()
+            }
         };
+        let optional_set = crate::verification::has_dcql_credential_sets(request);
         let aggregate = optional_set || associated.tokens.len() > 1;
         let raw = request.vp_token.as_str().ok_or_else(invalid)?;
         let response = associated

@@ -2083,6 +2083,18 @@ mod bounded_sd_jwt_query_evidence {
         assert_eq!(slots[0]["requirement_id"], second_id);
         assert_eq!(slots[1]["requirement_id"], fixture.query_id);
 
+        // A subsequent evaluation with the same query must associate its own
+        // response. The previous second selection cannot satisfy this group.
+        let mut incomplete = grouped_request.clone();
+        let transport = incomplete.oid4vp_transport.as_mut().unwrap();
+        transport.vp_token_raw = json!({(fixture.query_id.clone()): [first_token]}).to_string();
+        incomplete.vp_token = json!(first_token);
+        assert!(fixture
+            .orchestrator
+            .verify_material(&grouped, &incomplete)
+            .await
+            .is_err());
+
         // Transport coverage cannot compensate for a failed member policy.
         let mut constrained = grouped.clone();
         let members = &mut constrained.alternative_requirements[0].credential_requirements;
