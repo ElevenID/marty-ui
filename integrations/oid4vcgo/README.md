@@ -344,3 +344,38 @@ has credential sets. For a group requiring k alternatives, Flow offers every
 minimal k-member combination. The combined option limit is 64. Policy checks
 the selected credentials against the saved requirements and rejects discarded
 presentations.
+
+### Provisioning mdoc certificate revocation evidence
+
+Mount a read-only JSON file in the Presentation Policy service and set
+`PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE` to its path. Each entry
+belongs to one organization and one TrustProfile. The arrays contain
+standard base64 encodings of DER CRLs and OCSP responses. Replace the
+example IDs and placeholders before use.
+
+```json
+[
+  {
+    "organization_id": "00000000-0000-0000-0000-000000000001",
+    "trust_profile_id": "00000000-0000-0000-0000-000000000002",
+    "crls": ["<base64 DER CRL>"],
+    "ocsp_responses": ["<base64 DER OCSP response>"]
+  }
+]
+```
+
+Omit unused arrays. An entry needs at least one object. The service rejects
+malformed or duplicate scopes on startup. The limits are 8 MiB per file,
+1,024 scopes, 32 objects per method per scope and 2 MiB per decoded object.
+
+Only methods enabled by the TrustProfile participate. HARD_FAIL requires
+evidence for every enabled certificate method. Core checks issuer signatures,
+certificate identity and freshness at verification time. SOFT_FAIL allows
+unavailable observations with a warning. Authenticated revocation still
+denies the presentation. SKIP ignores this file for that profile. Credential
+status from the MSO and managed issuer follows its own policy.
+
+Provision refreshed evidence before expiry and restart all Policy replicas
+with the same file. Changes to applicable evidence change the frozen material
+digest, so start a new Flow session if the binding changed. The service does
+not fetch certificate evidence from wallet-provided endpoints.

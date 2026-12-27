@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import urllib.request
 import urllib.parse
 
 import pytest
@@ -15,9 +14,8 @@ email_renderer = email_contract.renderer
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PARENT_URL = "https://raw.githubusercontent.com/keycloak/keycloak/26.8.3/themes/src/main/resources/theme/base/login/passkeys.ftl"
+UPSTREAM = ROOT / "tests/fixtures/keycloak-26.8.3"
 PARENT_SHA256 = "64acd32cc34fa1e4537912f0c54e1730bb8b7b29d04640804c8bf7a6029a2f01"
-ERROR_URL = "https://raw.githubusercontent.com/keycloak/keycloak/26.8.3/themes/src/main/resources/theme/base/login/error.ftl"
 ERROR_SHA256 = "1a358dc521c16ac678d72de5dfa1a4fa356f2fb0e532cadfffcc6e6caa283bc3"
 
 
@@ -27,20 +25,15 @@ def passkey_renderer(email_renderer):
     working = Path(classpath.split(os.pathsep)[0])
     parent = working / "parent"
     parent.mkdir()
-    # Use the real upstream macro, pinned by tag AND bytes. It remains inherited
-    # at runtime, so this test catches changes in its required attributes.
-    opener = urllib.request.build_opener(email_contract.NoRedirect())
-    with opener.open(PARENT_URL, timeout=30) as response:
-        assert response.status == 200 and response.url == PARENT_URL
-        data = response.read(65537)
+    # Render the actual inherited Keycloak templates. Keep the original byte
+    # pins independent of the local copies so fixture drift fails the test.
+    data = (UPSTREAM / "passkeys.ftl").read_bytes()
     assert len(data) <= 65536 and hashlib.sha256(data).hexdigest() == PARENT_SHA256
     (parent / "passkeys.ftl").write_bytes(data)
     empty = working / "no-passkey-parent"
     empty.mkdir()
-    with opener.open(ERROR_URL, timeout=30) as response:
-        assert response.status == 200 and response.url == ERROR_URL
-        error_template = response.read(65537)
-    assert hashlib.sha256(error_template).hexdigest() == ERROR_SHA256
+    error_template = (UPSTREAM / "error.ftl").read_bytes()
+    assert len(error_template) <= 65536 and hashlib.sha256(error_template).hexdigest() == ERROR_SHA256
     for directory in (parent, empty):
         (directory / "error.ftl").write_bytes(error_template)
     subprocess.run([shutil.which("javac"), "-J-Xmx128m", "-encoding", "UTF-8", "-cp", classpath,
