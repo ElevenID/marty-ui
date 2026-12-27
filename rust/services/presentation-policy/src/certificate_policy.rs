@@ -164,13 +164,10 @@ pub(crate) fn public_fixture_profile(
     id: uuid::Uuid,
     organization_id: uuid::Uuid,
 ) -> ResolvedTrustProfile {
-    let defaults = serde_json::json!({
-        "id":id,"organization_id":organization_id,"status":"ACTIVE", "trust_purposes":["CREDENTIAL_ISSUER"], "supported_formats":["MDOC"],
-        "allowed_algorithms":["ES256"],"min_key_size_rsa":2048,"min_key_size_ec":256,"require_key_usage":true,"max_chain_depth":5,"allow_self_signed":true,
-        "certificate_policy":{"trust_anchor_validity":"SUPPLIED_ONLY","trust_anchor_constraints":"SUPPLIED_ONLY","direct_pin_self_signature":"NOT_REQUIRED"},
-        "time_policy":{"max_clock_skew_seconds":0,"credential_freshness_hours":null,"require_not_before":true,"require_expiration":true},
-        "revocation_policy":{"check_mode":"SKIP","check_crl":false,"check_ocsp":false,"check_status_list":false,"cache_duration_hours":1,"offline_grace_period_hours":0}
-    });
+    let raw = include_str!("../tests/fixtures/mdoc_trust_defaults.json");
+    let mut defaults: Value = serde_json::from_str(raw).unwrap();
+    defaults["id"] = serde_json::json!(id);
+    defaults["organization_id"] = serde_json::json!(organization_id);
     let object = document.as_object_mut().expect("fixture profile object");
     for (key, value) in defaults.as_object().unwrap() {
         object.entry(key.clone()).or_insert(value.clone());
