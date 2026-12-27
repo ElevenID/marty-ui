@@ -680,7 +680,7 @@ mod tests {
                     // may reach a downstream lookup for a rejected credential.
                     assert_eq!(
                         credential["signature_failure_reason"],
-                        "The authenticated mdoc status is revoked"
+                        "The authenticated credential status is revoked"
                     );
                     assert_eq!(credential["claims"], json!({}));
                     assert_eq!(credential["issuer_id"], "unknown");
