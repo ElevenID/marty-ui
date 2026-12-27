@@ -664,14 +664,28 @@ mod tests {
             if let Some(expected) = expected {
                 let material = result.unwrap();
                 let facts = material.policy_facts();
-                assert_eq!(facts["credentials"][0]["signature_verified"], true);
-                assert_eq!(facts["credentials"][0]["trust_profile_verified"], true);
-                assert_eq!(facts["credentials"][0]["not_revoked"], expected, "{kind}");
+                let credential = &facts["credentials"][0];
                 assert_eq!(
-                    status.0.load(Ordering::SeqCst),
-                    1,
-                    "external status must not bypass managed lookup"
+                    credential["signature_verified"], expected,
+                    "{kind} clear={expected}: {}",
+                    credential["signature_failure_reason"]
                 );
+                assert_eq!(credential["trust_profile_verified"], expected);
+                assert_eq!(credential["not_revoked"], expected, "{kind}");
+                if expected {
+                    // A clear external status still requires a managed lookup.
+                    assert_eq!(status.0.load(Ordering::SeqCst), 1);
+                } else {
+                    // A signed denial is terminal. No claims or issuer identity
+                    // may reach a downstream lookup for a rejected credential.
+                    assert_eq!(
+                        credential["signature_failure_reason"],
+                        "The authenticated mdoc status is revoked"
+                    );
+                    assert_eq!(credential["claims"], json!({}));
+                    assert_eq!(credential["issuer_id"], "unknown");
+                    assert_eq!(status.0.load(Ordering::SeqCst), 0);
+                }
                 assert_eq!(
                     trust.loads.load(Ordering::SeqCst),
                     2,
