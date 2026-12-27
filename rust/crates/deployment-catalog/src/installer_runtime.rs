@@ -1723,13 +1723,24 @@ esac"#,
             fs::read(parent.path().join("resource-calls")).unwrap(),
             calls
         );
-        let held_fd = docker.socket_identity.as_ref().unwrap().0.as_raw_fd();
-        assert_ne!(
-            unsafe { libc::fcntl(held_fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
-            0
-        );
+        let held = &docker.socket_identity.as_ref().unwrap().0;
+        let held_fd = held.as_raw_fd();
+        let flags = unsafe { libc::fcntl(held_fd, libc::F_GETFD) };
+        assert!(flags >= 0);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+        // Pin the unlinked inode so it cannot be recycled during the check.
+        // Other tests can immediately reuse the descriptor number after drop.
+        let pin = held.try_clone().unwrap();
+        let original = pin.metadata().unwrap();
         drop(docker);
-        assert_eq!(unsafe { libc::fcntl(held_fd, libc::F_GETFD) }, -1);
+        match fs::metadata(format!("/proc/self/fd/{held_fd}")) {
+            Err(error) => assert_eq!(error.kind(), ErrorKind::NotFound),
+            Ok(current) => assert_ne!(
+                (current.dev(), current.ino()),
+                (original.dev(), original.ino()),
+                "runner leaked its rootless socket descriptor"
+            ),
+        }
     }
     #[test]
     fn refuses_replaceable_executable_and_private_staging_ancestors() {
