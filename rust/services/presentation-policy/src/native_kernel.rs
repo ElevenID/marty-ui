@@ -3,7 +3,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
 use marty_verification::credential_format::DetectedCredentialFormat;
 use marty_verification::mdoc::{
-    disclosed_claims, verify_mdoc_presentation_with_policy_at, MdocDocumentVerificationEvidence,
+    authenticate_single_mdoc_with_policy_at, disclosed_claims, MdocDocumentVerificationEvidence,
     MdocPresentationVerificationResult,
 };
 use marty_verification::open_badges::is_retired_ob2;
@@ -486,23 +486,21 @@ async fn verify_mdoc(
             "mdoc verifier audience does not match request state",
         ));
     }
-    let Some(issuer_leaf) =
-        crate::mdoc_external_status::bounded_issuer_leaf(&mdoc_bytes, &session_transcript)
-    else {
-        return Ok(rejected_mdoc("mDoc presentation exceeds supported bounds"));
-    };
     let profile = context
         .trust_profile
         .as_ref()
         .ok_or_else(|| invalid_native("A governed certificate TrustProfile is required"))?;
     let certificate_policy = crate::certificate_policy::resolve(profile)?;
     let started = std::time::Instant::now();
-    let result = verify_mdoc_presentation_with_policy_at(
+    let (result, source) = match authenticate_single_mdoc_with_policy_at(
         &mdoc_bytes,
         &session_transcript,
         &certificate_policy,
         context.verification_time,
-    );
+    ) {
+        Ok(verified) => verified,
+        Err(_) => return Ok(rejected_mdoc("mDoc presentation exceeds supported bounds")),
+    };
     let error_kind = classify_mdoc_error(result.error.as_deref());
     tracing::info!(
         transcript_sha256 = %hex::encode(Sha256::digest(&session_transcript)),
@@ -522,13 +520,18 @@ async fn verify_mdoc(
     let mut evidence = project_mdoc_result(&mdoc_bytes, result, context, &certificate_policy)?;
     crate::certificate_policy::warn_soft_certificate_revocation(&certificate_policy, &mut evidence);
     if evidence.verified {
-        // The exact issuer and device proof must also pass OID4VCgo. Core's
-        // existing certificate trust and sealed status APIs remain required
-        // until their distinct authority boundary is migrated.
+        let Some(source) = source else {
+            return Ok(rejected_mdoc("Missing authenticated mDoc proof"));
+        };
+        let Some(issuer_leaf) = source.issuer_leaf_der() else {
+            return Ok(rejected_mdoc("Missing authenticated mDoc issuer"));
+        };
+        // The worker must accept the same authenticated leaf and transcript
+        // before any status reference receives network access.
         if !crate::oid4vcgo_proof::verify_mdoc(
             &mdoc_bytes,
             &session_transcript,
-            &issuer_leaf,
+            issuer_leaf,
             context.verification_time,
             certificate_policy.max_clock_skew_seconds(),
         )
@@ -539,9 +542,7 @@ async fn verify_mdoc(
             ));
         }
         let (proof, status, until) = match crate::mdoc_external_status::resolve(
-            &mdoc_bytes,
-            &session_transcript,
-            &certificate_policy,
+            source,
             context.verification_time,
             started,
             context.external_status_fixture_transport.as_ref(),
@@ -2037,6 +2038,7 @@ fn invalid_native(detail: &str) -> PresentationVerificationError {
 mod tests {
     use super::*;
     use crate::{certificate_policy::fixture_certificate_policy, ResolvedTrustProfile};
+    use marty_verification::mdoc::verify_mdoc_presentation_with_policy_at;
     use uuid::Uuid;
 
     fn sign_freshness_fixture_jwt(
@@ -2844,13 +2846,20 @@ mod tests {
         let mut verification_context = context(Value::Null);
         verification_context.format = DetectedCredentialFormat::Mdoc;
         for bytes in [&full_bytes, &selective_bytes] {
-            let leaf = crate::mdoc_external_status::bounded_issuer_leaf(bytes, &transcript)
-                .expect("bounded signed fixture leaf");
+            let (result, proof) = authenticate_single_mdoc_with_policy_at(
+                bytes,
+                &transcript,
+                &certificate_policy,
+                verification_context.verification_time,
+            )
+            .unwrap();
+            let proof = proof.unwrap();
+            let leaf = proof.issuer_leaf_der().unwrap();
             assert!(
                 crate::oid4vcgo_proof::verify_mdoc(
                     bytes,
                     &transcript,
-                    &leaf,
+                    leaf,
                     verification_context.verification_time,
                     certificate_policy.max_clock_skew_seconds(),
                 )
@@ -2861,18 +2870,12 @@ mod tests {
             assert!(!crate::oid4vcgo_proof::verify_mdoc(
                 bytes,
                 b"wrong transcript",
-                &leaf,
+                leaf,
                 verification_context.verification_time,
                 certificate_policy.max_clock_skew_seconds(),
             )
             .await
             .expect("installed production proof worker"));
-            let result = verify_mdoc_presentation_with_policy_at(
-                bytes,
-                &transcript,
-                &certificate_policy,
-                verification_context.verification_time,
-            );
             assert!(
                 result.issuer_signature_valid
                     && result.issuer_trusted

@@ -3688,7 +3688,7 @@ dependencies = [
 [[package]]
 name = "marty-canonical-digest"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/marty-core?rev=46799571b5a396d38e1d02c44dc3cf9033b33a4f#46799571b5a396d38e1d02c44dc3cf9033b33a4f"
+source = "git+https://github.com/ElevenID/marty-core?rev=6e15f768d8f1a2487a53111543b0bc157d31e281#6e15f768d8f1a2487a53111543b0bc157d31e281"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -3705,7 +3705,7 @@ dependencies = [
 [[package]]
 name = "marty-crypto"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/marty-core?rev=46799571b5a396d38e1d02c44dc3cf9033b33a4f#46799571b5a396d38e1d02c44dc3cf9033b33a4f"
+source = "git+https://github.com/ElevenID/marty-core?rev=6e15f768d8f1a2487a53111543b0bc157d31e281#6e15f768d8f1a2487a53111543b0bc157d31e281"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3800,7 +3800,7 @@ dependencies = [
 [[package]]
 name = "marty-didcomm"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/marty-core?rev=46799571b5a396d38e1d02c44dc3cf9033b33a4f#46799571b5a396d38e1d02c44dc3cf9033b33a4f"
+source = "git+https://github.com/ElevenID/marty-core?rev=6e15f768d8f1a2487a53111543b0bc157d31e281#6e15f768d8f1a2487a53111543b0bc157d31e281"
 dependencies = [
  "aes-kw",
  "base64 0.22.1",
@@ -3826,7 +3826,7 @@ dependencies = [
 [[package]]
 name = "marty-emrtd-issuance"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/marty-core?rev=46799571b5a396d38e1d02c44dc3cf9033b33a4f#46799571b5a396d38e1d02c44dc3cf9033b33a4f"
+source = "git+https://github.com/ElevenID/marty-core?rev=6e15f768d8f1a2487a53111543b0bc157d31e281#6e15f768d8f1a2487a53111543b0bc157d31e281"
 dependencies = [
  "cms 0.2.3",
  "const-oid 0.9.6",
@@ -3899,7 +3899,7 @@ dependencies = [
 [[package]]
 name = "marty-iso18013"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/marty-core?rev=46799571b5a396d38e1d02c44dc3cf9033b33a4f#46799571b5a396d38e1d02c44dc3cf9033b33a4f"
+source = "git+https://github.com/ElevenID/marty-core?rev=6e15f768d8f1a2487a53111543b0bc157d31e281#6e15f768d8f1a2487a53111543b0bc157d31e281"
 dependencies = [
  "anyhow",
  "ciborium",
@@ -4021,7 +4021,7 @@ dependencies = [
 [[package]]
 name = "marty-oid4vci"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/marty-core?rev=46799571b5a396d38e1d02c44dc3cf9033b33a4f#46799571b5a396d38e1d02c44dc3cf9033b33a4f"
+source = "git+https://github.com/ElevenID/marty-core?rev=6e15f768d8f1a2487a53111543b0bc157d31e281#6e15f768d8f1a2487a53111543b0bc157d31e281"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4240,7 +4240,7 @@ dependencies = [
 [[package]]
 name = "marty-verification"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/marty-core?rev=46799571b5a396d38e1d02c44dc3cf9033b33a4f#46799571b5a396d38e1d02c44dc3cf9033b33a4f"
+source = "git+https://github.com/ElevenID/marty-core?rev=6e15f768d8f1a2487a53111543b0bc157d31e281#6e15f768d8f1a2487a53111543b0bc157d31e281"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4299,7 +4299,7 @@ dependencies = [
 [[package]]
 name = "marty-x509-verification"
 version = "0.3.0"
-source = "git+https://github.com/ElevenID/marty-core?rev=46799571b5a396d38e1d02c44dc3cf9033b33a4f#46799571b5a396d38e1d02c44dc3cf9033b33a4f"
+source = "git+https://github.com/ElevenID/marty-core?rev=6e15f768d8f1a2487a53111543b0bc157d31e281#6e15f768d8f1a2487a53111543b0bc157d31e281"
 dependencies = [
  "certval",
  "const-oid 0.9.6",
@@ -8639,12 +8639,12 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[patch.unused]]
 name = "bls12_381_plus"
 version = "0.8.18"
-source = "git+https://github.com/ElevenID/marty-core?rev=46799571b5a396d38e1d02c44dc3cf9033b33a4f#46799571b5a396d38e1d02c44dc3cf9033b33a4f"
+source = "git+https://github.com/ElevenID/marty-core?rev=6e15f768d8f1a2487a53111543b0bc157d31e281#6e15f768d8f1a2487a53111543b0bc157d31e281"
 
 [[patch.unused]]
 name = "elliptic-curve"
 version = "0.13.8"
-source = "git+https://github.com/ElevenID/marty-core?rev=46799571b5a396d38e1d02c44dc3cf9033b33a4f#46799571b5a396d38e1d02c44dc3cf9033b33a4f"
+source = "git+https://github.com/ElevenID/marty-core?rev=6e15f768d8f1a2487a53111543b0bc157d31e281#6e15f768d8f1a2487a53111543b0bc157d31e281"
 
 [[patch.unused]]
 name = "ssi"
