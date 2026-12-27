@@ -1758,7 +1758,9 @@ esac"#,
     #[test]
     fn isolates_configuration_and_never_inherits_authentication() {
         let parent = private_temp();
-        let binary = script(parent.path(), "env");
+        // Execute env directly so concurrent forks cannot inherit a writer
+        // for a newly created shell stub and cause ETXTBSY.
+        let binary = fs::canonicalize("/usr/bin/env").unwrap();
         let runner =
             BoundedRunner::new(&binary, "unix:///var/run/docker.sock", parent.path()).unwrap();
         let output = runner.run(&[], Duration::from_secs(2), 8192).unwrap();
