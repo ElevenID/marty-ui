@@ -94,24 +94,15 @@ pub(crate) async fn verify_mdoc(
     }
 }
 
-/// Require the distinct full-verifier result; the primitive proof cannot
-/// satisfy this operation.
-pub(crate) async fn verify_frozen_mdoc(
-    request: Value,
-) -> Result<bool, PresentationVerificationError> {
-    match request_worker("--verify-frozen-mdoc", request).await? {
-        Reply::FrozenMdocAccepted => Ok(true),
-        Reply::Rejected => Ok(false),
-        _ => Err(unavailable()),
-    }
-}
-
-/// The aggregate reply is distinct from a single credential proof.
+/// A selective set containing one item still needs the set acknowledgement.
+/// The primitive proof reply cannot satisfy either full-verifier request.
 pub(crate) async fn verify_frozen_credential_set(
     request: Value,
 ) -> Result<bool, PresentationVerificationError> {
+    let singleton = request["singleton_mdoc"] == true;
     match request_worker("--verify-frozen-credential-set", request).await? {
-        Reply::FrozenCredentialSetAccepted => Ok(true),
+        Reply::FrozenMdocAccepted if singleton => Ok(true),
+        Reply::FrozenCredentialSetAccepted if !singleton => Ok(true),
         Reply::Rejected => Ok(false),
         _ => Err(unavailable()),
     }

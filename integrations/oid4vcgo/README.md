@@ -274,13 +274,12 @@ No production traffic or key material is used.
 
 The pilot requires the exact published key ID before opening a response.
 It checks absent and different IDs with independently encrypted wallet
-messages. Keep wallets that omit the ID on the existing implementation
-until independently qualified. Never retry an unsuccessful Go parse
-through another verifier. Redirect accepts outer-only state and requires
+messages. Wallets that omit the ID are outside this profile. A failed
+Go parse ends the operation. There is no fallback to a second verifier. Redirect accepts outer-only state and requires
 equal values when both layers provide state.
 
-The draft registers the existing Flow browser submission as a POST-only
-Gateway route for a UUID instance. It requires a single configured Origin,
+Gateway registers the Flow browser submission as a POST-only
+route for a UUID instance. It requires a single configured Origin,
 uses explicit preflight headers and keeps identity headers out of the
 upstream request. Flow rejects conflicting browser and payload origins
 before opening the response. The gateway limits the entire HTTP body
@@ -338,10 +337,11 @@ selected query. Only a CA path can satisfy a query's CA restriction. Invalid
 trust material rejects the request even if another source could match.
 Core retains the governed certificate, revocation and freshness decisions.
 
-The singleton and aggregate operations have distinct replies and input
-limits. An aggregate can contain just one presentation when the saved query
-has credential sets. For a group requiring k alternatives, Flow offers every
-minimal k-member combination. The combined option limit is 64. Policy checks
+Single mdocs and aggregates use one private worker command and item schema.
+The worker enforces distinct replies and size limits. A saved credential set
+keeps the aggregate limits even when the wallet selects one presentation.
+For a group requiring k alternatives, Flow offers every minimal k-member
+combination. The combined option limit is 64. Policy checks
 the selected credentials against the saved requirements and rejects discarded
 presentations.
 

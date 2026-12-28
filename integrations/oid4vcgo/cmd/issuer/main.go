@@ -953,40 +953,6 @@ func runMdocProof(in io.Reader, writer io.Writer) error {
 	return writeFrame(out, map[string]string{"kind": "accepted"})
 }
 
-// Only the CA-root-only singleton profile is admitted here. Policy already
-// verified issuer/device proof and resolved the exact governed TrustProfile.
-// The full verifier independently reconstructs the handover and verifies the
-// original query, certificate binding and issuer path. No authorization or
-// revocation verdict is returned from this credential-free operation.
-type frozenMdocOperation struct {
-	Binding      frozenHAIPBinding `json:"binding"`
-	Query        dcql.Query        `json:"query"`
-	QueryID      string            `json:"query_id"`
-	Token        string            `json:"token"`
-	Nonce        string            `json:"nonce"`
-	IssuerID     string            `json:"issuer_id"`
-	DocType      string            `json:"doctype"`
-	RootsPEM     []string          `json:"roots_pem"`
-	PinsPEM      []string          `json:"pins_pem"`
-	MaxClockSkew uint32            `json:"max_clock_skew_seconds"`
-}
-
-func (op frozenMdocOperation) verify() error {
-	if len(op.Query.Credentials) != 1 || op.Query.Credentials[0].Format != "mso_mdoc" {
-		return denied
-	}
-	// Preserve the singleton wire contract and size limit. Use the same
-	// query-scoped issuer authorization as multi-credential presentations.
-	set := frozenCredentialSetOperation{
-		Binding: op.Binding, Query: op.Query, Nonce: op.Nonce, MaxClockSkew: op.MaxClockSkew,
-		Items: []frozenCredentialSetItem{{
-			QueryID: op.QueryID, Token: op.Token, IssuerID: op.IssuerID, DocType: op.DocType,
-			RootsPEM: op.RootsPEM, PinsPEM: op.PinsPEM,
-		}},
-	}
-	return set.verifyResponse(3 * 1024 * 1024)
-}
-
 func frozenMdocCertificates(bundles []string) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
 	for _, bundle := range bundles {
@@ -1019,18 +985,6 @@ func frozenMdocCertificates(bundles []string) ([]*x509.Certificate, error) {
 	return certs, nil
 }
 
-func runFrozenMdocProof(in io.Reader, writer io.Writer) error {
-	var op frozenMdocOperation
-	if readFrame(in, &op) != nil {
-		return denied
-	}
-	out := bufio.NewWriter(writer)
-	if op.verify() != nil {
-		return writeFrame(out, map[string]string{"kind": "rejected"})
-	}
-	return writeFrame(out, map[string]string{"kind": "frozen_mdoc_accepted"})
-}
-
 // Authenticate the complete original DCQL response against the per-item
 // trust sources frozen by Core after its native owner and status checks.
 type frozenCredentialSetItem struct {
@@ -1047,6 +1001,7 @@ type frozenCredentialSetItem struct {
 }
 
 type frozenCredentialSetOperation struct {
+	SingletonMdoc bool `json:"singleton_mdoc,omitempty"`
 	Binding      frozenHAIPBinding   `json:"binding"`
 	Query        dcql.Query          `json:"query"`
 	Items        []frozenCredentialSetItem `json:"items"`
@@ -1066,14 +1021,18 @@ func frozenMdocIssuerID(der []byte) string {
 }
 
 func (op frozenCredentialSetOperation) verify() error {
-	// Only a credential-set query can select a single item on this wire.
-	if len(op.Query.CredentialSets) == 0 && len(op.Items) < 2 {
+	// A selective credential set may return just one item. It must retain
+	// the aggregate budget and acknowledgement, even for a single mdoc.
+	maxTokenBytes := 256 * 1024
+	if op.SingletonMdoc {
+		if len(op.Items) != 1 || len(op.Query.CredentialSets) != 0 || len(op.Query.Credentials) != 1 ||
+			op.Query.Credentials[0].Format != "mso_mdoc" {
+			return denied
+		}
+		maxTokenBytes = 3 * 1024 * 1024
+	} else if len(op.Query.CredentialSets) == 0 && len(op.Items) < 2 {
 		return denied
 	}
-	return op.verifyResponse(262144)
-}
-
-func (op frozenCredentialSetOperation) verifyResponse(maxTokenBytes int) error {
 	const maxCredentials = 64
 	if op.Nonce == "" || len(op.Items) == 0 || len(op.Items) > maxCredentials ||
 		len(op.Query.Credentials) == 0 || len(op.Query.Credentials) > maxCredentials ||
@@ -1287,6 +1246,9 @@ func runFrozenCredentialSetProof(in io.Reader, writer io.Writer) error {
 	if op.verify() != nil {
 		return writeFrame(out, map[string]string{"kind": "rejected"})
 	}
+	if op.SingletonMdoc {
+		return writeFrame(out, map[string]string{"kind": "frozen_mdoc_accepted"})
+	}
 	return writeFrame(out, map[string]string{"kind": "frozen_credential_set_accepted"})
 }
 
@@ -1299,8 +1261,6 @@ func main() {
 		err = runHAIP(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--verify-sd-jwt-dcql":
 		err = runSDJWTProof(os.Stdin, os.Stdout)
-	case len(os.Args) == 2 && os.Args[1] == "--verify-frozen-mdoc":
-		err = runFrozenMdocProof(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--verify-frozen-credential-set":
 		err = runFrozenCredentialSetProof(os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "--verify-mdoc-proof":
