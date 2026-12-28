@@ -1397,7 +1397,7 @@ impl VerifiedFactsOrchestrator {
             None
         };
         if let Some(proof) = frozen_mdoc {
-            if !crate::oid4vcgo_proof::verify_frozen_mdoc(proof).await? {
+            if !crate::oid4vcgo_proof::verify_frozen_credential_set(proof).await? {
                 evidence.verified = false;
                 evidence.failure_reason = Some("Full frozen HAIP mdoc proof rejected".into());
                 evidence.presentation_verified = false;
@@ -2562,13 +2562,16 @@ fn frozen_mdoc_request(
     Ok(Some(json!({
         "binding": binding,
         "query": transport.query_document,
-        "query_id": selection.query_id,
-        "token": selection.token,
+        "singleton_mdoc": true,
         "nonce": transport.request_nonce,
-        "issuer_id": issuer,
-        "doctype": doctype,
-        "roots_pem": certificate_policy.roots_pem(),
-        "pins_pem": certificate_policy.pins_pem(),
+        "items": [{
+            "query_id": selection.query_id,
+            "token": selection.token,
+            "issuer_id": issuer,
+            "doctype": doctype,
+            "roots_pem": certificate_policy.roots_pem(),
+            "pins_pem": certificate_policy.pins_pem(),
+        }],
         "max_clock_skew_seconds": certificate_policy.max_clock_skew_seconds(),
     })))
 }
