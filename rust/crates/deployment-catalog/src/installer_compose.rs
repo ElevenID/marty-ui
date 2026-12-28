@@ -3067,7 +3067,10 @@ impl ComposeSession {
         let revocation_layers = inputs
             .files
             .iter()
-            .filter(|f| f.path.ends_with(crate::installer_settings::REVOCATION_LAYER))
+            .filter(|f| {
+                f.path
+                    .ends_with(crate::installer_settings::REVOCATION_LAYER)
+            })
             .count();
         require(
             revocation_layers == 0
