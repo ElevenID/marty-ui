@@ -8,11 +8,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    application::member_removed_event,
-    authorize_forwarded_principal, locked_membership,
-    postgres::RepositoryError,
-    ForwardedPrincipal, MemberStatus, MutationResult, OrganizationApplication,
-    OrganizationApplicationError, OrganizationEventError,
+    application::member_removed_event, authorize_forwarded_principal, locked_membership,
+    postgres::RepositoryError, ForwardedPrincipal, MemberStatus, MutationResult,
+    OrganizationApplication, OrganizationApplicationError, OrganizationEventError,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +75,9 @@ impl OrganizationApplication {
             .await
             .map_err(|error| match error {
                 locked_membership::Error::MemberRead => MidpointRevocationError::Forbidden,
-                locked_membership::Error::RoleLock(error) => MidpointRevocationError::Storage(error),
+                locked_membership::Error::RoleLock(error) => {
+                    MidpointRevocationError::Storage(error)
+                }
             })?;
         authorize_forwarded_principal(
             command.organization_id,
@@ -127,8 +127,13 @@ impl OrganizationApplication {
                 return Err(MidpointRevocationError::Conflict);
             }
             tx.commit().await?;
-            let warnings = self.invalidate_member_after_commit(&principal, command.organization_id).await;
-            return Ok(MutationResult { value: command.operation_id, warnings });
+            let warnings = self
+                .invalidate_member_after_commit(&principal, command.organization_id)
+                .await;
+            return Ok(MutationResult {
+                value: command.operation_id,
+                warnings,
+            });
         }
         if member.status != MemberStatus::Active {
             return Err(MidpointRevocationError::Conflict);
@@ -152,8 +157,12 @@ impl OrganizationApplication {
             .await?;
         member.deactivate(now);
         member.roles.clear();
-        self.store.set_member_roles_in_transaction(&mut tx, member.id, &[]).await?;
-        self.store.save_member_in_transaction(&mut tx, &member).await?;
+        self.store
+            .set_member_roles_in_transaction(&mut tx, member.id, &[])
+            .await?;
+        self.store
+            .save_member_in_transaction(&mut tx, &member)
+            .await?;
 
         let inserted = sqlx::query(
             "INSERT INTO organization_service.midpoint_revocation_intents
@@ -180,10 +189,18 @@ impl OrganizationApplication {
         // A remote operation is not implied by this event.
         let mut event = member_removed_event(&member, now)?;
         event.correlation_id = Some(command.operation_id.to_string());
-        event.data.insert("removed_by".into(), serde_json::Value::String(user_id.clone()));
+        event.data.insert(
+            "removed_by".into(),
+            serde_json::Value::String(user_id.clone()),
+        );
         self.persist_event_in_transaction(&mut tx, &event).await?;
         tx.commit().await?;
-        let warnings = self.invalidate_member_after_commit(&principal, command.organization_id).await;
-        Ok(MutationResult { value: command.operation_id, warnings })
+        let warnings = self
+            .invalidate_member_after_commit(&principal, command.organization_id)
+            .await;
+        Ok(MutationResult {
+            value: command.operation_id,
+            warnings,
+        })
     }
 }
