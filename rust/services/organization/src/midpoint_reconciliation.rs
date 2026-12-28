@@ -81,7 +81,9 @@ struct UserResponse {
 struct User {
     oid: Uuid,
     version: String,
+    #[serde(deserialize_with = "crate::midpoint::one_or_many")]
     assignment: Vec<Assignment>,
+    #[serde(deserialize_with = "crate::midpoint::one_or_many")]
     parent_org_ref: Vec<Reference>,
 }
 
@@ -362,8 +364,8 @@ mod tests {
         let removed = user(
             person,
             "9",
-            json!([assignment(6, workforce)]),
-            json!([{"oid":workforce}]),
+            assignment(6, workforce),
+            json!({"oid":workforce}),
         );
         assert_eq!(
             readback(&candidate, &removed, person, academy).unwrap(),

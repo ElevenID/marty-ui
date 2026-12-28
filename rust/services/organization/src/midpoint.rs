@@ -44,6 +44,24 @@ pub struct MidpointClient {
     password: String,
 }
 
+// Prism JSON collapses a single multi-valued item to an object.
+pub(crate) fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany<T> {
+        Many(Vec<T>),
+        One(T),
+    }
+    Ok(match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::Many(values) => values,
+        OneOrMany::One(value) => vec![value],
+    })
+}
+
 #[derive(Deserialize)]
 struct UserResponse {
     user: User,
@@ -53,7 +71,7 @@ struct UserResponse {
 #[serde(rename_all = "camelCase")]
 struct User {
     oid: Uuid,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "one_or_many")]
     parent_org_ref: Vec<OrgReference>,
 }
 
@@ -251,6 +269,18 @@ mod tests {
             observe(org(academy), user(vec![workforce]), person, academy),
             Ok(EffectiveOrgLink::NotReported)
         );
+        let singleton = serde_json::from_value(json!({
+            "user": {"oid": person, "parentOrgRef": {"oid": workforce}}
+        }))
+        .unwrap();
+        assert_eq!(
+            observe(org(workforce), singleton, person, workforce),
+            Ok(EffectiveOrgLink::Present)
+        );
+        assert!(serde_json::from_value::<UserResponse>(json!({
+            "user": {"oid": person, "parentOrgRef": "invalid"}
+        }))
+        .is_err());
         let omitted = serde_json::from_value(json!({"user": {"oid": person}})).unwrap();
         assert_eq!(
             observe(org(academy), omitted, person, academy),

@@ -65,6 +65,15 @@ def denied(credentials, path, payload=None):
     check(status in (403, 404), f"expected authorization denial, got HTTP {status}")
 
 
+def one_or_many(value):
+    # Prism JSON represents a singleton as an object, not always an array.
+    if isinstance(value, dict):
+        return [value]
+    check(isinstance(value, list) and all(isinstance(item, dict) for item in value),
+          "invalid multi-valued REST item")
+    return value
+
+
 def qualify(reviewer, observer):
     shared = get_object(reviewer, "users", SHARED, "user")
     check("name" in shared, "reviewer cannot read shared person's name")
@@ -79,10 +88,10 @@ def qualify(reviewer, observer):
     for oid in (ACADEMY, WORKFORCE):
         get_object(observer, "orgs", oid, "org")
     shared = get_object(observer, "users", SHARED, "user")
-    refs = {ref["oid"] for ref in shared.get("parentOrgRef", [])}
+    refs = {ref["oid"] for ref in one_or_many(shared.get("parentOrgRef", []))}
     check({ACADEMY, WORKFORCE} <= refs, "observer cannot see both effective org links")
     exclusive = get_object(observer, "users", EXCLUSIVE, "user")
-    refs = {ref["oid"] for ref in exclusive.get("parentOrgRef", [])}
+    refs = {ref["oid"] for ref in one_or_many(exclusive.get("parentOrgRef", []))}
     check(WORKFORCE in refs and ACADEMY not in refs, "exclusive person's org links incorrect")
     # Valid mutation on synthetic data only. An unexpected success is a lab failure.
     patch = {"objectModification": {"itemDelta": {
@@ -116,8 +125,7 @@ def conditional_revocation(admin):
             isinstance(name, dict) and name.get("orig") == "marty-lab-shared-member"
         ), "not the disposable shared fixture")
         check(isinstance(user.get("version"), str) and user["version"], "missing object version")
-        assignments = user["assignment"]
-        check(isinstance(assignments, list), "missing assignment array")
+        assignments = one_or_many(user["assignment"])
         by_target = {}
         for assignment in assignments:
             ref = assignment["targetRef"]
@@ -128,7 +136,7 @@ def conditional_revocation(admin):
             check(type(aid) is int and aid > 0 and aid not in by_target.values()
                   and ref["oid"] not in by_target, "ambiguous assignment")
             by_target[ref["oid"]] = aid
-        refs = {ref["oid"] for ref in user["parentOrgRef"]}
+        refs = {ref["oid"] for ref in one_or_many(user["parentOrgRef"])}
         return user["version"], etag, by_target, refs
 
     version, etag, original, refs = snapshot()
