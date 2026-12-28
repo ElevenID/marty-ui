@@ -65,8 +65,8 @@ midPoint is version-pinned to 4.11.2; PostgreSQL tracks the 17-alpine lab tag.
 These are not immutable production release digests. The laboratory uses the
 upstream native repository initialization workflow (4.11 requires explicit
 schema setup); see [upstream container instructions](https://docs.evolveum.com/midpoint/get-started/install/containers/).
-No Marty service, gateway, authentication provider, production Compose file,
-or CI workflow is changed by the lab.
+No Marty service, gateway, authentication provider, production Compose file
+is changed by the lab.
 
 
 Reference: [4.11 authorization configuration](https://docs.evolveum.com/midpoint/reference/support-4.11/security/authorization/configuration/),
@@ -85,3 +85,19 @@ that lab rather than retrying the mutation. The Workforce assignment must
 survive. Use the lab administrator only for the synthetic test; this is not
 an admitted write credential, concurrency proof, or production dispatcher.
 Recreate the disposable fixture before any further governance qualification.
+
+### Automated disposable qualification
+
+Run `bash run-qualification.sh` on a Docker Compose v2 host with free port
+18080 and at least 8 GiB RAM. The runner creates a new, uniquely named
+Compose project with generated lab-only credentials, imports the same eight
+fixtures via REST, and reuses the scoped governance and conditional-write
+checks. It removes its own volumes on exit; it does not reuse or reset a
+manual lab. Initialization output and responses are not published. A failed
+check is a qualification blocker, not permission to bypass it.
+
+The independent, path-filtered `midPoint Live Lab` GitHub Actions workflow
+runs on a standard public-repository runner for same-repository PRs. It is
+not a replacement for normal CI or evidence of production readiness. The
+elapsed authenticated startup check measures startup, not full installation
+or steady-state latency.
