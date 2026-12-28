@@ -7,7 +7,10 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{midpoint::{MidpointClient, MidpointError}, postgres::PostgresOrganizationStore};
+use crate::{
+    midpoint::{MidpointClient, MidpointError},
+    postgres::PostgresOrganizationStore,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MidpointRevocationPlan {
@@ -105,7 +108,10 @@ impl User {
             || self.version.is_empty()
             || self.version.len() > 128
             || !self.version.bytes().all(|byte| byte.is_ascii_graphic())
-            || self.assignment.iter().any(|assignment| assignment.id <= 0 || !ids.insert(assignment.id))
+            || self
+                .assignment
+                .iter()
+                .any(|assignment| assignment.id <= 0 || !ids.insert(assignment.id))
         {
             return Err(MidpointReconciliationError::Ambiguous);
         }
@@ -113,20 +119,33 @@ impl User {
     }
 
     fn matching(&self, org: Uuid) -> Vec<&Assignment> {
-        self.assignment.iter().filter(|assignment| {
-            assignment.target_ref.as_ref().is_some_and(|reference| reference.oid == org)
-        }).collect()
+        self.assignment
+            .iter()
+            .filter(|assignment| {
+                assignment
+                    .target_ref
+                    .as_ref()
+                    .is_some_and(|reference| reference.oid == org)
+            })
+            .collect()
     }
 
     fn effective(&self, org: Uuid) -> bool {
-        self.parent_org_ref.iter().any(|reference| reference.oid == org)
+        self.parent_org_ref
+            .iter()
+            .any(|reference| reference.oid == org)
     }
 }
 
 fn ordinary(assignment: &Assignment) -> bool {
     assignment.target_ref.as_ref().is_some_and(|reference| {
-        matches!(reference.object_type.as_deref(), Some("c:OrgType" | "OrgType"))
-            && matches!(reference.relation.as_deref(), None | Some("org:default" | "default"))
+        matches!(
+            reference.object_type.as_deref(),
+            Some("c:OrgType" | "OrgType")
+        ) && matches!(
+            reference.relation.as_deref(),
+            None | Some("org:default" | "default")
+        )
     })
 }
 
@@ -176,7 +195,10 @@ fn readback(
         ReadbackResult::StillReported
     } else if matching.is_empty()
         && !user.effective(org)
-        && !user.assignment.iter().any(|assignment| assignment.id == plan.assignment_id)
+        && !user
+            .assignment
+            .iter()
+            .any(|assignment| assignment.id == plan.assignment_id)
     {
         // Even an explicit absence at a different version is only a readback,
         // not proof of a committed mutation or unfiltered data.
@@ -195,9 +217,12 @@ impl PostgresOrganizationStore {
         sqlx::query_as(
             "SELECT remote_person,remote_org FROM organization_service.midpoint_revocation_intents
              WHERE operation_id=$1 AND instance_id=$2",
-        ).bind(operation).bind(client.instance_id())
-            .fetch_optional(self.pool()).await?
-            .ok_or(MidpointReconciliationError::Missing)
+        )
+        .bind(operation)
+        .bind(client.instance_id())
+        .fetch_optional(self.pool())
+        .await?
+        .ok_or(MidpointReconciliationError::Missing)
     }
 
     async fn retained_plan(
@@ -207,10 +232,18 @@ impl PostgresOrganizationStore {
         let row: Option<(i64, String, Option<String>)> = sqlx::query_as(
             "SELECT assignment_id,observed_version,candidate_etag
              FROM organization_service.midpoint_revocation_plans WHERE operation_id=$1",
-        ).bind(operation).fetch_optional(self.pool()).await?;
-        Ok(row.map(|(assignment_id, observed_version, candidate_etag)| MidpointRevocationPlan {
-            operation_id: operation, assignment_id, observed_version, candidate_etag
-        }))
+        )
+        .bind(operation)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(row.map(
+            |(assignment_id, observed_version, candidate_etag)| MidpointRevocationPlan {
+                operation_id: operation,
+                assignment_id,
+                observed_version,
+                candidate_etag,
+            },
+        ))
     }
 
     /// Freeze the first observed deletion candidate. Never re-plan a retry
@@ -230,9 +263,16 @@ impl PostgresOrganizationStore {
             "INSERT INTO organization_service.midpoint_revocation_plans
              (operation_id,assignment_id,observed_version,candidate_etag)
              VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
-        ).bind(operation).bind(candidate.assignment_id).bind(&candidate.observed_version)
-            .bind(&candidate.candidate_etag).execute(self.pool()).await?;
-        self.retained_plan(operation).await?.ok_or(MidpointReconciliationError::Missing)
+        )
+        .bind(operation)
+        .bind(candidate.assignment_id)
+        .bind(&candidate.observed_version)
+        .bind(&candidate.candidate_etag)
+        .execute(self.pool())
+        .await?;
+        self.retained_plan(operation)
+            .await?
+            .ok_or(MidpointReconciliationError::Missing)
     }
 
     /// Retain diagnostic evidence only; never complete an intent or release
@@ -243,16 +283,28 @@ impl PostgresOrganizationStore {
         operation: Uuid,
     ) -> Result<MidpointReadback, MidpointReconciliationError> {
         let (person, org) = self.revocation_target(client, operation).await?;
-        let plan = self.retained_plan(operation).await?.ok_or(MidpointReconciliationError::Missing)?;
+        let plan = self
+            .retained_plan(operation)
+            .await?
+            .ok_or(MidpointReconciliationError::Missing)?;
         let (response, _): (UserResponse, _) = client.get_versioned("users", person).await?;
         let result = readback(&plan, &response.user, person, org)?;
         let receipt_id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO organization_service.midpoint_revocation_readbacks
              (receipt_id,operation_id,observed_version,result) VALUES ($1,$2,$3,$4)",
-        ).bind(receipt_id).bind(operation).bind(&response.user.version).bind(result.as_str())
-            .execute(self.pool()).await?;
-        Ok(MidpointReadback { receipt_id, observed_version: response.user.version, result })
+        )
+        .bind(receipt_id)
+        .bind(operation)
+        .bind(&response.user.version)
+        .bind(result.as_str())
+        .execute(self.pool())
+        .await?;
+        Ok(MidpointReadback {
+            receipt_id,
+            observed_version: response.user.version,
+            result,
+        })
     }
 }
 
@@ -264,7 +316,8 @@ mod tests {
         serde_json::from_value(json!({
             "oid": person, "version": version, "assignment": assignments,
             "parentOrgRef": refs
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     fn assignment(id: i64, org: Uuid) -> Value {
@@ -278,32 +331,93 @@ mod tests {
         let workforce = Uuid::from_u128(3);
         let operation = Uuid::from_u128(4);
         let refs = json!([{"oid":academy},{"oid":workforce}]);
-        let initial = user(person, "7", json!([assignment(5, academy), assignment(6, workforce)]), refs.clone());
+        let initial = user(
+            person,
+            "7",
+            json!([assignment(5, academy), assignment(6, workforce)]),
+            refs.clone(),
+        );
         let candidate = plan(operation, &initial, person, academy, Some("\"7\"".into())).unwrap();
         assert_eq!(candidate.assignment_id, 5);
-        assert_eq!(candidate.candidate_delta(), json!({"objectModification":{"itemDelta":{
-            "modificationType":"delete","path":"assignment","value":{"@id":5}
-        }}}));
-        assert_eq!(readback(&candidate, &initial, person, academy).unwrap(), ReadbackResult::Unchanged);
-        let changed = user(person, "8", json!([assignment(5, academy), assignment(6, workforce)]), refs.clone());
-        assert_eq!(readback(&candidate, &changed, person, academy).unwrap(), ReadbackResult::StillReported);
-        let removed = user(person, "9", json!([assignment(6, workforce)]), json!([{"oid":workforce}]));
-        assert_eq!(readback(&candidate, &removed, person, academy).unwrap(), ReadbackResult::NotReported);
-        let retargeted = user(person, "9", json!([assignment(5, workforce)]), json!([{"oid":workforce}]));
-        assert_eq!(readback(&candidate, &retargeted, person, academy).unwrap(), ReadbackResult::Changed);
-        let replaced = user(person, "9", json!([assignment(10, academy), assignment(6, workforce)]), refs.clone());
-        assert_eq!(readback(&candidate, &replaced, person, academy).unwrap(), ReadbackResult::Changed);
-        let inconsistent = user(person, "7", json!([assignment(6, workforce)]), json!([{"oid":workforce}]));
+        assert_eq!(
+            candidate.candidate_delta(),
+            json!({"objectModification":{"itemDelta":{
+                "modificationType":"delete","path":"assignment","value":{"@id":5}
+            }}})
+        );
+        assert_eq!(
+            readback(&candidate, &initial, person, academy).unwrap(),
+            ReadbackResult::Unchanged
+        );
+        let changed = user(
+            person,
+            "8",
+            json!([assignment(5, academy), assignment(6, workforce)]),
+            refs.clone(),
+        );
+        assert_eq!(
+            readback(&candidate, &changed, person, academy).unwrap(),
+            ReadbackResult::StillReported
+        );
+        let removed = user(
+            person,
+            "9",
+            json!([assignment(6, workforce)]),
+            json!([{"oid":workforce}]),
+        );
+        assert_eq!(
+            readback(&candidate, &removed, person, academy).unwrap(),
+            ReadbackResult::NotReported
+        );
+        let retargeted = user(
+            person,
+            "9",
+            json!([assignment(5, workforce)]),
+            json!([{"oid":workforce}]),
+        );
+        assert_eq!(
+            readback(&candidate, &retargeted, person, academy).unwrap(),
+            ReadbackResult::Changed
+        );
+        let replaced = user(
+            person,
+            "9",
+            json!([assignment(10, academy), assignment(6, workforce)]),
+            refs.clone(),
+        );
+        assert_eq!(
+            readback(&candidate, &replaced, person, academy).unwrap(),
+            ReadbackResult::Changed
+        );
+        let inconsistent = user(
+            person,
+            "7",
+            json!([assignment(6, workforce)]),
+            json!([{"oid":workforce}]),
+        );
         assert!(readback(&candidate, &inconsistent, person, academy).is_err());
-        let duplicate = user(person, "7", json!([assignment(5, academy), assignment(6, academy)]), refs.clone());
+        let duplicate = user(
+            person,
+            "7",
+            json!([assignment(5, academy), assignment(6, academy)]),
+            refs.clone(),
+        );
         assert!(plan(operation, &duplicate, person, academy, None).is_err());
-        let duplicate_id = user(person, "7", json!([assignment(5, academy), assignment(5, workforce)]), refs.clone());
+        let duplicate_id = user(
+            person,
+            "7",
+            json!([assignment(5, academy), assignment(5, workforce)]),
+            refs.clone(),
+        );
         assert!(plan(operation, &duplicate_id, person, academy, None).is_err());
         let mut manager = assignment(5, academy);
         manager["targetRef"]["relation"] = json!("org:manager");
         let manager = user(person, "7", json!([manager]), refs);
         assert!(plan(operation, &manager, person, academy, None).is_err());
         assert!(plan(operation, &initial, Uuid::from_u128(10), academy, None).is_err());
-        assert!(serde_json::from_value::<User>(json!({"oid":person,"version":"10","assignment":[]})).is_err());
+        assert!(serde_json::from_value::<User>(
+            json!({"oid":person,"version":"10","assignment":[]})
+        )
+        .is_err());
     }
 }

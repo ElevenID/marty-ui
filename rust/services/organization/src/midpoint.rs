@@ -117,7 +117,9 @@ impl MidpointClient {
         collection: &str,
         oid: Uuid,
     ) -> Result<T, MidpointError> {
-        self.get_versioned(collection, oid).await.map(|(value, _)| value)
+        self.get_versioned(collection, oid)
+            .await
+            .map(|(value, _)| value)
     }
 
     pub(crate) async fn get_versioned<T: serde::de::DeserializeOwned>(
@@ -185,7 +187,9 @@ fn strong_etag(value: &str) -> bool {
     (2..=256).contains(&bytes.len())
         && bytes.first() == Some(&b'"')
         && bytes.last() == Some(&b'"')
-        && bytes[1..bytes.len()-1].iter().all(|byte| matches!(*byte, 0x21 | 0x23..=0x7e))
+        && bytes[1..bytes.len() - 1]
+            .iter()
+            .all(|byte| matches!(*byte, 0x21 | 0x23..=0x7e))
 }
 
 fn observe(
