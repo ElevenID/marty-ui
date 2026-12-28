@@ -77,26 +77,39 @@ async fn mappings_are_retained_exact_and_instance_scoped_when_configured() {
         principal_id: other,
         ..first
     };
-    store.record_midpoint_membership_mapping(first).await.unwrap();
-    store.record_midpoint_membership_mapping(first).await.unwrap();
-    store.record_midpoint_membership_mapping(second).await.unwrap();
+    store
+        .record_midpoint_membership_mapping(first)
+        .await
+        .unwrap();
+    store
+        .record_midpoint_membership_mapping(first)
+        .await
+        .unwrap();
+    store
+        .record_midpoint_membership_mapping(second)
+        .await
+        .unwrap();
 
     assert!(matches!(
         store.record_midpoint_membership_mapping(conflicting).await,
         Err(MidpointMappingError::Conflict)
     ));
     assert!(matches!(
-        store.record_midpoint_membership_mapping(MidpointMembershipMapping {
-            remote_person: Uuid::new_v4(),
-            ..first
-        }).await,
+        store
+            .record_midpoint_membership_mapping(MidpointMembershipMapping {
+                remote_person: Uuid::new_v4(),
+                ..first
+            })
+            .await,
         Err(MidpointMappingError::Conflict)
     ));
     assert!(matches!(
-        store.record_midpoint_membership_mapping(MidpointMembershipMapping {
-            organization_id: b,
-            ..first
-        }).await,
+        store
+            .record_midpoint_membership_mapping(MidpointMembershipMapping {
+                organization_id: b,
+                ..first
+            })
+            .await,
         Err(MidpointMappingError::NotMapped)
     ));
     let count: i64 = sqlx::query_scalar(
@@ -127,38 +140,64 @@ async fn mappings_are_retained_exact_and_instance_scoped_when_configured() {
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     marty_service_runtime::install_tls_crypto_provider();
     let base = url::Url::parse(&format!("http://{address}/midpoint/ws/rest/")).unwrap();
-    let client = MidpointClient::new(instance_id, base.clone(), "reader".into(), "secret".into()).unwrap();
-    let observation = store.observe_midpoint_membership(&client, b, second.member_id, principal_id).await.unwrap();
+    let client =
+        MidpointClient::new(instance_id, base.clone(), "reader".into(), "secret".into()).unwrap();
+    let observation = store
+        .observe_midpoint_membership(&client, b, second.member_id, principal_id)
+        .await
+        .unwrap();
     assert_eq!(observation.local_status, "active");
     assert_eq!(observation.remote_link, EffectiveOrgLink::Present);
-    let different_instance = MidpointClient::new(Uuid::new_v4(), base, "reader".into(), "secret".into()).unwrap();
+    let different_instance =
+        MidpointClient::new(Uuid::new_v4(), base, "reader".into(), "secret".into()).unwrap();
     assert!(matches!(
-        store.observe_midpoint_membership(&different_instance, b, second.member_id, principal_id).await,
+        store
+            .observe_midpoint_membership(&different_instance, b, second.member_id, principal_id)
+            .await,
         Err(MidpointMappingError::NotMapped)
     ));
     assert!(matches!(
-        store.observe_midpoint_membership(&client, a, second.member_id, principal_id).await,
+        store
+            .observe_midpoint_membership(&client, a, second.member_id, principal_id)
+            .await,
         Err(MidpointMappingError::NotMapped)
     ));
 
     // Mappings cannot be reassigned even after local deletion; other membership
     // remains unchanged. Cleanup leaves retained opaque IDs in the disposable DB.
-    assert!(sqlx::query("DELETE FROM organization_service.midpoint_object_mappings WHERE instance_id=$1")
-        .bind(instance_id).execute(&pool).await.is_err());
+    assert!(sqlx::query(
+        "DELETE FROM organization_service.midpoint_object_mappings WHERE instance_id=$1"
+    )
+    .bind(instance_id)
+    .execute(&pool)
+    .await
+    .is_err());
     store.delete_organization(a).await.unwrap();
     assert!(matches!(
-        store.record_midpoint_membership_mapping(MidpointMembershipMapping {
-            remote_org: first.remote_org,
-            remote_person: Uuid::new_v4(),
-            ..conflicting
-        }).await,
+        store
+            .record_midpoint_membership_mapping(MidpointMembershipMapping {
+                remote_org: first.remote_org,
+                remote_person: Uuid::new_v4(),
+                ..conflicting
+            })
+            .await,
         Err(MidpointMappingError::Conflict)
     ));
     assert!(matches!(
-        store.observe_midpoint_membership(&client, a, first.member_id, principal_id).await,
+        store
+            .observe_midpoint_membership(&client, a, first.member_id, principal_id)
+            .await,
         Err(MidpointMappingError::NotMapped)
     ));
-    assert_eq!(store.member_by_id(second.member_id).await.unwrap().unwrap().status, MemberStatus::Active);
+    assert_eq!(
+        store
+            .member_by_id(second.member_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        MemberStatus::Active
+    );
     store.delete_organization(b).await.unwrap();
     store.delete_organization(c).await.unwrap();
     server.abort();

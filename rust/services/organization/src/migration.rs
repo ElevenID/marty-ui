@@ -48,9 +48,11 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
     sqlx::raw_sql(include_str!("../migrations/0008_delegation_use_policy.sql"))
         .execute(&mut *transaction)
         .await?;
-    sqlx::raw_sql(include_str!("../migrations/0012_midpoint_shadow_mapping.sql"))
-        .execute(&mut *transaction)
-        .await?;
+    sqlx::raw_sql(include_str!(
+        "../migrations/0012_midpoint_shadow_mapping.sql"
+    ))
+    .execute(&mut *transaction)
+    .await?;
     validate_connection(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
