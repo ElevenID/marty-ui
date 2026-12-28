@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import (HTTPCookieProcessor, HTTPRedirectHandler, Request,
                             build_opener, urlopen)
 
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 
@@ -416,6 +416,34 @@ def verify_private_jwk_rejected(container: str) -> None:
     verify_database_gate(container)
 
 
+def verify_remote_key_inventory(base: str, token: str, realm: str,
+                                prefix: str, jwks: dict) -> None:
+    """The intentionally unsupported realm ENC factories must expose no keys."""
+    metadata = get_admin(base + f"/admin/realms/{realm}/keys", token)
+    expected = {
+        "RS256": f"{prefix}-{realm}-rs256-v1",
+        "HS512": f"{prefix}-{realm}-hs512-v1",
+    }
+    if metadata.get("active") != expected:
+        raise RuntimeError(f"{realm} advertised unexpected active realm keys")
+    keys = metadata.get("keys")
+    if not isinstance(keys, list) or len(keys) != len(expected) or {
+        (key.get("algorithm"), key.get("kid")) for key in keys
+    } != set(expected.items()) or any(
+        str(key.get("use")).lower() != "sig" for key in keys
+    ):
+        raise RuntimeError(f"{realm} advertised unsupported or unexpected realm keys")
+    public_keys = jwks.get("keys")
+    if not isinstance(public_keys, list) or len(public_keys) != 1:
+        raise RuntimeError(f"{realm} advertised unexpected public JWKs")
+    public = public_keys[0]
+    if (public.get("kid"), public.get("alg"), public.get("kty"),
+        public.get("use")) != (expected["RS256"], "RS256", "RSA", "sig") or (
+        {"d", "p", "q", "dp", "dq", "qi", "oth", "k"} & public.keys()
+    ):
+        raise RuntimeError(f"{realm} advertised a non-public or unsupported JWK")
+
+
 def verify_jwt(jwt: str, jwks: dict, expected_kid: str,
                expected_issuer: str) -> bytes:
     parts = jwt.split(".")
@@ -608,6 +636,58 @@ def probe(keycloak_image: str, openbao_image: str, *,
                 raise RuntimeError("OpenBao HTTPS did not become healthy")
 
             bao("secrets", "enable", "transit")
+            # First RSA-OAEP-256 compatibility milestone: use native Transit
+            # to unwrap an externally encrypted per-message CEK. This separate
+            # disposable identity/token is never mounted in Keycloak.
+            oaep_name = f"{prefix}-master-oaep256-proof"
+            other_oaep_name = f"{prefix}-11id-oaep256-proof"
+            for name in (oaep_name, other_oaep_name):
+                bao("write", f"transit/keys/{name}", "type=rsa-2048",
+                    "exportable=false")
+            oaep_policy = (
+                f'path "transit/keys/{oaep_name}" {{ capabilities = ["read"] }}\n'
+                f'path "transit/decrypt/{oaep_name}" {{ capabilities = ["update"] }}\n'
+            )
+            bao("policy", "write", "keycloak-oaep256-probe", "-", input_text=oaep_policy)
+            oaep_token = bao("token", "create", "-policy=keycloak-oaep256-probe",
+                             "-ttl=1h", "-field=token").strip()
+            oaep_metadata = bao_api(f"transit/keys/{oaep_name}", token=oaep_token)["data"]
+            if (oaep_metadata.get("type") != "rsa-2048"
+                    or oaep_metadata.get("exportable") is not False
+                    or oaep_metadata.get("latest_version") != 1):
+                raise RuntimeError("RSA-OAEP-256 proof identity is not non-exportable v1 RSA")
+            oaep_public = serialization.load_pem_public_key(
+                oaep_metadata["keys"]["1"]["public_key"].encode("ascii"))
+            if not isinstance(oaep_public, rsa.RSAPublicKey):
+                raise RuntimeError("RSA-OAEP-256 proof identity has no RSA public key")
+
+            def oaep_ciphertext(algorithm, version: int = 1) -> str:
+                wrapped = oaep_public.encrypt(
+                    oaep_cek, padding.OAEP(mgf=padding.MGF1(algorithm=algorithm),
+                                           algorithm=algorithm, label=None))
+                return f"vault:v{version}:" + base64.b64encode(wrapped).decode("ascii")
+
+            oaep_cek = secrets.token_bytes(32)
+            ciphertext = oaep_ciphertext(hashes.SHA256())
+            unwrapped = bao_api(f"transit/decrypt/{oaep_name}",
+                                {"ciphertext": ciphertext}, token=oaep_token)["data"]
+            if base64.b64decode(unwrapped["plaintext"], validate=True) != oaep_cek:
+                raise RuntimeError("OpenBao RSA-OAEP-256 external unwrap mismatch")
+            for path, candidate, expected_code in (
+                (f"transit/decrypt/{oaep_name}", oaep_ciphertext(hashes.SHA1()), 400),
+                (f"transit/decrypt/{oaep_name}", oaep_ciphertext(hashes.SHA256(), 2), 400),
+                (f"transit/decrypt/{other_oaep_name}", ciphertext, 403),
+            ):
+                try:
+                    bao_api(path, {"ciphertext": candidate}, token=oaep_token)
+                except HTTPError as error:
+                    if error.code != expected_code:
+                        raise RuntimeError("Unexpected RSA-OAEP-256 denial status") from error
+                else:
+                    raise RuntimeError("OpenBao accepted an incompatible or unauthorized unwrap")
+            bao_api("auth/token/revoke-self", {}, token=oaep_token)
+            del oaep_cek, unwrapped, oaep_token
+            print("Native Transit RSA-OAEP-256 interoperability and isolation passed")
             ciba_version = ""
             cookie_versions = {}
             digest = run("docker", "exec", bao_name, "sha256sum",
@@ -735,15 +815,26 @@ def probe(keycloak_image: str, openbao_image: str, *,
             if discovered != expected_providers or len(providers) != 4:
                 raise RuntimeError(f"Keycloak exposed unexpected key factories: {discovered}")
             master_id = get_admin(base + "/admin/realms/master", token)["id"]
-            for field, value in (("privateKey", "synthetic-forbidden"),
-                                 ("algorithm", "synthetic-forbidden")):
+            # Exercise all four factories, including the deliberately unavailable
+            # RSA encryption and AES providers. A registration is not a usable key.
+            for provider_id, field in (
+                ("rsa-generated", "privateKey"),
+                ("rsa-enc-generated", "privateKey"),
+                ("hmac-generated", "secret"),
+                ("aes-generated", "secret"),
+                ("rsa-generated", "algorithm"),
+                ("rsa-enc-generated", "algorithm"),
+                ("hmac-generated", "algorithm"),
+                ("aes-generated", "algorithm"),
+            ):
+                value = "synthetic-forbidden"
                 forbidden = Request(
                     base + "/admin/realms/master/components",
                     data=json.dumps({
                         "name": "forbidden-local-key-probe",
                         "parentId": master_id,
                         "providerType": "org.keycloak.keys.KeyProvider",
-                        "providerId": "rsa-generated",
+                        "providerId": provider_id,
                         "config": {field: [value]},
                     }).encode(),
                     headers={"Authorization": "Bearer " + token,
@@ -796,6 +887,7 @@ def probe(keycloak_image: str, openbao_image: str, *,
                 logs = "\n".join(line for line in (observed.stdout + observed.stderr).splitlines()
                                  if "ERROR" in line or "Caused by" in line)[:2500]
                 raise RuntimeError(f"Keycloak JWKS request failed: HTTP {error.code}\n{logs}") from error
+            verify_remote_key_inventory(base, token, "master", prefix, jwks)
             master_modulus = verify_jwt(token, jwks, f"{prefix}-master-rs256-v1",
                                         base + "/realms/master")
             post_admin(base + "/admin/realms", token,
@@ -821,6 +913,7 @@ def probe(keycloak_image: str, openbao_image: str, *,
                 raise RuntimeError(f"11id token request failed: {error.code} "
                                    f"{response.get('error')} {response.get('error_description')}") from error
             jwks_11id = http_json(base + "/realms/11id/protocol/openid-connect/certs")
+            verify_remote_key_inventory(base, token, "11id", prefix, jwks_11id)
             realm_modulus = verify_jwt(token_11id, jwks_11id,
                                        f"{prefix}-11id-rs256-v1",
                                        base + "/realms/11id")
@@ -1122,7 +1215,8 @@ def probe(keycloak_image: str, openbao_image: str, *,
                 raise RuntimeError("OpenBao loss caused local key storage")
             verify_database_gate(pg_name)
             print("Remote RS256 master/11id rotated browser/cookie and completed CIBA, "
-                  "token/refresh/JWKS, KMS-loss denial, and PostgreSQL custody gate passed")
+                  "token/refresh/JWKS, fail-closed key inventory, KMS-loss denial, "
+                  "and PostgreSQL custody gate passed")
         finally:
             if ciba_device:
                 ciba_device.shutdown()
