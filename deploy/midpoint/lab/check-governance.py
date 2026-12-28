@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Fail-closed REST smoke test for the disposable loopback lab only."""
+
+import base64
+import getpass
+import json
+import urllib.error
+import urllib.request
+
+BASE = "http://127.0.0.1:18080/midpoint/ws/rest/"
+PREFIX = "a72e1eea-0545-4be2-a723-aad6868b689"
+ACADEMY, WORKFORCE, SHARED, EXCLUSIVE = (PREFIX + n for n in "1236")
+LIMIT = 256 * 1024
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def request(username, password, path, payload=None):
+    token = base64.b64encode(f"{username}:{password}".encode()).decode()
+    headers = {"Authorization": f"Basic {token}", "Accept": "application/json"}
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(
+        BASE + path,
+        headers=headers,
+        data=None if payload is None else json.dumps(payload).encode(),
+        method="GET" if payload is None else "PATCH",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(req, timeout=10) as response:
+            body = response.read(LIMIT + 1)
+            check(len(body) <= LIMIT, "response exceeded size limit")
+            return response.status, body
+    except urllib.error.HTTPError as err:
+        return err.code, b""
+
+
+def check(condition, message):
+    if not condition:
+        raise SystemExit(f"FAIL: {message}")
+
+
+def get_object(credentials, collection, oid, key):
+    status, body = request(*credentials, f"{collection}/{oid}")
+    check(status == 200, f"expected successful {key} read, got HTTP {status}")
+    obj = json.loads(body)[key]
+    check(obj.get("oid") == oid, "response OID mismatch")
+    return obj
+
+
+def denied(credentials, path, payload=None):
+    status, _ = request(*credentials, path, payload)
+    check(status in (403, 404), f"expected authorization denial, got HTTP {status}")
+
+
+def qualify(reviewer, observer):
+    shared = get_object(reviewer, "users", SHARED, "user")
+    check("name" in shared, "reviewer cannot read shared person's name")
+    # Envelope metadata is harmless; every other unexpected field requires review.
+    check(
+        set(shared) <= {"oid", "@version", "@type", "@ns", "version", "name", "fullName"},
+        "reviewer received fields outside its item allowlist",
+    )
+    denied(reviewer, f"users/{EXCLUSIVE}")
+    denied(reviewer, f"orgs/{WORKFORCE}")
+
+    for oid in (ACADEMY, WORKFORCE):
+        get_object(observer, "orgs", oid, "org")
+    shared = get_object(observer, "users", SHARED, "user")
+    refs = {ref["oid"] for ref in shared.get("parentOrgRef", [])}
+    check({ACADEMY, WORKFORCE} <= refs, "observer cannot see both effective org links")
+    exclusive = get_object(observer, "users", EXCLUSIVE, "user")
+    refs = {ref["oid"] for ref in exclusive.get("parentOrgRef", [])}
+    check(WORKFORCE in refs and ACADEMY not in refs, "exclusive person's org links incorrect")
+    # Valid mutation on synthetic data only. An unexpected success is a lab failure.
+    patch = {"objectModification": {"itemDelta": {
+        "modificationType": "replace", "path": "fullName", "value": "UNEXPECTED LAB WRITE"
+    }}}
+    denied(reviewer, f"users/{SHARED}", patch)
+    denied(observer, f"users/{SHARED}", patch)
+    print("PASS: scoped REST visibility, observer links and write denial")
+
+
+def main():
+    reviewer = ("marty-lab-academy-reviewer", getpass.getpass("Lab reviewer password: "))
+    observer = ("marty-lab-lifecycle-observer", getpass.getpass("Lab observer password: "))
+    check(reviewer[1] and observer[1], "both lab passwords are required")
+    qualify(reviewer, observer)
+
+
+if __name__ == "__main__":
+    main()

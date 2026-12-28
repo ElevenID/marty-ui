@@ -52,6 +52,52 @@ controlled break-glass recovery distinct from user login.
   an explicit rollback plan and remove old CRUD, SCIM only where equivalent
   coverage is proven, and duplicated UI after acceptance.
 
+## Shadow observation and governance candidate
+
+The Organization service now contains a read-only midPoint client using
+the existing workspace HTTP client. It deliberately has no startup wiring,
+configuration switch, writer, or membership-provider implementation.
+The caller must supply already-mapped person and organization OIDs; the
+client checks both response OIDs and inspects effective parent-organization
+references. A missing or filtered reference yields `NotReported`, never a
+deletion. The result does not grant permissions, prove direct assignment,
+establish account activation, or identify a login subject. HTTP denial,
+not-found, invalid responses and dependency failures are explicit failures.
+The two reads are not an atomic snapshot; they cannot qualify revocation.
+
+The lab includes a scoped REST reviewer role and a separate technical
+observer role, both read-only. Dynamic manager relations and item-level
+allowlists avoid granting a reviewer access to a shared person's other
+affiliations. The observer is a trusted service identity, not a login
+provider or a tenant user. The live lab must verify the authorization
+semantics; the fixtures are not production roles.
+
+Before enabling any lifecycle writes, qualify these invariants:
+
+1. A unique retained identity mapping links provider instance and OID to
+   Marty organization/principal IDs; verified issuer/subject links are
+   owned by Marty, not inferred from email or midPoint name.
+2. Every governed change affecting an existing membership is admitted
+   through the same local transaction/authorization fence as protected
+   writes. Stage an intention and durably fence affected local permissions
+   before allowing the remote change. Use the existing outbox machinery;
+   no independent midPoint database writer or second event-bus service.
+3. A timeout, missing object, ambiguous version, failed delivery, or restart
+   must leave the affected change fenced until a trusted reconciliation
+   proves the result. Never restore permissions based on an unversioned
+   observation or guess whether a remote mutation committed.
+4. Direct midPoint UI mutations, automatic provisioning and privileged
+   maintenance must not bypass that protocol. Qualify native approval
+   workflows as staged requests rather than direct lifecycle commits.
+   If that cannot be demonstrated, keep current local mutation authority
+   and do not activate midPoint-backed enforcement.
+
+The console read role intentionally omits search, global shared-person
+modification, assignment operations and credentials. In particular, a
+selector on the shared person alone is insufficient to scope assignment
+writes to one organization. Target-scoped assignment operations and
+the native console navigation/theme must be qualified separately.
+
 ## License and packaging
 
 Use upstream midPoint 4.11.2 under EUPL-1.2-or-later; preserve notices and

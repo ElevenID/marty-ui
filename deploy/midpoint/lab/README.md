@@ -28,15 +28,34 @@ disposable storage rather than rerunning schema creation on unknown state.
 Open http://127.0.0.1:18080/midpoint/ after startup. Retrieve the randomly
 generated administrator initial password from the private container logs
 (search for "Administrator initial password"), change it immediately, and do
-not upload logs or credentials. Import the three XML files in numerical order
+not upload logs or credentials. Import the eight XML files in numerical order
 via the native object import UI. They are independently authored synthetic
 objects, not a production schema or a security policy.
 
-Confirm the same user has two ordinary organization assignments, remove one
-assignment and verify the other survives. Record startup time, service memory
-and CPU with Docker stats. This validates structure only: before using any
-shared installation, implement and exercise explicit organization-scoped
-authorization, including cross-organization negative tests.
+Confirm the same user has two ordinary organization assignments. Before removing
+either link, qualify the read-only REST role candidates:
+
+- The reviewer manages Academy only. It can get a shared person's name, but
+  cannot read their assignments, other organization references, credentials,
+  or the Workforce-only user. It has no REST mutation or proxy authorization.
+- The separate technical observer manages both synthetic organizations. It
+  can observe effective organization references and resolve the two orgs;
+  this global visibility is never delegated to a tenant administrator.
+- Set distinct temporary passwords for the two test accounts in the native
+  admin console. Do not grant additional roles or reuse administrator
+  credentials to make the checks pass. Ensure any automatic role assignments
+  are included in the qualification.
+- Run `python3 check-governance.py` and enter the two passwords when prompted.
+  The script is loopback-only and attempts denied changes to the synthetic
+  shared user's name. If a write unexpectedly succeeds, stop and discard
+  the lab. A 401, redirect, or server error is not an authorization pass.
+
+Then remove one assignment as the lab administrator and verify the other
+survives. Restore the original assignments before rerunning the smoke test.
+These are REST read-role candidates only, not admitted UI or write roles.
+ Record startup time, service memory
+and CPU with Docker stats. This does not qualify tenant console login, search, assignment writes, or the
+Marty revocation fence. Do not use these roles in a shared deployment.
 
 Stop with `docker compose down`. Only when the disposable data is no longer
 needed, `docker compose down --volumes` removes the two lab volumes. Unset
@@ -48,3 +67,8 @@ upstream native repository initialization workflow (4.11 requires explicit
 schema setup); see [upstream container instructions](https://docs.evolveum.com/midpoint/get-started/install/containers/).
 No Marty service, gateway, authentication provider, production Compose file,
 or CI workflow is changed by the lab.
+
+
+Reference: [4.11 authorization configuration](https://docs.evolveum.com/midpoint/reference/support-4.11/security/authorization/configuration/),
+[org relation selectors](https://docs.evolveum.com/midpoint/reference/master/security/authorization/configuration/selectors/orgRelation/),
+[REST service authorizations](https://docs.evolveum.com/midpoint/reference/master/security/authorization/service/).

@@ -22,6 +22,7 @@ mod locked_membership;
 pub mod machine_authorization;
 pub mod machine_registry;
 pub mod machine_use_access;
+pub mod midpoint;
 pub mod migration;
 pub mod offline_audit;
 mod offline_audit_http;
