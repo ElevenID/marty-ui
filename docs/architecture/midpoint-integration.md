@@ -69,8 +69,9 @@ The lab includes a scoped REST reviewer role and a separate technical
 observer role, both read-only. Dynamic manager relations and item-level
 allowlists avoid granting a reviewer access to a shared person's other
 affiliations. The observer is a trusted service identity, not a login
-provider or a tenant user. The live lab must verify the authorization
-semantics; the fixtures are not production roles.
+provider or a tenant user. The live lab verified the candidate REST read/denial semantics; the fixtures
+are not production roles. Native UI, search and target-scoped writes remain
+unqualified.
 
 Before enabling any lifecycle writes, qualify these invariants:
 
@@ -190,6 +191,45 @@ provably exclusive governance writer rather than inventing a local CAS.
 Do not enable console writes, remote dispatch, controlled release or
 re-enrollment, or switch lifecycle authority while these gates remain open.
 
+## Live qualification checkpoint (2026-12-28)
+
+Independent standard-runner [run 52382947713](https://github.com/ElevenID/marty-ui/actions/runs/52382947713)
+started midPoint and PostgreSQL, reached authenticated REST in 40.7 seconds
+after starting the application, and imported all eight synthetic fixtures.
+The first probe exposed Prism JSON's singleton multi-valued representation.
+The Python checker and Rust observation/reconciliation readers now accept
+objects and arrays for those fields, while rejecting malformed values.
+
+Fresh [run 52383324412](https://github.com/ElevenID/marty-ui/actions/runs/52383324412)
+reached authenticated REST in 35.5 seconds, imported all eight fixtures,
+and passed scoped visibility, cross-organization isolation, observer links
+and negative write checks. The conditional probe stopped before its first
+write because the stock 4.11.2 GET provided no strong ETag. This is a real
+qualification failure, not evidence that stale writes are safe or that
+every upstream API lacks a conditional operation. The existing local
+authorization fence and the no-dispatch decision remain intact.
+
+### Next qualification priority: native lifecycle, not another CRUD engine
+
+Prefer midPoint-native assignment requests, approval and provisioning
+configuration over a new custom Marty-to-midPoint write engine. Determine
+whether a native approval/provisioning stage can insist on a durable Marty
+fence acknowledgement before committing an access-affecting governance
+change. Evaluate retries, rejected approval, administrator bypass, process
+restart, concurrent changes and a second organization surviving removal.
+Use upstream-supported resource mappings and reconciliation rather than
+a custom event bus whenever they satisfy those requirements. A notification
+or periodic sync alone must not qualify as the fence.
+
+If an unavoidable direct REST write remains, investigate an upstream
+conditional modify feature at the model/repository boundary first. An
+optimistic-locking version internally does not establish an atomic REST
+precondition. Do not expose an unqualified writer, implement a second
+lifecycle UI, or accept a proxy-side GET-then-PATCH as CAS. Retain local
+mutation authority until the native lifecycle path passes the same fence
+invariants above. The console's tenant-scoped write/search and login tests
+remain separate, as does Marty provider selection.
+
 ## License and packaging
 
 Use upstream midPoint 4.11.2 under EUPL-1.2-or-later; preserve notices and
@@ -203,8 +243,9 @@ original configuration rather than copying vendor documentation.
 
 ## Milestones
 
-1. **Lab**: upstream version, private database, synthetic multi-org fixtures.
-   Static checks first, actual startup/import and measurements pending.
+1. **Lab**: startup and synthetic imports passed on stock 4.11.2, scoped
+   governance passed; conditional write blocked. See live qualification below.
+   Resource measurements and native console qualification remain pending.
 2. Consolidate existing membership clients out of Flow; keep MMF's existing
    trait and service contracts; prove unchanged behavior on main.
 3. Qualify midPoint organizational archetypes, scoped administrative roles,
