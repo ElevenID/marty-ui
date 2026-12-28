@@ -185,6 +185,31 @@ for public/confidential client examples, provider requirements and separate
 beta/production inputs. This fresh-install selection does not migrate an
 existing issuer or installed user identities.
 
+## Policy certificate revocation evidence
+
+For a fresh installation, add the following entry to the `secret_files`
+object in the private `--settings-file` input.
+
+```json
+{
+  "schema": "elevenid.installer-application-settings/v1",
+  "secret_files": {
+    "policy_certificate_revocation": "/absolute/private/evidence.json"
+  }
+}
+```
+
+Use the [scoped evidence format](../integrations/oid4vcgo/README.md#provisioning-mdoc-certificate-revocation-evidence).
+The installer accepts up to 65,536 bytes in a private file with mode `0600`
+under a directory with mode `0700`. It checks the CRL and OCSP encodings,
+pins the exact bytes, and mounts the retained copy only for Policy. Omit
+the key to leave the evidence file and digest unset.
+
+This selection is immutable. Editing the source after import has no effect.
+Plan replacement before expiration. For frequent refreshes or larger files,
+use the direct Compose or Helm delivery paths. Never overwrite retained files.
+Core validates issuer scope, signatures and freshness at verification time.
+
 ## External PostgreSQL with external OIDC
 
 Pair `--external-postgres-file /absolute/private/postgres.json` with the fresh

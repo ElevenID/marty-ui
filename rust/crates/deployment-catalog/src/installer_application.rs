@@ -474,6 +474,8 @@ fn start_inner(
             &installation.join("evidence/selfhost-tls-kms.env.fragment"),
         )?
     };
+    let settings = state.with_inspection(crate::installer_settings::load)?;
+    let revocation = settings.as_ref().is_some_and(|s| s.has_revocation());
     let env = installer_application_env::render_selected(
         &bundle_text(bundle, ".env.selfhost.production.example", 16384)?,
         &bundle_text(bundle, "docker-compose.yml", 262144)?,
@@ -482,9 +484,7 @@ fn start_inner(
         images,
         foundation.as_ref(),
         Some(&hosting),
-        state
-            .with_inspection(crate::installer_settings::load)?
-            .as_ref(),
+        settings.as_ref(),
         external_oidc
             .as_ref()
             .map(|selection| &selection.configuration.external_oidc),
@@ -659,6 +659,12 @@ fn start_inner(
             .files
             .push(bundle_bound(bundle, crate::installer_postgres::LAYER)?);
     }
+    if revocation {
+        inputs.files.push(bundle_bound(
+            bundle,
+            crate::installer_settings::REVOCATION_LAYER,
+        )?);
+    }
     if let Some(selection) = &features {
         selection.bind_inputs(&mut inputs)?;
         selection.append_layers(&mut inputs, bundle)?;
@@ -736,6 +742,12 @@ fn start_inner(
         maintenance_inputs
             .files
             .push(bundle_bound(bundle, crate::installer_postgres::LAYER)?);
+    }
+    if revocation {
+        maintenance_inputs.files.push(bundle_bound(
+            bundle,
+            crate::installer_settings::REVOCATION_LAYER,
+        )?);
     }
     if let Some(selection) = &features {
         selection.bind_inputs(&mut maintenance_inputs)?;

@@ -3975,6 +3975,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "marty-certificate-evidence"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "der 0.7.10",
+ "marty-crypto",
+ "serde",
+ "serde_json",
+ "uuid",
+ "x509-cert 0.2.5",
+]
+
+[[package]]
 name = "marty-ci-execution"
 version = "0.1.0"
 dependencies = [
@@ -4267,6 +4280,7 @@ dependencies = [
  "icu_normalizer",
  "libc",
  "marty-acme-client",
+ "marty-certificate-evidence",
  "marty-crypto",
  "marty-managed-key-reference",
  "marty-openbao-http",
@@ -5047,6 +5061,7 @@ dependencies = [
  "hex",
  "isomdl",
  "marty-api-key-policy",
+ "marty-certificate-evidence",
  "marty-credential-template",
  "marty-crypto",
  "marty-flow",

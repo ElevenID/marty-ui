@@ -37,6 +37,10 @@ postgres_image=$(jq -er '.postgres' ../contracts/platform-test-database.json)
 [[ "$postgres_image" =~ ^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$ ]]
 MARTY_PLATFORM_TEST_POSTGRES_IMAGE="$(bash "$(dirname "${BASH_SOURCE[0]}")/pull-pinned-dockerhub-image.sh" "$postgres_image")"
 export MARTY_PLATFORM_TEST_POSTGRES_IMAGE
+# PR acceptance can use an issuance-only image. The merge queue builds the full runtime.
+if [[ "${GITHUB_EVENT_NAME:-}" == merge_group ]]; then
+  bash "$(dirname "${BASH_SOURCE[0]}")/smoke-policy-revocation.sh"
+fi
 selfhost_log=$(mktemp "${RUNNER_TEMP:?}/selfhost-acceptance.XXXXXX")
 trap 'rm -f -- "$selfhost_log"' EXIT
 export MARTY_PLATFORM_SCHEMA_TEST=1
