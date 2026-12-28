@@ -1,40 +1,18 @@
 //! Operator-provisioned public evidence. No wallet or TrustProfile field
 //! supplies a file name, network destination or revocation decision.
-use std::{collections::BTreeMap, ffi::OsString, fs::File, io::Read, sync::OnceLock};
+use std::{ffi::OsString, fs::File, io::Read, sync::OnceLock};
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
-use der::Decode;
+use marty_certificate_evidence::{Evidence, MAX_BYTES};
 use marty_verification::certificate_policy::ResolvedCertificatePolicy;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
-use x509_cert::crl::CertificateList;
 
 use crate::{PresentationVerificationError, ResolvedTrustProfile};
 
 pub(crate) const FILE_ENV: &str = "PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE";
 const SHA256_ENV: &str = "PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256";
-const MAX_BYTES: usize = 8 * 1024 * 1024;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    organization_id: Uuid,
-    trust_profile_id: Uuid,
-    #[serde(default)]
-    crls: Vec<String>,
-    #[serde(default)]
-    ocsp_responses: Vec<String>,
-}
 
 #[derive(Default)]
-struct Material {
-    crls: Vec<Vec<u8>>,
-    ocsp: Vec<Vec<u8>>,
-}
-
-#[derive(Default)]
-pub(crate) struct Snapshot(BTreeMap<(Uuid, Uuid), Material>);
+pub(crate) struct Snapshot(Evidence);
 
 // One immutable snapshot across Flow binding, verification and owner refresh.
 // A restart rotates evidence. Core's material digest invalidates old bindings.
@@ -72,52 +50,10 @@ fn load_from(path: Option<OsString>, digest: Option<OsString>) -> Result<Snapsho
     parse(&bytes)
 }
 
-fn decode(values: Vec<String>) -> Result<Vec<Vec<u8>>, ()> {
-    if values.len() > 32 {
-        return Err(());
-    }
-    values
-        .into_iter()
-        .map(|value| {
-            let der = STANDARD.decode(value).map_err(|_| ())?;
-            if der.is_empty() || der.len() > 2 * 1024 * 1024 {
-                return Err(());
-            }
-            Ok(der)
-        })
-        .collect()
-}
-
 fn parse(bytes: &[u8]) -> Result<Snapshot, ()> {
-    if bytes.len() > MAX_BYTES {
-        return Err(());
-    }
-    let entries: Vec<Entry> = serde_json::from_slice(bytes).map_err(|_| ())?;
-    if entries.is_empty() || entries.len() > 1024 {
-        return Err(());
-    }
-    let mut result = Snapshot::default();
-    for entry in entries {
-        let key = (entry.organization_id, entry.trust_profile_id);
-        if key.0.is_nil() || key.1.is_nil() || result.0.contains_key(&key) {
-            return Err(());
-        }
-        let crls = decode(entry.crls)?;
-        let ocsp = decode(entry.ocsp_responses)?;
-        if crls.is_empty() && ocsp.is_empty() {
-            return Err(());
-        }
-        // Reject malformed files during startup. Only Core can authenticate
-        // an observation against the actual chain and verification time.
-        for crl in &crls {
-            CertificateList::from_der(crl).map_err(|_| ())?;
-        }
-        for response in &ocsp {
-            marty_crypto::ocsp::parse_ocsp_response(response).map_err(|_| ())?;
-        }
-        result.0.insert(key, Material { crls, ocsp });
-    }
-    Ok(result)
+    marty_certificate_evidence::parse(bytes)
+        .map(Snapshot)
+        .map_err(|_| ())
 }
 
 impl Snapshot {
@@ -136,7 +72,7 @@ impl Snapshot {
                     .as_array()
                     .is_some_and(|methods| methods.iter().any(|value| value == method))
         };
-        let material = self.0.get(&(profile.organization_id, profile.id));
+        let material = self.0.get(profile.organization_id, profile.id);
         let crl = enabled("check_crl", "CRL");
         let ocsp = enabled("check_ocsp", "OCSP");
         let crls = material.filter(|_| crl).map(|m| &m.crls);
@@ -162,8 +98,10 @@ impl Snapshot {
 mod tests {
     use super::*;
     use crate::certificate_policy::{binding, public_fixture_profile, resolve_with_snapshot};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
     use serde_json::{json, Value};
     use time::OffsetDateTime;
+    use uuid::Uuid;
 
     // Public vectors from marty-core 2fa01b35, marty-crypto/tests/fixtures/
     // {crl,ocsp}_authenticated_public.json, re-encoded as PEM and base64 DER.

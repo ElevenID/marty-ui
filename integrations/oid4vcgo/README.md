@@ -391,10 +391,12 @@ export MARTY_POLICY_REVOCATION_SHA256="$(sha256sum "$MARTY_POLICY_REVOCATION_SOU
 
 Keep the file readable by the Policy container user. Recreate
 `presentation-policy` with the updated pair on rotation. The overlay is
-for direct Compose use. The managed installer's fixed mount list excludes it.
+for direct Compose use. For a fresh managed installation, use the
+[installer settings](../../docs/compose-installer.md#policy-certificate-revocation-evidence)
+to import an immutable snapshot of up to 64 KiB.
 For Kubernetes use the [Helm instructions](../../deploy/helm/marty/README.md#optional-certificate-revocation-evidence).
 
-Both integrations set `PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256`
+All three deployment paths set `PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256`
 to the lowercase hex digest of the exact mounted bytes. Direct file-only
 configurations remain supported. A digest without a file, a changed byte
 or malformed evidence fails startup. Core still verifies signatures,

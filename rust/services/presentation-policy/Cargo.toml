@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+marty-certificate-evidence = { path = "../../crates/certificate-evidence" }
 # Public CRL decoding only; do not inherit the workspace certificate builder.
 x509-cert = { version = "=0.2.5", default-features = false }
 der.workspace = true
