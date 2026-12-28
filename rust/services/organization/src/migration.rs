@@ -48,6 +48,9 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
     sqlx::raw_sql(include_str!("../migrations/0008_delegation_use_policy.sql"))
         .execute(&mut *transaction)
         .await?;
+    sqlx::raw_sql(include_str!("../migrations/0012_midpoint_shadow_mapping.sql"))
+        .execute(&mut *transaction)
+        .await?;
     validate_connection(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
@@ -89,6 +92,7 @@ async fn validate_connection(
         "agent_enrollment_challenges",
         "agent_enrollment_outcomes",
         "agent_enrollment_invalidations",
+        "midpoint_object_mappings",
     ];
     let table_rows = sqlx::query(
         "SELECT table_name FROM information_schema.tables WHERE table_schema='organization_service'",
@@ -116,6 +120,10 @@ async fn validate_connection(
         ("roles", "is_default_for_new_members"),
         ("policy_sets", "cedar_schema_version"),
         ("audit_events", "metadata"),
+        ("midpoint_object_mappings", "instance_id"),
+        ("midpoint_object_mappings", "remote_oid"),
+        ("midpoint_object_mappings", "organization_id"),
+        ("midpoint_object_mappings", "principal_id"),
     ];
     let column_rows = sqlx::query(
         "SELECT table_name, column_name FROM information_schema.columns \

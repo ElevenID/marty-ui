@@ -37,6 +37,7 @@ pub enum EffectiveOrgLink {
 }
 
 pub struct MidpointClient {
+    instance_id: Uuid,
     client: Client,
     base: Url,
     username: String,
@@ -69,9 +70,16 @@ struct OrgResponse {
 impl MidpointClient {
     /// Credentials belong to a dedicated technical account, never an end user.
     /// Plain HTTP is limited to numeric loopback for the disposable local lab.
-    pub fn new(base: Url, username: String, password: String) -> Result<Self, MidpointError> {
-        if !(base.scheme() == "https"
-            || (base.scheme() == "http" && matches!(base.host_str(), Some("127.0.0.1" | "[::1]"))))
+    pub fn new(
+        instance_id: Uuid,
+        base: Url,
+        username: String,
+        password: String,
+    ) -> Result<Self, MidpointError> {
+        if instance_id.is_nil()
+            || !(base.scheme() == "https"
+                || (base.scheme() == "http"
+                    && matches!(base.host_str(), Some("127.0.0.1" | "[::1]"))))
             || base.host().is_none()
             || !base.username().is_empty()
             || base.password().is_some()
@@ -91,11 +99,17 @@ impl MidpointClient {
             .build()
             .map_err(|_| MidpointError::Configuration)?;
         Ok(Self {
+            instance_id,
             client,
             base,
             username,
             password,
         })
+    }
+
+    #[must_use]
+    pub const fn instance_id(&self) -> Uuid {
+        self.instance_id
     }
 
     async fn get<T: serde::de::DeserializeOwned>(
@@ -140,7 +154,7 @@ impl MidpointClient {
     /// Verifies the explicit organization OID exists and observes the person's
     /// effective parentOrgRef. Nested/manager relationships are not translated
     /// into Marty roles; they require separate governance qualification.
-    pub async fn observe_org_link(
+    pub(crate) async fn observe_org_link(
         &self,
         person: Uuid,
         organization: Uuid,
@@ -235,7 +249,12 @@ mod tests {
             "https://midpoint.example/midpoint/ws/",
         ] {
             assert!(matches!(
-                MidpointClient::new(Url::parse(url).unwrap(), "reader".into(), "secret".into()),
+                MidpointClient::new(
+                    Uuid::from_u128(1),
+                    Url::parse(url).unwrap(),
+                    "reader".into(),
+                    "secret".into()
+                ),
                 Err(MidpointError::Configuration)
             ));
         }

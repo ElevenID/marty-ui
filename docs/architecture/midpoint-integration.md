@@ -57,7 +57,7 @@ controlled break-glass recovery distinct from user login.
 The Organization service now contains a read-only midPoint client using
 the existing workspace HTTP client. It deliberately has no startup wiring,
 configuration switch, writer, or membership-provider implementation.
-The caller must supply already-mapped person and organization OIDs; the
+The shadow repository supplies already-mapped person and organization OIDs; the
 client checks both response OIDs and inspects effective parent-organization
 references. A missing or filtered reference yields `NotReported`, never a
 deletion. The result does not grant permissions, prove direct assignment,
@@ -97,6 +97,43 @@ modification, assignment operations and credentials. In particular, a
 selector on the shared person alone is insufficient to scope assignment
 writes to one organization. Target-scoped assignment operations and
 the native console navigation/theme must be qualified separately.
+
+## Retained mapping checkpoint
+
+Migration 0012 adds an append-only object mapping table in the existing
+Organization database; numbers 0009–0011 remain reserved for #2253. The
+single typed table reserves each object OID uniquely per midPoint instance;
+a local organization and a canonical principal each map to one object in
+that instance. The instance UUID is assigned by the trusted deployment
+operator and must change when replacing the identity repository, not when
+merely changing its URL. The client is bound to that explicit instance.
+
+The operator-only repository method takes an exact existing member ID,
+organization UUID and canonical v4 principal UUID, locks that local
+membership, and records both mappings in one transaction. It never
+overwrites conflicts, creates members, binds OIDC subjects, or grants
+permissions. A shared canonical principal can map to the same midPoint
+person across multiple organizations. Legacy noncanonical IDs require a
+reviewed migration before mapping; the mapper is not evidence that an
+existing UUID is canonical. No login claim or email is accepted as proof.
+The verified identity-link ownership and installer flows in #2253 remain
+separate. No remote endpoint or startup sync calls the mapper.
+
+Shadow observation resolves the current member and both object mappings in
+one database query within the selected instance before calling midPoint.
+Its local status and remote link are diagnostics, not an atomic snapshot or
+an authorization decision. Retain mappings after local deletion to avoid
+silent OID reassignment; deliberate retirement, privacy retention and
+instance replacement require an approved operator procedure before cutover.
+The additive migration and PostgreSQL tests are not installed qualification.
+Run the existing repository test target against a **disposable** database:
+`cargo test -p marty-organization --test postgres_integration midpoint_mapping`
+from `rust/`, with `ORGANIZATION_POSTGRES_TEST_URL` set to that database.
+The fixture retains synthetic tombstones; never run it on production data.
+
+The next step is a durable staged-write/reconciliation protocol using the
+existing membership lock and outbox. Do not dispatch remote mutations or
+enable native console writes while that fence remains unimplemented.
 
 ## License and packaging
 
