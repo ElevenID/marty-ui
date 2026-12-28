@@ -9,8 +9,8 @@ use marty_flow::{
         EvaluatePresentationRequest, PolicyRevision,
     },
     CredentialTemplateProvider, FlowProviderError, FlowProviderRegistry,
-    GrpcCredentialTemplateProvider, GrpcPresentationPolicyProvider,
-    PresentationEvaluationRequest, PresentationPolicyProvider,
+    GrpcCredentialTemplateProvider, GrpcPresentationPolicyProvider, PresentationEvaluationRequest,
+    PresentationPolicyProvider,
 };
 use marty_service_runtime::tenant_membership::{
     organization_proto::organization_service_client::OrganizationServiceClient,

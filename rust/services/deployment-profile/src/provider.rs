@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use marty_service_runtime::tenant_membership::{GrpcTenantMembershipProvider, MembershipClientError};
+use marty_service_runtime::tenant_membership::{
+    GrpcTenantMembershipProvider, MembershipClientError,
+};
 use mmf_security::TenantMembershipProvider;
 
 use crate::{DeploymentError, DeploymentServiceConfig};
@@ -21,9 +23,13 @@ pub async fn tenant_membership_provider(
                 MembershipClientError::KeylessConnection => {
                     "Organization keyless gRPC connection is unavailable"
                 }
-                MembershipClientError::Configuration => "Organization gRPC configuration is invalid",
+                MembershipClientError::Configuration => {
+                    "Organization gRPC configuration is invalid"
+                }
                 MembershipClientError::Channel => "Organization gRPC channel is invalid",
-                MembershipClientError::InvalidToken => "Organization service authentication is invalid",
+                MembershipClientError::InvalidToken => {
+                    "Organization service authentication is invalid"
+                }
             };
             DeploymentError::Dependency(message.into())
         })?,
