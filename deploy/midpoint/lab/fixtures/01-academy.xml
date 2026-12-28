@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<org xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+     oid="a72e1eea-0545-4be2-a723-aad6868b6891">
+    <name>marty-lab-academy</name>
+    <displayName>Lab Academy</displayName>
+</org>
