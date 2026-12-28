@@ -156,10 +156,39 @@ is qualified. Existing authorization contracts are unchanged for unstaged
 members; the new foreign key and role guards require database/concurrency
 qualification.
 
-Next: qualify a target-scoped midPoint assignment delta, version/concurrency
-evidence, a durable dispatcher and reconciliation receipt, before considering
-a controlled release or re-enrollment. Do not enable console writes, remote
-dispatch, or switch lifecycle authority while these gates remain open.
+## Versioned assignment plans and readbacks
+
+Migration 0014 retains the first observed direct ordinary organization
+assignment ID, opaque object version and optional strong ETag for each
+staged intent. Retrying preparation returns the retained candidate instead of
+silently targeting a replacement assignment. Missing/ambiguous assignment
+data, manager relations, duplicate IDs and mismatched people are not admitted.
+A candidate delta deletes only that assignment container; it is inspectable
+but is **not** authorized for dispatch. Readbacks are append-only diagnostics:
+unchanged, still reported, changed, or not reported. The latter is not a
+completion receipt or proof of a committed mutation. The local fence stays
+in place in every case; no snapshot or credential is persisted.
+
+The upstream [REST modify operation](https://docs.evolveum.com/midpoint/reference/master/interfaces/rest/operations/modify-op-rest/)
+documents item deltas, but does not establish an atomic REST version
+precondition. The [Prism delta semantics](https://docs.evolveum.com/midpoint/devel/prism/concepts/deltas/)
+allow ID-only container deletion without checking value contents. A stale ID
+must not become a write against a changed target. Do not assume a GET version
+or an HTTP header implies server-side compare-and-swap.
+
+The isolated lab checker now has an explicit conditional revocation probe:
+require a strong ETag before the first write, change a synthetic description
+to make the token obsolete, require a stale assignment deletion to be refused
+with unchanged state, then require the fresh exact delete to preserve the
+other organization. No production mutation code uses this probe. A successful
+sequential probe is only preliminary evidence; qualify concurrent changes,
+timeouts, native governance authorization and durable delivery before
+admitting a dispatcher. If the stock API lacks the precondition, investigate
+a narrow upstream-supported conditional-write extension or an equivalent
+provably exclusive governance writer rather than inventing a local CAS.
+
+Do not enable console writes, remote dispatch, controlled release or
+re-enrollment, or switch lifecycle authority while these gates remain open.
 
 ## License and packaging
 

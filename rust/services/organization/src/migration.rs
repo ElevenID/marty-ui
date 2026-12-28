@@ -58,6 +58,11 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
     ))
     .execute(&mut *transaction)
     .await?;
+    sqlx::raw_sql(include_str!(
+        "../migrations/0014_midpoint_revocation_plans.sql"
+    ))
+    .execute(&mut *transaction)
+    .await?;
     validate_connection(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
@@ -101,6 +106,8 @@ async fn validate_connection(
         "agent_enrollment_invalidations",
         "midpoint_object_mappings",
         "midpoint_revocation_intents",
+        "midpoint_revocation_plans",
+        "midpoint_revocation_readbacks",
     ];
     let table_rows = sqlx::query(
         "SELECT table_name FROM information_schema.tables WHERE table_schema='organization_service'",

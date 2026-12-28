@@ -72,3 +72,16 @@ or CI workflow is changed by the lab.
 Reference: [4.11 authorization configuration](https://docs.evolveum.com/midpoint/reference/support-4.11/security/authorization/configuration/),
 [org relation selectors](https://docs.evolveum.com/midpoint/reference/master/security/authorization/configuration/selectors/orgRelation/),
 [REST service authorizations](https://docs.evolveum.com/midpoint/reference/master/security/authorization/service/).
+
+### Conditional assignment-write qualification
+
+After passing the read-only governance check and restoring the **fresh synthetic**
+fixture, run `python3 check-governance.py --qualify-conditional-revoke`.
+This explicitly modifies the disposable shared user's description and, only
+if the stale-token probe succeeds, removes its Academy assignment. The script
+will refuse to write if no strong ETag is supplied. A stale token that is not
+rejected, changed scope, or unexpected response fails qualification; discard
+that lab rather than retrying the mutation. The Workforce assignment must
+survive. Use the lab administrator only for the synthetic test; this is not
+an admitted write credential, concurrency proof, or production dispatcher.
+Recreate the disposable fixture before any further governance qualification.

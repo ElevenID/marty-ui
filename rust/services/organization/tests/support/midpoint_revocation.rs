@@ -272,6 +272,62 @@ async fn staged_revocation_is_atomic_idempotent_and_tenant_bound_when_configured
         MemberStatus::Active
     );
 
+    // Retain the first versioned plan and append diagnostic readbacks without
+    // ever releasing the local membership. The fake server only exposes GET.
+    let org_oids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT remote_oid FROM organization_service.midpoint_object_mappings
+         WHERE instance_id=$1 AND organization_id IN ($2,$3) ORDER BY organization_id=$2 DESC",
+    ).bind(instance).bind(a).bind(b).fetch_all(&pool).await.unwrap();
+    let (academy, workforce) = (org_oids[0], org_oids[1]);
+    let snapshot = Arc::new(tokio::sync::RwLock::new(serde_json::json!({"user": {
+        "oid": remote_person, "version": "7",
+        "assignment": [
+            {"@id":5,"targetRef":{"oid":academy,"type":"c:OrgType"}},
+            {"@id":6,"targetRef":{"oid":workforce,"type":"c:OrgType"}}
+        ],
+        "parentOrgRef": [{"oid":academy},{"oid":workforce}]
+    }})));
+    let shared = snapshot.clone();
+    let router = axum::Router::new().route(
+        "/midpoint/ws/rest/users/{oid}",
+        axum::routing::get(move |axum::extract::Path(oid): axum::extract::Path<Uuid>| {
+            let shared = shared.clone();
+            async move {
+                assert_eq!(oid, remote_person);
+                let document = shared.read().await.clone();
+                ([(axum::http::header::ETAG, "\"candidate\"")], axum::Json(document))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    marty_service_runtime::install_tls_crypto_provider();
+    let client = marty_organization::midpoint::MidpointClient::new(
+        instance, url::Url::parse(&format!("http://{address}/midpoint/ws/rest/")).unwrap(),
+        "observer".into(), "synthetic".into(),
+    ).unwrap();
+    let candidate = application.store().prepare_midpoint_revocation(&client, command.operation_id).await.unwrap();
+    assert_eq!(candidate.assignment_id, 5);
+    assert_eq!(candidate.observed_version, "7");
+    assert_eq!(candidate.candidate_etag.as_deref(), Some("\"candidate\""));
+    let unchanged = application.store().readback_midpoint_revocation(&client, command.operation_id).await.unwrap();
+    assert_eq!(unchanged.result, marty_organization::midpoint_reconciliation::ReadbackResult::Unchanged);
+    *snapshot.write().await = serde_json::json!({"user": {
+        "oid": remote_person, "version": "8",
+        "assignment": [{"@id":6,"targetRef":{"oid":workforce,"type":"c:OrgType"}}],
+        "parentOrgRef": [{"oid":workforce}]
+    }});
+    assert_eq!(application.store().prepare_midpoint_revocation(&client, command.operation_id).await.unwrap(), candidate);
+    let absent = application.store().readback_midpoint_revocation(&client, command.operation_id).await.unwrap();
+    assert_eq!(absent.result, marty_organization::midpoint_reconciliation::ReadbackResult::NotReported);
+    let receipt_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM organization_service.midpoint_revocation_readbacks WHERE operation_id=$1",
+    ).bind(command.operation_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(receipt_count, 2);
+    assert!(application.store().save_member(&restored).await.is_err());
+    server.abort();
+
     // Retain synthetic intent and fenced member until the disposable test DB
     // is removed. The second org has no intent and can be deleted normally.
     application.store().delete_organization(b).await.unwrap();
