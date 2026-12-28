@@ -20,6 +20,9 @@ use time::OffsetDateTime;
 #[path = "support/membership_approval.rs"]
 mod membership_approval;
 
+#[path = "support/midpoint_revocation.rs"]
+mod midpoint_revocation;
+
 #[tokio::test]
 async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured() {
     let Ok(database_url) = std::env::var("ORGANIZATION_POSTGRES_TEST_URL") else {

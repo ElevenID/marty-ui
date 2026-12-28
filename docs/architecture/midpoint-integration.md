@@ -131,9 +131,35 @@ Run the existing repository test target against a **disposable** database:
 from `rust/`, with `ORGANIZATION_POSTGRES_TEST_URL` set to that database.
 The fixture retains synthetic tombstones; never run it on production data.
 
-The next step is a durable staged-write/reconciliation protocol using the
-existing membership lock and outbox. Do not dispatch remote mutations or
-enable native console writes while that fence remains unimplemented.
+## Staged revocation checkpoint
+
+Migration 0013 and the internal application method stage a single existing
+mapped membership revocation. The authenticated organization owner is
+re-authorized with the existing locked membership/role permission check;
+API keys and owner self-revocation are rejected. The method locks the target
+member and organization, resolves only the retained OID mappings, and commits
+a deactivated member with no role assignments, an immutable intent, and
+the existing member-removed audit/outbox event in one transaction. Exact
+operation retries do not emit a second event. The actor is retained in the
+intent and the audit event. Cache invalidation follows the existing path.
+
+A composite foreign key from the intent to the exact deactivated member
+prevents status/identity changes or deletion of that row (including cascading
+organization deletion); the existing unique member identity prevents
+replacement by a second row. A role-insert guard locks the same member row,
+and an intent-insert guard refuses outstanding roles or mismatched mappings.
+This is an intentionally conservative first fence: it does not release a
+member on a timeout or a remote observation. There is no release, completion,
+or remote mutation path yet. Only synthetic disposable fixtures may invoke
+the method until the native assignment write and reconciliation protocol
+is qualified. Existing authorization contracts are unchanged for unstaged
+members; the new foreign key and role guards require database/concurrency
+qualification.
+
+Next: qualify a target-scoped midPoint assignment delta, version/concurrency
+evidence, a durable dispatcher and reconciliation receipt, before considering
+a controlled release or re-enrollment. Do not enable console writes, remote
+dispatch, or switch lifecycle authority while these gates remain open.
 
 ## License and packaging
 

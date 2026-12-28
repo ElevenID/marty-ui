@@ -53,6 +53,11 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
     ))
     .execute(&mut *transaction)
     .await?;
+    sqlx::raw_sql(include_str!(
+        "../migrations/0013_midpoint_revocation_intent.sql"
+    ))
+    .execute(&mut *transaction)
+    .await?;
     validate_connection(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
@@ -95,6 +100,7 @@ async fn validate_connection(
         "agent_enrollment_outcomes",
         "agent_enrollment_invalidations",
         "midpoint_object_mappings",
+        "midpoint_revocation_intents",
     ];
     let table_rows = sqlx::query(
         "SELECT table_name FROM information_schema.tables WHERE table_schema='organization_service'",
@@ -126,6 +132,9 @@ async fn validate_connection(
         ("midpoint_object_mappings", "remote_oid"),
         ("midpoint_object_mappings", "organization_id"),
         ("midpoint_object_mappings", "principal_id"),
+        ("midpoint_revocation_intents", "operation_id"),
+        ("midpoint_revocation_intents", "member_id"),
+        ("midpoint_revocation_intents", "local_status"),
     ];
     let column_rows = sqlx::query(
         "SELECT table_name, column_name FROM information_schema.columns \
@@ -246,6 +255,26 @@ async fn validate_connection(
     crate::delegation_use_policy::validate_delegation_use_policy_schema(connection)
         .await
         .map_err(|_| incompatible("delegation use policy schema or guards are missing"))?;
+    let midpoint_fence: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_constraint
+            WHERE conrelid='organization_service.midpoint_revocation_intents'::regclass
+              AND conname='midpoint_revocation_member_fence' AND contype='f'
+              AND confrelid='organization_service.members'::regclass
+              AND convalidated AND NOT condeferrable)
+          AND (SELECT count(*) FROM pg_trigger
+               WHERE NOT tgisinternal AND tgenabled='O' AND (
+                   (tgrelid='organization_service.member_roles'::regclass
+                     AND tgname='midpoint_fenced_member_role' AND tgtype=23)
+                   OR (tgrelid='organization_service.midpoint_revocation_intents'::regclass
+                     AND ((tgname='midpoint_revocation_intent_guard' AND tgtype=7)
+                       OR (tgname='midpoint_revocation_intent_immutable' AND tgtype=58)))
+               ))=3",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !midpoint_fence {
+        return Err(incompatible("midPoint revocation fence is missing"));
+    }
     Ok(())
 }
 

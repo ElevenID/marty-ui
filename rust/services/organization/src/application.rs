@@ -1806,7 +1806,7 @@ fn member_approved_event(
     )
 }
 
-fn member_removed_event(
+pub(crate) fn member_removed_event(
     member: &Member,
     now: OffsetDateTime,
 ) -> Result<OrganizationEvent, OrganizationEventError> {
