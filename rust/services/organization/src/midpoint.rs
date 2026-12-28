@@ -71,8 +71,7 @@ impl MidpointClient {
     /// Plain HTTP is limited to numeric loopback for the disposable local lab.
     pub fn new(base: Url, username: String, password: String) -> Result<Self, MidpointError> {
         if !(base.scheme() == "https"
-            || (base.scheme() == "http"
-                && matches!(base.host_str(), Some("127.0.0.1" | "[::1]"))))
+            || (base.scheme() == "http" && matches!(base.host_str(), Some("127.0.0.1" | "[::1]"))))
             || base.host().is_none()
             || !base.username().is_empty()
             || base.password().is_some()
@@ -236,11 +235,7 @@ mod tests {
             "https://midpoint.example/midpoint/ws/",
         ] {
             assert!(matches!(
-                MidpointClient::new(
-                    Url::parse(url).unwrap(),
-                    "reader".into(),
-                    "secret".into()
-                ),
+                MidpointClient::new(Url::parse(url).unwrap(), "reader".into(), "secret".into()),
                 Err(MidpointError::Configuration)
             ));
         }
