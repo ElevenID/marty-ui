@@ -83,6 +83,6 @@ if __name__ == "__main__":
     native["qualify"](ADMIN, REVIEWER, gate, requester)
     console = ("marty-lab-console-manager", os.environ["MIDPOINT_LAB_CONSOLE_PASSWORD"])
     import_fixtures("console-fixtures", 5, {console[0]: console[1]})
-    runpy.run_path(str(LAB / "check-native-console.py"))["qualify"](console)
+    runpy.run_path(str(LAB / "check-native-console.py"))["qualify"](console, OBSERVER)
     # Do not perform even synthetic writes if the scoped governance test failed.
     probe["conditional_revocation"](ADMIN)

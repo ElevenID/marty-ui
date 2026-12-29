@@ -14,10 +14,30 @@ ROOT = "http://127.0.0.1:18080/midpoint/"
 PREFIX = "b5d89432-0ac7-45a5-9977-1d761ccf100"
 
 
-def qualify(credentials):
+def qualify(credentials, observer):
+    # A shared user must be visible without revealing the other tenant's links.
     for collection, oid, key in (("users", PREFIX + "5", "user"),
                                  ("roles", PREFIX + "2", "role")):
-        probe["get_object"](credentials, collection, oid, key)
+        obj = probe["get_object"](credentials, collection, oid, key)
+        probe["check"](set(obj) <= {"oid", "@version", "@type", "@ns", "version",
+                                    "name", "fullName" if key == "user" else "displayName"},
+                       "tenant reader received private lifecycle fields")
+    shared = probe["get_object"](observer, "users", PREFIX + "5", "user")
+    refs = probe["one_or_many"]
+    for index, org in (("2", probe["ACADEMY"]), ("3", probe["WORKFORCE"])):
+        oid = PREFIX + index
+        role = probe["get_object"](observer, "roles", oid, "role")
+        tenant = probe["get_object"](observer, "orgs", org, "org")
+        for obj in (shared, role, tenant):
+            probe["check"](obj.get("version") and obj.get("activation", {}).get("effectiveStatus") == "enabled",
+                           "observer missing object version or enabled status")
+        probe["check"]([r["oid"] for r in refs(role["parentOrgRef"])] == [org],
+                       "role must belong to one exact organization")
+        assignments = [a for a in refs(shared["assignment"]) if a["targetRef"]["oid"] == oid]
+        effective = [r for r in refs(shared["roleMembershipRef"]) if r["oid"] == oid]
+        probe["check"](len(assignments) == len(effective) == 1 and assignments[0]["@id"] > 0,
+                       "observer must see direct and effective role membership")
+    print("PASS: two native roles, distinct tenant ownership and effective assignments")
     probe["denied"](credentials, "users/" + probe["EXCLUSIVE"])
     probe["denied"](credentials, "roles/" + PREFIX + "3")
     for collection, oid in (("users", PREFIX + "5"), ("roles", PREFIX + "2")):

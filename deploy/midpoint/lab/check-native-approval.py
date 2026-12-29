@@ -233,4 +233,17 @@ def qualify(admin, reviewer, gate, requester):
         else:
             print(f"Diagnostic: expected links match={links(admin) == expected}; open work items={len(open_items(admin, original[ORG]))}")
             raise SystemExit(f"FAIL: native {outcome} did not converge")
-        print(f"PASS: native {outcome} preserved expected organization links")
+        # A fresh read of a completed case must distinguish it from pending work
+        # after a lost response. A second decision must not change its outcome.
+        closed = probe["get_object"](admin, "cases", item[0], "case")
+        check(closed.get("state") == "closed" and closed.get("version") != version,
+              f"native {outcome} case did not close or advance version")
+        work = [w for w in one_or_many(closed["workItem"]) if w["@id"] == item[1]]
+        check(len(work) == 1 and work[0].get("closeTimestamp") and
+              work[0].get("output", {}).get("outcome", "").endswith("#" + outcome),
+              "closed work item did not retain its decision")
+        status = complete(gate, item, "reject" if outcome == "approve" else "approve")
+        current = probe["get_object"](admin, "cases", item[0], "case")
+        check(current == closed and links(admin) == expected and not open_items(admin, original[ORG]),
+              "replayed decision changed membership or case")
+        print(f"PASS: native {outcome} preserved expected links and decision on replay (HTTP {status})")

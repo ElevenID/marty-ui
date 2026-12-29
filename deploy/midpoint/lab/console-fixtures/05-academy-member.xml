@@ -7,5 +7,14 @@
     <assignment>
         <targetRef oid="a72e1eea-0545-4be2-a723-aad6868b6891" type="c:OrgType"/>
     </assignment>
+    <assignment>
+        <targetRef oid="a72e1eea-0545-4be2-a723-aad6868b6892" type="c:OrgType"/>
+    </assignment>
+    <assignment>
+        <targetRef oid="b5d89432-0ac7-45a5-9977-1d761ccf1002" type="c:RoleType"/>
+    </assignment>
+    <assignment>
+        <targetRef oid="b5d89432-0ac7-45a5-9977-1d761ccf1003" type="c:RoleType"/>
+    </assignment>
     <fullName>Lab Academy Visible Member</fullName>
 </user>

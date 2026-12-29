@@ -17,6 +17,21 @@
             </orgRelation>
         </object>
         <item>parentOrgRef</item>
+        <item>assignment/targetRef</item>
+        <item>roleMembershipRef</item>
+        <item>activation/effectiveStatus</item>
+    </authorization>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#get</action>
+        <object>
+            <type>c:RoleType</type>
+            <orgRelation>
+                <subjectRelation>org:manager</subjectRelation>
+                <scope>directDescendants</scope>
+            </orgRelation>
+        </object>
+        <item>parentOrgRef</item>
+        <item>activation/effectiveStatus</item>
     </authorization>
     <authorization>
         <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#get</action>
@@ -29,5 +44,6 @@
             </orgRelation>
         </object>
         <item>name</item>
+        <item>activation/effectiveStatus</item>
     </authorization>
 </role>
