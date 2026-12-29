@@ -15,4 +15,14 @@
     <object><type>c:UserType</type><orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation></object>
     <item>assignment</item>
   </authorization>
+  <authorization>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#get</action>
+    <object><type>c:UserType</type><orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation></object>
+    <item>name</item>
+  </authorization>
+  <authorization>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#get</action>
+    <object><type>c:OrgType</type><orgRelation><subjectRelation>org:manager</subjectRelation><scope>none</scope><includeReferenceOrg>true</includeReferenceOrg></orgRelation></object>
+    <item>name</item>
+  </authorization>
 </role>

@@ -151,10 +151,12 @@ def install_policy(admin):
     print("PASS: installed narrowly scoped synthetic global policy")
 
 
-def deletion(assignment_id):
+def deletion(assignment_id, target=None):
+    value = {"@id": assignment_id}
+    if target:
+        value["targetRef"] = {"oid": target, "type": "c:OrgType", "relation": "org:default"}
     return {"objectModification": {"itemDelta": {
-        "modificationType": "delete", "path": "assignment",
-        "value": {"@id": assignment_id}
+        "modificationType": "delete", "path": "assignment", "value": value
     }}}
 
 
@@ -162,13 +164,13 @@ def qualify(admin, reviewer, gate, requester):
     install_policy(admin)
     original = links(admin)
     check(set(original) == {ORG, OTHER}, "unexpected governed member fixture")
-    delta = deletion(original[ORG])
+    delta = deletion(original[ORG], ORG)
     exclusive = probe["get_object"](admin, "users", probe["EXCLUSIVE"], "user")
     exclusive_assignments = one_or_many(exclusive["assignment"])
     check(len(exclusive_assignments) == 1, "unexpected unrelated user fixture")
     denied_changes = [
-        (PATH, deletion(original[OTHER])),
-        (f'users/{probe["EXCLUSIVE"]}', deletion(exclusive_assignments[0]["@id"])),
+        (PATH, deletion(original[OTHER], OTHER)),
+        (f'users/{probe["EXCLUSIVE"]}', deletion(exclusive_assignments[0]["@id"], OTHER)),
         (PATH, {"objectModification": {"itemDelta": {
             "modificationType": "replace", "path": "fullName", "value": "UNEXPECTED"
         }}}),
