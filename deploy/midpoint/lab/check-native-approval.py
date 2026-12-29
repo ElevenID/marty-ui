@@ -51,8 +51,12 @@ def links(credentials, scope):
         check(type(aid) is int and aid > 0 and aid not in targets.values() and target not in targets,
               "ambiguous synthetic assignment")
         targets[target] = aid
-    effective = {ref["oid"] for ref in one_or_many(obj["roleMembershipRef"])
-                 if ref.get("type") in ("OrgType", "c:OrgType", "RoleType", "c:RoleType")}
+    effective = set()
+    for ref in one_or_many(obj["roleMembershipRef"]):
+        if ref.get("type") in ("OrgType", "c:OrgType", "RoleType", "c:RoleType"):
+            check(ref["oid"] not in effective and ref.get("relation") in (None, "default", "org:default"),
+                  "ambiguous or nonordinary effective membership")
+            effective.add(ref["oid"])
     parents = {ref["oid"] for ref in one_or_many(obj["parentOrgRef"])}
     inherited = {DEFAULT_ROLE} if ORG in targets else set()
     check(effective == set(targets) | inherited and parents == set(targets) & {ORG, probe["ACADEMY"], OTHER},

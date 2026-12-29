@@ -478,13 +478,8 @@ impl OrganizationApplication {
         require_text(&command.updated_by, "updated_by is required")?;
         let mut transaction = self.store.begin_transaction().await?;
         let member = self
-            .store
-            .member_by_id_for_update_in_transaction(&mut transaction, command.member_id)
-            .await?
-            .filter(|member| member.organization_id == command.organization_id)
-            .ok_or(OrganizationApplicationError::MemberNotFound(
-                command.member_id,
-            ))?;
+            .scoped_member_for_update(&mut transaction, command.organization_id, command.member_id)
+            .await?;
         let role = self
             .store
             .role_by_id_for_update_in_transaction(&mut transaction, command.role_id)
@@ -503,12 +498,9 @@ impl OrganizationApplication {
             command.now,
             Some(member.id),
         )?;
-        self.persist_event_in_transaction(&mut transaction, &event)
-            .await?;
-        transaction.commit().await.map_err(RepositoryError::from)?;
         let warnings = self
-            .invalidate_member_after_commit(&member.user_id, member.organization_id)
-            .await;
+            .commit_member_event(transaction, &member, &event)
+            .await?;
         Ok(MutationResult {
             value: (),
             warnings,
@@ -523,13 +515,8 @@ impl OrganizationApplication {
         require_text(&command.updated_by, "updated_by is required")?;
         let mut transaction = self.store.begin_transaction().await?;
         let member = self
-            .store
-            .member_by_id_for_update_in_transaction(&mut transaction, command.member_id)
-            .await?
-            .filter(|member| member.organization_id == command.organization_id)
-            .ok_or(OrganizationApplicationError::MemberNotFound(
-                command.member_id,
-            ))?;
+            .scoped_member_for_update(&mut transaction, command.organization_id, command.member_id)
+            .await?;
         let current_roles = self
             .store
             .roles_for_member_in_transaction(&mut transaction, member.id)
@@ -568,12 +555,9 @@ impl OrganizationApplication {
             command.now,
             Some(member.id),
         )?;
-        self.persist_event_in_transaction(&mut transaction, &event)
-            .await?;
-        transaction.commit().await.map_err(RepositoryError::from)?;
         let warnings = self
-            .invalidate_member_after_commit(&member.user_id, member.organization_id)
-            .await;
+            .commit_member_event(transaction, &member, &event)
+            .await?;
         Ok(MutationResult {
             value: (),
             warnings,

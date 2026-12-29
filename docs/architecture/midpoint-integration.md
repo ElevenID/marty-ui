@@ -81,7 +81,8 @@ role counts, HTTP membership checks and gRPC membership and permission
 responses. An unverified active member is excluded from directory results
 and denied membership authorization. Unavailable dependencies return errors.
 The application refuses local team, invitation, role and SCIM mutations for
-the selected organization. Other tenants retain the existing service.
+the selected organization. Its old join codes validate as unknown and
+cannot enroll members. Other tenants retain the existing service.
 Published API contracts and local role permission definitions are retained.
 
 There is no production write dispatcher or automatic synchronization.
