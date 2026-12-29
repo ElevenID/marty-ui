@@ -13,4 +13,7 @@
     <assignment>
         <targetRef oid="a72e1eea-0545-4be2-a723-aad6868b6892" type="c:OrgType" relation="org:manager"/>
     </assignment>
+    <assignment>
+        <targetRef oid="d7c34be9-e75c-4b58-9cea-022276a4bb33" type="c:OrgType" relation="org:manager"/>
+    </assignment>
 </user>

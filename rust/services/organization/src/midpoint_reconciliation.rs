@@ -1,9 +1,10 @@
-//! Versioned deletion candidates and diagnostic readbacks. The stock REST
-//! interface's atomic version precondition must be qualified before any
-//! dispatcher can consume these plans. Nothing here performs a remote write.
+//! Native approval correlation and diagnostic readbacks. The client supports
+//! observation only. No direct assignment mutation or case completion.
+
+pub mod projection;
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -17,20 +18,6 @@ pub struct MidpointRevocationPlan {
     pub operation_id: Uuid,
     pub assignment_id: i64,
     pub observed_version: String,
-    pub candidate_etag: Option<String>,
-}
-
-impl MidpointRevocationPlan {
-    /// For inspection and disposable qualification only. midPoint interprets
-    /// an ID-only delete against the current container; without proven CAS,
-    /// applying a stale candidate may remove the wrong assignment.
-    #[must_use]
-    pub fn candidate_delta(&self) -> Value {
-        json!({"objectModification": {"itemDelta": {
-            "modificationType": "delete", "path": "assignment",
-            "value": {"@id": self.assignment_id}
-        }}})
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,10 +52,20 @@ pub enum MidpointReconciliationError {
     Missing,
     #[error("No unambiguous ordinary direct assignment")]
     Ambiguous,
+    #[error("Pending midPoint case does not match the fenced operation")]
+    CaseMismatch,
+    #[error("Conflicting retained midPoint case binding")]
+    CaseConflict,
     #[error("midPoint reconciliation storage unavailable")]
     Storage(#[from] sqlx::Error),
     #[error(transparent)]
     Observation(#[from] MidpointError),
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Activation {
+    effective_status: String,
 }
 
 #[derive(Deserialize)]
@@ -76,18 +73,21 @@ struct UserResponse {
     user: User,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct User {
     oid: Uuid,
     version: String,
+    activation: Option<Activation>,
+    #[serde(default, deserialize_with = "crate::midpoint::one_or_many")]
+    role_membership_ref: Vec<Reference>,
     #[serde(deserialize_with = "crate::midpoint::one_or_many")]
     assignment: Vec<Assignment>,
     #[serde(deserialize_with = "crate::midpoint::one_or_many")]
     parent_org_ref: Vec<Reference>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Assignment {
     #[serde(rename = "@id")]
@@ -95,7 +95,7 @@ struct Assignment {
     target_ref: Option<Reference>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Reference {
     oid: Uuid,
     #[serde(rename = "type")]
@@ -103,13 +103,28 @@ struct Reference {
     relation: Option<String>,
 }
 
+impl Reference {
+    fn ordinary(&self, kind: &str) -> bool {
+        let Some(raw) = self.object_type.as_deref() else {
+            return false;
+        };
+        raw.strip_prefix("c:").unwrap_or(raw) == kind
+            && matches!(
+                self.relation.as_deref(),
+                None | Some("org:default" | "default")
+            )
+    }
+}
+
+fn valid_version(version: &str) -> bool {
+    !version.is_empty() && version.len() <= 128 && version.bytes().all(|b| b.is_ascii_graphic())
+}
+
 impl User {
     fn validate(&self, person: Uuid) -> Result<(), MidpointReconciliationError> {
         let mut ids = std::collections::BTreeSet::new();
         if self.oid != person
-            || self.version.is_empty()
-            || self.version.len() > 128
-            || !self.version.bytes().all(|byte| byte.is_ascii_graphic())
+            || !valid_version(&self.version)
             || self
                 .assignment
                 .iter()
@@ -140,15 +155,10 @@ impl User {
 }
 
 fn ordinary(assignment: &Assignment) -> bool {
-    assignment.target_ref.as_ref().is_some_and(|reference| {
-        matches!(
-            reference.object_type.as_deref(),
-            Some("c:OrgType" | "OrgType")
-        ) && matches!(
-            reference.relation.as_deref(),
-            None | Some("org:default" | "default")
-        )
-    })
+    assignment
+        .target_ref
+        .as_ref()
+        .is_some_and(|reference| reference.ordinary("OrgType"))
 }
 
 fn plan(
@@ -156,7 +166,6 @@ fn plan(
     user: &User,
     person: Uuid,
     org: Uuid,
-    etag: Option<String>,
 ) -> Result<MidpointRevocationPlan, MidpointReconciliationError> {
     user.validate(person)?;
     let matching = user.matching(org);
@@ -170,7 +179,6 @@ fn plan(
         operation_id,
         assignment_id: assignment.id,
         observed_version: user.version.clone(),
-        candidate_etag: etag,
     })
 }
 
@@ -210,6 +218,119 @@ fn readback(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MidpointCaseBinding {
+    pub case_oid: Uuid,
+    pub work_item_id: i64,
+    pub case_version: String,
+}
+
+// Prism emits singleton objects or arrays. Never silently accept a second item.
+fn single(value: &Value) -> Option<&Value> {
+    match value {
+        Value::Array(items) if items.len() == 1 && items[0].is_object() => items.first(),
+        Value::Object(_) => Some(value),
+        _ => None,
+    }
+}
+
+fn oid(value: &Value) -> Option<Uuid> {
+    Uuid::parse_str(value.as_str()?).ok()
+}
+
+fn correlate_case(
+    response: &Value,
+    case_oid: Uuid,
+    person: Uuid,
+    org: Uuid,
+    requester: Uuid,
+    gate: Uuid,
+    assignment_id: i64,
+) -> Result<MidpointCaseBinding, MidpointReconciliationError> {
+    let invalid = || MidpointReconciliationError::CaseMismatch;
+    let case = response.get("case").ok_or_else(invalid)?;
+    let version = case["version"]
+        .as_str()
+        .filter(|v| valid_version(v))
+        .ok_or_else(invalid)?;
+    if case_oid.is_nil()
+        || gate.is_nil()
+        || gate == requester
+        || gate == person
+        || oid(&case["oid"]) != Some(case_oid)
+        || case["state"].as_str() != Some("open")
+        || oid(&case["objectRef"]["oid"]) != Some(person)
+        || oid(&case["targetRef"]["oid"]) != Some(org)
+        || oid(&case["requestorRef"]["oid"]) != Some(requester)
+    {
+        return Err(invalid());
+    }
+    let deltas = case["approvalContext"]["deltasToApprove"]
+        .as_object()
+        .ok_or_else(invalid)?;
+    if deltas.len() != 1 {
+        return Err(invalid());
+    }
+    let delta = deltas.get("focusPrimaryDelta").ok_or_else(invalid)?;
+    if oid(&delta["oid"]) != Some(person)
+        || delta["changeType"].as_str() != Some("modify")
+        || !matches!(
+            delta["objectType"].as_str(),
+            Some("c:UserType" | "UserType")
+        )
+    {
+        return Err(invalid());
+    }
+    let item = single(&delta["itemDelta"]).ok_or_else(invalid)?;
+    if item["modificationType"].as_str() != Some("delete")
+        || !matches!(item["path"].as_str(), Some("assignment" | "c:assignment"))
+    {
+        return Err(invalid());
+    }
+    let value = single(&item["value"]).ok_or_else(invalid)?;
+    if value["@id"].as_i64() != Some(assignment_id) || assignment_id <= 0 {
+        return Err(invalid());
+    }
+    if let Some(target) = value.get("targetRef") {
+        if oid(&target["oid"]) != Some(org)
+            || !matches!(target["type"].as_str(), Some("c:OrgType" | "OrgType"))
+            || !(target.get("relation").is_none()
+                || matches!(target["relation"].as_str(), Some("org:default" | "default")))
+        {
+            return Err(invalid());
+        }
+    }
+
+    let work_items = &case["workItem"];
+    let items = match work_items {
+        Value::Array(items) if items.iter().all(Value::is_object) => {
+            items.iter().collect::<Vec<_>>()
+        }
+        Value::Object(_) => vec![work_items],
+        _ => return Err(invalid()),
+    };
+    let open = items
+        .into_iter()
+        .filter(|item| item["closeTimestamp"].is_null())
+        .collect::<Vec<_>>();
+    let [work] = open.as_slice() else {
+        return Err(invalid());
+    };
+    let assignee = single(&work["assigneeRef"]).ok_or_else(invalid)?;
+    let work_item_id = work["@id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .ok_or_else(invalid)?;
+    if oid(&assignee["oid"]) != Some(gate) || !work["output"].is_null() {
+        return Err(invalid());
+    }
+    Ok(MidpointCaseBinding {
+        case_oid,
+        work_item_id,
+        case_version: version.to_owned(),
+    })
+}
+
 impl PostgresOrganizationStore {
     async fn revocation_target(
         &self,
@@ -231,21 +352,20 @@ impl PostgresOrganizationStore {
         &self,
         operation: Uuid,
     ) -> Result<Option<MidpointRevocationPlan>, MidpointReconciliationError> {
-        let row: Option<(i64, String, Option<String>)> = sqlx::query_as(
-            "SELECT assignment_id,observed_version,candidate_etag
+        let row: Option<(i64, String)> = sqlx::query_as(
+            "SELECT assignment_id,observed_version
              FROM organization_service.midpoint_revocation_plans WHERE operation_id=$1",
         )
         .bind(operation)
         .fetch_optional(self.pool())
         .await?;
-        Ok(row.map(
-            |(assignment_id, observed_version, candidate_etag)| MidpointRevocationPlan {
+        Ok(
+            row.map(|(assignment_id, observed_version)| MidpointRevocationPlan {
                 operation_id: operation,
                 assignment_id,
                 observed_version,
-                candidate_etag,
-            },
-        ))
+            }),
+        )
     }
 
     /// Freeze the first observed deletion candidate. Never re-plan a retry
@@ -259,22 +379,97 @@ impl PostgresOrganizationStore {
         if let Some(existing) = self.retained_plan(operation).await? {
             return Ok(existing);
         }
-        let (response, etag): (UserResponse, _) = client.get_versioned("users", person).await?;
-        let candidate = plan(operation, &response.user, person, org, etag)?;
+        let response: UserResponse = client.get("users", person).await?;
+        let candidate = plan(operation, &response.user, person, org)?;
         sqlx::query(
             "INSERT INTO organization_service.midpoint_revocation_plans
-             (operation_id,assignment_id,observed_version,candidate_etag)
-             VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+             (operation_id,assignment_id,observed_version)
+             VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
         )
         .bind(operation)
         .bind(candidate.assignment_id)
         .bind(&candidate.observed_version)
-        .bind(&candidate.candidate_etag)
         .execute(self.pool())
         .await?;
         self.retained_plan(operation)
             .await?
             .ok_or(MidpointReconciliationError::Missing)
+    }
+
+    /// Associate an observed, still-pending native approval with a committed
+    /// local fence and the first retained assignment plan. The gate OID comes
+    /// from reviewed instance configuration, never a request or token claim.
+    /// Re-read on every retry; changed case versions require operator review.
+    /// This returns diagnostic evidence only, never a completion capability.
+    pub async fn bind_midpoint_native_case(
+        &self,
+        client: &MidpointClient,
+        operation: Uuid,
+        case_oid: Uuid,
+        gate_oid: Uuid,
+    ) -> Result<MidpointCaseBinding, MidpointReconciliationError> {
+        let (person, org, requester): (Uuid, Uuid, Uuid) = sqlx::query_as(
+            "SELECT i.remote_person,i.remote_org,m.remote_oid
+             FROM organization_service.midpoint_revocation_intents i
+             JOIN organization_service.midpoint_object_mappings m
+               ON m.instance_id=i.instance_id AND m.principal_id::text=i.actor_key
+             WHERE i.operation_id=$1 AND i.instance_id=$2",
+        )
+        .bind(operation)
+        .bind(client.instance_id())
+        .fetch_optional(self.pool())
+        .await?
+        .ok_or(MidpointReconciliationError::Missing)?;
+        let retained = self
+            .retained_plan(operation)
+            .await?
+            .ok_or(MidpointReconciliationError::Missing)?;
+        let case: Value = client.get("cases", case_oid).await?;
+        let binding = correlate_case(
+            &case,
+            case_oid,
+            person,
+            org,
+            requester,
+            gate_oid,
+            retained.assignment_id,
+        )?;
+        let response: UserResponse = client.get("users", person).await?;
+        if readback(&retained, &response.user, person, org)? != ReadbackResult::Unchanged {
+            return Err(MidpointReconciliationError::CaseMismatch);
+        }
+        sqlx::query(
+            "INSERT INTO organization_service.midpoint_native_case_bindings
+             (operation_id,instance_id,case_oid,work_item_id,requester_oid,gate_oid,case_version)
+             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+        )
+        .bind(operation)
+        .bind(client.instance_id())
+        .bind(case_oid)
+        .bind(binding.work_item_id)
+        .bind(requester)
+        .bind(gate_oid)
+        .bind(&binding.case_version)
+        .execute(self.pool())
+        .await?;
+        let exact: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM organization_service.midpoint_native_case_bindings
+             WHERE operation_id=$1 AND instance_id=$2 AND case_oid=$3 AND work_item_id=$4
+               AND requester_oid=$5 AND gate_oid=$6 AND case_version=$7)",
+        )
+        .bind(operation)
+        .bind(client.instance_id())
+        .bind(case_oid)
+        .bind(binding.work_item_id)
+        .bind(requester)
+        .bind(gate_oid)
+        .bind(&binding.case_version)
+        .fetch_one(self.pool())
+        .await?;
+        if !exact {
+            return Err(MidpointReconciliationError::CaseConflict);
+        }
+        Ok(binding)
     }
 
     /// Retain diagnostic evidence only; never complete an intent or release
@@ -289,7 +484,7 @@ impl PostgresOrganizationStore {
             .retained_plan(operation)
             .await?
             .ok_or(MidpointReconciliationError::Missing)?;
-        let (response, _): (UserResponse, _) = client.get_versioned("users", person).await?;
+        let response: UserResponse = client.get("users", person).await?;
         let result = readback(&plan, &response.user, person, org)?;
         let receipt_id = Uuid::new_v4();
         sqlx::query(
@@ -313,6 +508,7 @@ impl PostgresOrganizationStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn user(person: Uuid, version: &str, assignments: Value, refs: Value) -> User {
         serde_json::from_value(json!({
@@ -324,6 +520,45 @@ mod tests {
 
     fn assignment(id: i64, org: Uuid) -> Value {
         json!({"@id":id,"targetRef":{"oid":org,"type":"c:OrgType","relation":"org:default"}})
+    }
+
+    #[test]
+    fn native_case_correlation_fails_closed_on_scope_and_delta_changes() {
+        let [case_oid, person, org, requester, gate, other] =
+            [1, 2, 3, 4, 5, 6].map(Uuid::from_u128);
+        let valid = json!({"case": {
+            "oid":case_oid,"version":"7","state":"open",
+            "objectRef":{"oid":person},"targetRef":{"oid":org},"requestorRef":{"oid":requester},
+            "approvalContext":{"deltasToApprove":{"focusPrimaryDelta":{
+                "oid":person,"changeType":"modify","objectType":"c:UserType",
+                "itemDelta":{"modificationType":"delete","path":"assignment",
+                    "value":{"@id":8,"targetRef":{"oid":org,"type":"c:OrgType"}}}
+            }}},
+            "workItem":{"@id":9,"assigneeRef":{"oid":gate}}
+        }});
+        let check = |v: &Value| correlate_case(v, case_oid, person, org, requester, gate, 8);
+        assert_eq!(check(&valid).unwrap().work_item_id, 9);
+        for (path, changed) in [
+            ("/case/state", json!("closed")),
+            ("/case/requestorRef/oid", json!(other)),
+            ("/case/targetRef/oid", json!(other)),
+            ("/case/workItem/assigneeRef/oid", json!(other)),
+            ("/case/approvalContext/deltasToApprove/focusPrimaryDelta/itemDelta/value/@id", json!(10)),
+            ("/case/approvalContext/deltasToApprove/focusPrimaryDelta/itemDelta/path", json!("fullName")),
+            ("/case/approvalContext/deltasToApprove/focusPrimaryDelta/itemDelta/value/targetRef/oid", json!(other)),
+        ] {
+            let mut candidate = valid.clone();
+            *candidate.pointer_mut(path).unwrap() = changed;
+            assert!(check(&candidate).is_err(), "{path}");
+        }
+        let mut candidate = valid.clone();
+        candidate["case"]["workItem"] =
+            json!([valid["case"]["workItem"], valid["case"]["workItem"]]);
+        assert!(check(&candidate).is_err());
+        let mut candidate = valid.clone();
+        candidate["case"]["approvalContext"]["deltasToApprove"]["projectionPrimaryDelta"] =
+            json!({});
+        assert!(check(&candidate).is_err());
     }
 
     #[test]
@@ -339,14 +574,8 @@ mod tests {
             json!([assignment(5, academy), assignment(6, workforce)]),
             refs.clone(),
         );
-        let candidate = plan(operation, &initial, person, academy, Some("\"7\"".into())).unwrap();
+        let candidate = plan(operation, &initial, person, academy).unwrap();
         assert_eq!(candidate.assignment_id, 5);
-        assert_eq!(
-            candidate.candidate_delta(),
-            json!({"objectModification":{"itemDelta":{
-                "modificationType":"delete","path":"assignment","value":{"@id":5}
-            }}})
-        );
         assert_eq!(
             readback(&candidate, &initial, person, academy).unwrap(),
             ReadbackResult::Unchanged
@@ -404,19 +633,19 @@ mod tests {
             json!([assignment(5, academy), assignment(6, academy)]),
             refs.clone(),
         );
-        assert!(plan(operation, &duplicate, person, academy, None).is_err());
+        assert!(plan(operation, &duplicate, person, academy).is_err());
         let duplicate_id = user(
             person,
             "7",
             json!([assignment(5, academy), assignment(5, workforce)]),
             refs.clone(),
         );
-        assert!(plan(operation, &duplicate_id, person, academy, None).is_err());
+        assert!(plan(operation, &duplicate_id, person, academy).is_err());
         let mut manager = assignment(5, academy);
         manager["targetRef"]["relation"] = json!("org:manager");
         let manager = user(person, "7", json!([manager]), refs);
-        assert!(plan(operation, &manager, person, academy, None).is_err());
-        assert!(plan(operation, &initial, Uuid::from_u128(10), academy, None).is_err());
+        assert!(plan(operation, &manager, person, academy).is_err());
+        assert!(plan(operation, &initial, Uuid::from_u128(10), academy).is_err());
         assert!(serde_json::from_value::<User>(
             json!({"oid":person,"version":"10","assignment":[]})
         )

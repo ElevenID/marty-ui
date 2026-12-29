@@ -2,10 +2,13 @@ name: midPoint Live Lab
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/midpoint-integration]
     paths:
       - '.github/workflows/midpoint-lab.yml'
       - 'deploy/midpoint/lab/**'
+      - 'rust/services/organization/src/midpoint*.rs'
+      - 'rust/services/organization/src/midpoint_reconciliation/**'
+      - 'rust/services/organization/migrations/*midpoint*.sql'
   workflow_dispatch:
 
 permissions:
@@ -24,6 +27,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Check the shadow schema on a fresh disposable PostgreSQL cluster
+        working-directory: rust/services/organization/migrations
+        run: |
+          pg_virtualenv bash -ec '
+            for pass in 1 2; do
+              for sql in 0001_organization_schema.sql *midpoint*.sql; do
+                psql -Xq -v ON_ERROR_STOP=1 -f "$sql"
+              done
+            done
+          '
+      - name: Install isolated browser test dependency
+        run: |
+          python3 -m venv "$RUNNER_TEMP/midpoint-browser"
+          "$RUNNER_TEMP/midpoint-browser/bin/python" -m pip install --disable-pip-version-check playwright==1.51.0
+          echo "MIDPOINT_LAB_PYTHON=$RUNNER_TEMP/midpoint-browser/bin/python" >> "$GITHUB_ENV"
       - name: Qualify disposable upstream lifecycle
         working-directory: deploy/midpoint/lab
         run: bash run-qualification.sh

@@ -1,5 +1,5 @@
 use marty_organization::{
-    midpoint::{EffectiveOrgLink, MidpointClient},
+    midpoint::MidpointClient,
     midpoint_mapping::{MidpointMappingError, MidpointMembershipMapping},
     migration::migrate_organization_schema,
     postgres::PostgresOrganizationStore,
@@ -122,47 +122,6 @@ async fn mappings_are_retained_exact_and_instance_scoped_when_configured() {
     // Shared person + two orgs; failed transaction didn't reserve the third.
     assert_eq!(count, 3);
 
-    let router = axum::Router::new()
-        .route("/midpoint/ws/rest/orgs/{oid}", axum::routing::get(
-            move |axum::extract::Path(oid): axum::extract::Path<Uuid>| async move {
-                assert_eq!(oid, second.remote_org);
-                axum::Json(serde_json::json!({"org":{"oid":oid}}))
-            }
-        ))
-        .route("/midpoint/ws/rest/users/{oid}", axum::routing::get(
-            move |axum::extract::Path(oid): axum::extract::Path<Uuid>| async move {
-                assert_eq!(oid, second.remote_person);
-                axum::Json(serde_json::json!({"user":{"oid":oid,"parentOrgRef":[{"oid":second.remote_org}]}}))
-            }
-        ));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    marty_service_runtime::install_tls_crypto_provider();
-    let base = url::Url::parse(&format!("http://{address}/midpoint/ws/rest/")).unwrap();
-    let client =
-        MidpointClient::new(instance_id, base.clone(), "reader".into(), "secret".into()).unwrap();
-    let observation = store
-        .observe_midpoint_membership(&client, b, second.member_id, principal_id)
-        .await
-        .unwrap();
-    assert_eq!(observation.local_status, "active");
-    assert_eq!(observation.remote_link, EffectiveOrgLink::Present);
-    let different_instance =
-        MidpointClient::new(Uuid::new_v4(), base, "reader".into(), "secret".into()).unwrap();
-    assert!(matches!(
-        store
-            .observe_midpoint_membership(&different_instance, b, second.member_id, principal_id)
-            .await,
-        Err(MidpointMappingError::NotMapped)
-    ));
-    assert!(matches!(
-        store
-            .observe_midpoint_membership(&client, a, second.member_id, principal_id)
-            .await,
-        Err(MidpointMappingError::NotMapped)
-    ));
-
     // Mappings cannot be reassigned even after local deletion; other membership
     // remains unchanged. Cleanup leaves retained opaque IDs in the disposable DB.
     assert!(sqlx::query(
@@ -183,12 +142,6 @@ async fn mappings_are_retained_exact_and_instance_scoped_when_configured() {
             .await,
         Err(MidpointMappingError::Conflict)
     ));
-    assert!(matches!(
-        store
-            .observe_midpoint_membership(&client, a, first.member_id, principal_id)
-            .await,
-        Err(MidpointMappingError::NotMapped)
-    ));
     assert_eq!(
         store
             .member_by_id(second.member_id)
@@ -200,5 +153,250 @@ async fn mappings_are_retained_exact_and_instance_scoped_when_configured() {
     );
     store.delete_organization(b).await.unwrap();
     store.delete_organization(c).await.unwrap();
+}
+
+#[tokio::test]
+async fn midpoint_roles_project_only_bound_permissions_without_changing_members_when_configured() {
+    use axum::{extract::Path, routing::get, Json, Router};
+    use marty_organization::{
+        JoinCode, OrganizationApplication, OrganizationCache, OrganizationEnvironment, Permission,
+        Role, SetMemberRolesCommand,
+    };
+    use mmf_data::MemoryCache;
+    use serde_json::json;
+    use std::{collections::BTreeSet, sync::Arc};
+    use tokio::sync::RwLock;
+
+    let Ok(url) = std::env::var("ORGANIZATION_POSTGRES_TEST_URL") else {
+        return;
+    };
+    let pool = PgPoolOptions::new().connect(&url).await.unwrap();
+    migrate_organization_schema(&pool).await.unwrap();
+    let store = PostgresOrganizationStore::new(pool);
+    let [instance, principal, person, a, b, org_a, org_b, remote_a, remote_b] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    let now = OffsetDateTime::now_utc();
+    let mut tenants = Vec::new();
+    for (org, remote_org, remote_role) in [(a, org_a, remote_a), (b, org_b, remote_b)] {
+        let member = create_member(&store, org, principal).await;
+        store
+            .record_midpoint_membership_mapping(MidpointMembershipMapping {
+                instance_id: instance,
+                organization_id: org,
+                principal_id: principal,
+                member_id: member,
+                remote_person: person,
+                remote_org,
+            })
+            .await
+            .unwrap();
+        let permission = Permission::new(format!("test-{org}"), "view");
+        store.save_permission(&permission).await.unwrap();
+        let mut role = Role {
+            id: Uuid::new_v4(),
+            organization_id: org,
+            name: "same-name-in-both-tenants".into(),
+            display_name: None,
+            description: None,
+            is_system: true,
+            is_default_for_new_members: false,
+            permissions: vec![permission.clone()],
+            created_at: now,
+            updated_at: now,
+        };
+        store.save_role(&role).await.unwrap();
+        assert!(store
+            .record_midpoint_role_mapping(instance, org, role.id, remote_role)
+            .await
+            .is_err());
+        role.is_system = false;
+        store.save_role(&role).await.unwrap();
+        for _ in 0..2 {
+            store
+                .record_midpoint_role_mapping(instance, org, role.id, remote_role)
+                .await
+                .unwrap();
+        }
+        tenants.push((member, role.id, permission.key()));
+    }
+    let (member_a, role_a, key_a) = tenants.remove(0);
+    let (member_b, role_b, key_b) = tenants.remove(0);
+    for (org, role, remote) in [
+        (a, role_b, remote_b),
+        (a, role_a, person),
+        (b, role_b, remote_a),
+    ] {
+        assert!(store
+            .record_midpoint_role_mapping(instance, org, role, remote)
+            .await
+            .is_err());
+    }
+    store.add_member_role(member_b, role_b).await.unwrap();
+
+    let parent = |oid: Uuid| json!({"oid":oid, "type":"c:OrgType"});
+    let role = |oid: Uuid| json!({"oid":oid, "type":"c:RoleType"});
+    let enabled = json!({"effectiveStatus":"enabled"});
+    let user = Arc::new(RwLock::new(json!({"user":{
+        "oid":person, "version":"1", "activation":enabled,
+        "parentOrgRef":[parent(org_a),parent(org_b)],
+        "roleMembershipRef":[parent(org_a),parent(org_b),role(remote_a),role(remote_b)],
+        "assignment":[
+            {"@id":1,"targetRef":parent(org_a)},{"@id":2,"targetRef":parent(org_b)},
+            {"@id":3,"targetRef":role(remote_a)},{"@id":4,"targetRef":role(remote_b)}
+        ]
+    }})));
+    let observed = user.clone();
+    let router = Router::new()
+        .route("/midpoint/ws/rest/orgs/{id}", get(move |Path(id): Path<Uuid>| async move {
+            let mut org = json!({"oid":id,"version":"1","activation":{"effectiveStatus":"enabled"}});
+            if id == org_b {
+                org["inducement"] = json!({
+                    "targetRef":role(remote_b), "focusType":"c:UserType",
+                    "orderConstraint":{"@id":3,"order":1,"relation":"org:default"}
+                });
+            }
+            Json(json!({"org":org}))
+        }))
+        .route("/midpoint/ws/rest/roles/{id}", get(move |Path(id): Path<Uuid>| async move {
+            assert!(id == remote_a || id == remote_b);
+            let org = if id == remote_a { org_a } else { org_b };
+            Json(json!({"role":{"oid":id,"version":"1","activation":{"effectiveStatus":"enabled"},
+                "parentOrgRef":parent(org)}}))
+        }))
+        .route("/midpoint/ws/rest/users/{id}", get(move |Path(id): Path<Uuid>| {
+            let observed = observed.clone();
+            async move {
+                assert_eq!(id, person);
+                Json(observed.read().await.clone())
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    marty_service_runtime::install_tls_crypto_provider();
+    let observer = || {
+        MidpointClient::new(
+            instance,
+            url::Url::parse(&format!("http://{address}/midpoint/ws/rest/")).unwrap(),
+            "observer".into(),
+            "synthetic".into(),
+        )
+        .unwrap()
+    };
+    let cache = OrganizationCache::new(
+        Arc::new(MemoryCache::default()),
+        Arc::new(MemoryCache::default()),
+        Arc::new(MemoryCache::default()),
+    );
+    let local = OrganizationApplication::new(store.clone(), cache).unwrap();
+    let pilot = |org| {
+        local
+            .clone()
+            .with_midpoint_directory(OrganizationEnvironment::Test, org, observer())
+            .unwrap()
+    };
+    let client = observer();
+    let compare = |org, member| store.compare_midpoint_permissions(&client, org, member, principal);
+    let first = compare(a, member_a).await.unwrap();
+    assert_eq!(first.projected_roles, BTreeSet::from([role_a]));
+    assert_eq!(first.midpoint_only, BTreeSet::from([key_a]));
+    assert!(first.local_only.is_empty());
+    assert!(store.roles_for_member(member_a).await.unwrap().is_empty());
+    // An upstream assignment alone cannot expand the local ceiling.
+    let user_id = principal.to_string();
+    let a_view = pilot(a).get_membership(&user_id, a).await.unwrap().unwrap();
+    assert!(a_view.roles.is_empty());
+    let directory = pilot(b);
+    let code = JoinCode::generate_code();
+    store
+        .save_join_code(&JoinCode {
+            id: Uuid::new_v4(),
+            organization_id: b,
+            code: code.clone(),
+            created_by: principal.to_string(),
+            expires_at: None,
+            max_uses: Some(1),
+            use_count: 0,
+            is_active: true,
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+    let visible = pilot(a).validate_join_code(&code, now).await.unwrap();
+    assert!(visible.is_valid);
+    let hidden = directory.validate_join_code(&code, now).await.unwrap();
+    assert!(!hidden.is_valid && hidden.organization.is_none());
+    let before = directory.get_member(b, member_b).await.unwrap().unwrap();
+    assert_eq!(before.roles[0].id, role_b);
+    assert!(directory
+        .set_member_roles(SetMemberRolesCommand {
+            member_id: member_b,
+            organization_id: b,
+            role_ids: vec![role_b],
+            updated_by: user_id.clone(),
+            now,
+        })
+        .await
+        .is_err());
+    let second = compare(b, member_b).await.unwrap();
+    assert_eq!(second.projected_roles, BTreeSet::from([role_b]));
+    assert!(second.midpoint_only.is_empty() && second.local_only.is_empty());
+    assert!(matches!(
+        compare(a, member_b).await,
+        Err(MidpointMappingError::NotMapped)
+    ));
+    {
+        let mut snapshot = user.write().await;
+        let user = &mut snapshot["user"];
+        user["version"] = json!("2");
+        user["assignment"].as_array_mut().unwrap().pop();
+    }
+    // An inherited role needs an explicit local default as well.
+    assert!(matches!(
+        compare(b, member_b).await,
+        Err(MidpointMappingError::Unverified)
+    ));
+    let mut default_role = before.roles[0].clone();
+    default_role.is_default_for_new_members = true;
+    store.save_role(&default_role).await.unwrap();
+    let induced = directory.get_member(b, member_b).await.unwrap().unwrap();
+    assert_eq!(induced.roles, vec![default_role]);
+    {
+        let mut snapshot = user.write().await;
+        let user = &mut snapshot["user"];
+        user["version"] = json!("3");
+        user["roleMembershipRef"].as_array_mut().unwrap().pop();
+    }
+    let after = directory
+        .get_membership(&user_id, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(after.effective_permissions().is_empty());
+    assert_eq!(
+        directory.count_members_with_role(b, role_b).await.unwrap(),
+        0
+    );
+    let removal = compare(b, member_b).await.unwrap();
+    assert!(removal.projected_roles.is_empty());
+    assert_eq!(removal.local_only, BTreeSet::from([key_b]));
+    assert_eq!(
+        store.roles_for_member(member_b).await.unwrap()[0].id,
+        role_b
+    );
+    assert_eq!(
+        compare(a, member_a).await.unwrap().projected_roles,
+        first.projected_roles
+    );
+    user.write().await["user"]["activation"]["effectiveStatus"] = json!("disabled");
+    assert!(directory.get_membership(&user_id, b).await.is_err());
+    assert!(directory.get_member(b, member_b).await.unwrap().is_none());
+    assert!(directory.list_members(b).await.unwrap().is_empty());
+    let visible = directory.get_user_organizations(&user_id).await.unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].id, a);
     server.abort();
+    store.delete_organization(a).await.unwrap();
+    store.delete_organization(b).await.unwrap();
 }
