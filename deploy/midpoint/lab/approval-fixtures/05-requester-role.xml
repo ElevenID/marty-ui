@@ -1,4 +1,4 @@
-<role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:org="http://midpoint.evolveum.com/xml/ns/public/common/org-3"  oid="d7c34be9-e75c-4b58-9cea-022276a4bb36">
+<role xmlns:q="http://prism.evolveum.com/xml/ns/public/query-3" xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:org="http://midpoint.evolveum.com/xml/ns/public/common/org-3"  oid="d7c34be9-e75c-4b58-9cea-022276a4bb36">
   <name>marty-lab-org-removal-requester</name>
   <authorization><action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-rest-3#modifyObject</action></authorization>
   <authorization>
@@ -23,13 +23,13 @@
     <phase>request</phase>
     <object>
       <type>c:UserType</type>
-      <filter><text>name = 'marty-lab-academy-visible-member'</text></filter>
+      <filter><q:equal><q:path>name</q:path><q:value>marty-lab-academy-visible-member</q:value></q:equal></filter>
       <orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation>
     </object>
     <item>assignment/targetRef</item>
     <target>
       <type>c:RoleType</type>
-      <filter><text>name = 'marty-lab-academy-visible-role'</text></filter>
+      <filter><q:equal><q:path>name</q:path><q:value>marty-lab-academy-visible-role</q:value></q:equal></filter>
       <orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation>
     </target>
     <relation>org:default</relation>
