@@ -36,3 +36,8 @@ fi
 echo "Starting midPoint"
 "${compose[@]}" up -d midpoint
 "${MIDPOINT_LAB_PYTHON:-python3}" -u qualify-live.py
+
+# Count the two fresh work item deliveries without exporting message bodies.
+deliveries="$("${compose[@]}" exec -T midpoint grep -Fc 'invitee@example.invalid' /tmp/marty-lab-invitations.txt)"
+[[ "$deliveries" == 2 ]] || { echo "FAIL: expected two invitation notices, observed $deliveries" >&2; exit 1; }
+echo "PASS: one locally redirected invitee notice per work item, none on replay"
