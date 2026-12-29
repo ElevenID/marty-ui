@@ -54,11 +54,13 @@ impl OrganizationApplication {
         &self,
         organization_id: Uuid,
         principal: ForwardedPrincipal,
-    ) -> Result<(OrganizationAuthorizationContext, Option<Member>), OrganizationApplicationError> {
+    ) -> Result<(OrganizationAuthorizationContext, Option<Member>), OrganizationApplicationError>
+    {
         let member = self
             .load_forwarded_member(organization_id, &principal)
             .await?;
-        let context = authenticate_forwarded_principal(organization_id, &principal, member.as_ref())?;
+        let context =
+            authenticate_forwarded_principal(organization_id, &principal, member.as_ref())?;
         Ok((context, member))
     }
 
@@ -87,10 +89,7 @@ impl OrganizationApplication {
         principal: &ForwardedPrincipal,
     ) -> Result<Option<Member>, OrganizationApplicationError> {
         match principal {
-            ForwardedPrincipal::User { user_id } => Ok(self
-                .store
-                .member_by_user_and_organization(user_id, organization_id)
-                .await?),
+            ForwardedPrincipal::User { user_id } => self.get_membership(user_id, organization_id).await,
             ForwardedPrincipal::ApiKey { .. } => Ok(None),
         }
     }

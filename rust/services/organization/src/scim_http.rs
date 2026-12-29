@@ -225,10 +225,7 @@ async fn list_users(
     sort_users(&mut projected, query.sort_by.as_deref(), &query.sort_order);
     let total = projected.len();
     let (start, end, normalized) = page_bounds(total, query.start_index, query.count);
-    let resources = projected[start..end]
-        .iter()
-        .map(scim_user)
-        .collect();
+    let resources = projected[start..end].iter().map(scim_user).collect();
     Ok(Json(list_response(resources, total, normalized)).into_response())
 }
 
@@ -387,7 +384,11 @@ async fn patch_user(
     let mut email = existing.email.clone().unwrap_or_default();
     let mut user_id = existing.user_id.clone();
     let mut active = existing.status == MemberStatus::Active;
-    let mut role_ids = existing.roles.iter().map(|role| role.id).collect::<Vec<_>>();
+    let mut role_ids = existing
+        .roles
+        .iter()
+        .map(|role| role.id)
+        .collect::<Vec<_>>();
     let Some(operations) = payload.get("Operations").and_then(Value::as_array) else {
         return Ok(scim_error(
             StatusCode::BAD_REQUEST,

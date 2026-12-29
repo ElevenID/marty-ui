@@ -1,7 +1,7 @@
 //! Compare direct, effective midPoint role assignments with the local read model.
 //! Observations never update a member, grant permission or release a fence.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use serde::Deserialize;
 use uuid::Uuid;
@@ -9,7 +9,8 @@ use uuid::Uuid;
 use super::{Activation, Reference, User, UserResponse};
 use crate::{
     locked_membership, midpoint::MidpointClient, midpoint_mapping::MidpointMappingError as Error,
-    postgres::PostgresOrganizationStore, MemberStatus, OrganizationStatus,
+    postgres::PostgresOrganizationStore, Member, MemberStatus, OrganizationApplication,
+    OrganizationApplicationError as AppError, OrganizationEnvironment, OrganizationStatus,
 };
 
 /// A difference report, deliberately unusable as an authorized Member.
@@ -88,6 +89,64 @@ impl User {
     }
 }
 
+impl OrganizationApplication {
+    /// Pilot on an isolated tenant. No directory writes, background sync or
+    /// new grants. The local role set is the ceiling for native assignments.
+    pub fn with_midpoint_directory(
+        mut self,
+        environment: OrganizationEnvironment,
+        organization_id: Uuid,
+        client: MidpointClient,
+    ) -> Result<Self, AppError> {
+        if environment.is_deployed() || organization_id.is_nil() || self.midpoint_directory.is_some() {
+            return Err(AppError::InvalidCommand("invalid midPoint pilot scope"));
+        }
+        self.midpoint_directory = Some((organization_id, Arc::new(client)));
+        Ok(self)
+    }
+
+    pub(crate) fn native_directory(&self, organization_id: Uuid) -> Option<&MidpointClient> {
+        self.midpoint_directory.as_ref().and_then(|(id, client)| {
+            (*id == organization_id).then_some(client.as_ref())
+        })
+    }
+
+    pub(crate) fn require_local_directory(&self, organization_id: Uuid) -> Result<(), AppError> {
+        if self.native_directory(organization_id).is_some() {
+            return Err(AppError::ActionNotAuthorized);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn project_directory_member(&self, member: &mut Member) -> Result<(), AppError> {
+        let Some(client) = self.native_directory(member.organization_id) else {
+            return Ok(());
+        };
+        if member.status != MemberStatus::Active {
+            member.roles.clear();
+            return Ok(());
+        }
+        // Ownership is outside this pilot. A role label alone is insufficient.
+        if member.is_owner() {
+            return self.store.organization_by_id(member.organization_id).await?
+                .filter(|o| o.status == OrganizationStatus::Active && o.owner_id == member.user_id)
+                .map(|_| ())
+                .ok_or(AppError::ActionNotAuthorized);
+        }
+        let principal = Uuid::parse_str(&member.user_id).map_err(|_| AppError::ActionNotAuthorized)?;
+        let (mut current, report) = self.store
+            .observe_directory_roles(client, member.organization_id, member.id, principal)
+            .await
+            .map_err(|error| match error {
+                Error::Invalid | Error::Unverified | Error::NotMapped => AppError::ActionNotAuthorized,
+                _ => AppError::DirectoryUnavailable,
+            })?;
+        current.roles.retain(|role| report.projected_roles.contains(&role.id));
+        *member = current;
+        Ok(())
+    }
+}
+
 impl PostgresOrganizationStore {
     /// Compare only operator-bound roles for one active, non-owner member.
     /// No database transaction spans HTTP. The final local read rechecks
@@ -99,6 +158,18 @@ impl PostgresOrganizationStore {
         member_id: Uuid,
         principal_id: Uuid,
     ) -> Result<MidpointPermissionComparison, Error> {
+        self.observe_directory_roles(client, organization_id, member_id, principal_id)
+            .await
+            .map(|(_, report)| report)
+    }
+
+    async fn observe_directory_roles(
+        &self,
+        client: &MidpointClient,
+        organization_id: Uuid,
+        member_id: Uuid,
+        principal_id: Uuid,
+    ) -> Result<(Member, MidpointPermissionComparison), Error> {
         let (org, person, status) = self
             .midpoint_member(client, organization_id, member_id, principal_id)
             .await?;
@@ -144,7 +215,7 @@ impl PostgresOrganizationStore {
             .execute(&mut *tx)
             .await?;
         let principal = principal_id.to_string();
-        let mut member = locked_membership::load(self, &mut tx, &principal, organization_id)
+        let member = locked_membership::load(self, &mut tx, &principal, organization_id)
             .await
             .map_err(|error| match error {
                 locked_membership::Error::MemberRead => Error::Unverified,
@@ -157,25 +228,25 @@ impl PostgresOrganizationStore {
             .filter(|o| o.status == OrganizationStatus::Active && o.owner_id != principal)
             .ok_or(Error::Unverified)?;
         let current = member.effective_permissions();
-        member.roles = self
+        let roles = self
             .roles_by_ids_for_organization_in_transaction(&mut tx, organization_id, &projected)
             .await?;
-        if member.roles.len() != projected.len()
-            || member
-                .roles
+        if roles.len() != projected.len()
+            || roles
                 .iter()
                 .any(|r| r.is_system || r.name.trim().eq_ignore_ascii_case("owner"))
         {
             return Err(Error::Unverified);
         }
-        let candidate = member.effective_permissions();
+        let candidate: BTreeSet<_> = roles.iter().flat_map(crate::Role::permission_keys).collect();
         tx.commit().await?;
-        Ok(MidpointPermissionComparison {
+        let report = MidpointPermissionComparison {
             person_version: user.version,
             projected_roles: projected.into_iter().collect(),
             local_only: current.difference(&candidate).cloned().collect(),
             midpoint_only: candidate.difference(&current).cloned().collect(),
-        })
+        };
+        Ok((member, report))
     }
 }
 

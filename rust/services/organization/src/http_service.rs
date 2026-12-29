@@ -1667,7 +1667,8 @@ pub(crate) fn application_error(error: OrganizationApplicationError) -> Organiza
         | OrganizationApplicationError::SystemRoleDeleteForbidden => {
             forbidden("ORGANIZATION.ACTION_NOT_AUTHORIZED")
         }
-        OrganizationApplicationError::Repository(_)
+        OrganizationApplicationError::DirectoryUnavailable
+        | OrganizationApplicationError::Repository(_)
         | OrganizationApplicationError::Messaging(_)
         | OrganizationApplicationError::Event(_)
         | OrganizationApplicationError::Migration(_) => OrganizationHttpError {

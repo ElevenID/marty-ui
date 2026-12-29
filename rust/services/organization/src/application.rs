@@ -327,6 +327,8 @@ pub enum OrganizationApplicationError {
     InvalidApiKeyScope(String),
     #[error("ORGANIZATION.APPLICATION_INVALID_API_KEY_BINDING: {0}")]
     InvalidApiKeyBinding(&'static str),
+    #[error("ORGANIZATION.MIDPOINT_DIRECTORY_UNAVAILABLE")]
+    DirectoryUnavailable,
     #[error("ORGANIZATION.APPLICATION_TIME_PRECEDES_UNIX_EPOCH")]
     InvalidTimestamp,
     #[error(transparent)]
@@ -352,6 +354,7 @@ pub struct OrganizationApplication {
     pub(crate) cache: OrganizationCache,
     pub(crate) membership_policy: MembershipPolicy,
     pub(crate) policy_validator: Option<Arc<CedarPolicyValidator>>,
+    pub(crate) midpoint_directory: Option<(Uuid, Arc<crate::midpoint::MidpointClient>)>,
 }
 
 impl OrganizationApplication {
@@ -367,6 +370,7 @@ impl OrganizationApplication {
             cache,
             membership_policy: MembershipPolicy::default(),
             policy_validator: None,
+            midpoint_directory: None,
         })
     }
 
@@ -554,7 +558,7 @@ impl OrganizationApplication {
         }
         let memberships = self.store.memberships_by_user(user_id).await?;
         let mut results = Vec::new();
-        for membership in memberships
+        for mut membership in memberships
             .into_iter()
             .filter(|membership| membership.status == MemberStatus::Active)
         {
@@ -563,6 +567,7 @@ impl OrganizationApplication {
                 .organization_by_id(membership.organization_id)
                 .await?
             {
+                self.project_directory_member(&mut membership).await?;
                 results.push((organization, membership));
             }
         }
@@ -585,6 +590,7 @@ impl OrganizationApplication {
         &self,
         command: InviteMemberCommand,
     ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_non_empty(&command.email, "email is required")?;
         require_non_empty(&command.invited_by, "invited_by is required")?;
         if command.role_ids.is_empty() {
@@ -658,6 +664,7 @@ impl OrganizationApplication {
             .ok_or(OrganizationApplicationError::MemberNotFound(
                 command.member_id,
             ))?;
+        self.require_local_directory(member.organization_id)?;
         member.accept_invitation(command.user_id.clone(), command.now)?;
         self.store
             .save_member_in_transaction(&mut transaction, &member)
@@ -679,6 +686,7 @@ impl OrganizationApplication {
         &self,
         command: ApproveMemberCommand,
     ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_non_empty(&command.approved_by, "approved_by is required")?;
         let mut transaction = self.store.begin_transaction().await?;
         // Read status only after the row lock, so concurrent decisions cannot both win.
@@ -741,6 +749,7 @@ impl OrganizationApplication {
         &self,
         command: SetMemberRolesCommand,
     ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_non_empty(&command.updated_by, "updated_by is required")?;
         if command.role_ids.is_empty() {
             return Err(OrganizationApplicationError::InvalidCommand(
@@ -804,6 +813,7 @@ impl OrganizationApplication {
         &self,
         command: RemoveMemberCommand,
     ) -> Result<MutationResult<()>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_non_empty(&command.removed_by, "removed_by is required")?;
         let mut transaction = self.store.begin_transaction().await?;
         let member = self
@@ -852,7 +862,11 @@ impl OrganizationApplication {
         &self,
         organization_id: Uuid,
     ) -> Result<Vec<Member>, OrganizationApplicationError> {
-        Ok(self.store.members_by_organization(organization_id).await?)
+        let mut members = self.store.members_by_organization(organization_id).await?;
+        for member in &mut members {
+            self.project_directory_member(member).await?;
+        }
+        Ok(members)
     }
 
     pub async fn get_member(
@@ -860,17 +874,22 @@ impl OrganizationApplication {
         organization_id: Uuid,
         member_id: Uuid,
     ) -> Result<Option<Member>, OrganizationApplicationError> {
-        Ok(self
+        let mut member = self
             .store
             .member_by_id(member_id)
             .await?
-            .filter(|member| member.organization_id == organization_id))
+            .filter(|member| member.organization_id == organization_id);
+        if let Some(value) = &mut member {
+            self.project_directory_member(value).await?;
+        }
+        Ok(member)
     }
 
     pub async fn create_scim_member(
         &self,
         command: CreateScimMemberCommand,
     ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_non_empty(&command.user_id, "user_id is required")?;
         require_non_empty(&command.email, "email is required")?;
         let mut transaction = self.store.begin_transaction().await?;
@@ -941,6 +960,7 @@ impl OrganizationApplication {
         &self,
         command: UpdateScimMemberCommand,
     ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_non_empty(&command.email, "email is required")?;
         let mut transaction = self.store.begin_transaction().await?;
         let mut member = self
@@ -1058,16 +1078,21 @@ impl OrganizationApplication {
         organization_id: Uuid,
     ) -> Result<Option<Member>, OrganizationApplicationError> {
         require_non_empty(user_id, "user_id is required")?;
-        Ok(self
+        let mut member = self
             .store
             .member_by_user_and_organization(user_id, organization_id)
-            .await?)
+            .await?;
+        if let Some(value) = &mut member {
+            self.project_directory_member(value).await?;
+        }
+        Ok(member)
     }
 
     pub async fn add_member_direct(
         &self,
         command: AddMemberDirectCommand,
     ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_non_empty(&command.user_id, "user_id is required")?;
         if command
             .email
@@ -1229,6 +1254,7 @@ impl OrganizationApplication {
             .join_code_by_code_for_update_in_transaction(&mut transaction, &code)
             .await?
             .ok_or(OrganizationApplicationError::InvalidJoinCode("not found"))?;
+        self.require_local_directory(join_code.organization_id)?;
         validate_join_code_state(&join_code, command.now)?;
         let organization = self
             .store
@@ -1298,6 +1324,7 @@ impl OrganizationApplication {
         &self,
         command: JoinOrganizationCommand,
     ) -> Result<MutationResult<(Organization, Member)>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_non_empty(&command.user_id, "user_id is required")?;
         require_non_empty(&command.email, "email is required")?;
         let mut transaction = self.store.begin_transaction().await?;

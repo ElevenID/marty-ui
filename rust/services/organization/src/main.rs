@@ -3,6 +3,7 @@ use std::{error::Error, future::Future, pin::Pin, sync::Arc, time::Duration};
 use time::OffsetDateTime;
 
 use marty_organization::{
+    midpoint::MidpointClient,
     migration::{migrate_organization_schema, validate_organization_schema},
     organization_core_router,
     organization_proto::organization_service_server::OrganizationServiceServer,
@@ -21,6 +22,18 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
+
+// Kept out of the Debug-derived service config. The mounted observer
+// credential is never accepted over HTTP, in the UI or from a login claim.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectoryPilot {
+    instance_id: uuid::Uuid,
+    organization_id: uuid::Uuid,
+    rest_url: String,
+    username: String,
+    password: String,
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -87,11 +100,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Some(config.marty_organization_id),
         config.marty_admin_email.clone(),
     );
-    let application = Arc::new(
-        OrganizationApplication::new(PostgresOrganizationStore::new(pool), cache)?
-            .with_membership_policy(membership_policy)
-            .with_policy_validator(validator),
-    );
+    let mut application = OrganizationApplication::new(PostgresOrganizationStore::new(pool), cache)?
+        .with_membership_policy(membership_policy)
+        .with_policy_validator(validator);
+    if let Some(file) = std::env::var_os("MARTY_MIDPOINT_DIRECTORY_FILE") {
+        if config.environment.is_deployed() {
+            return Err("midPoint directory pilot requires development or test".into());
+        }
+        let pilot: DirectoryPilot = serde_json::from_slice(&std::fs::read(file)?)
+            .map_err(|_| "invalid midPoint directory configuration")?;
+        if pilot.organization_id == config.marty_organization_id {
+            return Err("midPoint pilot cannot manage the platform organization".into());
+        }
+        let client = MidpointClient::new(
+            pilot.instance_id,
+            url::Url::parse(&pilot.rest_url).map_err(|_| "invalid midPoint REST URL")?,
+            pilot.username,
+            pilot.password,
+        )?;
+        application = application.with_midpoint_directory(config.environment, pilot.organization_id, client)?;
+    }
+    let application = Arc::new(application);
     application.initialize().await?;
     application.outbox().health().await?;
     runtime.mark_healthy(OrganizationDependency::TransactionalOutbox)?;

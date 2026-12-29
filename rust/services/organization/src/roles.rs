@@ -97,6 +97,7 @@ impl OrganizationApplication {
         &self,
         command: CreateScimGroupCommand,
     ) -> Result<MutationResult<(Role, Vec<Member>)>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_text(&command.name, "role name is required")?;
         require_text(&command.display_name, "display_name is required")?;
         require_text(&command.created_by, "created_by is required")?;
@@ -172,6 +173,7 @@ impl OrganizationApplication {
         &self,
         command: UpdateScimGroupCommand,
     ) -> Result<MutationResult<(Role, Vec<Member>)>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_text(&command.display_name, "display_name is required")?;
         require_text(&command.updated_by, "updated_by is required")?;
         let mut transaction = self.store.begin_transaction().await?;
@@ -273,6 +275,7 @@ impl OrganizationApplication {
         &self,
         command: CreateRoleCommand,
     ) -> Result<MutationResult<Role>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_text(&command.name, "role name is required")?;
         require_text(&command.created_by, "created_by is required")?;
         let mut transaction = self.store.begin_transaction().await?;
@@ -343,6 +346,7 @@ impl OrganizationApplication {
         &self,
         command: UpdateRoleCommand,
     ) -> Result<MutationResult<Role>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_text(&command.updated_by, "updated_by is required")?;
         let mut transaction = self.store.begin_transaction().await?;
         let mut role = self
@@ -403,6 +407,7 @@ impl OrganizationApplication {
         &self,
         command: DeleteRoleCommand,
     ) -> Result<MutationResult<()>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_text(&command.deleted_by, "deleted_by is required")?;
         let mut transaction = self.store.begin_transaction().await?;
         let role = self
@@ -501,6 +506,7 @@ impl OrganizationApplication {
         &self,
         command: AddMemberRoleCommand,
     ) -> Result<MutationResult<()>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_text(&command.updated_by, "updated_by is required")?;
         let mut transaction = self.store.begin_transaction().await?;
         let member = self
@@ -545,6 +551,7 @@ impl OrganizationApplication {
         &self,
         command: RemoveMemberRoleCommand,
     ) -> Result<MutationResult<()>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
         require_text(&command.updated_by, "updated_by is required")?;
         let mut transaction = self.store.begin_transaction().await?;
         let member = self
@@ -638,6 +645,9 @@ impl OrganizationApplication {
             .await?
             .filter(|role| role.organization_id == organization_id)
             .ok_or(OrganizationApplicationError::RoleNotFound(role_id))?;
+        if self.native_directory(organization_id).is_some() {
+            return Ok(self.members_with_role(organization_id, role_id).await?.len());
+        }
         Ok(self.store.member_ids_with_role(role_id).await?.len())
     }
 
@@ -654,13 +664,10 @@ impl OrganizationApplication {
         let member_ids = self.store.member_ids_with_role(role_id).await?;
         let mut members = Vec::with_capacity(member_ids.len());
         for member_id in member_ids {
-            if let Some(member) = self
-                .store
-                .member_by_id(member_id)
-                .await?
-                .filter(|member| member.organization_id == organization_id)
-            {
-                members.push(member);
+            if let Some(member) = self.get_member(organization_id, member_id).await? {
+                if member.roles.iter().any(|role| role.id == role_id) {
+                    members.push(member);
+                }
             }
         }
         Ok(members)

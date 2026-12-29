@@ -206,7 +206,11 @@ async fn mappings_are_retained_exact_and_instance_scoped_when_configured() {
 #[tokio::test]
 async fn midpoint_roles_project_only_bound_permissions_without_changing_members_when_configured() {
     use axum::{extract::Path, routing::get, Json, Router};
-    use marty_organization::{Permission, Role};
+    use marty_organization::{
+        OrganizationApplication, OrganizationCache, OrganizationEnvironment, Permission, Role,
+        SetMemberRolesCommand,
+    };
+    use mmf_data::MemoryCache;
     use serde_json::json;
     use std::{collections::BTreeSet, sync::Arc};
     use tokio::sync::RwLock;
@@ -311,19 +315,51 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     marty_service_runtime::install_tls_crypto_provider();
-    let client = MidpointClient::new(
-        instance,
-        url::Url::parse(&format!("http://{address}/midpoint/ws/rest/")).unwrap(),
-        "observer".into(),
-        "synthetic".into(),
-    )
-    .unwrap();
+    let observer = || {
+        MidpointClient::new(
+            instance,
+            url::Url::parse(&format!("http://{address}/midpoint/ws/rest/")).unwrap(),
+            "observer".into(),
+            "synthetic".into(),
+        )
+        .unwrap()
+    };
+    let cache = OrganizationCache::new(
+        Arc::new(MemoryCache::default()),
+        Arc::new(MemoryCache::default()),
+        Arc::new(MemoryCache::default()),
+    );
+    let local = OrganizationApplication::new(store.clone(), cache).unwrap();
+    let pilot = |org| {
+        local
+            .clone()
+            .with_midpoint_directory(OrganizationEnvironment::Test, org, observer())
+            .unwrap()
+    };
+    let client = observer();
     let compare = |org, member| store.compare_midpoint_permissions(&client, org, member, principal);
     let first = compare(a, member_a).await.unwrap();
     assert_eq!(first.projected_roles, BTreeSet::from([role_a]));
     assert_eq!(first.midpoint_only, BTreeSet::from([key_a]));
     assert!(first.local_only.is_empty());
     assert!(store.roles_for_member(member_a).await.unwrap().is_empty());
+    // An upstream assignment alone cannot expand the local ceiling.
+    let user_id = principal.to_string();
+    let a_view = pilot(a).get_membership(&user_id, a).await.unwrap().unwrap();
+    assert!(a_view.roles.is_empty());
+    let directory = pilot(b);
+    let before = directory.get_member(b, member_b).await.unwrap().unwrap();
+    assert_eq!(before.roles[0].id, role_b);
+    assert!(directory
+        .set_member_roles(SetMemberRolesCommand {
+            member_id: member_b,
+            organization_id: b,
+            role_ids: vec![role_b],
+            updated_by: user_id.clone(),
+            now,
+        })
+        .await
+        .is_err());
     let second = compare(b, member_b).await.unwrap();
     assert_eq!(second.projected_roles, BTreeSet::from([role_b]));
     assert!(second.midpoint_only.is_empty() && second.local_only.is_empty());
@@ -335,6 +371,9 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         user["roleMembershipRef"].as_array_mut().unwrap().pop();
         user["assignment"].as_array_mut().unwrap().pop();
     }
+    let after = directory.get_membership(&user_id, b).await.unwrap().unwrap();
+    assert!(after.effective_permissions().is_empty());
+    assert_eq!(directory.count_members_with_role(b, role_b).await.unwrap(), 0);
     let removal = compare(b, member_b).await.unwrap();
     assert!(removal.projected_roles.is_empty());
     assert_eq!(removal.local_only, BTreeSet::from([key_b]));
@@ -347,7 +386,8 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         first.projected_roles
     );
     user.write().await["user"]["activation"]["effectiveStatus"] = json!("disabled");
-    assert!(compare(a, member_a).await.is_err());
+    assert!(directory.get_member(b, member_b).await.is_err());
+    assert!(directory.get_member(a, member_a).await.unwrap().is_some());
     server.abort();
     store.delete_organization(a).await.unwrap();
     store.delete_organization(b).await.unwrap();
