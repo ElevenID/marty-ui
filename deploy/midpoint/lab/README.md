@@ -101,3 +101,15 @@ runs on a standard public-repository runner for same-repository PRs. It is
 not a replacement for normal CI or evidence of production readiness. The
 elapsed authenticated startup check measures startup, not full installation
 or steady-state latency.
+
+### Native approval qualification
+
+The automated runner also imports four independent synthetic approval fixtures
+and installs one lab-only global policy matching a specific synthetic person
+and organization. It verifies pending removal, denial of an unrelated reviewer
+and of direct assignment writes by the gate identity, then native rejection and
+approval with the unrelated membership preserved. The approved decision is a
+synthetic checkpoint, not a Marty acknowledgement. The subsequent stock REST
+CAS probe remains intentionally fail-closed. Do not import the policy or gate
+credential into production. See the architecture checkpoint for live evidence
+and remaining scope, bypass, correlation and recovery qualifications.

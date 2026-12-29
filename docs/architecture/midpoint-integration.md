@@ -230,6 +230,51 @@ mutation authority until the native lifecycle path passes the same fence
 invariants above. The console's tenant-scoped write/search and login tests
 remain separate, as does Marty provider selection.
 
+## Native removal approval qualification (2026-12-28)
+
+Stock 4.11.2 live qualification used a separate synthetic organization and member
+with a second unrelated organization. Two role-local configurations failed:
+[direct inducement](https://github.com/ElevenID/marty-ui/actions/runs/52421012862)
+and [higher-order metarole](https://github.com/ElevenID/marty-ui/actions/runs/52421297577)
+both committed the removal before approval. These fixtures were superseded.
+
+The [scoped global policy trial](https://github.com/ElevenID/marty-ui/actions/runs/52421646808)
+held the operation, while initially returning HTTP 500 for the assigned
+approver's decision. The
+[corrected trial](https://github.com/ElevenID/marty-ui/actions/runs/52421942454)
+used a typed work-item output and case-read restrictions. It verified:
+
+- Initial authenticated startup in 40.7 seconds and all synthetic imports.
+- Native approval work item tied to the expected person, target organization
+  and separate assigned gate identity; both original memberships remain until
+  a decision.
+- The unrelated reviewer cannot complete the work item, and the gate
+  credential cannot change the user's assignments.
+- Rejection preserves both memberships. Approval removes only the intended
+  membership and preserves the other assignment's identifier.
+- The original scoped REST governance test passed. The separate CAS probe
+  remains blocked without a strong ETag; the overall live job is red for
+  this reason, not a failed native decision.
+
+This is a **candidate native approval gate**, not an admitted Marty fence.
+The request was made by a disposable administrator; no tenant request role,
+durable Marty acknowledgement, case delta correlation, concurrent change,
+replay, restart, raw/privileged bypass or actual UI path has been qualified.
+The gate credential uses broad REST transport access in the lab but narrow
+model authorization. Do not deploy those fixtures or allow that credential
+in production. Scope transport actions and case fields independently.
+
+Next, qualify an ordinary organization-admin request identity with both
+subject and target scope and explicit item restrictions. Correlate the
+immutable case's exact proposed assignment delta with the existing Marty
+revocation intent, commit the local fence before completing the designated
+work item, and test recovery without completing a different or changed case.
+Keep no-dispatch, no-release and legacy authority until all invariants pass.
+Do not assume global policy constraints cover raw maintenance or object
+deletion. Evaluate upstream-supported provisioning as a separate mechanism
+for lifecycle state projection. Requalify the latest supported maintenance
+version and its default role security changes before production packaging.
+
 ## License and packaging
 
 Use upstream midPoint 4.11.2 under EUPL-1.2-or-later; preserve notices and
