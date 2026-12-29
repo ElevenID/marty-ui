@@ -198,6 +198,23 @@ def qualify(admin, reviewer, gate, requester):
         status, _ = probe["request"](*requester, PATH, delta)
         check(status in (200, 204), f"native removal request HTTP {status}")
         item = wait_pending(admin, original)
+        # The production-side candidate consumes GET, not the search envelope.
+        # Confirm the direct case shape while the work item is still pending.
+        case = probe["get_object"](admin, "cases", item[0], "case")
+        version = case.get("version")
+        check(isinstance(version, str) and 0 < len(version) <= 128
+              and all(33 <= ord(char) <= 126 for char in version), "case version missing or invalid")
+        check(case.get("state") == "open" and case["objectRef"]["oid"] == MEMBER
+              and case["targetRef"]["oid"] == ORG, "direct case target or state mismatch")
+        check_case_delta(case, original[ORG])
+        pending = [work for work in one_or_many(case["workItem"]) if work.get("closeTimestamp") is None]
+        check(len(pending) == 1 and pending[0]["@id"] == item[1]
+              and pending[0].get("output") is None
+              and len(one_or_many(pending[0]["assigneeRef"])) == 1
+              and pending[0]["assigneeRef"] is not None
+              and one_or_many(pending[0]["assigneeRef"])[0]["oid"] == GATE,
+              "direct case pending work item mismatch")
+        print("PASS: direct native case read, version, exact delta and gate work item correlated")
         print("PASS: scoped requester removal held and exact case delta correlated")
         status = complete(reviewer, item, "approve")
         check(status in (403, 404), f"unassigned reviewer decision HTTP {status}")

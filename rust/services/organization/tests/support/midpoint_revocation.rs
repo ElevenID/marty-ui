@@ -285,6 +285,26 @@ async fn staged_revocation_is_atomic_idempotent_and_tenant_bound_when_configured
     .await
     .unwrap();
     let (academy, workforce) = (org_oids[0], org_oids[1]);
+    let owner_member = application.store().member_by_user_and_organization(&owner_id, a)
+        .await.unwrap().unwrap();
+    let requester_oid = Uuid::new_v4();
+    let gate_oid = Uuid::new_v4();
+    let case_oid = Uuid::new_v4();
+    application.store().record_midpoint_membership_mapping(MidpointMembershipMapping {
+        instance_id: instance, remote_org: academy, remote_person: requester_oid,
+        organization_id: a, member_id: owner_member.id,
+        principal_id: Uuid::parse_str(&owner_id).unwrap(),
+    }).await.unwrap();
+    let case = Arc::new(tokio::sync::RwLock::new(serde_json::json!({"case": {
+        "oid":case_oid,"version":"1","state":"open","objectRef":{"oid":remote_person},
+        "targetRef":{"oid":academy},"requestorRef":{"oid":requester_oid},
+        "approvalContext":{"deltasToApprove":{"focusPrimaryDelta":{
+            "oid":remote_person,"changeType":"modify","objectType":"c:UserType",
+            "itemDelta":{"modificationType":"delete","path":"assignment","value":{"@id":5}}
+        }}},
+        "workItem":{"@id":4,"assigneeRef":{"oid":gate_oid}}
+    }})));
+    let case_server = case.clone();
     let snapshot = Arc::new(tokio::sync::RwLock::new(serde_json::json!({"user": {
         "oid": remote_person, "version": "7",
         "assignment": [
@@ -307,6 +327,15 @@ async fn staged_revocation_is_atomic_idempotent_and_tenant_bound_when_configured
                 )
             }
         }),
+    ).route(
+        "/midpoint/ws/rest/cases/{oid}",
+        axum::routing::get(move |axum::extract::Path(oid): axum::extract::Path<Uuid>| {
+            let case_server = case_server.clone();
+            async move {
+                assert_eq!(oid, case_oid);
+                axum::Json(case_server.read().await.clone())
+            }
+        }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -327,6 +356,16 @@ async fn staged_revocation_is_atomic_idempotent_and_tenant_bound_when_configured
     assert_eq!(candidate.assignment_id, 5);
     assert_eq!(candidate.observed_version, "7");
     assert_eq!(candidate.candidate_etag.as_deref(), Some("\"candidate\""));
+    let bound = application.store().bind_midpoint_native_case(&client, command.operation_id, case_oid, gate_oid).await.unwrap();
+    assert_eq!(bound.work_item_id, 4);
+    assert_eq!(application.store().bind_midpoint_native_case(&client, command.operation_id, case_oid, gate_oid).await.unwrap(), bound);
+    case.write().await["case"]["version"] = serde_json::json!("2");
+    assert!(matches!(
+        application.store().bind_midpoint_native_case(&client, command.operation_id, case_oid, gate_oid).await,
+        Err(marty_organization::midpoint_reconciliation::MidpointReconciliationError::CaseConflict)
+    ));
+    assert!(sqlx::query("DELETE FROM organization_service.midpoint_native_case_bindings WHERE operation_id=$1")
+        .bind(command.operation_id).execute(&pool).await.is_err());
     let unchanged = application
         .store()
         .readback_midpoint_revocation(&client, command.operation_id)

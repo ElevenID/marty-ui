@@ -65,6 +65,10 @@ pub enum MidpointReconciliationError {
     Missing,
     #[error("No unambiguous ordinary direct assignment")]
     Ambiguous,
+    #[error("Pending midPoint case does not match the fenced operation")]
+    CaseMismatch,
+    #[error("Conflicting retained midPoint case binding")]
+    CaseConflict,
     #[error("midPoint reconciliation storage unavailable")]
     Storage(#[from] sqlx::Error),
     #[error(transparent)]
@@ -210,6 +214,89 @@ fn readback(
     })
 }
 
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MidpointCaseBinding {
+    pub case_oid: Uuid,
+    pub work_item_id: i64,
+    pub case_version: String,
+}
+
+// Prism emits singleton objects or arrays. Never silently accept a second item.
+fn single(value: &Value) -> Option<&Value> {
+    match value {
+        Value::Array(items) if items.len() == 1 && items[0].is_object() => items.first(),
+        Value::Object(_) => Some(value),
+        _ => None,
+    }
+}
+
+fn oid(value: &Value) -> Option<Uuid> {
+    Uuid::parse_str(value.as_str()?).ok()
+}
+
+fn correlate_case(
+    response: &Value,
+    case_oid: Uuid,
+    person: Uuid,
+    org: Uuid,
+    requester: Uuid,
+    gate: Uuid,
+    assignment_id: i64,
+) -> Result<MidpointCaseBinding, MidpointReconciliationError> {
+    let invalid = || MidpointReconciliationError::CaseMismatch;
+    let case = response.get("case").ok_or_else(invalid)?;
+    let version = case["version"].as_str().filter(|v| {
+        !v.is_empty() && v.len() <= 128 && v.bytes().all(|b| b.is_ascii_graphic())
+    }).ok_or_else(invalid)?;
+    if case_oid.is_nil() || gate.is_nil() || gate == requester || gate == person
+        || oid(&case["oid"]) != Some(case_oid)
+        || case["state"].as_str() != Some("open")
+        || oid(&case["objectRef"]["oid"]) != Some(person)
+        || oid(&case["targetRef"]["oid"]) != Some(org)
+        || oid(&case["requestorRef"]["oid"]) != Some(requester)
+    {
+        return Err(invalid());
+    }
+    let deltas = case["approvalContext"]["deltasToApprove"].as_object().ok_or_else(invalid)?;
+    if deltas.len() != 1 { return Err(invalid()); }
+    let delta = deltas.get("focusPrimaryDelta").ok_or_else(invalid)?;
+    if oid(&delta["oid"]) != Some(person)
+        || delta["changeType"].as_str() != Some("modify")
+        || !matches!(delta["objectType"].as_str(), Some("c:UserType" | "UserType"))
+    { return Err(invalid()); }
+    let item = single(&delta["itemDelta"]).ok_or_else(invalid)?;
+    if item["modificationType"].as_str() != Some("delete")
+        || !matches!(item["path"].as_str(), Some("assignment" | "c:assignment"))
+    { return Err(invalid()); }
+    let value = single(&item["value"]).ok_or_else(invalid)?;
+    if value["@id"].as_i64() != Some(assignment_id) || assignment_id <= 0 {
+        return Err(invalid());
+    }
+    if let Some(target) = value.get("targetRef") {
+        if oid(&target["oid"]) != Some(org)
+            || !matches!(target["type"].as_str(), Some("c:OrgType" | "OrgType"))
+            || !(target.get("relation").is_none()
+                || matches!(target["relation"].as_str(), Some("org:default" | "default")))
+        { return Err(invalid()); }
+    }
+
+    let work_items = &case["workItem"];
+    let items = match work_items {
+        Value::Array(items) if items.iter().all(Value::is_object) => items.iter().collect::<Vec<_>>(),
+        Value::Object(_) => vec![work_items],
+        _ => return Err(invalid()),
+    };
+    let open = items.into_iter().filter(|item| item["closeTimestamp"].is_null()).collect::<Vec<_>>();
+    let [work] = open.as_slice() else { return Err(invalid()); };
+    let assignee = single(&work["assigneeRef"]).ok_or_else(invalid)?;
+    let work_item_id = work["@id"].as_i64().filter(|id| *id > 0).ok_or_else(invalid)?;
+    if oid(&assignee["oid"]) != Some(gate) || !work["output"].is_null() {
+        return Err(invalid());
+    }
+    Ok(MidpointCaseBinding { case_oid, work_item_id, case_version: version.to_owned() })
+}
+
 impl PostgresOrganizationStore {
     async fn revocation_target(
         &self,
@@ -277,6 +364,58 @@ impl PostgresOrganizationStore {
             .ok_or(MidpointReconciliationError::Missing)
     }
 
+
+    /// Associate an observed, still-pending native approval with a committed
+    /// local fence and the first retained assignment plan. The gate OID comes
+    /// from reviewed instance configuration, never a request or token claim.
+    /// Re-read on every retry; changed case versions require operator review.
+    /// This returns diagnostic evidence only, never a completion capability.
+    pub async fn bind_midpoint_native_case(
+        &self,
+        client: &MidpointClient,
+        operation: Uuid,
+        case_oid: Uuid,
+        gate_oid: Uuid,
+    ) -> Result<MidpointCaseBinding, MidpointReconciliationError> {
+        let (person, org, requester): (Uuid, Uuid, Uuid) = sqlx::query_as(
+            "SELECT i.remote_person,i.remote_org,m.remote_oid
+             FROM organization_service.midpoint_revocation_intents i
+             JOIN organization_service.midpoint_object_mappings m
+               ON m.instance_id=i.instance_id AND m.principal_id::text=i.actor_key
+             WHERE i.operation_id=$1 AND i.instance_id=$2",
+        )
+        .bind(operation)
+        .bind(client.instance_id())
+        .fetch_optional(self.pool()).await?
+        .ok_or(MidpointReconciliationError::Missing)?;
+        let retained = self.retained_plan(operation).await?
+            .ok_or(MidpointReconciliationError::Missing)?;
+        let (case, _): (Value, _) = client.get_versioned("cases", case_oid).await?;
+        let binding = correlate_case(&case, case_oid, person, org, requester, gate_oid, retained.assignment_id)?;
+        let (response, _): (UserResponse, _) = client.get_versioned("users", person).await?;
+        if readback(&retained, &response.user, person, org)? != ReadbackResult::Unchanged {
+            return Err(MidpointReconciliationError::CaseMismatch);
+        }
+        sqlx::query(
+            "INSERT INTO organization_service.midpoint_native_case_bindings
+             (operation_id,instance_id,case_oid,work_item_id,requester_oid,gate_oid,case_version)
+             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+        )
+        .bind(operation).bind(client.instance_id()).bind(case_oid).bind(binding.work_item_id)
+        .bind(requester).bind(gate_oid).bind(&binding.case_version)
+        .execute(self.pool()).await?;
+        let exact: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM organization_service.midpoint_native_case_bindings
+             WHERE operation_id=$1 AND instance_id=$2 AND case_oid=$3 AND work_item_id=$4
+               AND requester_oid=$5 AND gate_oid=$6 AND case_version=$7)",
+        )
+        .bind(operation).bind(client.instance_id()).bind(case_oid).bind(binding.work_item_id)
+        .bind(requester).bind(gate_oid).bind(&binding.case_version)
+        .fetch_one(self.pool()).await?;
+        if !exact { return Err(MidpointReconciliationError::CaseConflict); }
+        Ok(binding)
+    }
+
     /// Retain diagnostic evidence only; never complete an intent or release
     /// its local fence, including on a reported absence.
     pub async fn readback_midpoint_revocation(
@@ -324,6 +463,44 @@ mod tests {
 
     fn assignment(id: i64, org: Uuid) -> Value {
         json!({"@id":id,"targetRef":{"oid":org,"type":"c:OrgType","relation":"org:default"}})
+    }
+
+
+    #[test]
+    fn native_case_correlation_fails_closed_on_scope_and_delta_changes() {
+        let [case_oid, person, org, requester, gate, other] =
+            [1, 2, 3, 4, 5, 6].map(Uuid::from_u128);
+        let valid = json!({"case": {
+            "oid":case_oid,"version":"7","state":"open",
+            "objectRef":{"oid":person},"targetRef":{"oid":org},"requestorRef":{"oid":requester},
+            "approvalContext":{"deltasToApprove":{"focusPrimaryDelta":{
+                "oid":person,"changeType":"modify","objectType":"c:UserType",
+                "itemDelta":{"modificationType":"delete","path":"assignment",
+                    "value":{"@id":8,"targetRef":{"oid":org,"type":"c:OrgType"}}}
+            }}},
+            "workItem":{"@id":9,"assigneeRef":{"oid":gate}}
+        }});
+        let check = |v: &Value| correlate_case(v, case_oid, person, org, requester, gate, 8);
+        assert_eq!(check(&valid).unwrap().work_item_id, 9);
+        for (path, changed) in [
+            ("/case/state", json!("closed")),
+            ("/case/requestorRef/oid", json!(other)),
+            ("/case/targetRef/oid", json!(other)),
+            ("/case/workItem/assigneeRef/oid", json!(other)),
+            ("/case/approvalContext/deltasToApprove/focusPrimaryDelta/itemDelta/value/@id", json!(10)),
+            ("/case/approvalContext/deltasToApprove/focusPrimaryDelta/itemDelta/path", json!("fullName")),
+            ("/case/approvalContext/deltasToApprove/focusPrimaryDelta/itemDelta/value/targetRef/oid", json!(other)),
+        ] {
+            let mut candidate = valid.clone();
+            *candidate.pointer_mut(path).unwrap() = changed;
+            assert!(check(&candidate).is_err(), "{path}");
+        }
+        let mut candidate = valid.clone();
+        candidate["case"]["workItem"] = json!([valid["case"]["workItem"], valid["case"]["workItem"]]);
+        assert!(check(&candidate).is_err());
+        let mut candidate = valid.clone();
+        candidate["case"]["approvalContext"]["deltasToApprove"]["projectionPrimaryDelta"] = json!({});
+        assert!(check(&candidate).is_err());
     }
 
     #[test]

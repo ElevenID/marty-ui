@@ -2,7 +2,7 @@ name: midPoint Live Lab
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/midpoint-integration]
     paths:
       - '.github/workflows/midpoint-lab.yml'
       - 'deploy/midpoint/lab/**'

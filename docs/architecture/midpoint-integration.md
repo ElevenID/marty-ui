@@ -417,3 +417,17 @@ never grants native case completion. The now-unused UI membership-review
 client and its legacy-page/client tests are removed on this stacked branch;
 the real permission-hook scope and no-legacy-request tests cover the handoff.
 Retain the previous native Marty API behavior tests on the base before cutover.
+
+## Durable native case observation
+
+An internal read-only checkpoint associates a pending native case/work item
+with an already committed local revocation intent and its first retained
+assignment plan. Requester identity is resolved from the immutable mapping of
+the staged local actor; gate identity comes from reviewed instance
+configuration. Fresh case and person observations must match the exact
+requester, object, target, single assignment removal and gate work item,
+and the original person version. The append-only case binding reserves the
+whole case per instance and refuses conflicting retries or changed versions.
+This is not authorization to complete the case: the live shape and concurrency,
+cache-invalidation acknowledgement, native scope and retry/approval recovery
+must be qualified before any dispatcher. No fence release or remote write.

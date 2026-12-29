@@ -63,6 +63,11 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
     ))
     .execute(&mut *transaction)
     .await?;
+    sqlx::raw_sql(include_str!(
+        "../migrations/0015_midpoint_native_case_binding.sql"
+    ))
+    .execute(&mut *transaction)
+    .await?;
     validate_connection(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
@@ -108,6 +113,7 @@ async fn validate_connection(
         "midpoint_revocation_intents",
         "midpoint_revocation_plans",
         "midpoint_revocation_readbacks",
+        "midpoint_native_case_bindings",
     ];
     let table_rows = sqlx::query(
         "SELECT table_name FROM information_schema.tables WHERE table_schema='organization_service'",
@@ -142,6 +148,9 @@ async fn validate_connection(
         ("midpoint_revocation_intents", "operation_id"),
         ("midpoint_revocation_intents", "member_id"),
         ("midpoint_revocation_intents", "local_status"),
+        ("midpoint_native_case_bindings", "case_oid"),
+        ("midpoint_native_case_bindings", "work_item_id"),
+        ("midpoint_native_case_bindings", "case_version"),
     ];
     let column_rows = sqlx::query(
         "SELECT table_name, column_name FROM information_schema.columns \
@@ -281,6 +290,20 @@ async fn validate_connection(
     .await?;
     if !midpoint_fence {
         return Err(incompatible("midPoint revocation fence is missing"));
+    }
+    let case_guards: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_trigger
+         WHERE tgrelid='organization_service.midpoint_native_case_bindings'::regclass
+           AND NOT tgisinternal AND tgenabled='O' AND tgqual IS NULL AND tgnargs=0
+           AND ((tgname='midpoint_native_case_binding_guard' AND tgtype=7
+                 AND tgfoid=to_regprocedure('organization_service.guard_midpoint_native_case_binding()'))
+             OR (tgname='midpoint_native_case_binding_immutable' AND tgtype=58
+                 AND tgfoid=to_regprocedure('organization_service.reject_midpoint_mapping_mutation()')))",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if case_guards != 2 {
+        return Err(incompatible("midPoint native case guards are missing"));
     }
     Ok(())
 }
