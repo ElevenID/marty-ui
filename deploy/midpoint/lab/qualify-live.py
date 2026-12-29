@@ -84,7 +84,8 @@ if __name__ == "__main__":
     console = ("marty-lab-console-manager", os.environ["MIDPOINT_LAB_CONSOLE_PASSWORD"])
     import_fixtures("console-fixtures", 5, {console[0]: console[1]})
     runpy.run_path(str(LAB / "check-native-console.py"))["qualify"](console, OBSERVER)
-    native["qualify"](ADMIN, REVIEWER, gate, requester, native["ROLE"], observer=OBSERVER)
+    for scope in (native["ROLE"], native["ROLE_GRANT"]):
+        native["qualify"](ADMIN, REVIEWER, gate, requester, scope, observer=OBSERVER)
     # Native approval does not depend on a direct, conditional REST write.
     # Keep testing the latter capability separately. Only a missing header on
     # the verified initial GET is unsupported. Bad tokens and failed writes fail.

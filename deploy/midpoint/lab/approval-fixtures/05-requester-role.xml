@@ -17,6 +17,23 @@
     <target><type>c:RoleType</type><orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation></target>
     <relation>org:default</relation>
   </authorization>
+  <!-- Only the synthetic Academy role can be granted to this test member. -->
+  <authorization>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#assign</action>
+    <phase>request</phase>
+    <object>
+      <type>c:UserType</type>
+      <filter><text>name = 'marty-lab-academy-visible-member'</text></filter>
+      <orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation>
+    </object>
+    <item>assignment/targetRef</item>
+    <target>
+      <type>c:RoleType</type>
+      <filter><text>name = 'marty-lab-academy-visible-role'</text></filter>
+      <orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation>
+    </target>
+    <relation>org:default</relation>
+  </authorization>
   <authorization>
     <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#get</action>
     <object><type>c:RoleType</type><orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation></object>
