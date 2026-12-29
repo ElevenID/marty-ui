@@ -4100,6 +4100,7 @@ dependencies = [
  "protoc-bin-vendored",
  "rand 0.9.5",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4191,6 +4192,7 @@ dependencies = [
 name = "marty-service-runtime"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "axum-server",
  "marty-crypto",
@@ -4198,10 +4200,14 @@ dependencies = [
  "mmf-platform",
  "mmf-runtime",
  "mmf-security",
+ "prost",
+ "protoc-bin-vendored",
  "tokio",
  "tokio-rustls",
  "tokio-stream",
  "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
  "url",
 ]
 

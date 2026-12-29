@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 """Bootstrap synthetic fixtures and run the existing loopback-only probes."""
 
-import base64
 import os
 from pathlib import Path
 import runpy
 import time
 import urllib.error
-import urllib.request
 import xml.etree.ElementTree as ET
 
 LAB = Path(__file__).resolve().parent
 probe = runpy.run_path(str(LAB / "check-governance.py"))
-BASE = probe["BASE"]
 NS = "{http://midpoint.evolveum.com/xml/ns/public/common/common-3}"
 ADMIN = ("administrator", os.environ["MIDPOINT_LAB_ADMIN_PASSWORD"])
 REVIEWER = ("marty-lab-academy-reviewer", os.environ["MIDPOINT_LAB_REVIEWER_PASSWORD"])
@@ -34,10 +31,6 @@ def wait_for_admin():
 
 
 def import_fixtures(directory="fixtures", count=8, extra_passwords=None):
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), probe["NoRedirect"]()
-    )
-    token = base64.b64encode(":".join(ADMIN).encode()).decode()
     passwords = {REVIEWER[0]: REVIEWER[1], OBSERVER[0]: OBSERVER[1]}
     collections = {NS + "org": "orgs", NS + "role": "roles", NS + "user": "users"}
     passwords.update(extra_passwords or {})
@@ -56,17 +49,7 @@ def import_fixtures(directory="fixtures", count=8, extra_passwords=None):
             source = source.replace("</user>", "<credentials><password><value>"
                                     f"<clearValue>{password}</clearValue>"
                                     "</value></password></credentials></user>")
-        request = urllib.request.Request(
-            BASE + collections[root.tag],
-            headers={"Authorization": f"Basic {token}", "Accept": "application/json",
-                     "Content-Type": "application/xml"},
-            data=source.encode(), method="POST",
-        )
-        try:
-            with opener.open(request, timeout=60) as response:
-                status = response.status
-        except urllib.error.HTTPError as error:
-            status = error.code
+        status, _ = probe["request"](*ADMIN, collections[root.tag], source.encode(), method="POST")
         if status != 201:
             raise SystemExit(f"FAIL: import {path.name}: HTTP {status}")
         print(f"PASS: imported {path.name}")

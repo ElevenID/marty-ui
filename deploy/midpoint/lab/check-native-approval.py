@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Disposable native approval qualification, NOT a production fence integration."""
 
-import base64
 import json
 from pathlib import Path
 from typing import NamedTuple
 import runpy
 import time
-import urllib.error
-import urllib.request
 import uuid
 
 probe = runpy.run_path(str(Path(__file__).with_name("check-governance.py")))
@@ -39,22 +36,7 @@ ROLE_GRANT = ROLE._replace(operation="add")
 
 
 def post(credentials, path, payload):
-    # All calls use the existing loopback-only base and no redirects or proxies.
-    token = base64.b64encode(":".join(credentials).encode()).decode()
-    request = urllib.request.Request(
-        probe["BASE"] + path,
-        headers={"Authorization": "Basic " + token, "Content-Type": "application/json",
-                 "Accept": "application/json"},
-        data=json.dumps(payload).encode(), method="POST",
-    )
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), probe["NoRedirect"]())
-    try:
-        with opener.open(request, timeout=30) as response:
-            body = response.read(probe["LIMIT"] + 1)
-            check(len(body) <= probe["LIMIT"], "case response exceeded limit")
-            return response.status, body
-    except urllib.error.HTTPError as error:
-        return error.code, b""
+    return probe["request"](*credentials, path, payload, method="POST")
 
 
 def links(credentials, scope):
@@ -223,10 +205,9 @@ def qualify(admin, reviewer, gate, requester, scope=MEMBERSHIP, *, observer=None
             (path, assignment_change(CONSOLE + "1", "RoleType")),
         ])
     for subject_path, change in denied_changes:
-        status, _ = probe["request"](*requester, subject_path, change)
-        check(status in (403, 404), f"out-of-scope requester change HTTP {status}")
-        check(links(admin, scope) == original and not open_items(admin, original.get(scope.target), scope),
-              "out-of-scope requester changed state")
+        probe["denied"](requester, subject_path, change)
+    check(links(admin, scope) == original and not open_items(admin, original.get(scope.target), scope),
+          "out-of-scope requester changed state")
     check(probe["get_object"](admin, "users", probe["EXCLUSIVE"], "user") == exclusive,
           "unrelated user changed")
     print("PASS: requester target, subject, field, add, mixed and raw-mode restrictions")
@@ -252,13 +233,11 @@ def qualify(admin, reviewer, gate, requester, scope=MEMBERSHIP, *, observer=None
               and one_or_many(pending[0]["assigneeRef"])[0]["oid"] == GATE,
               "direct case pending work item mismatch")
         print("PASS: direct native case read, version, exact delta and gate work item correlated")
-        print("PASS: scoped requester change held and exact case delta correlated")
         status = complete(reviewer, item, "approve")
         check(status in (403, 404), f"unassigned reviewer decision HTTP {status}")
         check(links(admin, scope) == original and open_items(admin, original.get(scope.target), scope) == [item],
               "unauthorized decision changed state")
-        status, _ = probe["request"](*gate, path, delta)
-        check(status in (403, 404), f"gate credential user modification HTTP {status}")
+        probe["denied"](gate, path, delta)
         # This is ONLY a synthetic decision; no Marty fence is represented here.
         status = complete(gate, item, outcome)
         check(status == 204, f"native {outcome} decision HTTP {status}")

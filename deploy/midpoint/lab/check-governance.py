@@ -19,20 +19,24 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def request(username, password, path, payload=None):
+def request(username, password, path, payload=None, *, method=None):
     token = base64.b64encode(f"{username}:{password}".encode()).decode()
     headers = {"Authorization": f"Basic {token}", "Accept": "application/json"}
-    if payload is not None:
+    data = None
+    if isinstance(payload, bytes):
+        headers["Content-Type"] = "application/xml"
+        data = payload
+    elif payload is not None:
         headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode()
     req = urllib.request.Request(
-        BASE + path,
-        headers=headers,
-        data=None if payload is None else json.dumps(payload).encode(),
-        method="GET" if payload is None else "PATCH",
+        BASE + path, headers=headers, data=data,
+        method=method or ("GET" if data is None else "PATCH"),
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    timeout = 60 if isinstance(payload, bytes) else 30 if method == "POST" else 10
     try:
-        with opener.open(req, timeout=10) as response:
+        with opener.open(req, timeout=timeout) as response:
             body = response.read(LIMIT + 1)
             check(len(body) <= LIMIT, "response exceeded size limit")
             return response.status, body

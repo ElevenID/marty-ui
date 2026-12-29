@@ -2071,6 +2071,13 @@
       ]
     },
     {
+      "source": "ui/src/components/console/org/NativeLifecycleConsole.jsx",
+      "path": "ui/src/components/console/org/NativeLifecycleConsole.jsx",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
       "source": "ui/src/components/console/org/NotificationsPage.jsx",
       "path": "ui/src/components/console/org/NotificationsPage.jsx",
       "roles": [
@@ -2094,13 +2101,6 @@
     {
       "source": "ui/src/components/console/org/OrgSetupPage.jsx",
       "path": "ui/src/components/console/org/OrgSetupPage.jsx",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
-      "source": "ui/src/components/console/org/NativeLifecycleConsole.jsx",
-      "path": "ui/src/components/console/org/NativeLifecycleConsole.jsx",
       "roles": [
         "application-or-shared-source"
       ]
@@ -5575,7 +5575,7 @@
     "shared_contracts": [
       "contracts/organization-domain-behavior.json"
     ],
-    "assertions": 434
+    "assertions": 433
   },
   "public_files": [
     ".well-known/ai-plugin.json",
