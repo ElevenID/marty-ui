@@ -431,3 +431,20 @@ whole case per instance and refuses conflicting retries or changed versions.
 This is not authorization to complete the case: the live shape and concurrency,
 cache-invalidation acknowledgement, native scope and retry/approval recovery
 must be qualified before any dispatcher. No fence release or remote write.
+
+### Native console qualification checkpoint
+
+The live lab run [52496199051](https://github.com/ElevenID/marty-ui/actions/runs/52496199051)
+confirmed direct case GET, case version, exact assignment delta and work item
+correlation for both approval and rejection. Startup was 45.8 seconds. The
+stock REST conditional assignment probe stopped without writing because the
+response lacked a strong ETag. This remains a blocker for that write path.
+
+The next lab candidate uses a distinct read-only tenant manager with native
+GUI list actions and model read rules scoped by manager organization relation.
+It tests direct access to Academy users/roles, denial for Workforce-only
+objects and write attempts, and native browser list visibility. This is
+configuration plus lab qualification, not a parallel administration UI.
+Do not grant production mutations or infer membership lifecycle equivalence
+from the read-only check. Production permission projection, write scope,
+admission, revocation/recovery and SSO remain separate gates.

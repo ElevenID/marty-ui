@@ -8,8 +8,9 @@ export MIDPOINT_LAB_REVIEWER_PASSWORD="Aa1!$(openssl rand -hex 24)"
 export MIDPOINT_LAB_OBSERVER_PASSWORD="Aa1!$(openssl rand -hex 24)"
 export MIDPOINT_LAB_GATE_PASSWORD="Aa1!$(openssl rand -hex 24)"
 export MIDPOINT_LAB_REQUESTER_PASSWORD="Aa1!$(openssl rand -hex 24)"
+export MIDPOINT_LAB_CONSOLE_PASSWORD="Aa1!$(openssl rand -hex 24)"
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-    for secret in "$MIDPOINT_LAB_DB_PASSWORD" "$MIDPOINT_LAB_ADMIN_PASSWORD"         "$MIDPOINT_LAB_REVIEWER_PASSWORD" "$MIDPOINT_LAB_OBSERVER_PASSWORD" "$MIDPOINT_LAB_GATE_PASSWORD" "$MIDPOINT_LAB_REQUESTER_PASSWORD"; do
+    for secret in "$MIDPOINT_LAB_DB_PASSWORD" "$MIDPOINT_LAB_ADMIN_PASSWORD"         "$MIDPOINT_LAB_REVIEWER_PASSWORD" "$MIDPOINT_LAB_OBSERVER_PASSWORD" "$MIDPOINT_LAB_GATE_PASSWORD" "$MIDPOINT_LAB_REQUESTER_PASSWORD" "$MIDPOINT_LAB_CONSOLE_PASSWORD"; do
         printf '::add-mask::%s\n' "$secret"
     done
 fi
@@ -34,4 +35,4 @@ if ! "${compose[@]}" --profile initialize run --rm initialize >/dev/null 2>&1; t
 fi
 echo "Starting midPoint"
 "${compose[@]}" up -d midpoint
-python3 -u qualify-live.py
+"${MIDPOINT_LAB_PYTHON:-python3}" -u qualify-live.py

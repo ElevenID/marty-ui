@@ -24,6 +24,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Install isolated browser test dependency
+        run: |
+          python3 -m venv "$RUNNER_TEMP/midpoint-browser"
+          "$RUNNER_TEMP/midpoint-browser/bin/python" -m pip install --disable-pip-version-check playwright==1.51.0
+          echo "MIDPOINT_LAB_PYTHON=$RUNNER_TEMP/midpoint-browser/bin/python" >> "$GITHUB_ENV"
       - name: Qualify disposable upstream lifecycle
         working-directory: deploy/midpoint/lab
         run: bash run-qualification.sh

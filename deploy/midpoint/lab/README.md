@@ -120,3 +120,19 @@ modification. The test rejects mixed and raw-mode unauthorized mutations,
 checks the exact native case delta, and verifies actual membership state
 after both decisions. The broad execution-phase candidate is lab-only;
 no runtime Marty fence acknowledgement or production case dispatch exists.
+
+### Native console qualification
+
+For the automated qualification, install Playwright 1.51.0 in a disposable
+Python virtual environment and set MIDPOINT_LAB_PYTHON to its Python executable.
+Use locally installed Chrome or Chromium. The automated public runner does
+this before starting the disposable Compose project.
+
+The five console fixtures are lab-only. A distinct Academy manager receives
+native list/read authorization, not membership or role write privileges.
+The probe checks permitted direct REST reads, denial of Workforce-only users
+and roles, and denial of synthetic mutations. It then signs in to the stock
+GUI with the same account and verifies native Users and Roles lists. The
+browser may only contact the disposable loopback origin. No GUI artifacts or
+credentials are published. Passing this test would establish a read-only
+console baseline, not admission of production tenant administrators.
