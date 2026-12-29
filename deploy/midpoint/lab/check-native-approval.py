@@ -14,7 +14,7 @@ probe = runpy.run_path(str(Path(__file__).with_name("check-governance.py")))
 check = probe["check"]
 one_or_many = probe["one_or_many"]
 PREFIX = "d7c34be9-e75c-4b58-9cea-022276a4bb3"
-GATE, ORG, MEMBER = (PREFIX + n for n in "234")
+GATE, ORG, MEMBER, REQUESTER = (PREFIX + n for n in "2347")
 OTHER = probe["WORKFORCE"]
 PATH = f"users/{MEMBER}"
 
@@ -53,7 +53,36 @@ def links(admin):
     return targets
 
 
-def open_items(admin):
+def check_case_delta(case, assignment_id):
+    # The case must describe one exact direct deletion, not an arbitrary
+    # change to the person or a separate organization's assignment.
+    check(case.get("requestorRef", {}).get("oid") == REQUESTER,
+          "unexpected native request principal")
+    context = case.get("approvalContext", {})
+    deltas = context.get("deltasToApprove", {})
+    check(set(deltas) == {"focusPrimaryDelta"}, "unexpected additional case deltas")
+    delta = deltas["focusPrimaryDelta"]
+    check(delta.get("oid") == MEMBER and delta.get("changeType") == "modify"
+          and delta.get("objectType") in ("c:UserType", "UserType"),
+          "unexpected primary case delta")
+    items = one_or_many(delta["itemDelta"])
+    check(len(items) == 1, "unexpected multiple case item deltas")
+    item = items[0]
+    check(item.get("modificationType") == "delete"
+          and item.get("path") in ("assignment", "c:assignment"),
+          "case does not describe assignment removal")
+    values = one_or_many(item["value"])
+    check(len(values) == 1, "unexpected multiple assignment deletes")
+    value = values[0]
+    check(value.get("@id") == assignment_id, "case assignment identifier mismatch")
+    ref = value.get("targetRef")
+    if ref is not None:
+        check(ref.get("oid") == ORG and ref.get("type") in ("OrgType", "c:OrgType")
+              and ref.get("relation") in (None, "default", "org:default"),
+              "case assignment target mismatch")
+
+
+def open_items(admin, assignment_id):
     status, data = post(admin, "cases/search", {"query": {"filter": {
         "text": f"objectRef matches (oid = '{MEMBER}') AND state = 'open'"
     }}})
@@ -66,6 +95,7 @@ def open_items(admin):
         check(case["objectRef"]["oid"] == MEMBER and case["targetRef"]["oid"] == ORG,
               "unexpected native approval target")
         cid = str(uuid.UUID(case["oid"]))
+        check_case_delta(case, assignment_id)
         for item in one_or_many(case["workItem"]):
             if item.get("closeTimestamp"):
                 continue
@@ -80,7 +110,7 @@ def open_items(admin):
 def wait_pending(admin, original):
     for _ in range(30):
         check(links(admin) == original, "native removal committed before a decision")
-        items = open_items(admin)
+        items = open_items(admin, original[ORG])
         if items:
             check(len(items) == 1, "ambiguous native approval work items")
             return items[0]
@@ -121,22 +151,48 @@ def install_policy(admin):
     print("PASS: installed narrowly scoped synthetic global policy")
 
 
-def qualify(admin, reviewer, gate):
+def deletion(assignment_id):
+    return {"objectModification": {"itemDelta": {
+        "modificationType": "delete", "path": "assignment",
+        "value": {"@id": assignment_id}
+    }}}
+
+
+def qualify(admin, reviewer, gate, requester):
     install_policy(admin)
     original = links(admin)
     check(set(original) == {ORG, OTHER}, "unexpected governed member fixture")
-    delta = {"objectModification": {"itemDelta": {
-        "modificationType": "delete", "path": "assignment",
-        "value": {"@id": original[ORG]}
-    }}}
+    delta = deletion(original[ORG])
+    exclusive = probe["get_object"](admin, "users", probe["EXCLUSIVE"], "user")
+    exclusive_assignments = one_or_many(exclusive["assignment"])
+    check(len(exclusive_assignments) == 1, "unexpected unrelated user fixture")
+    denied_changes = [
+        (PATH, deletion(original[OTHER])),
+        (f'users/{probe["EXCLUSIVE"]}', deletion(exclusive_assignments[0]["@id"])),
+        (PATH, {"objectModification": {"itemDelta": {
+            "modificationType": "replace", "path": "fullName", "value": "UNEXPECTED"
+        }}}),
+        (PATH, {"objectModification": {"itemDelta": {
+            "modificationType": "add", "path": "assignment",
+            "value": {"targetRef": {"oid": probe["ACADEMY"], "type": "c:OrgType"}}
+        }}}),
+    ]
+    for path, change in denied_changes:
+        status, _ = probe["request"](*requester, path, change)
+        check(status in (403, 404), f"out-of-scope requester change HTTP {status}")
+        check(links(admin) == original and not open_items(admin, original[ORG]),
+              "out-of-scope requester changed state")
+    check(probe["get_object"](admin, "users", probe["EXCLUSIVE"], "user") == exclusive,
+          "unrelated user changed")
+    print("PASS: requester target, subject, field and add restrictions")
     for outcome, expected in (("reject", original), ("approve", {OTHER: original[OTHER]})):
-        status, _ = probe["request"](*admin, PATH, delta)
+        status, _ = probe["request"](*requester, PATH, delta)
         check(status in (200, 204), f"native removal request HTTP {status}")
         item = wait_pending(admin, original)
-        print("PASS: native assignment removal held pending separate approval")
+        print("PASS: scoped requester removal held and exact case delta correlated")
         status = complete(reviewer, item, "approve")
         check(status in (403, 404), f"unassigned reviewer decision HTTP {status}")
-        check(links(admin) == original and open_items(admin) == [item],
+        check(links(admin) == original and open_items(admin, original[ORG]) == [item],
               "unauthorized decision changed state")
         status, _ = probe["request"](*gate, PATH, delta)
         check(status in (403, 404), f"gate credential user modification HTTP {status}")
@@ -145,7 +201,7 @@ def qualify(admin, reviewer, gate):
         check(status == 204, f"native {outcome} decision HTTP {status}")
         for _ in range(30):
             actual = links(admin)
-            if actual == expected and not open_items(admin):
+            if actual == expected and not open_items(admin, original[ORG]):
                 break
             time.sleep(1)
         else:

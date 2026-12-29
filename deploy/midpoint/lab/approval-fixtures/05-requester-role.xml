@@ -1,0 +1,18 @@
+<role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:org="http://midpoint.evolveum.com/xml/ns/public/common/org-3" oid="d7c34be9-e75c-4b58-9cea-022276a4bb36">
+  <name>marty-lab-org-removal-requester</name>
+  <authorization><action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-rest-3#modifyObject</action></authorization>
+  <authorization>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#unassign</action>
+    <phase>request</phase>
+    <object><type>c:UserType</type><orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation></object>
+    <item>assignment/targetRef</item>
+    <target><type>c:OrgType</type><orgRelation><subjectRelation>org:manager</subjectRelation><scope>none</scope><includeReferenceOrg>true</includeReferenceOrg></orgRelation></target>
+    <relation>org:default</relation>
+  </authorization>
+  <authorization>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#modify</action>
+    <phase>execution</phase>
+    <object><type>c:UserType</type><orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation></object>
+    <item>assignment</item>
+  </authorization>
+</role>

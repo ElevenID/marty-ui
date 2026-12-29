@@ -78,7 +78,8 @@ if __name__ == "__main__":
     probe["qualify"](REVIEWER, OBSERVER)
     native = runpy.run_path(str(LAB / "check-native-approval.py"))
     gate = ("marty-lab-fence-approver", os.environ["MIDPOINT_LAB_GATE_PASSWORD"])
-    import_fixtures("approval-fixtures", 4, {gate[0]: gate[1]})
-    native["qualify"](ADMIN, REVIEWER, gate)
+    requester = ("marty-lab-org-removal-requester", os.environ["MIDPOINT_LAB_REQUESTER_PASSWORD"])
+    import_fixtures("approval-fixtures", 6, {gate[0]: gate[1], requester[0]: requester[1]})
+    native["qualify"](ADMIN, REVIEWER, gate, requester)
     # Do not perform even synthetic writes if the scoped governance test failed.
     probe["conditional_revocation"](ADMIN)

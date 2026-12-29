@@ -1,0 +1,5 @@
+<user xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:org="http://midpoint.evolveum.com/xml/ns/public/common/org-3" oid="d7c34be9-e75c-4b58-9cea-022276a4bb37">
+  <name>marty-lab-org-removal-requester</name>
+  <assignment><targetRef oid="d7c34be9-e75c-4b58-9cea-022276a4bb36" type="c:RoleType"/></assignment>
+  <assignment><targetRef oid="d7c34be9-e75c-4b58-9cea-022276a4bb33" type="c:OrgType" relation="org:manager"/></assignment>
+</user>
