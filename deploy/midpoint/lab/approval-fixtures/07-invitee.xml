@@ -1,0 +1,5 @@
+<user xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3" oid="d7c34be9-e75c-4b58-9cea-022276a4bb35">
+  <name>marty-lab-invitee</name>
+  <assignment><targetRef oid="d7c34be9-e75c-4b58-9cea-022276a4bb31" type="c:RoleType"/></assignment>
+  <assignment><targetRef oid="a72e1eea-0545-4be2-a723-aad6868b6892" type="c:OrgType"/></assignment>
+</user>

@@ -70,7 +70,7 @@ bash run-qualification.sh
 ```
 
 The runner creates a unique Compose project with fresh credentials and
-removes its own volumes on exit. It imports nine base, seven approval and
+removes its own volumes on exit. It imports nine base, eight approval and
 five console fixtures in order. Never import the lab policy or grant its
 execution privileges to a deployed account.
 
@@ -84,9 +84,14 @@ execution privileges to a deployed account.
   a default role. A separate requester submits the removal. The observer
   checks the default becomes effective on admission and disappears on
   removal without adding a direct role assignment. Workforce stays intact.
+- A manager invites a different existing user. The native approval work item
+  belongs to that invitee. Neither the manager nor the ordinary reviewer can
+  accept it. Rejection leaves access unchanged. Acceptance adds membership
+  and its default role while preserving the existing Workforce assignment.
+  This fixture binds known synthetic identities and does not deliver email.
 - The requester also removes and grants a role in Academy. For each change
   the runner verifies the pending case, rejection, approval and a replay
-  of the opposite decision on a closed case. The approver is independent.
+  of the opposite decision on a closed case. The approver is separate from the requester.
   This covers an existing identity, with no email invitation or registration.
 
 The path-filtered `midPoint Live Lab` workflow also applies the Organization

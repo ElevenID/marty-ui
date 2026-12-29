@@ -12,7 +12,7 @@ probe = runpy.run_path(str(Path(__file__).with_name("check-governance.py")))
 check = probe["check"]
 one_or_many = probe["one_or_many"]
 PREFIX = "d7c34be9-e75c-4b58-9cea-022276a4bb3"
-GATE, ORG, MEMBER, REQUESTER, APPLICANT, DEFAULT_ROLE = (PREFIX + n for n in "234789")
+CASE_ROLE, GATE, ORG, MEMBER, INVITEE, REQUESTER, APPLICANT, DEFAULT_ROLE = (PREFIX + n for n in "12345789")
 OTHER = probe["WORKFORCE"]
 CONSOLE = "b5d89432-0ac7-45a5-9977-1d761ccf100"
 
@@ -26,6 +26,7 @@ class AssignmentChange(NamedTuple):
     target_name: str
     operation: str = "delete"
     requester: str = REQUESTER
+    approver: str = GATE
 
 
 MEMBERSHIP = AssignmentChange(MEMBER, ORG, OTHER, "OrgType", "marty-lab-governed-member",
@@ -34,6 +35,8 @@ ROLE = AssignmentChange(CONSOLE + "5", CONSOLE + "2", CONSOLE + "3", "RoleType",
                "marty-lab-academy-visible-member", "marty-lab-academy-visible-role")
 
 ADMISSION = MEMBERSHIP._replace(operation="add", requester=MEMBER)
+INVITATION = MEMBERSHIP._replace(operation="add", person=INVITEE, person_name="marty-lab-invitee",
+                                 approver=INVITEE)
 ROLE_GRANT = ROLE._replace(operation="add")
 
 
@@ -114,7 +117,7 @@ def open_items(admin, assignment_id, scope):
             if item.get("closeTimestamp"):
                 continue
             assignees = {ref["oid"] for ref in one_or_many(item["assigneeRef"])}
-            check(assignees == {GATE}, "unexpected approval assignee")
+            check(assignees == {scope.approver}, "unexpected approval assignee")
             wid = item["@id"]
             check(type(wid) is int and wid > 0, "invalid work item identifier")
             items.append((cid, wid))
@@ -147,11 +150,11 @@ def install_policy(admin, scope):
     delta = {"objectModification": {"itemDelta": {
         "modificationType": "add", "path": "globalPolicyRule",
         "value": {
-            "name": "marty-lab-hold-" + scope.kind + "-" + scope.operation,
+            "name": "marty-lab-hold-" + scope.kind + "-" + scope.operation + "-" + scope.person_name,
             "policyConstraints": {"assignment": {"operation": scope.operation, "scope": "any"}},
             "policyActions": {"approval": {"approvalSchema": {"stage": {
                 "name": "Disposable fence checkpoint",
-                "approverRef": {"oid": GATE, "type": "c:UserType"},
+                "approverRef": {"oid": scope.approver, "type": "c:UserType"},
                 "outcomeIfNoApprovers": "reject"
             }}}},
             "focusSelector": {"type": "c:UserType",
@@ -206,7 +209,7 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
     if scope.kind == "RoleType":
         expected_targets.update([probe["ACADEMY"], probe["WORKFORCE"]])
     else:
-        expected_targets.add(APPLICANT)
+        expected_targets.add(CASE_ROLE if scope == INVITATION else APPLICANT)
     if scope.operation == "add":
         expected_targets.remove(scope.target)
     check(set(original) == expected_targets, "unexpected governed member fixture")
@@ -236,9 +239,9 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
     if scope.operation == "add":
         denied_changes.extend([
             (f'users/{probe["EXCLUSIVE"]}', delta),
-            (path, assignment_change(DEFAULT_ROLE if scope == ADMISSION else CONSOLE + "1", "RoleType")),
+            (path, assignment_change(DEFAULT_ROLE if scope.kind == "OrgType" else CONSOLE + "1", "RoleType")),
         ])
-    if scope == ADMISSION:
+    if scope.kind == "OrgType" and scope.operation == "add":
         manager = assignment_change(ORG)
         manager["objectModification"]["itemDelta"]["value"]["targetRef"]["relation"] = "org:manager"
         denied_changes.append((path, manager))
@@ -268,11 +271,14 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
               and pending[0].get("output") is None
               and len(one_or_many(pending[0]["assigneeRef"])) == 1
               and pending[0]["assigneeRef"] is not None
-              and one_or_many(pending[0]["assigneeRef"])[0]["oid"] == GATE,
+              and one_or_many(pending[0]["assigneeRef"])[0]["oid"] == scope.approver,
               "direct case pending work item mismatch")
         print("PASS: direct native case read, version, exact delta and gate work item correlated")
         status = complete(reviewer, item, "approve")
         check(status in (403, 404), f"unassigned reviewer decision HTTP {status}")
+        if scope == INVITATION:
+            check(complete(requester, item, "approve") in (403, 404),
+                  "the manager cannot accept for the invitee")
         check(links(admin, scope) == original and open_items(admin, original.get(scope.target), scope) == [item],
               "unauthorized decision changed state")
         probe["denied"](gate, path, delta)
@@ -305,4 +311,5 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
               "replayed decision changed membership or case")
         check(links(observer, scope) == expected,
               "read-only observer cannot confirm exact links after native decision")
-        print(f"PASS: native {scope.kind} {scope.operation} {outcome} preserved expected links and decision on replay (HTTP {status})")
+        change = "invitation" if scope == INVITATION else f"{scope.kind} {scope.operation}"
+        print(f"PASS: native {change} {outcome} preserved expected links and decision on replay (HTTP {status})")

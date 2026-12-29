@@ -17,6 +17,31 @@
     <target><type>c:RoleType</type><orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation></target>
     <relation>org:default</relation>
   </authorization>
+  <!-- A manager may invite just this synthetic identity to one managed org.
+       No authority over other nonmembers or over the invitee's decision. -->
+  <authorization>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#assign</action>
+    <phase>request</phase>
+    <object>
+      <type>c:UserType</type>
+      <filter><q:equal><q:path>name</q:path><q:value>marty-lab-invitee</q:value></q:equal></filter>
+    </object>
+    <item>assignment/targetRef</item>
+    <target>
+      <type>c:OrgType</type>
+      <filter><q:equal><q:path>name</q:path><q:value>marty-lab-governed-org</q:value></q:equal></filter>
+      <orgRelation><subjectRelation>org:manager</subjectRelation><scope>none</scope><includeReferenceOrg>true</includeReferenceOrg></orgRelation>
+    </target>
+    <relation>org:default</relation>
+  </authorization>
+  <authorization>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#get</action>
+    <object>
+      <type>c:UserType</type>
+      <filter><q:equal><q:path>name</q:path><q:value>marty-lab-invitee</q:value></q:equal></filter>
+    </object>
+    <item>name</item>
+  </authorization>
   <!-- Only the synthetic Academy role can be granted to this test member. -->
   <authorization>
     <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#assign</action>
