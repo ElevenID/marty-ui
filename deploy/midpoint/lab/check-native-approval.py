@@ -96,7 +96,33 @@ def complete(credentials, item, outcome):
     return status
 
 
+def install_policy(admin):
+    # The lab's exact synthetic focus and target only. Do not import this policy
+    # into a shared system. Unlike role-local rules, a global rule is evaluated
+    # at each matching operation.
+    delta = {"objectModification": {"itemDelta": {
+        "modificationType": "add", "path": "globalPolicyRule",
+        "value": {
+            "name": "marty-lab-hold-removal",
+            "policyConstraints": {"assignment": {"operation": "delete", "scope": "any"}},
+            "policyActions": {"approval": {"approvalSchema": {"stage": {
+                "name": "Disposable fence checkpoint",
+                "approverRef": {"oid": GATE, "type": "c:UserType"},
+                "outcomeIfNoApprovers": "reject"
+            }}}},
+            "focusSelector": {"type": "c:UserType",
+                              "filter": {"text": "name = 'marty-lab-governed-member'"}},
+            "targetSelector": {"type": "c:OrgType",
+                               "filter": {"text": "name = 'marty-lab-governed-org'"}}
+        }
+    }}}
+    status, _ = probe["request"](*admin, "systemConfigurations/00000000-0000-0000-0000-000000000001", delta)
+    check(status == 204, f"global policy configuration HTTP {status}")
+    print("PASS: installed narrowly scoped synthetic global policy")
+
+
 def qualify(admin, reviewer, gate):
+    install_policy(admin)
     original = links(admin)
     check(set(original) == {ORG, OTHER}, "unexpected governed member fixture")
     delta = {"objectModification": {"itemDelta": {
