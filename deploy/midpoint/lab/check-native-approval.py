@@ -169,6 +169,7 @@ def qualify(admin, reviewer, gate, requester):
     exclusive_assignments = one_or_many(exclusive["assignment"])
     check(len(exclusive_assignments) == 1, "unexpected unrelated user fixture")
     denied_changes = [
+        (PATH + "?options=raw", deletion(original[ORG], ORG)),
         (PATH, deletion(original[OTHER], OTHER)),
         (f'users/{probe["EXCLUSIVE"]}', deletion(exclusive_assignments[0]["@id"], OTHER)),
         (PATH, {"objectModification": {"itemDelta": {
@@ -207,5 +208,6 @@ def qualify(admin, reviewer, gate, requester):
                 break
             time.sleep(1)
         else:
+            print(f"Diagnostic: expected links match={links(admin) == expected}; open work items={len(open_items(admin, original[ORG]))}")
             raise SystemExit(f"FAIL: native {outcome} did not converge")
         print(f"PASS: native {outcome} preserved expected organization links")

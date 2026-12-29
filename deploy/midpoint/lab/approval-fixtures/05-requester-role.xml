@@ -1,4 +1,4 @@
-<role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:org="http://midpoint.evolveum.com/xml/ns/public/common/org-3" oid="d7c34be9-e75c-4b58-9cea-022276a4bb36">
+<role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:org="http://midpoint.evolveum.com/xml/ns/public/common/org-3" xmlns:q="http://prism.evolveum.com/xml/ns/public/query-3" oid="d7c34be9-e75c-4b58-9cea-022276a4bb36">
   <name>marty-lab-org-removal-requester</name>
   <authorization><action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-rest-3#modifyObject</action></authorization>
   <authorization>
@@ -12,7 +12,7 @@
   <authorization>
     <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#modify</action>
     <phase>execution</phase>
-    <object><type>c:UserType</type><orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation></object>
+    <object><type>c:UserType</type><filter><q:text>name = 'marty-lab-governed-member'</q:text></filter></object>
     <item>assignment</item>
   </authorization>
   <authorization>
