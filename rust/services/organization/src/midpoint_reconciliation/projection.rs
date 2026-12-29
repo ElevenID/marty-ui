@@ -73,10 +73,10 @@ impl User {
 
     fn verify_scope(&self, person: Uuid, org: Uuid) -> Result<(), Error> {
         self.validate(person).map_err(|_| Error::Unverified)?;
-        if !self
+        if self
             .activation
             .as_ref()
-            .is_some_and(|a| a.effective_status == "enabled")
+            .is_none_or(|a| a.effective_status != "enabled")
             || !self.direct_effective(org, "OrgType")?
             || !self
                 .parent_org_ref
