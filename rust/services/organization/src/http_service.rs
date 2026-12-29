@@ -194,7 +194,7 @@ struct MemberPaginationQuery {
 }
 
 #[derive(Serialize)]
-struct RoleSummaryResponse {
+pub(crate) struct RoleSummaryResponse {
     id: String,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -349,21 +349,10 @@ struct UpdateMemberRequest {
 
 #[derive(Serialize)]
 struct MemberResponse {
-    id: String,
     organization_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    user_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    email: Option<String>,
-    roles: Vec<RoleSummaryResponse>,
-    status: String,
     permissions: Vec<String>,
-    has_org_console_access: bool,
-    is_owner: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    invited_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    joined_at: Option<String>,
+    #[serde(flatten)]
+    member: TeamMemberResponse,
 }
 
 #[derive(Serialize)]
@@ -1129,11 +1118,21 @@ pub(crate) async fn authorize_membership(
     headers: &HeaderMap,
     organization_id: Uuid,
 ) -> Result<OrganizationAuthorizationContext, OrganizationHttpError> {
+    authorized_membership(state, headers, organization_id)
+        .await
+        .map(|(context, _)| context)
+}
+
+pub(crate) async fn authorized_membership(
+    state: &OrganizationHttpState,
+    headers: &HeaderMap,
+    organization_id: Uuid,
+) -> Result<(OrganizationAuthorizationContext, Option<Member>), OrganizationHttpError> {
     let principal = authenticate_forwarded_http_request(headers, &state.service_authenticator)
         .map_err(trust_error)?;
     state
         .application
-        .authorize_organization_membership(organization_id, principal)
+        .authorized_membership(organization_id, principal)
         .await
         .map_err(application_error)
 }
@@ -1384,15 +1383,7 @@ fn organization_response(
 
 fn membership_summary(member: &Member) -> MembershipSummaryResponse {
     MembershipSummaryResponse {
-        roles: member
-            .roles
-            .iter()
-            .map(|role| RoleSummaryResponse {
-                id: role.id.to_string(),
-                name: role.name.clone(),
-                display_name: role.display_name.clone(),
-            })
-            .collect(),
+        roles: role_summaries(member),
         status: member.status.as_str().into(),
         permissions: member.effective_permissions().into_iter().collect(),
         has_org_console_access: member.has_org_console_access(),
@@ -1403,17 +1394,9 @@ fn membership_summary(member: &Member) -> MembershipSummaryResponse {
 
 fn member_response(member: &Member) -> MemberResponse {
     MemberResponse {
-        id: member.id.to_string(),
         organization_id: member.organization_id.to_string(),
-        user_id: (!member.user_id.is_empty()).then(|| member.user_id.clone()),
-        email: member.email.clone(),
-        roles: role_summaries(member),
-        status: member.status.as_str().into(),
         permissions: member.effective_permissions().into_iter().collect(),
-        has_org_console_access: member.has_org_console_access(),
-        is_owner: member.is_owner(),
-        invited_at: member.invited_at.map(utc_timestamp::format_with_offset),
-        joined_at: member.joined_at.map(utc_timestamp::format_with_offset),
+        member: team_member_response(member),
     }
 }
 
@@ -1431,7 +1414,7 @@ fn team_member_response(member: &Member) -> TeamMemberResponse {
     }
 }
 
-fn role_summaries(member: &Member) -> Vec<RoleSummaryResponse> {
+pub(crate) fn role_summaries(member: &Member) -> Vec<RoleSummaryResponse> {
     member
         .roles
         .iter()
@@ -1684,7 +1667,8 @@ pub(crate) fn application_error(error: OrganizationApplicationError) -> Organiza
         | OrganizationApplicationError::SystemRoleDeleteForbidden => {
             forbidden("ORGANIZATION.ACTION_NOT_AUTHORIZED")
         }
-        OrganizationApplicationError::Repository(_)
+        OrganizationApplicationError::DirectoryUnavailable
+        | OrganizationApplicationError::Repository(_)
         | OrganizationApplicationError::Messaging(_)
         | OrganizationApplicationError::Event(_)
         | OrganizationApplicationError::Migration(_) => OrganizationHttpError {

@@ -116,3 +116,25 @@ export function isAdminImpersonationEnabled() {
   // Safe default: disabled in production unless explicitly enabled.
   return import.meta.env.PROD !== true;
 }
+
+export function isMidpointOrganization(organizationId) {
+  const id = getWindowRuntimeConfig().midpointOrganizationId;
+  return typeof id === 'string' && id.trim() !== '' && id === organizationId;
+}
+
+/** Public deployment-owned origin; never take a destination from a route or query. */
+export function getMidpointConsoleUrl() {
+  const value = getWindowRuntimeConfig().midpointConsoleOrigin;
+  if (typeof value !== 'string' || typeof window === 'undefined') return null;
+  try {
+    const origin = new URL(value);
+    // Separate origin isolates Marty browser credentials. Only a fixed native
+    // entrypoint is allowed; no arbitrary path, userinfo, query or fragment.
+    if (origin.protocol !== 'https:' || origin.username || origin.password
+      || origin.pathname !== '/' || origin.search || origin.hash
+      || origin.origin === window.location.origin) return null;
+    return new URL('/midpoint/', origin).href;
+  } catch {
+    return null;
+  }
+}

@@ -322,3 +322,6 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
         .expect("cascade API-key lookup must pass")
         .is_none());
 }
+
+#[path = "support/midpoint_mapping.rs"]
+mod midpoint_mapping;

@@ -72,9 +72,7 @@ pub mod flow_proto {
 pub mod issuance_proto {
     tonic::include_proto!("marty.ui.issuance.v1");
 }
-pub mod organization_proto {
-    tonic::include_proto!("marty.ui.organization.v1");
-}
+pub use marty_service_runtime::tenant_membership::organization_proto;
 pub mod presentation_policy_proto {
     tonic::include_proto!("marty.ui.presentation_policy.v1");
 }

@@ -1,0 +1,5 @@
+# For fresh disposable qualification volumes only.
+services:
+  midpoint:
+    environment:
+      MP_SET_midpoint_administrator_initialPassword: ${MIDPOINT_LAB_ADMIN_PASSWORD:?Generate a lab administrator password}

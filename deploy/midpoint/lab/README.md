@@ -1,0 +1,107 @@
+# Disposable midPoint lifecycle lab
+
+This lab runs an isolated midPoint instance without installing Marty.
+Use only synthetic identities on a disposable local Docker host. No paid runner
+or cloud resource is needed. PostgreSQL is private to this Compose project.
+the console binds only to loopback on port 18080. Never tunnel it publicly.
+Use disposable credentials for the administrator and database.
+
+## Manual read-only check
+
+Start from this directory on a Docker Compose v2 host.
+
+```sh
+export MIDPOINT_LAB_DB_PASSWORD="$(openssl rand -hex 32)"
+docker compose config --quiet
+docker compose up -d repository
+docker compose --profile initialize run --rm initialize
+# Run only once against fresh, empty lab volumes. Stop on any error.
+docker compose up -d midpoint
+docker compose ps
+```
+
+Keep the same generated password for the lifetime of the lab volumes. The
+environment variable is visible to the local Docker operator. Do not put real
+secrets here. For a clean restart of existing volumes, omit the initialize
+command. For a partially failed initialization, inspect privately and use fresh
+disposable storage rather than rerunning schema creation on unknown state.
+
+Open http://127.0.0.1:18080/midpoint/ after startup. Retrieve the randomly
+generated administrator initial password from the private container logs
+(search for "Administrator initial password"), change it immediately, and do
+not upload logs or credentials. Import the nine XML files in numerical order
+via the native object import UI. Use only the synthetic objects in `fixtures/`.
+
+Confirm the same user has two ordinary organization assignments. Before removing
+either link, check the read-only REST roles.
+
+- The reviewer manages Academy only. It can get a shared person's name, but
+  cannot read their assignments, other organization references, credentials,
+  or the Workforce-only user. It has no REST mutation or proxy authorization.
+- The separate technical observer manages both synthetic organizations. It
+  can observe effective organization references and resolve the two orgs.
+  This global visibility is never delegated to a tenant administrator.
+- Set distinct temporary passwords for the two test accounts in the native
+  admin console. Do not grant additional roles or reuse administrator
+  credentials to make the checks pass. Ensure any automatic role assignments
+  are included in the qualification.
+- Run `python3 check-governance.py` and enter the two passwords when prompted.
+  The script is loopback-only and attempts denied changes to the synthetic
+  shared user's name. If a write unexpectedly succeeds, stop and discard
+  the lab. A 401, redirect, or server error is not an authorization pass.
+
+Then remove one assignment as the lab administrator and verify the other
+survives. Restore the original assignments before rerunning the smoke test.
+The manual check covers REST visibility only. Stop the lab with
+ `docker compose down`.
+Use `docker compose down --volumes` only to discard this lab's data and
+unset `MIDPOINT_LAB_DB_PASSWORD` when finished.
+
+## Automated disposable qualification
+
+Use a Docker Compose v2 host with at least 8 GiB RAM, a free loopback port
+18080, OpenSSL, Python 3 and local Chrome or Chromium. From this directory
+run the following in a disposable Python environment.
+
+```sh
+python3 -m pip install playwright==1.51.0
+export MIDPOINT_LAB_PYTHON="$(command -v python3)"
+bash run-qualification.sh
+```
+
+The runner creates a unique Compose project with fresh credentials and
+removes its own volumes on exit. It imports nine base, nine approval and
+five console fixtures in order. Never import the lab policy or grant its
+execution privileges to a deployed account.
+
+- The reviewer sees only allowed fields of shared people. The technical
+  observer verifies organization links, role ownership and assignments.
+- A separate Academy manager signs in to the stock GUI. Users and Roles
+  must show Academy entries and exclude Workforce-only entries. The manager
+  cannot modify them. Playwright traffic stays on the loopback origin.
+- An existing user requests membership for themselves in the governed
+  organization. Its single first-order inducement gives ordinary members
+  a default role. A separate requester submits the removal. The observer
+  checks the default becomes effective on admission and disappears on
+  removal without adding a direct role assignment. Workforce stays intact.
+- A manager invites a different existing user. The native approval work item
+  belongs to that invitee. Neither the manager nor the ordinary reviewer can
+  accept it. Rejection leaves access unchanged. Acceptance adds membership
+  and its default role while preserving the existing Workforce assignment.
+  The native notifier redirects mail into the disposable container. Only
+  the count for the synthetic recipient is checked. No external SMTP server
+  receives mail. A scoped native recomputation then replaces the invitee's
+  default role without modifying any direct assignment.
+- The requester also removes and grants a role in Academy. For each change
+  the runner verifies the pending case, rejection, approval and a replay
+  of the opposite decision on a closed case. The approver is separate from the requester.
+  This covers an existing identity, with no email invitation or registration.
+
+The path-filtered `midPoint Live Lab` workflow also applies the Organization
+schema and midPoint migrations twice to a fresh PostgreSQL cluster. This
+checks repeatability. The Rust integration tests exercise the actual Marty
+membership and permission logic separately.
+
+The lab pins midPoint 4.11.2 and uses the PostgreSQL 17-alpine tag. See
+[upstream container instructions](https://docs.evolveum.com/midpoint/get-started/install/containers/)
+and the [migration status and rollout gates](../../../docs/architecture/midpoint-integration.md).

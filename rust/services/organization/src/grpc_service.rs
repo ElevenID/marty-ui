@@ -543,7 +543,8 @@ fn application_status(error: OrganizationApplicationError) -> Status {
         | OrganizationApplicationError::SystemRoleDeleteForbidden => {
             Status::permission_denied("ORGANIZATION.ACTION_NOT_AUTHORIZED")
         }
-        OrganizationApplicationError::Repository(_)
+        OrganizationApplicationError::DirectoryUnavailable
+        | OrganizationApplicationError::Repository(_)
         | OrganizationApplicationError::Messaging(_)
         | OrganizationApplicationError::Event(_)
         | OrganizationApplicationError::Migration(_) => {

@@ -938,24 +938,6 @@ impl PostgresOrganizationStore {
         Ok(result.rows_affected() == 1)
     }
 
-    pub async fn member_permissions(
-        &self,
-        member_id: Uuid,
-    ) -> Result<Vec<Permission>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT DISTINCT permissions.* FROM organization_service.permissions permissions
-             JOIN organization_service.role_permissions role_links
-               ON role_links.permission_id=permissions.id
-             JOIN organization_service.member_roles member_links
-               ON member_links.role_id=role_links.role_id
-             WHERE member_links.member_id=$1 ORDER BY permissions.resource,permissions.action",
-        )
-        .bind(member_id)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(permission_from_row).collect()
-    }
-
     pub async fn member_ids_with_role(&self, role_id: Uuid) -> Result<Vec<Uuid>, RepositoryError> {
         let rows = sqlx::query(
             "SELECT member_id FROM organization_service.member_roles

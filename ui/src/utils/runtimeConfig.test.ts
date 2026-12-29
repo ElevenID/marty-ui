@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { getEnabledWebSections, getGoogleAnalyticsMeasurementId, isAdminImpersonationEnabled, isOrganizationCreationEnabled, isWebPathEnabled, isWebSectionEnabled } from './runtimeConfig';
+import { getEnabledWebSections, getGoogleAnalyticsMeasurementId, getMidpointConsoleUrl, isAdminImpersonationEnabled, isOrganizationCreationEnabled, isWebPathEnabled, isWebSectionEnabled } from './runtimeConfig';
 
 function setEnv(values: Record<string, unknown>) {
   Object.assign(import.meta.env, values);
@@ -109,4 +109,13 @@ describe('startup web sections', () => {
     expect(isWebPathEnabled('/console')).toBe(false);
     expect(isWebPathEnabled('/auth/callback')).toBe(false);
   });
+});
+
+it('restricts the midPoint destination to a dedicated HTTPS origin', () => {
+  for (const midpointConsoleOrigin of [null, 'javascript:alert(1)', 'http://identity.example.test',
+    'https://user:pass@identity.example.test', 'https://identity.example.test/other',
+    'https://identity.example.test/?redirect=other', 'https://identity.example.test/#other', window.location.origin]) {
+    (window as any).__MARTY_RUNTIME_CONFIG__ = { midpointConsoleOrigin };
+    expect(getMidpointConsoleUrl()).toBeNull();
+  }
 });

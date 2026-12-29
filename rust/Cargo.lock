@@ -4011,7 +4011,6 @@ dependencies = [
  "axum",
  "marty-api-key-policy",
  "marty-credential-template",
- "marty-flow",
  "marty-key-material-policy",
  "marty-service-contracts",
  "marty-service-runtime",
@@ -4319,7 +4318,6 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "marty-api-key-policy",
- "marty-flow",
  "marty-key-material-policy",
  "marty-service-contracts",
  "marty-service-runtime",
@@ -4974,6 +4972,7 @@ dependencies = [
  "protoc-bin-vendored",
  "rand 0.9.5",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5322,6 +5321,7 @@ dependencies = [
 name = "marty-service-runtime"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "axum-server",
  "http 1.5.0",
@@ -5331,10 +5331,14 @@ dependencies = [
  "mmf-platform",
  "mmf-runtime",
  "mmf-security",
+ "prost",
+ "protoc-bin-vendored",
  "tokio",
  "tokio-rustls",
  "tokio-stream",
  "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
  "url",
 ]
 

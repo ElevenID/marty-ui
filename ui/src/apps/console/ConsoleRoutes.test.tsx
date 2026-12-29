@@ -245,8 +245,11 @@ describe('resource navigation through the console route table', () => {
     expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
   });
 
-  it('preserves invitation intent when the dashboard Team action opens Team', async () => {
-    const { user } = renderConsoleRoutes('/console/org', <TeamSnapshotPanel teamData={{
+  it('routes dashboard invitations locally except for the explicitly managed organization', async () => {
+    (window as any).__MARTY_RUNTIME_CONFIG__ = {
+      midpointOrganizationId: 'org-2', midpointConsoleOrigin: 'https://directory.example.test',
+    };
+    const { user, unmount } = renderConsoleRoutes('/console/org', <TeamSnapshotPanel teamData={{
       members: [{ id: 'member-1', email: 'operator@example.test' }],
       roleDistribution: { admin: 1 },
     }} />);
@@ -256,6 +259,21 @@ describe('resource navigation through the console route table', () => {
     expect(await screen.findByTestId('team-page')).toBeInTheDocument();
     expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/team?invite=1');
     expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
+    unmount();
+
+    mockUseConsole.mockReturnValue({ mode: 'org', activeOrgId: 'org-2', isLoading: false });
+    const native = renderConsoleRoutes('/console/org/team?invite=1');
+    const link = await screen.findByRole('link', { name: 'Open midPoint' });
+    expect(link).toHaveAttribute('href', 'https://directory.example.test/midpoint/');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.queryByTestId('team-page')).not.toBeInTheDocument();
+    native.unmount();
+
+    mockUsePermissions.mockReturnValue({ can: () => false, isLoading: false });
+    renderConsoleRoutes('/console/org/roles');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Access denied');
+    expect(screen.queryByRole('link', { name: 'Open midPoint' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('roles-page')).not.toBeInTheDocument();
   });
 
   it('opens Revocation Profiles from the ready lifecycle row itself', async () => {

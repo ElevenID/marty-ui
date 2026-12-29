@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      xmlns:org="http://midpoint.evolveum.com/xml/ns/public/common/org-3"
+      oid="a72e1eea-0545-4be2-a723-aad6868b6894">
+    <name>marty-lab-scoped-reviewer</name>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-rest-3#getObject</action>
+    </authorization>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#get</action>
+        <object>
+            <type>c:UserType</type>
+            <orgRelation>
+                <subjectRelation>org:manager</subjectRelation>
+                <scope>directDescendants</scope>
+            </orgRelation>
+        </object>
+        <item>name</item>
+        <item>fullName</item>
+    </authorization>
+</role>

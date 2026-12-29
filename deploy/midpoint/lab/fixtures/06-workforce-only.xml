@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<user xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      oid="a72e1eea-0545-4be2-a723-aad6868b6896">
+    <name>marty-lab-workforce-only</name>
+    <assignment>
+        <targetRef oid="a72e1eea-0545-4be2-a723-aad6868b6892" type="c:OrgType"/>
+    </assignment>
+    <fullName>Lab Workforce Member</fullName>
+</user>

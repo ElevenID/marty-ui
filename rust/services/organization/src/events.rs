@@ -354,7 +354,13 @@ impl OrganizationEvent {
                 "member",
                 Some(self.text("member_id")?.into()),
                 Some(self.text("user_id")?.into()),
-                Some(self.text("user_id")?.into()),
+                Some(
+                    self.data
+                        .get("removed_by")
+                        .and_then(Value::as_str)
+                        .unwrap_or(self.text("user_id")?)
+                        .into(),
+                ),
                 "user",
                 "warning",
                 "Member removed from organization".into(),
