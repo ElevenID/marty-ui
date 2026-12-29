@@ -4,6 +4,7 @@
 import base64
 import json
 from pathlib import Path
+from typing import NamedTuple
 import runpy
 import time
 import urllib.error
@@ -16,7 +17,22 @@ one_or_many = probe["one_or_many"]
 PREFIX = "d7c34be9-e75c-4b58-9cea-022276a4bb3"
 GATE, ORG, MEMBER, REQUESTER = (PREFIX + n for n in "2347")
 OTHER = probe["WORKFORCE"]
-PATH = f"users/{MEMBER}"
+CONSOLE = "b5d89432-0ac7-45a5-9977-1d761ccf100"
+
+
+class Removal(NamedTuple):
+    person: str
+    target: str
+    other: str
+    kind: str
+    person_name: str
+    target_name: str
+
+
+MEMBERSHIP = Removal(MEMBER, ORG, OTHER, "OrgType", "marty-lab-governed-member",
+                     "marty-lab-governed-org")
+ROLE = Removal(CONSOLE + "5", CONSOLE + "2", CONSOLE + "3", "RoleType",
+               "marty-lab-academy-visible-member", "marty-lab-academy-visible-role")
 
 
 def post(credentials, path, payload):
@@ -38,8 +54,8 @@ def post(credentials, path, payload):
         return error.code, b""
 
 
-def links(admin):
-    obj = probe["get_object"](admin, "users", MEMBER, "user")
+def links(admin, scope):
+    obj = probe["get_object"](admin, "users", scope.person, "user")
     assignments = one_or_many(obj["assignment"])
     targets = {}
     for item in assignments:
@@ -48,12 +64,15 @@ def links(admin):
         check(type(aid) is int and aid > 0 and target not in targets,
               "ambiguous synthetic assignment")
         targets[target] = aid
-    effective = {ref["oid"] for ref in one_or_many(obj["parentOrgRef"])}
-    check(set(targets) == effective, "assignment/effective links differ")
+    effective = {ref["oid"] for ref in one_or_many(obj["roleMembershipRef"])
+                 if ref.get("type") in ("OrgType", "c:OrgType", "RoleType", "c:RoleType")}
+    parents = {ref["oid"] for ref in one_or_many(obj["parentOrgRef"])}
+    check(set(targets) == effective and parents == set(targets) & {ORG, probe["ACADEMY"], OTHER},
+          "assignment/effective links differ")
     return targets
 
 
-def check_case_delta(case, assignment_id):
+def check_case_delta(case, assignment_id, scope):
     # The case must describe one exact direct deletion, not an arbitrary
     # change to the person or a separate organization's assignment.
     check(case.get("requestorRef", {}).get("oid") == REQUESTER,
@@ -62,7 +81,7 @@ def check_case_delta(case, assignment_id):
     deltas = context.get("deltasToApprove", {})
     check(set(deltas) == {"focusPrimaryDelta"}, "unexpected additional case deltas")
     delta = deltas["focusPrimaryDelta"]
-    check(delta.get("oid") == MEMBER and delta.get("changeType") == "modify"
+    check(delta.get("oid") == scope.person and delta.get("changeType") == "modify"
           and delta.get("objectType") in ("c:UserType", "UserType"),
           "unexpected primary case delta")
     items = one_or_many(delta["itemDelta"])
@@ -77,14 +96,14 @@ def check_case_delta(case, assignment_id):
     check(value.get("@id") == assignment_id, "case assignment identifier mismatch")
     ref = value.get("targetRef")
     if ref is not None:
-        check(ref.get("oid") == ORG and ref.get("type") in ("OrgType", "c:OrgType")
+        check(ref.get("oid") == scope.target and ref.get("type") in (scope.kind, "c:" + scope.kind)
               and ref.get("relation") in (None, "default", "org:default"),
               "case assignment target mismatch")
 
 
-def open_items(admin, assignment_id):
+def open_items(admin, assignment_id, scope):
     status, data = post(admin, "cases/search", {"query": {"filter": {
-        "text": f"objectRef matches (oid = '{MEMBER}') AND state = 'open'"
+        "text": f"objectRef matches (oid = '{scope.person}') AND state = 'open'"
     }}})
     check(status == 200, f"native case search HTTP {status}")
     result = json.loads(data)["object"].get("object", [])
@@ -92,10 +111,10 @@ def open_items(admin, assignment_id):
     for case in one_or_many(result):
         if not case.get("workItem"):
             continue
-        check(case["objectRef"]["oid"] == MEMBER and case["targetRef"]["oid"] == ORG,
+        check(case["objectRef"]["oid"] == scope.person and case["targetRef"]["oid"] == scope.target,
               "unexpected native approval target")
         cid = str(uuid.UUID(case["oid"]))
-        check_case_delta(case, assignment_id)
+        check_case_delta(case, assignment_id, scope)
         for item in one_or_many(case["workItem"]):
             if item.get("closeTimestamp"):
                 continue
@@ -107,10 +126,10 @@ def open_items(admin, assignment_id):
     return items
 
 
-def wait_pending(admin, original):
+def wait_pending(admin, original, scope):
     for _ in range(30):
-        check(links(admin) == original, "native removal committed before a decision")
-        items = open_items(admin, original[ORG])
+        check(links(admin, scope) == original, "native removal committed before a decision")
+        items = open_items(admin, original[scope.target], scope)
         if items:
             check(len(items) == 1, "ambiguous native approval work items")
             return items[0]
@@ -126,14 +145,14 @@ def complete(credentials, item, outcome):
     return status
 
 
-def install_policy(admin):
+def install_policy(admin, scope):
     # The lab's exact synthetic focus and target only. Do not import this policy
     # into a shared system. Unlike role-local rules, a global rule is evaluated
     # at each matching operation.
     delta = {"objectModification": {"itemDelta": {
         "modificationType": "add", "path": "globalPolicyRule",
         "value": {
-            "name": "marty-lab-hold-removal",
+            "name": "marty-lab-hold-" + scope.kind,
             "policyConstraints": {"assignment": {"operation": "delete", "scope": "any"}},
             "policyActions": {"approval": {"approvalSchema": {"stage": {
                 "name": "Disposable fence checkpoint",
@@ -141,9 +160,9 @@ def install_policy(admin):
                 "outcomeIfNoApprovers": "reject"
             }}}},
             "focusSelector": {"type": "c:UserType",
-                              "filter": {"text": "name = 'marty-lab-governed-member'"}},
-            "targetSelector": {"type": "c:OrgType",
-                               "filter": {"text": "name = 'marty-lab-governed-org'"}}
+                              "filter": {"text": f"name = '{scope.person_name}'"}},
+            "targetSelector": {"type": "c:" + scope.kind,
+                               "filter": {"text": f"name = '{scope.target_name}'"}}
         }
     }}}
     status, _ = probe["request"](*admin, "systemConfigurations/00000000-0000-0000-0000-000000000001", delta)
@@ -151,62 +170,67 @@ def install_policy(admin):
     print("PASS: installed narrowly scoped synthetic global policy")
 
 
-def deletion(assignment_id, target=None):
+def deletion(assignment_id, target, kind="OrgType"):
     value = {"@id": assignment_id}
-    if target:
-        value["targetRef"] = {"oid": target, "type": "c:OrgType", "relation": "org:default"}
+    value["targetRef"] = {"oid": target, "type": "c:" + kind, "relation": "org:default"}
     return {"objectModification": {"itemDelta": {
         "modificationType": "delete", "path": "assignment", "value": value
     }}}
 
 
-def qualify(admin, reviewer, gate, requester):
-    install_policy(admin)
-    original = links(admin)
-    check(set(original) == {ORG, OTHER}, "unexpected governed member fixture")
-    delta = deletion(original[ORG], ORG)
+def qualify(admin, reviewer, gate, requester, scope=MEMBERSHIP):
+    install_policy(admin, scope)
+    path = f"users/{scope.person}"
+    original = links(admin, scope)
+    expected_targets = {scope.target, scope.other}
+    if scope == ROLE:
+        expected_targets.update([probe["ACADEMY"], probe["WORKFORCE"]])
+    check(set(original) == expected_targets, "unexpected governed member fixture")
+    delta = deletion(original[scope.target], scope.target, scope.kind)
+    forbidden = deletion(original[scope.other], scope.other, scope.kind)
     exclusive = probe["get_object"](admin, "users", probe["EXCLUSIVE"], "user")
     exclusive_assignments = one_or_many(exclusive["assignment"])
     check(len(exclusive_assignments) == 1, "unexpected unrelated user fixture")
     denied_changes = [
-        (PATH + "?options=raw", deletion(original[ORG], ORG)),
-        (PATH + "?options=raw", deletion(original[OTHER], OTHER)),
+        (path + "?options=raw", delta),
+        (path + "?options=raw", forbidden),
         (f'users/{probe["EXCLUSIVE"]}?options=raw', deletion(exclusive_assignments[0]["@id"], OTHER)),
-        (PATH, {"objectModification": {"itemDelta": [
-            deletion(original[ORG], ORG)["objectModification"]["itemDelta"],
-            deletion(original[OTHER], OTHER)["objectModification"]["itemDelta"],
+        (path, {"objectModification": {"itemDelta": [
+            delta["objectModification"]["itemDelta"],
+            forbidden["objectModification"]["itemDelta"],
         ]}}),
-        (PATH, deletion(original[OTHER], OTHER)),
+        (path, forbidden),
         (f'users/{probe["EXCLUSIVE"]}', deletion(exclusive_assignments[0]["@id"], OTHER)),
-        (PATH, {"objectModification": {"itemDelta": {
+        (path, {"objectModification": {"itemDelta": {
             "modificationType": "replace", "path": "fullName", "value": "UNEXPECTED"
         }}}),
-        (PATH, {"objectModification": {"itemDelta": {
+        (path, {"objectModification": {"itemDelta": {
             "modificationType": "add", "path": "assignment",
             "value": {"targetRef": {"oid": probe["ACADEMY"], "type": "c:OrgType"}}
         }}}),
     ]
-    for path, change in denied_changes:
-        status, _ = probe["request"](*requester, path, change)
+    for subject_path, change in denied_changes:
+        status, _ = probe["request"](*requester, subject_path, change)
         check(status in (403, 404), f"out-of-scope requester change HTTP {status}")
-        check(links(admin) == original and not open_items(admin, original[ORG]),
+        check(links(admin, scope) == original and not open_items(admin, original[scope.target], scope),
               "out-of-scope requester changed state")
     check(probe["get_object"](admin, "users", probe["EXCLUSIVE"], "user") == exclusive,
           "unrelated user changed")
     print("PASS: requester target, subject, field, add, mixed and raw-mode restrictions")
-    for outcome, expected in (("reject", original), ("approve", {OTHER: original[OTHER]})):
-        status, _ = probe["request"](*requester, PATH, delta)
+    remaining = {k: v for k, v in original.items() if k != scope.target}
+    for outcome, expected in (("reject", original), ("approve", remaining)):
+        status, _ = probe["request"](*requester, path, delta)
         check(status in (200, 204), f"native removal request HTTP {status}")
-        item = wait_pending(admin, original)
+        item = wait_pending(admin, original, scope)
         # The production-side candidate consumes GET, not the search envelope.
         # Confirm the direct case shape while the work item is still pending.
         case = probe["get_object"](admin, "cases", item[0], "case")
         version = case.get("version")
         check(isinstance(version, str) and 0 < len(version) <= 128
               and all(33 <= ord(char) <= 126 for char in version), "case version missing or invalid")
-        check(case.get("state") == "open" and case["objectRef"]["oid"] == MEMBER
-              and case["targetRef"]["oid"] == ORG, "direct case target or state mismatch")
-        check_case_delta(case, original[ORG])
+        check(case.get("state") == "open" and case["objectRef"]["oid"] == scope.person
+              and case["targetRef"]["oid"] == scope.target, "direct case target or state mismatch")
+        check_case_delta(case, original[scope.target], scope)
         pending = [work for work in one_or_many(case["workItem"]) if work.get("closeTimestamp") is None]
         check(len(pending) == 1 and pending[0]["@id"] == item[1]
               and pending[0].get("output") is None
@@ -218,20 +242,20 @@ def qualify(admin, reviewer, gate, requester):
         print("PASS: scoped requester removal held and exact case delta correlated")
         status = complete(reviewer, item, "approve")
         check(status in (403, 404), f"unassigned reviewer decision HTTP {status}")
-        check(links(admin) == original and open_items(admin, original[ORG]) == [item],
+        check(links(admin, scope) == original and open_items(admin, original[scope.target], scope) == [item],
               "unauthorized decision changed state")
-        status, _ = probe["request"](*gate, PATH, delta)
+        status, _ = probe["request"](*gate, path, delta)
         check(status in (403, 404), f"gate credential user modification HTTP {status}")
         # This is ONLY a synthetic decision; no Marty fence is represented here.
         status = complete(gate, item, outcome)
         check(status == 204, f"native {outcome} decision HTTP {status}")
         for _ in range(30):
-            actual = links(admin)
-            if actual == expected and not open_items(admin, original[ORG]):
+            actual = links(admin, scope)
+            if actual == expected and not open_items(admin, original[scope.target], scope):
                 break
             time.sleep(1)
         else:
-            print(f"Diagnostic: expected links match={links(admin) == expected}; open work items={len(open_items(admin, original[ORG]))}")
+            print(f"Diagnostic: expected links match={links(admin, scope) == expected}; open work items={len(open_items(admin, original[scope.target], scope))}")
             raise SystemExit(f"FAIL: native {outcome} did not converge")
         # A fresh read of a completed case must distinguish it from pending work
         # after a lost response. A second decision must not change its outcome.
@@ -244,6 +268,6 @@ def qualify(admin, reviewer, gate, requester):
               "closed work item did not retain its decision")
         status = complete(gate, item, "reject" if outcome == "approve" else "approve")
         current = probe["get_object"](admin, "cases", item[0], "case")
-        check(current == closed and links(admin) == expected and not open_items(admin, original[ORG]),
+        check(current == closed and links(admin, scope) == expected and not open_items(admin, original[scope.target], scope),
               "replayed decision changed membership or case")
-        print(f"PASS: native {outcome} preserved expected links and decision on replay (HTTP {status})")
+        print(f"PASS: native {scope.kind} {outcome} preserved expected links and decision on replay (HTTP {status})")

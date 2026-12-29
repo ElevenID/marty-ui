@@ -130,21 +130,11 @@ impl MidpointClient {
         self.instance_id
     }
 
-    async fn get<T: serde::de::DeserializeOwned>(
+    pub(crate) async fn get<T: serde::de::DeserializeOwned>(
         &self,
         collection: &str,
         oid: Uuid,
     ) -> Result<T, MidpointError> {
-        self.get_versioned(collection, oid)
-            .await
-            .map(|(value, _)| value)
-    }
-
-    pub(crate) async fn get_versioned<T: serde::de::DeserializeOwned>(
-        &self,
-        collection: &str,
-        oid: Uuid,
-    ) -> Result<(T, Option<String>), MidpointError> {
         let url = self
             .base
             .join(&format!("{collection}/{oid}"))
@@ -165,12 +155,6 @@ impl MidpointClient {
             StatusCode::NOT_FOUND => return Err(MidpointError::NotFound),
             _ => return Err(MidpointError::Unavailable),
         }
-        let candidate_etag = response
-            .headers()
-            .get(reqwest::header::ETAG)
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| strong_etag(value))
-            .map(str::to_owned);
         let mut body = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -182,8 +166,7 @@ impl MidpointClient {
             }
             body.extend_from_slice(&chunk);
         }
-        let parsed = serde_json::from_slice(&body).map_err(|_| MidpointError::InvalidResponse)?;
-        Ok((parsed, candidate_etag))
+        serde_json::from_slice(&body).map_err(|_| MidpointError::InvalidResponse)
     }
 
     /// Verifies the explicit organization OID exists and observes the person's
@@ -198,16 +181,6 @@ impl MidpointClient {
         let user: UserResponse = self.get("users", person).await?;
         observe(org, user, person, organization)
     }
-}
-
-fn strong_etag(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    (2..=256).contains(&bytes.len())
-        && bytes.first() == Some(&b'"')
-        && bytes.last() == Some(&b'"')
-        && bytes[1..bytes.len() - 1]
-            .iter()
-            .all(|byte| matches!(*byte, 0x21 | 0x23..=0x7e))
 }
 
 fn observe(

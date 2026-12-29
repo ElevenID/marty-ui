@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     midpoint::{EffectiveOrgLink, MidpointClient, MidpointError},
-    postgres::PostgresOrganizationStore,
+    postgres::{PostgresOrganizationStore, RepositoryError},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +34,10 @@ pub enum MidpointMappingError {
     NotMapped,
     #[error("midPoint object or Marty identity is already mapped differently")]
     Conflict,
+    #[error("Cannot project unverified midPoint role evidence")]
+    Unverified,
+    #[error(transparent)]
+    Repository(#[from] RepositoryError),
     #[error("midPoint mapping storage unavailable")]
     Storage(#[from] sqlx::Error),
     #[error(transparent)]
@@ -67,16 +71,54 @@ impl PostgresOrganizationStore {
             &mut tx,
             mapping.instance_id,
             mapping.remote_org,
-            Some(mapping.organization_id),
-            None,
+            Binding::Organization(mapping.organization_id),
         )
         .await?;
         reserve_object(
             &mut tx,
             mapping.instance_id,
             mapping.remote_person,
-            None,
-            Some(mapping.principal_id),
+            Binding::Person(mapping.principal_id),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Operator-reviewed OID binding. A name, provider claim or display label
+    /// can never select a local permission bundle.
+    pub async fn record_midpoint_role_mapping(
+        &self,
+        instance_id: Uuid,
+        organization_id: Uuid,
+        role_id: Uuid,
+        remote_role: Uuid,
+    ) -> Result<(), MidpointMappingError> {
+        if [instance_id, organization_id, role_id, remote_role]
+            .iter()
+            .any(Uuid::is_nil)
+        {
+            return Err(MidpointMappingError::Invalid);
+        }
+        let mut tx = self.pool().begin().await?;
+        let role = sqlx::query_scalar::<_, Uuid>(
+            "SELECT r.id FROM organization_service.roles r
+             JOIN organization_service.midpoint_object_mappings o
+               ON o.instance_id=$1 AND o.organization_id=r.organization_id
+             WHERE r.organization_id=$2 AND r.id=$3 AND NOT r.is_system
+               AND lower(btrim(r.name)) <> 'owner' FOR SHARE OF r",
+        )
+        .bind(instance_id)
+        .bind(organization_id)
+        .bind(role_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(MidpointMappingError::NotMapped)?;
+        reserve_object(
+            &mut tx,
+            instance_id,
+            remote_role,
+            Binding::Role(role, organization_id),
         )
         .await?;
         tx.commit().await?;
@@ -93,6 +135,23 @@ impl PostgresOrganizationStore {
         member_id: Uuid,
         principal_id: Uuid,
     ) -> Result<MidpointMembershipObservation, MidpointMappingError> {
+        let (remote_org, remote_person, local_status) = self
+            .midpoint_member(client, organization_id, member_id, principal_id)
+            .await?;
+        let remote_link = client.observe_org_link(remote_person, remote_org).await?;
+        Ok(MidpointMembershipObservation {
+            local_status,
+            remote_link,
+        })
+    }
+
+    pub(crate) async fn midpoint_member(
+        &self,
+        client: &MidpointClient,
+        organization_id: Uuid,
+        member_id: Uuid,
+        principal_id: Uuid,
+    ) -> Result<(Uuid, Uuid, String), MidpointMappingError> {
         validate_principal(principal_id)?;
         let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(
             "SELECT o.remote_oid, p.remote_oid, m.status
@@ -110,13 +169,7 @@ impl PostgresOrganizationStore {
         .bind(principal_id.to_string())
         .fetch_optional(self.pool())
         .await?;
-        let (remote_org, remote_person, local_status) =
-            row.ok_or(MidpointMappingError::NotMapped)?;
-        let remote_link = client.observe_org_link(remote_person, remote_org).await?;
-        Ok(MidpointMembershipObservation {
-            local_status,
-            remote_link,
-        })
+        row.ok_or(MidpointMappingError::NotMapped)
     }
 }
 
@@ -145,22 +198,34 @@ fn validate_mapping(mapping: MidpointMembershipMapping) -> Result<(), MidpointMa
     Ok(())
 }
 
+enum Binding {
+    Organization(Uuid),
+    Person(Uuid),
+    Role(Uuid, Uuid),
+}
+
 async fn reserve_object(
     tx: &mut Transaction<'_, Postgres>,
     instance_id: Uuid,
     remote_oid: Uuid,
-    organization_id: Option<Uuid>,
-    principal_id: Option<Uuid>,
+    binding: Binding,
 ) -> Result<(), MidpointMappingError> {
+    let (organization_id, principal_id, role_id, scope) = match binding {
+        Binding::Organization(id) => (Some(id), None, None, None),
+        Binding::Person(id) => (None, Some(id), None, None),
+        Binding::Role(id, org) => (None, None, Some(id), Some(org)),
+    };
     sqlx::query(
         "INSERT INTO organization_service.midpoint_object_mappings
-         (instance_id,remote_oid,organization_id,principal_id)
-         VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+         (instance_id,remote_oid,organization_id,principal_id,role_id,role_organization_id)
+         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
     )
     .bind(instance_id)
     .bind(remote_oid)
     .bind(organization_id)
     .bind(principal_id)
+    .bind(role_id)
+    .bind(scope)
     .execute(&mut **tx)
     .await?;
     // A separate statement sees a concurrent insert after waiting on its
@@ -169,12 +234,16 @@ async fn reserve_object(
         "SELECT EXISTS(SELECT 1 FROM organization_service.midpoint_object_mappings
          WHERE instance_id=$1 AND remote_oid=$2
            AND organization_id IS NOT DISTINCT FROM $3
-           AND principal_id IS NOT DISTINCT FROM $4)",
+           AND principal_id IS NOT DISTINCT FROM $4
+           AND role_id IS NOT DISTINCT FROM $5
+           AND role_organization_id IS NOT DISTINCT FROM $6)",
     )
     .bind(instance_id)
     .bind(remote_oid)
     .bind(organization_id)
     .bind(principal_id)
+    .bind(role_id)
+    .bind(scope)
     .fetch_one(&mut **tx)
     .await?;
     if !exact {

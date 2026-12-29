@@ -31,12 +31,19 @@ def qualify(credentials, observer):
         for obj in (shared, role, tenant):
             probe["check"](obj.get("version") and obj.get("activation", {}).get("effectiveStatus") == "enabled",
                            "observer missing object version or enabled status")
-        probe["check"]([r["oid"] for r in refs(role["parentOrgRef"])] == [org],
+        def ordinary(ref, kind):
+            return (ref.get("type") in (kind, "c:" + kind)
+                    and ref.get("relation") in (None, "org:default", "default"))
+
+        owners = refs(role["parentOrgRef"])
+        probe["check"](len(owners) == 1 and owners[0]["oid"] == org and ordinary(owners[0], "OrgType"),
                        "role must belong to one exact organization")
-        assignments = [a for a in refs(shared["assignment"]) if a["targetRef"]["oid"] == oid]
-        effective = [r for r in refs(shared["roleMembershipRef"]) if r["oid"] == oid]
-        probe["check"](len(assignments) == len(effective) == 1 and assignments[0]["@id"] > 0,
-                       "observer must see direct and effective role membership")
+        for target, kind in ((org, "OrgType"), (oid, "RoleType")):
+            assignments = [a for a in refs(shared["assignment"]) if a["targetRef"]["oid"] == target]
+            effective = [r for r in refs(shared["roleMembershipRef"]) if r["oid"] == target]
+            probe["check"](len(assignments) == len(effective) == 1 and assignments[0]["@id"] > 0
+                           and ordinary(assignments[0]["targetRef"], kind) and ordinary(effective[0], kind),
+                           "observer missing an ordinary direct and effective " + kind)
     print("PASS: two native roles, distinct tenant ownership and effective assignments")
     probe["denied"](credentials, "users/" + probe["EXCLUSIVE"])
     probe["denied"](credentials, "roles/" + PREFIX + "3")

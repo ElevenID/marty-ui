@@ -68,6 +68,9 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
     ))
     .execute(&mut *transaction)
     .await?;
+    sqlx::raw_sql(include_str!("../migrations/0016_midpoint_role_mapping.sql"))
+        .execute(&mut *transaction)
+        .await?;
     validate_connection(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
@@ -145,6 +148,8 @@ async fn validate_connection(
         ("midpoint_object_mappings", "remote_oid"),
         ("midpoint_object_mappings", "organization_id"),
         ("midpoint_object_mappings", "principal_id"),
+        ("midpoint_object_mappings", "role_id"),
+        ("midpoint_object_mappings", "role_organization_id"),
         ("midpoint_revocation_intents", "operation_id"),
         ("midpoint_revocation_intents", "member_id"),
         ("midpoint_revocation_intents", "local_status"),
@@ -271,6 +276,22 @@ async fn validate_connection(
     crate::delegation_use_policy::validate_delegation_use_policy_schema(connection)
         .await
         .map_err(|_| incompatible("delegation use policy schema or guards are missing"))?;
+    let mapping_guards: bool = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM pg_constraint
+          WHERE conrelid='organization_service.midpoint_object_mappings'::regclass
+            AND convalidated AND NOT condeferrable
+            AND (conname,contype) IN (('midpoint_object_kind','c'),
+                ('midpoint_unique_role','u'),('midpoint_role_scope','f')))=3
+          AND EXISTS (SELECT 1 FROM pg_trigger
+            WHERE tgrelid='organization_service.midpoint_object_mappings'::regclass
+              AND tgname='midpoint_mapping_immutable' AND tgtype=58 AND tgenabled='O'
+              AND tgfoid=to_regprocedure('organization_service.reject_midpoint_mapping_mutation()'))",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !mapping_guards {
+        return Err(incompatible("midPoint mapping guards are missing"));
+    }
     let midpoint_fence: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pg_constraint
             WHERE conrelid='organization_service.midpoint_revocation_intents'::regclass
