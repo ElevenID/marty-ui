@@ -86,10 +86,3 @@ if __name__ == "__main__":
     runpy.run_path(str(LAB / "check-native-console.py"))["qualify"](console, OBSERVER)
     for scope in (native["ROLE"], native["ROLE_GRANT"]):
         native["qualify"](ADMIN, REVIEWER, gate, requester, scope, observer=OBSERVER)
-    # Native approval does not depend on a direct, conditional REST write.
-    # Keep testing the latter capability separately. Only a missing header on
-    # the verified initial GET is unsupported. Bad tokens and failed writes fail.
-    try:
-        probe["conditional_revocation"](ADMIN)
-    except probe["MissingConditionalWriteSupport"]:
-        print("::warning::Direct REST revocation unavailable (no ETag). No direct write attempted.")

@@ -628,20 +628,6 @@ impl OrganizationApplication {
         Ok(self.store.list_permissions().await?)
     }
 
-    pub async fn get_member_roles(
-        &self,
-        member_id: Uuid,
-    ) -> Result<Vec<Role>, OrganizationApplicationError> {
-        Ok(self.store.roles_for_member(member_id).await?)
-    }
-
-    pub async fn get_member_permissions(
-        &self,
-        member_id: Uuid,
-    ) -> Result<Vec<Permission>, OrganizationApplicationError> {
-        Ok(self.store.member_permissions(member_id).await?)
-    }
-
     pub async fn count_members_with_role(
         &self,
         organization_id: Uuid,

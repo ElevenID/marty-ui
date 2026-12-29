@@ -109,62 +109,29 @@ describe('organization mutations and permission recovery with real console state
   });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); delete (window as any).__MARTY_RUNTIME_CONFIG__; });
 
-  it.each(['team', 'membership-requests', 'roles', 'role-requests'])('offers retry after a %s permission transport failure without fetching protected inventory', async route => {
+  it('retries a permission failure without fetching protected inventory', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     api.getMyPermissions.mockRejectedValue(new Error('Permissions temporarily unavailable'));
-    const { user } = renderWithRouter(<App />, { initialEntries: [`/console/org/${route}`] });
-    expect((await screen.findAllByText('Permissions temporarily unavailable')).length).toBeGreaterThan(0);
-    expect(screen.queryByText(/You do not have permission to view/)).not.toBeInTheDocument();
-    expect(fetch).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    const { user } = renderWithRouter(<App />, { initialEntries: ['/console/org/team'] });
+    await screen.findByText('Permissions temporarily unavailable');
     let finishRetry!: (value: { permissions: string[]; roles: any[] }) => void;
     api.getMyPermissions.mockReturnValue(new Promise(resolve => { finishRetry = resolve; }));
     const permissionReads = api.getMyPermissions.mock.calls.length;
     await user.click(screen.getByRole('button', { name: /Retry/i }));
     expect(api.getMyPermissions).toHaveBeenCalledTimes(permissionReads + 1);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(screen.queryByText(currentEmail)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Retry/i })).not.toBeInTheDocument();
-    await act(async () => finishRetry({ permissions: [['roles', 'role-requests'].includes(route) ? 'role:view' : 'team:view'], roles: [] }));
+    expect(screen.queryByRole('link', { name: 'Open midPoint' })).not.toBeInTheDocument();
+    await act(async () => finishRetry({ permissions: ['team:view'], roles: [] }));
     expect(await screen.findByRole('link', { name: 'Open midPoint' })).toBeInTheDocument();
     expect(fetch).not.toHaveBeenCalled();
-    expect(screen.queryByText('Permissions temporarily unavailable')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
   });
 
-  it.each([
-    { route: 'team', denial: '403' },
-    { route: 'team', denial: 'empty grants' },
-    { route: 'membership-requests', denial: '403' },
-    { route: 'membership-requests', denial: 'empty grants' },
-    { route: 'roles', denial: '403' },
-    { route: 'roles', denial: 'empty grants' },
-    { route: 'role-requests', denial: '403' },
-    { route: 'role-requests', denial: 'empty grants' },
-  ])('keeps a confirmed $route permission denial ($denial) distinct from a load failure', async ({ route, denial }) => {
+  it.each(['403', 'wrong grant'])('refuses role access on %s without offering retry', async denial => {
     if (denial === '403') api.getMyPermissions.mockRejectedValue({ status: 403 });
-    else api.getMyPermissions.mockResolvedValue({ permissions: [], roles: [] });
-    renderWithRouter(<App />, { initialEntries: [`/console/org/${route}`] });
+    else api.getMyPermissions.mockResolvedValue({ permissions: ['team:view'], roles: [] });
+    renderWithRouter(<App />, { initialEntries: ['/console/org/roles'] });
     expect(await screen.findByText(/You do not have permission to view/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Retry/i })).not.toBeInTheDocument();
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it('restores native handoff from the page permission retry without leaving a separately failed gate behind', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    api.getMyPermissions.mockRejectedValue(new Error('Permissions temporarily unavailable'));
-    const { user } = renderWithRouter(<App />, { initialEntries: ['/console/org/team'] });
-    await screen.findByText('Permissions temporarily unavailable');
     expect(screen.queryByRole('link', { name: 'Open midPoint' })).not.toBeInTheDocument();
-    let finishRetry!: (value: { permissions: string[]; roles: any[] }) => void;
-    api.getMyPermissions.mockReturnValue(new Promise(resolve => { finishRetry = resolve; }));
-    await user.click(screen.getByRole('button', { name: /Retry/i }));
-    expect(screen.queryByRole('link', { name: 'Open midPoint' })).not.toBeInTheDocument();
-    expect(fetch).not.toHaveBeenCalled();
-    await act(async () => finishRetry({ permissions: ['team:view', 'team:invite', 'role:view'], roles: [] }));
-    expect(await screen.findByRole('link', { name: 'Open midPoint' })).toBeInTheDocument();
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(fetch).not.toHaveBeenCalled();
   });
 

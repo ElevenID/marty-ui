@@ -197,10 +197,14 @@ describe('resource navigation through the console route table', () => {
   it('opens permission-scoped native administration from all four old bookmarks', async () => {
     for (const [path, resource] of [['team', 'team'], ['roles', 'role'], ['role-requests', 'role'], ['membership-requests', 'team']]) {
       mockUsePermissions.mockReturnValue({ can: (candidate: string, action: string) => candidate === resource && action === 'view', isLoading: false });
-      const view = renderConsoleRoutes('/console/org/' + path + '?source=bookmark');
-      expect(await screen.findByRole('link', { name: 'Open midPoint' })).toHaveAttribute('href', 'https://identity.example.test/midpoint/');
-      expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/' + path + '?source=bookmark');
+      const bookmark = '/console/org/' + path + '?invite=1&returnTo=https://evil.example';
+      const view = renderConsoleRoutes(bookmark);
+      const link = await screen.findByRole('link', { name: 'Open midPoint' });
+      expect(link).toHaveAttribute('href', 'https://identity.example.test/midpoint/');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+      expect(screen.getByTestId('current-path')).toHaveTextContent(bookmark);
       expect(screen.queryByRole('button', { name: /approve|reject/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       view.unmount();
     }
   });

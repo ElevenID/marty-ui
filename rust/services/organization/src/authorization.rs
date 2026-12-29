@@ -45,10 +45,21 @@ impl OrganizationApplication {
         organization_id: Uuid,
         principal: ForwardedPrincipal,
     ) -> Result<OrganizationAuthorizationContext, OrganizationApplicationError> {
+        self.authorized_membership(organization_id, principal)
+            .await
+            .map(|(context, _)| context)
+    }
+
+    pub(crate) async fn authorized_membership(
+        &self,
+        organization_id: Uuid,
+        principal: ForwardedPrincipal,
+    ) -> Result<(OrganizationAuthorizationContext, Option<Member>), OrganizationApplicationError> {
         let member = self
             .load_forwarded_member(organization_id, &principal)
             .await?;
-        authenticate_forwarded_principal(organization_id, &principal, member.as_ref())
+        let context = authenticate_forwarded_principal(organization_id, &principal, member.as_ref())?;
+        Ok((context, member))
     }
 
     pub async fn authorize_organization_action(

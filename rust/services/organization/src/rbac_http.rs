@@ -13,11 +13,12 @@ use uuid::Uuid;
 
 use crate::{
     http_service::{
-        application_error, authorize_action, authorize_membership, invalid_request, not_found,
+        application_error, authorize_action, authorized_membership, invalid_request, not_found,
+        role_summaries, RoleSummaryResponse,
     },
     AddMemberRoleCommand, CreateRoleCommand, DeleteRoleCommand, OrganizationHttpError,
     OrganizationHttpState, Permission, RemoveMemberRoleCommand, Role, SetMemberRolesCommand,
-    UpdateRoleCommand, UpdateRolePatch, APPLICANT_PERMISSION_KEYS,
+    UpdateRoleCommand, UpdateRolePatch,
 };
 
 pub const RBAC_HTTP_ROUTES: &[&str] = &[
@@ -92,14 +93,6 @@ struct RoleResponse {
     member_count: Option<usize>,
     created_at: String,
     updated_at: String,
-}
-
-#[derive(Serialize)]
-struct RoleSummaryResponse {
-    id: String,
-    name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    display_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -334,7 +327,7 @@ async fn set_member_roles(
         })
         .await
         .map_err(application_error)?;
-    Ok(Json(result.value.roles.iter().map(role_summary).collect()))
+    Ok(Json(role_summaries(&result.value)))
 }
 
 async fn add_member_role(
@@ -382,33 +375,12 @@ async fn get_my_permissions(
     Path(organization_id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<MemberPermissionsResponse>, OrganizationHttpError> {
-    let context = authorize_membership(&state, &headers, organization_id).await?;
-    let member_id = context
-        .member_id
-        .ok_or_else(|| not_found("ORGANIZATION.MEMBERSHIP_NOT_FOUND"))?;
-    let permissions = state
-        .application
-        .get_member_permissions(member_id)
-        .await
-        .map_err(application_error)?;
-    let roles = state
-        .application
-        .get_member_roles(member_id)
-        .await
-        .map_err(application_error)?;
-    let permission_keys = permissions
-        .iter()
-        .map(Permission::key)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    let has_org_console_access = permission_keys
-        .iter()
-        .any(|key| !APPLICANT_PERMISSION_KEYS.contains(&key.as_str()));
+    let (context, member) = authorized_membership(&state, &headers, organization_id).await?;
+    let member = member.ok_or_else(|| not_found("ORGANIZATION.MEMBERSHIP_NOT_FOUND"))?;
     Ok(Json(MemberPermissionsResponse {
-        permissions: permission_keys,
-        roles: roles.iter().map(role_summary).collect(),
-        has_org_console_access,
+        permissions: context.permissions.into_iter().collect(),
+        roles: role_summaries(&member),
+        has_org_console_access: member.has_org_console_access(),
         is_owner: context.is_owner,
     }))
 }
@@ -494,14 +466,6 @@ fn role_response(role: &Role, member_count: Option<usize>) -> RoleResponse {
         member_count,
         created_at: utc_timestamp::format_with_offset(role.created_at),
         updated_at: utc_timestamp::format_with_offset(role.updated_at),
-    }
-}
-
-fn role_summary(role: &Role) -> RoleSummaryResponse {
-    RoleSummaryResponse {
-        id: role.id.to_string(),
-        name: role.name.clone(),
-        display_name: role.display_name.clone(),
     }
 }
 

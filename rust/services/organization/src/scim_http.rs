@@ -213,26 +213,21 @@ async fn list_users(
         .map_err(application_error)?;
     let mut projected = Vec::with_capacity(members.len());
     for member in members {
-        let roles = state
-            .application
-            .get_member_roles(member.id)
-            .await
-            .map_err(application_error)?;
         if let Some(filter) = query.filter.as_deref() {
-            match user_matches(&member, &roles, filter) {
+            match user_matches(&member, filter) {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(error) => return Ok(scim_filter_error(error)),
             }
         }
-        projected.push((member, roles));
+        projected.push(member);
     }
     sort_users(&mut projected, query.sort_by.as_deref(), &query.sort_order);
     let total = projected.len();
     let (start, end, normalized) = page_bounds(total, query.start_index, query.count);
     let resources = projected[start..end]
         .iter()
-        .map(|(member, roles)| scim_user(member, roles, organization_id))
+        .map(scim_user)
         .collect();
     Ok(Json(list_response(resources, total, normalized)).into_response())
 }
@@ -251,12 +246,7 @@ async fn get_user(
     else {
         return Ok(scim_error(StatusCode::NOT_FOUND, "User not found", ""));
     };
-    let roles = state
-        .application
-        .get_member_roles(member.id)
-        .await
-        .map_err(application_error)?;
-    Ok(Json(scim_user(&member, &roles, organization_id)).into_response())
+    Ok(Json(scim_user(&member)).into_response())
 }
 
 async fn create_user(
@@ -313,7 +303,7 @@ async fn create_user(
         "/v1/organizations/{organization_id}/scim/v2/Users/{}",
         result.value.id
     );
-    let body = scim_user(&result.value, &result.value.roles, organization_id);
+    let body = scim_user(&result.value);
     Ok((
         StatusCode::CREATED,
         [
@@ -397,14 +387,7 @@ async fn patch_user(
     let mut email = existing.email.clone().unwrap_or_default();
     let mut user_id = existing.user_id.clone();
     let mut active = existing.status == MemberStatus::Active;
-    let mut role_ids = state
-        .application
-        .get_member_roles(member_id)
-        .await
-        .map_err(application_error)?
-        .into_iter()
-        .map(|role| role.id)
-        .collect::<Vec<_>>();
+    let mut role_ids = existing.roles.iter().map(|role| role.id).collect::<Vec<_>>();
     let Some(operations) = payload.get("Operations").and_then(Value::as_array) else {
         return Ok(scim_error(
             StatusCode::BAD_REQUEST,
@@ -575,12 +558,7 @@ async fn update_user_response(
         })
         .await
     {
-        Ok(result) => Ok(Json(scim_user(
-            &result.value,
-            &result.value.roles,
-            organization_id,
-        ))
-        .into_response()),
+        Ok(result) => Ok(Json(scim_user(&result.value)).into_response()),
         Err(error) => scim_application_error(error),
     }
 }
@@ -1213,7 +1191,7 @@ fn validate_list_query(query: &ScimListQuery) -> Result<(), OrganizationHttpErro
     Ok(())
 }
 
-fn user_matches(member: &Member, roles: &[Role], filter: &str) -> Result<bool, ScimError> {
+fn user_matches(member: &Member, filter: &str) -> Result<bool, ScimError> {
     let parsed = parse_user_filter(filter)?;
     let expected = match parsed.value {
         FilterValue::String(value) => Value::String(value),
@@ -1228,7 +1206,7 @@ fn user_matches(member: &Member, roles: &[Role], filter: &str) -> Result<bool, S
         "externalId" => Value::String(member.user_id.clone()),
         "active" => Value::Bool(member.status == MemberStatus::Active),
         value if value == format!("{USER_EXTENSION_SCHEMA}:is_owner") => {
-            Value::Bool(member.is_owner() || roles.iter().any(|role| role.name == "owner"))
+            Value::Bool(member.is_owner())
         }
         _ => return Err(ScimError::UnsupportedFilterAttribute(parsed.attribute)),
     };
@@ -1248,8 +1226,8 @@ fn group_matches(role: &Role, filter: &str) -> Result<bool, ScimError> {
     Ok(actual == expected)
 }
 
-fn sort_users(users: &mut [(Member, Vec<Role>)], sort_by: Option<&str>, sort_order: &str) {
-    users.sort_by(|(left, _), (right, _)| match sort_by {
+fn sort_users(users: &mut [Member], sort_by: Option<&str>, sort_order: &str) {
+    users.sort_by(|left, right| match sort_by {
         Some("userName") => left.email.cmp(&right.email),
         Some("externalId") => left.user_id.cmp(&right.user_id),
         Some("active") => {
@@ -1262,7 +1240,8 @@ fn sort_users(users: &mut [(Member, Vec<Role>)], sort_by: Option<&str>, sort_ord
     }
 }
 
-fn scim_user(member: &Member, roles: &[Role], organization_id: Uuid) -> Value {
+fn scim_user(member: &Member) -> Value {
+    let organization_id = member.organization_id;
     let display = member
         .email
         .as_deref()
@@ -1279,7 +1258,7 @@ fn scim_user(member: &Member, roles: &[Role], organization_id: Uuid) -> Value {
         "externalId":member.user_id,"userName":member.email,"displayName":display,
         "emails":member.email.as_ref().map(|email| vec![json!({"value":email,"primary":true})]).unwrap_or_default(),
         "active":member.status == MemberStatus::Active,
-        USER_EXTENSION_SCHEMA:{"role_ids":roles.iter().map(|role|role.id.to_string()).collect::<Vec<_>>(),"is_owner":roles.iter().any(|role|role.name=="owner"),"joined_at":member.joined_at.map(utc_timestamp::format_with_offset)},
+        USER_EXTENSION_SCHEMA:{"role_ids":member.roles.iter().map(|role|role.id.to_string()).collect::<Vec<_>>(),"is_owner":member.is_owner(),"joined_at":member.joined_at.map(utc_timestamp::format_with_offset)},
         "meta":{"resourceType":"User","created":utc_timestamp::format_with_offset(member.created_at),"lastModified":utc_timestamp::format_with_offset(member.updated_at),"location":format!("/v1/organizations/{organization_id}/scim/v2/Users/{}",member.id)}
     })
 }
@@ -1352,7 +1331,7 @@ mod tests {
             MemberStatus::Active,
             now,
         );
-        let projected = scim_user(&member, &[], member.organization_id);
+        let projected = scim_user(&member);
         assert!(projected.get(USER_EXTENSION_SCHEMA).is_some());
         assert!(projected.get("USER_EXTENSION_SCHEMA").is_none());
     }
@@ -1368,11 +1347,11 @@ mod tests {
             now,
         );
         assert_eq!(
-            user_matches(&member, &[], r#"userName eq "user@example.com""#),
+            user_matches(&member, r#"userName eq "user@example.com""#),
             Ok(true)
         );
-        assert_eq!(user_matches(&member, &[], "active eq false"), Ok(false));
-        assert!(user_matches(&member, &[], r#"name.familyName eq "User""#).is_err());
+        assert_eq!(user_matches(&member, "active eq false"), Ok(false));
+        assert!(user_matches(&member, r#"name.familyName eq "User""#).is_err());
     }
 
     #[test]
