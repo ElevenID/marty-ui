@@ -13,6 +13,8 @@ check = probe["check"]
 one_or_many = probe["one_or_many"]
 PREFIX = "d7c34be9-e75c-4b58-9cea-022276a4bb3"
 CASE_ROLE, GATE, ORG, MEMBER, INVITEE, REQUESTER, APPLICANT, DEFAULT_ROLE = (PREFIX + n for n in "12345789")
+SUCCESSOR = PREFIX + "a"
+SYSTEM = "systemConfigurations/00000000-0000-0000-0000-000000000001"
 OTHER = probe["WORKFORCE"]
 CONSOLE = "b5d89432-0ac7-45a5-9977-1d761ccf100"
 
@@ -44,7 +46,7 @@ def post(credentials, path, payload):
     return probe["request"](*credentials, path, payload, method="POST")
 
 
-def links(credentials, scope):
+def links(credentials, scope, default_role=DEFAULT_ROLE):
     obj = probe["get_object"](credentials, "users", scope.person, "user")
     assignments = one_or_many(obj["assignment"])
     targets = {}
@@ -61,7 +63,7 @@ def links(credentials, scope):
                   "ambiguous or nonordinary effective membership")
             effective.add(ref["oid"])
     parents = {ref["oid"] for ref in one_or_many(obj["parentOrgRef"])}
-    inherited = {DEFAULT_ROLE} if ORG in targets else set()
+    inherited = {default_role} if ORG in targets else set()
     check(effective == set(targets) | inherited and parents == set(targets) & {ORG, probe["ACADEMY"], OTHER},
           "assignment/effective links differ")
     return targets
@@ -163,7 +165,7 @@ def install_policy(admin, scope):
                                "filter": {"text": f"name = '{scope.target_name}'"}}
         }
     }}}
-    status, _ = probe["request"](*admin, "systemConfigurations/00000000-0000-0000-0000-000000000001", delta)
+    status, _ = probe["request"](*admin, SYSTEM, delta)
     check(status == 204, f"global policy configuration HTTP {status}")
     print("PASS: installed narrowly scoped synthetic global policy")
 
@@ -176,22 +178,22 @@ def assignment_change(target, kind="OrgType", assignment_id=None):
     }}}
 
 
-def configure_default(admin, observer):
+def configure_default(admin, observer, target=DEFAULT_ROLE):
     # midPoint derives the default from ordinary membership and retracts it on exit.
-    inducement = {"targetRef": {"oid": DEFAULT_ROLE, "type": "c:RoleType"},
+    inducement = {"targetRef": {"oid": target, "type": "c:RoleType"},
                   "focusType": "c:UserType", "orderConstraint": {"order": 1, "relation": "org:default"}}
     delta = {"objectModification": {"itemDelta": {
-        "modificationType": "add", "path": "inducement", "value": inducement
+        "modificationType": "replace", "path": "inducement", "value": inducement
     }}}
     status, _ = probe["request"](*admin, "orgs/" + ORG, delta)
     check(status == 204, f"default role configuration HTTP {status}")
     org = probe["get_object"](observer, "orgs", ORG, "org")
-    role = probe["get_object"](observer, "roles", DEFAULT_ROLE, "role")
+    role = probe["get_object"](observer, "roles", target, "role")
     defaults = one_or_many(org.get("inducement"))
     check(len(defaults) == 1, "expected one organization default")
     rule = defaults[0]
     order = one_or_many(rule["orderConstraint"])
-    check(rule["targetRef"]["oid"] == DEFAULT_ROLE
+    check(rule["targetRef"]["oid"] == target
           and rule["targetRef"].get("type") in ("RoleType", "c:RoleType")
           and rule["targetRef"].get("relation") in (None, "default", "org:default")
           and rule["focusType"] == "c:UserType" and len(order) == 1
@@ -199,6 +201,46 @@ def configure_default(admin, observer):
           and [r["oid"] for r in one_or_many(role.get("parentOrgRef"))] == [ORG],
           "observer cannot verify the organization default")
     print("PASS: observer confirmed the first-order user default and its tenant")
+
+
+def invitation_notifications(admin):
+    # Disposable system only. Redirect mail inside the container with no external SMTP host.
+    outbox = {"name": "lab-invitations", "defaultFrom": "lab@example.invalid",
+              "redirectToFile": "/tmp/marty-lab-invitations.txt",
+              "server": {"host": "127.0.0.1", "port": 1}}
+    notifier = {"name": "marty-lab-assignee", "category": "workItemAllocationEvent",
+                "operation": "add", "transport": "lab-invitations"}
+    delta = {"objectModification": {"itemDelta": [
+        {"modificationType": "replace", "path": "messageTransportConfiguration",
+         "value": {"mail": outbox}},
+        {"modificationType": "replace", "path": "notificationConfiguration",
+         "value": {"handler": {"simpleWorkflowNotifier": notifier}}}
+    ]}}
+    status, _ = probe["request"](*admin, SYSTEM, delta)
+    check(status == 204, f"disposable work item notification configuration HTTP {status}")
+
+
+def replace_default(admin, observer):
+    original = links(observer, INVITATION)
+    configure_default(admin, observer, SUCCESSOR)
+    # Run native recomputation for this one fixture. No assignment patch or user rewrite.
+    task_id = PREFIX + "b"
+    objects = {"type": "c:UserType", "query": {"filter": {"text": f"name = '{INVITATION.person_name}'"}}}
+    task = {"oid": task_id, "name": "marty-lab-update-invitee-default",
+            "ownerRef": {"type": "c:UserType", "oid": "00000000-0000-0000-0000-000000000002"},
+            "executionState": "runnable", "activity": {"work": {"recomputation": {"objects": objects}}}}
+    status, _ = post(admin, "tasks", {"task": task})
+    check(status in (201, 202), f"scoped recomputation HTTP {status}")
+    for _ in range(60):
+        current = probe["get_object"](admin, "tasks", task_id, "task")
+        if current.get("executionState") == "closed":
+            check(current.get("resultStatus") == "success", "native recomputation did not succeed")
+            break
+        time.sleep(1)
+    else:
+        raise SystemExit("FAIL: scoped recomputation timeout")
+    check(links(observer, INVITATION, SUCCESSOR) == original, "recomputation changed direct assignments")
+    print("PASS: native recomputation replaced the default and preserved all direct assignments")
 
 
 def qualify(admin, reviewer, gate, requester, scope, observer):

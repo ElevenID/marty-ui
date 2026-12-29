@@ -70,7 +70,7 @@ bash run-qualification.sh
 ```
 
 The runner creates a unique Compose project with fresh credentials and
-removes its own volumes on exit. It imports nine base, eight approval and
+removes its own volumes on exit. It imports nine base, nine approval and
 five console fixtures in order. Never import the lab policy or grant its
 execution privileges to a deployed account.
 
@@ -88,7 +88,10 @@ execution privileges to a deployed account.
   belongs to that invitee. Neither the manager nor the ordinary reviewer can
   accept it. Rejection leaves access unchanged. Acceptance adds membership
   and its default role while preserving the existing Workforce assignment.
-  This fixture binds known synthetic identities and does not deliver email.
+  The native notifier redirects mail into the disposable container. Only
+  the count for the synthetic recipient is checked. No external SMTP server
+  receives mail. A scoped native recomputation then replaces the invitee's
+  default role without modifying any direct assignment.
 - The requester also removes and grants a role in Academy. For each change
   the runner verifies the pending case, rejection, approval and a replay
   of the opposite decision on a closed case. The approver is separate from the requester.
