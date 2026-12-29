@@ -6,8 +6,9 @@ export MIDPOINT_LAB_DB_PASSWORD="$(openssl rand -hex 32)"
 export MIDPOINT_LAB_ADMIN_PASSWORD="Aa1!$(openssl rand -hex 24)"
 export MIDPOINT_LAB_REVIEWER_PASSWORD="Aa1!$(openssl rand -hex 24)"
 export MIDPOINT_LAB_OBSERVER_PASSWORD="Aa1!$(openssl rand -hex 24)"
+export MIDPOINT_LAB_GATE_PASSWORD="Aa1!$(openssl rand -hex 24)"
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-    for secret in "$MIDPOINT_LAB_DB_PASSWORD" "$MIDPOINT_LAB_ADMIN_PASSWORD"         "$MIDPOINT_LAB_REVIEWER_PASSWORD" "$MIDPOINT_LAB_OBSERVER_PASSWORD"; do
+    for secret in "$MIDPOINT_LAB_DB_PASSWORD" "$MIDPOINT_LAB_ADMIN_PASSWORD"         "$MIDPOINT_LAB_REVIEWER_PASSWORD" "$MIDPOINT_LAB_OBSERVER_PASSWORD" "$MIDPOINT_LAB_GATE_PASSWORD"; do
         printf '::add-mask::%s\n' "$secret"
     done
 fi

@@ -1,0 +1,15 @@
+<role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3" oid="d7c34be9-e75c-4b58-9cea-022276a4bb31">
+  <name>marty-lab-fence-case-only</name>
+  <!-- Transport access is not model authorization; this disposable credential
+       can complete only assigned case work items, never modify users. -->
+  <authorization>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-rest-3#all</action>
+  </authorization>
+  <authorization>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#completeWorkItem</action>
+    <object>
+      <parent><type>c:CaseType</type><path>workItem</path></parent>
+      <assignee><special>self</special></assignee>
+    </object>
+  </authorization>
+</role>

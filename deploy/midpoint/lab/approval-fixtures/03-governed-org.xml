@@ -1,0 +1,20 @@
+<org xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3" oid="d7c34be9-e75c-4b58-9cea-022276a4bb33">
+  <name>marty-lab-governed-org</name>
+  <inducement>
+    <policyRule>
+      <name>marty-lab-hold-removal</name>
+      <policyConstraints>
+        <assignment><operation>delete</operation></assignment>
+      </policyConstraints>
+      <policyActions>
+        <approval>
+          <approvalSchema><stage>
+            <name>Disposable fence checkpoint</name>
+            <approverRef oid="d7c34be9-e75c-4b58-9cea-022276a4bb32" type="c:UserType"/>
+            <outcomeIfNoApprovers>reject</outcomeIfNoApprovers>
+          </stage></approvalSchema>
+        </approval>
+      </policyActions>
+    </policyRule>
+  </inducement>
+</org>

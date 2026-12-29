@@ -33,15 +33,16 @@ def wait_for_admin():
     raise SystemExit("FAIL: authenticated administrator startup timed out")
 
 
-def import_fixtures():
+def import_fixtures(directory="fixtures", count=8, extra_passwords=None):
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), probe["NoRedirect"]()
     )
     token = base64.b64encode(":".join(ADMIN).encode()).decode()
     passwords = {REVIEWER[0]: REVIEWER[1], OBSERVER[0]: OBSERVER[1]}
     collections = {NS + "org": "orgs", NS + "role": "roles", NS + "user": "users"}
-    files = sorted((LAB / "fixtures").glob("*.xml"))
-    if len(files) != 8:
+    passwords.update(extra_passwords or {})
+    files = sorted((LAB / directory).glob("*.xml"))
+    if len(files) != count:
         raise SystemExit("FAIL: unexpected fixture inventory")
     for path in files:
         source = path.read_text(encoding="utf-8")
@@ -75,5 +76,9 @@ if __name__ == "__main__":
     wait_for_admin()
     import_fixtures()
     probe["qualify"](REVIEWER, OBSERVER)
+    native = runpy.run_path(str(LAB / "check-native-approval.py"))
+    gate = ("marty-lab-fence-approver", os.environ["MIDPOINT_LAB_GATE_PASSWORD"])
+    import_fixtures("approval-fixtures", 4, {gate[0]: gate[1]})
+    native["qualify"](ADMIN, REVIEWER, gate)
     # Do not perform even synthetic writes if the scoped governance test failed.
     probe["conditional_revocation"](ADMIN)
