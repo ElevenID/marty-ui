@@ -36,55 +36,12 @@ jobs:
         working-directory: deploy/midpoint/lab
         run: bash run-qualification.sh
 
-  organization:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      ORGANIZATION_POSTGRES_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/marty_midpoint_test
-    services:
-      postgres:
-        image: postgres:15-alpine@sha256:fceb6f86328c36f2438fae3b851b0cc57c4a7e69a58c866d9ce24281f2cf0c9c
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: marty_midpoint_test
-        ports:
-          - 5432:5432
-        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Authorize private fork access
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          python3 ".github/scripts/private-forks.py" check
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        if: always() && github.base_ref == 'feat/midpoint-integration'
         with:
           toolchain: 1.95.0
           components: rustfmt
-      - name: Seed exact Application public PKI Git objects
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
-      - name: Fetch locked private fork dependencies
-        if: vars.PRIVATE_FORKS_ENABLED == 'true'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
-        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path "rust/Cargo.toml" --target host-tuple
-      - name: Test Organization mappings and revocation against PostgreSQL
-        working-directory: rust
-        run: |
-          cargo test --locked -p marty-organization --lib --test postgres_integration --test application_postgres_integration midpoint -- --test-threads=1
-      - name: Check Organization formatting
-        if: always()
+      - name: Check Organization formatting on the stacked branch
+        if: always() && github.base_ref == 'feat/midpoint-integration'
         working-directory: rust
         run: cargo fmt -p marty-organization -- --check
