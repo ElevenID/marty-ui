@@ -1,9 +1,9 @@
 # midPoint organization lifecycle migration
 
-The [integration branch](https://github.com/ElevenID/marty-ui/pull/2443)
-and [console and directory candidate](https://github.com/ElevenID/marty-ui/pull/2444)
-are under development. Use a disposable installation only. Production
-membership, authorization and login remain unchanged.
+This is the [final console replacement](https://github.com/ElevenID/marty-ui/pull/2444).
+Use only in a disposable installation. It removes the fallback editors
+retained in the [scoped pilot](https://github.com/ElevenID/marty-ui/pull/2443).
+Production rollout requires the remaining checks below.
 
 ## Ownership
 
@@ -39,6 +39,12 @@ The handoff opens the fixed `/midpoint/` path. It never forwards a token,
 tenant identifier or query string. Missing, invalid and same-origin
 configuration disable the link. This setting is independent of the server
 pilot. Leave deployed runtime configuration unchanged until rollout.
+
+Before integrating [managed login](https://github.com/ElevenID/marty-ui/pull/2253),
+keep the provider return to `/console/org/team` separate from the handoff.
+Review the member and verification IDs inside Marty, remove them from the
+address bar and require fresh member scope, owner and permission checks
+before applying any change. Never forward these parameters to midPoint.
 
 ## Organization service pilot
 
@@ -160,7 +166,7 @@ removed. No unconditional assignment writer replaces it. Use midPoint's
 native cases for lifecycle qualification.
 
 The [disposable live lab](../../deploy/midpoint/lab/README.md)
-[verified](https://github.com/ElevenID/marty-ui/actions/runs/52615106347)
+[verified](https://github.com/ElevenID/marty-ui/actions/runs/52624969612)
 tenant-scoped Users and Roles lists, membership requests by existing users,
 membership removal, role removal and role grants. MidPoint supplied the
 default role on admission and retracted it on removal while preserving the
@@ -168,6 +174,13 @@ user's other organization. No second role write was needed. Rejections and
 opposite decisions replayed on closed cases left assignments unchanged.
 This exercises synthetic native cases and read-only GUI access. It does
 not establish end-to-end Marty enforcement or production manager access.
+
+A manager can also nominate a named existing person for membership in
+the synthetic organization. MidPoint assigns the decision to the invitee.
+Rejection leaves their other organization untouched. Acceptance supplies
+the same default role as self-requested admission. This is an in-product
+decision for a known midPoint identity. No invitation email is sent and no
+new login, account link or local membership is created.
 
 ## License and packaging
 
@@ -182,7 +195,7 @@ original configuration rather than copying vendor documentation.
 
 ## Remaining rollout gates
 
-1. Prove new identity enrollment, invitation acceptance, default replacement
+1. Prove new identity enrollment, invitation delivery, default replacement
    and scoped native manager and approver actions with managed login. Verify
    account switching, tenant isolation, accessibility and owner protection.
 2. Provision reviewed identity and role bindings, reconcile effective
