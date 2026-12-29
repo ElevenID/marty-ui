@@ -170,6 +170,12 @@ def qualify(admin, reviewer, gate, requester):
     check(len(exclusive_assignments) == 1, "unexpected unrelated user fixture")
     denied_changes = [
         (PATH + "?options=raw", deletion(original[ORG], ORG)),
+        (PATH + "?options=raw", deletion(original[OTHER], OTHER)),
+        (f'users/{probe["EXCLUSIVE"]}?options=raw', deletion(exclusive_assignments[0]["@id"], OTHER)),
+        (PATH, {"objectModification": {"itemDelta": [
+            deletion(original[ORG], ORG)["objectModification"]["itemDelta"],
+            deletion(original[OTHER], OTHER)["objectModification"]["itemDelta"],
+        ]}}),
         (PATH, deletion(original[OTHER], OTHER)),
         (f'users/{probe["EXCLUSIVE"]}', deletion(exclusive_assignments[0]["@id"], OTHER)),
         (PATH, {"objectModification": {"itemDelta": {
@@ -187,7 +193,7 @@ def qualify(admin, reviewer, gate, requester):
               "out-of-scope requester changed state")
     check(probe["get_object"](admin, "users", probe["EXCLUSIVE"], "user") == exclusive,
           "unrelated user changed")
-    print("PASS: requester target, subject, field and add restrictions")
+    print("PASS: requester target, subject, field, add, mixed and raw-mode restrictions")
     for outcome, expected in (("reject", original), ("approve", {OTHER: original[OTHER]})):
         status, _ = probe["request"](*requester, PATH, delta)
         check(status in (200, 204), f"native removal request HTTP {status}")
