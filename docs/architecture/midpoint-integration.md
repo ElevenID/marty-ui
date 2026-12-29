@@ -182,6 +182,18 @@ the same default role as self-requested admission. This is an in-product
 decision for a known midPoint identity. No invitation email is sent and no
 new login, account link or local membership is created.
 
+The [notification and role replacement run](https://github.com/ElevenID/marty-ui/actions/runs/52626234517)
+uses midPoint's work item notifier with mail redirected to a file inside
+the disposable container. The two invitation work items produce two notices
+for the synthetic invitee across the initial decisions and replays. No mail
+leaves the lab. The scoped native recomputation task replaces an existing
+member's effective default while preserving every direct assignment.
+
+The service does not automatically grant a replacement. A reviewed binding,
+matching local default and existing local entitlement are still required.
+Reconcile those before relying on a new default. Neither this scenario nor
+a midPoint user record establishes a verified Marty login.
+
 ## License and packaging
 
 Use upstream midPoint 4.11.2 under EUPL-1.2-or-later. Preserve notices and
@@ -195,7 +207,7 @@ original configuration rather than copying vendor documentation.
 
 ## Remaining rollout gates
 
-1. Prove new identity enrollment, invitation delivery, default replacement
+1. Prove new account enrollment, mail delivery and default reconciliation
    and scoped native manager and approver actions with managed login. Verify
    account switching, tenant isolation, accessibility and owner protection.
 2. Provision reviewed identity and role bindings, reconcile effective
