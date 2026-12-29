@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import runpy
+import secrets
 import time
 import urllib.error
 import xml.etree.ElementTree as ET
@@ -30,7 +31,7 @@ def wait_for_admin():
     raise SystemExit("FAIL: authenticated administrator startup timed out")
 
 
-def import_fixtures(directory="fixtures", count=8, extra_passwords=None):
+def import_fixtures(directory="fixtures", count=9, extra_passwords=None):
     passwords = {REVIEWER[0]: REVIEWER[1], OBSERVER[0]: OBSERVER[1]}
     collections = {NS + "org": "orgs", NS + "role": "roles", NS + "user": "users"}
     passwords.update(extra_passwords or {})
@@ -62,10 +63,13 @@ if __name__ == "__main__":
     native = runpy.run_path(str(LAB / "check-native-approval.py"))
     gate = ("marty-lab-fence-approver", os.environ["MIDPOINT_LAB_GATE_PASSWORD"])
     requester = ("marty-lab-org-removal-requester", os.environ["MIDPOINT_LAB_REQUESTER_PASSWORD"])
-    import_fixtures("approval-fixtures", 6, {gate[0]: gate[1], requester[0]: requester[1]})
-    native["qualify"](ADMIN, REVIEWER, gate, requester)
+    applicant = ("marty-lab-governed-member", "Aa1!" + secrets.token_hex(24))
+    import_fixtures("approval-fixtures", 7, dict([gate, requester, applicant]))
+    native["configure_default"](ADMIN, OBSERVER)
+    native["qualify"](ADMIN, REVIEWER, gate, applicant, native["ADMISSION"], OBSERVER)
+    native["qualify"](ADMIN, REVIEWER, gate, requester, native["MEMBERSHIP"], OBSERVER)
     console = ("marty-lab-console-manager", os.environ["MIDPOINT_LAB_CONSOLE_PASSWORD"])
     import_fixtures("console-fixtures", 5, {console[0]: console[1]})
     runpy.run_path(str(LAB / "check-native-console.py"))["qualify"](console, OBSERVER)
     for scope in (native["ROLE"], native["ROLE_GRANT"]):
-        native["qualify"](ADMIN, REVIEWER, gate, requester, scope, observer=OBSERVER)
+        native["qualify"](ADMIN, REVIEWER, gate, requester, scope, OBSERVER)

@@ -12,7 +12,7 @@ probe = runpy.run_path(str(Path(__file__).with_name("check-governance.py")))
 check = probe["check"]
 one_or_many = probe["one_or_many"]
 PREFIX = "d7c34be9-e75c-4b58-9cea-022276a4bb3"
-GATE, ORG, MEMBER, REQUESTER = (PREFIX + n for n in "2347")
+GATE, ORG, MEMBER, REQUESTER, APPLICANT, DEFAULT_ROLE = (PREFIX + n for n in "234789")
 OTHER = probe["WORKFORCE"]
 CONSOLE = "b5d89432-0ac7-45a5-9977-1d761ccf100"
 
@@ -25,6 +25,7 @@ class AssignmentChange(NamedTuple):
     person_name: str
     target_name: str
     operation: str = "delete"
+    requester: str = REQUESTER
 
 
 MEMBERSHIP = AssignmentChange(MEMBER, ORG, OTHER, "OrgType", "marty-lab-governed-member",
@@ -32,6 +33,7 @@ MEMBERSHIP = AssignmentChange(MEMBER, ORG, OTHER, "OrgType", "marty-lab-governed
 ROLE = AssignmentChange(CONSOLE + "5", CONSOLE + "2", CONSOLE + "3", "RoleType",
                "marty-lab-academy-visible-member", "marty-lab-academy-visible-role")
 
+ADMISSION = MEMBERSHIP._replace(operation="add", requester=MEMBER)
 ROLE_GRANT = ROLE._replace(operation="add")
 
 
@@ -52,7 +54,8 @@ def links(credentials, scope):
     effective = {ref["oid"] for ref in one_or_many(obj["roleMembershipRef"])
                  if ref.get("type") in ("OrgType", "c:OrgType", "RoleType", "c:RoleType")}
     parents = {ref["oid"] for ref in one_or_many(obj["parentOrgRef"])}
-    check(set(targets) == effective and parents == set(targets) & {ORG, probe["ACADEMY"], OTHER},
+    inherited = {DEFAULT_ROLE} if ORG in targets else set()
+    check(effective == set(targets) | inherited and parents == set(targets) & {ORG, probe["ACADEMY"], OTHER},
           "assignment/effective links differ")
     return targets
 
@@ -60,7 +63,7 @@ def links(credentials, scope):
 def check_case_delta(case, assignment_id, scope):
     # The case must describe one exact direct change, not an arbitrary
     # change to the person or a separate organization's assignment.
-    check(case.get("requestorRef", {}).get("oid") == REQUESTER,
+    check(case.get("requestorRef", {}).get("oid") == scope.requester,
           "unexpected native request principal")
     context = case.get("approvalContext", {})
     deltas = context.get("deltasToApprove", {})
@@ -82,7 +85,7 @@ def check_case_delta(case, assignment_id, scope):
     if scope.operation == "delete":
         check(value.get("@id") == assignment_id, "case assignment identifier mismatch")
     else:
-        check(assignment_id is None and isinstance(ref, dict), "grant must name the exact role")
+        check(assignment_id is None and isinstance(ref, dict), "grant must name the exact target")
     if ref is not None:
         check(ref.get("oid") == scope.target and ref.get("type") in (scope.kind, "c:" + scope.kind)
               and ref.get("relation") in (None, "default", "org:default"),
@@ -166,13 +169,34 @@ def assignment_change(target, kind="OrgType", assignment_id=None):
     }}}
 
 
-def qualify(admin, reviewer, gate, requester, scope=MEMBERSHIP, *, observer=None):
+def configure_default(admin, observer):
+    # midPoint derives the default from ordinary membership and retracts it on exit.
+    inducement = {"targetRef": {"oid": DEFAULT_ROLE, "type": "c:RoleType"},
+                  "focusType": "c:UserType", "orderConstraint": {"order": 1, "relation": "org:default"}}
+    delta = {"objectModification": {"itemDelta": {
+        "modificationType": "add", "path": "inducement", "value": inducement
+    }}}
+    status, _ = probe["request"](*admin, "orgs/" + ORG, delta)
+    check(status == 204, f"default role configuration HTTP {status}")
+    org = probe["get_object"](observer, "orgs", ORG, "org")
+    role = probe["get_object"](observer, "roles", DEFAULT_ROLE, "role")
+    defaults = one_or_many(org.get("inducement"))
+    check(len(defaults) == 1 and defaults[0]["targetRef"]["oid"] == DEFAULT_ROLE
+          and [r["oid"] for r in one_or_many(role.get("parentOrgRef"))] == [ORG],
+          "observer cannot verify the organization default")
+    print("PASS: observer confirmed the organization default",
+          defaults[0].get("focusType"), defaults[0].get("orderConstraint"))
+
+
+def qualify(admin, reviewer, gate, requester, scope, observer):
     install_policy(admin, scope)
     path = f"users/{scope.person}"
     original = links(admin, scope)
     expected_targets = {scope.target, scope.other}
     if scope.kind == "RoleType":
         expected_targets.update([probe["ACADEMY"], probe["WORKFORCE"]])
+    else:
+        expected_targets.add(APPLICANT)
     if scope.operation == "add":
         expected_targets.remove(scope.target)
     check(set(original) == expected_targets, "unexpected governed member fixture")
@@ -202,8 +226,12 @@ def qualify(admin, reviewer, gate, requester, scope=MEMBERSHIP, *, observer=None
     if scope.operation == "add":
         denied_changes.extend([
             (f'users/{probe["EXCLUSIVE"]}', delta),
-            (path, assignment_change(CONSOLE + "1", "RoleType")),
+            (path, assignment_change(DEFAULT_ROLE if scope == ADMISSION else CONSOLE + "1", "RoleType")),
         ])
+    if scope == ADMISSION:
+        manager = assignment_change(ORG)
+        manager["objectModification"]["itemDelta"]["value"]["targetRef"]["relation"] = "org:manager"
+        denied_changes.append((path, manager))
     for subject_path, change in denied_changes:
         probe["denied"](requester, subject_path, change)
     check(links(admin, scope) == original and not open_items(admin, original.get(scope.target), scope),
@@ -265,8 +293,6 @@ def qualify(admin, reviewer, gate, requester, scope=MEMBERSHIP, *, observer=None
         current = probe["get_object"](admin, "cases", item[0], "case")
         check(current == closed and links(admin, scope) == expected and not open_items(admin, original.get(scope.target), scope),
               "replayed decision changed membership or case")
-        if observer is not None:
-            check(links(observer, scope) == expected,
-                  "read-only observer cannot confirm exact links after native decision")
-            print(f"PASS: observer confirmed exact direct and effective links after {scope.kind} {scope.operation} {outcome}")
+        check(links(observer, scope) == expected,
+              "read-only observer cannot confirm exact links after native decision")
         print(f"PASS: native {scope.kind} {scope.operation} {outcome} preserved expected links and decision on replay (HTTP {status})")

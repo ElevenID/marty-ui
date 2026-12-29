@@ -1,0 +1,8 @@
+<role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      oid="d7c34be9-e75c-4b58-9cea-022276a4bb39">
+  <name>marty-lab-governed-default</name>
+  <assignment>
+    <targetRef oid="d7c34be9-e75c-4b58-9cea-022276a4bb33" type="c:OrgType"/>
+  </assignment>
+</role>

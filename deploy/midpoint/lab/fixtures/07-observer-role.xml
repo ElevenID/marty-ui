@@ -44,6 +44,9 @@
             </orgRelation>
         </object>
         <item>name</item>
+        <item>inducement/targetRef</item>
+        <item>inducement/focusType</item>
+        <item>inducement/orderConstraint</item>
         <item>activation/effectiveStatus</item>
     </authorization>
 </role>
