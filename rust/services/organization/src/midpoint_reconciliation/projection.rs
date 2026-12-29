@@ -98,7 +98,10 @@ impl OrganizationApplication {
         organization_id: Uuid,
         client: MidpointClient,
     ) -> Result<Self, AppError> {
-        if environment.is_deployed() || organization_id.is_nil() || self.midpoint_directory.is_some() {
+        if environment.is_deployed()
+            || organization_id.is_nil()
+            || self.midpoint_directory.is_some()
+        {
             return Err(AppError::InvalidCommand("invalid midPoint pilot scope"));
         }
         self.midpoint_directory = Some((organization_id, Arc::new(client)));
@@ -106,9 +109,9 @@ impl OrganizationApplication {
     }
 
     pub(crate) fn native_directory(&self, organization_id: Uuid) -> Option<&MidpointClient> {
-        self.midpoint_directory.as_ref().and_then(|(id, client)| {
-            (*id == organization_id).then_some(client.as_ref())
-        })
+        self.midpoint_directory
+            .as_ref()
+            .and_then(|(id, client)| (*id == organization_id).then_some(client.as_ref()))
     }
 
     pub(crate) fn require_local_directory(&self, organization_id: Uuid) -> Result<(), AppError> {
@@ -118,7 +121,10 @@ impl OrganizationApplication {
         Ok(())
     }
 
-    pub(crate) async fn project_directory_member(&self, member: &mut Member) -> Result<(), AppError> {
+    pub(crate) async fn project_directory_member(
+        &self,
+        member: &mut Member,
+    ) -> Result<(), AppError> {
         let Some(client) = self.native_directory(member.organization_id) else {
             return Ok(());
         };
@@ -128,20 +134,29 @@ impl OrganizationApplication {
         }
         // Ownership is outside this pilot. A role label alone is insufficient.
         if member.is_owner() {
-            return self.store.organization_by_id(member.organization_id).await?
+            return self
+                .store
+                .organization_by_id(member.organization_id)
+                .await?
                 .filter(|o| o.status == OrganizationStatus::Active && o.owner_id == member.user_id)
                 .map(|_| ())
                 .ok_or(AppError::ActionNotAuthorized);
         }
-        let principal = Uuid::parse_str(&member.user_id).map_err(|_| AppError::ActionNotAuthorized)?;
-        let (mut current, report) = self.store
+        let principal =
+            Uuid::parse_str(&member.user_id).map_err(|_| AppError::ActionNotAuthorized)?;
+        let (mut current, report) = self
+            .store
             .observe_directory_roles(client, member.organization_id, member.id, principal)
             .await
             .map_err(|error| match error {
-                Error::Invalid | Error::Unverified | Error::NotMapped => AppError::ActionNotAuthorized,
+                Error::Invalid | Error::Unverified | Error::NotMapped => {
+                    AppError::ActionNotAuthorized
+                }
                 _ => AppError::DirectoryUnavailable,
             })?;
-        current.roles.retain(|role| report.projected_roles.contains(&role.id));
+        current
+            .roles
+            .retain(|role| report.projected_roles.contains(&role.id));
         *member = current;
         Ok(())
     }
@@ -238,7 +253,10 @@ impl PostgresOrganizationStore {
         {
             return Err(Error::Unverified);
         }
-        let candidate: BTreeSet<_> = roles.iter().flat_map(crate::Role::permission_keys).collect();
+        let candidate: BTreeSet<_> = roles
+            .iter()
+            .flat_map(crate::Role::permission_keys)
+            .collect();
         tx.commit().await?;
         let report = MidpointPermissionComparison {
             person_version: user.version,

@@ -89,7 +89,9 @@ impl OrganizationApplication {
         principal: &ForwardedPrincipal,
     ) -> Result<Option<Member>, OrganizationApplicationError> {
         match principal {
-            ForwardedPrincipal::User { user_id } => self.get_membership(user_id, organization_id).await,
+            ForwardedPrincipal::User { user_id } => {
+                self.get_membership(user_id, organization_id).await
+            }
             ForwardedPrincipal::ApiKey { .. } => Ok(None),
         }
     }

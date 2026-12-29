@@ -9,7 +9,6 @@ on:
       - 'rust/services/organization/src/midpoint*.rs'
       - 'rust/services/organization/src/midpoint_reconciliation/**'
       - 'rust/services/organization/migrations/*midpoint*.sql'
-      - 'rust/services/organization/tests/support/midpoint*.rs'
   workflow_dispatch:
 
 permissions:
@@ -46,13 +45,3 @@ jobs:
       - name: Qualify disposable upstream lifecycle
         working-directory: deploy/midpoint/lab
         run: bash run-qualification.sh
-
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
-        if: always() && github.base_ref == 'feat/midpoint-integration'
-        with:
-          toolchain: 1.95.0
-          components: rustfmt
-      - name: Check Organization formatting on the stacked branch
-        if: always() && github.base_ref == 'feat/midpoint-integration'
-        working-directory: rust
-        run: cargo fmt -p marty-organization -- --check

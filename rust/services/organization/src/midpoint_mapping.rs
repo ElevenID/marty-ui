@@ -1,12 +1,11 @@
-//! Operator-reviewed, shadow-only mappings. No endpoint or authorization path
-//! invokes these operations. Never register a mapping from provider claims.
+//! Operator-reviewed mappings. Never register a mapping from provider claims.
 
 use sqlx::{Postgres, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    midpoint::{EffectiveOrgLink, MidpointClient, MidpointError},
+    midpoint::{MidpointClient, MidpointError},
     postgres::{PostgresOrganizationStore, RepositoryError},
 };
 
@@ -18,12 +17,6 @@ pub struct MidpointMembershipMapping {
     pub organization_id: Uuid,
     pub member_id: Uuid,
     pub principal_id: Uuid,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct MidpointMembershipObservation {
-    pub local_status: String,
-    pub remote_link: EffectiveOrgLink,
 }
 
 #[derive(Debug, Error)]
@@ -128,23 +121,6 @@ impl PostgresOrganizationStore {
     /// Resolve the exact local member and both mappings under one database
     /// snapshot. No remote query is made for an unmapped/mismatched member.
     /// Remote reads happen after the query; the result is diagnostic only.
-    pub async fn observe_midpoint_membership(
-        &self,
-        client: &MidpointClient,
-        organization_id: Uuid,
-        member_id: Uuid,
-        principal_id: Uuid,
-    ) -> Result<MidpointMembershipObservation, MidpointMappingError> {
-        let (remote_org, remote_person, local_status) = self
-            .midpoint_member(client, organization_id, member_id, principal_id)
-            .await?;
-        let remote_link = client.observe_org_link(remote_person, remote_org).await?;
-        Ok(MidpointMembershipObservation {
-            local_status,
-            remote_link,
-        })
-    }
-
     pub(crate) async fn midpoint_member(
         &self,
         client: &MidpointClient,

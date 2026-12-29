@@ -100,9 +100,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Some(config.marty_organization_id),
         config.marty_admin_email.clone(),
     );
-    let mut application = OrganizationApplication::new(PostgresOrganizationStore::new(pool), cache)?
-        .with_membership_policy(membership_policy)
-        .with_policy_validator(validator);
+    let mut application =
+        OrganizationApplication::new(PostgresOrganizationStore::new(pool), cache)?
+            .with_membership_policy(membership_policy)
+            .with_policy_validator(validator);
     if let Some(file) = std::env::var_os("MARTY_MIDPOINT_DIRECTORY_FILE") {
         if config.environment.is_deployed() {
             return Err("midPoint directory pilot requires development or test".into());
@@ -118,7 +119,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             pilot.username,
             pilot.password,
         )?;
-        application = application.with_midpoint_directory(config.environment, pilot.organization_id, client)?;
+        application = application.with_midpoint_directory(
+            config.environment,
+            pilot.organization_id,
+            client,
+        )?;
     }
     let application = Arc::new(application);
     application.initialize().await?;

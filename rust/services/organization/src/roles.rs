@@ -646,7 +646,10 @@ impl OrganizationApplication {
             .filter(|role| role.organization_id == organization_id)
             .ok_or(OrganizationApplicationError::RoleNotFound(role_id))?;
         if self.native_directory(organization_id).is_some() {
-            return Ok(self.members_with_role(organization_id, role_id).await?.len());
+            return Ok(self
+                .members_with_role(organization_id, role_id)
+                .await?
+                .len());
         }
         Ok(self.store.member_ids_with_role(role_id).await?.len())
     }
