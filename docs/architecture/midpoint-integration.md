@@ -2,7 +2,7 @@
 
 This is the [final console replacement](https://github.com/ElevenID/marty-ui/pull/2444).
 Use only in a disposable installation. It removes the fallback editors
-retained in the [scoped pilot](https://github.com/ElevenID/marty-ui/pull/2443).
+retained in the [merged pilot](https://github.com/ElevenID/marty-ui/pull/2443).
 Production rollout requires the remaining checks below.
 
 ## Ownership
