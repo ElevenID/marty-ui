@@ -100,73 +100,20 @@ impl OrganizationApplication {
         self.require_local_directory(command.organization_id)?;
         require_text(&command.name, "role name is required")?;
         require_text(&command.display_name, "display_name is required")?;
-        require_text(&command.created_by, "created_by is required")?;
-        let mut transaction = self.store.begin_transaction().await?;
-        self.store
-            .organization_by_id_for_update_in_transaction(&mut transaction, command.organization_id)
-            .await?
-            .ok_or(OrganizationApplicationError::NotFound(
-                command.organization_id,
-            ))?;
-        if self
-            .store
-            .role_by_name_for_update_in_transaction(
-                &mut transaction,
-                command.organization_id,
-                &command.name,
-            )
-            .await?
-            .is_some()
-        {
-            return Err(OrganizationApplicationError::RoleConflict(command.name));
-        }
-        let permissions = self
-            .permissions_in_transaction(&mut transaction, &command.permission_ids)
-            .await?;
-        let members = self
-            .scim_members_in_transaction(
-                &mut transaction,
-                command.organization_id,
-                &command.member_ids,
-            )
-            .await?;
-        let role = Role {
-            id: Uuid::new_v4(),
-            organization_id: command.organization_id,
-            name: command.name,
-            display_name: Some(command.display_name),
-            description: command.description,
-            is_system: false,
-            is_default_for_new_members: false,
-            permissions,
-            created_at: command.now,
-            updated_at: command.now,
-        };
-        self.store
-            .save_role_in_transaction(&mut transaction, &role)
-            .await?;
-        for member in &members {
-            self.store
-                .add_member_role_in_transaction(&mut transaction, member.id, role.id)
-                .await?;
-        }
-        let event = role_event(
-            OrganizationEventKind::RoleCreated,
-            role.organization_id,
-            &role,
-            "created_by",
-            &command.created_by,
-            command.now,
-            None,
-        )?;
-        self.persist_event_in_transaction(&mut transaction, &event)
-            .await?;
-        transaction.commit().await.map_err(RepositoryError::from)?;
-        let warnings = self.invalidate_members_after_commit(&members).await;
-        Ok(MutationResult {
-            value: (role, members),
-            warnings,
-        })
+        self.create_role_with_members(
+            CreateRoleCommand {
+                organization_id: command.organization_id,
+                name: command.name,
+                created_by: command.created_by,
+                display_name: Some(command.display_name),
+                description: command.description,
+                permission_ids: command.permission_ids,
+                is_default_for_new_members: false,
+                now: command.now,
+            },
+            &command.member_ids,
+        )
+        .await
     }
 
     pub async fn update_scim_group(
@@ -277,6 +224,18 @@ impl OrganizationApplication {
     ) -> Result<MutationResult<Role>, OrganizationApplicationError> {
         self.require_local_directory(command.organization_id)?;
         require_text(&command.name, "role name is required")?;
+        let result = self.create_role_with_members(command, &[]).await?;
+        Ok(MutationResult {
+            value: result.value.0,
+            warnings: result.warnings,
+        })
+    }
+
+    async fn create_role_with_members(
+        &self,
+        command: CreateRoleCommand,
+        member_ids: &[Uuid],
+    ) -> Result<MutationResult<(Role, Vec<Member>)>, OrganizationApplicationError> {
         require_text(&command.created_by, "created_by is required")?;
         let mut transaction = self.store.begin_transaction().await?;
         self.store
@@ -300,6 +259,9 @@ impl OrganizationApplication {
         let permissions = self
             .permissions_in_transaction(&mut transaction, &command.permission_ids)
             .await?;
+        let members = self
+            .scim_members_in_transaction(&mut transaction, command.organization_id, member_ids)
+            .await?;
         if command.is_default_for_new_members {
             self.clear_default_roles_in_transaction(
                 &mut transaction,
@@ -312,8 +274,8 @@ impl OrganizationApplication {
         let role = Role {
             id: Uuid::new_v4(),
             organization_id: command.organization_id,
-            name: command.name.clone(),
             display_name: Some(command.display_name.unwrap_or_else(|| command.name.clone())),
+            name: command.name,
             description: command.description,
             is_system: false,
             is_default_for_new_members: command.is_default_for_new_members,
@@ -324,6 +286,11 @@ impl OrganizationApplication {
         self.store
             .save_role_in_transaction(&mut transaction, &role)
             .await?;
+        for member in &members {
+            self.store
+                .add_member_role_in_transaction(&mut transaction, member.id, role.id)
+                .await?;
+        }
         let event = role_event(
             OrganizationEventKind::RoleCreated,
             role.organization_id,
@@ -336,9 +303,10 @@ impl OrganizationApplication {
         self.persist_event_in_transaction(&mut transaction, &event)
             .await?;
         transaction.commit().await.map_err(RepositoryError::from)?;
+        let warnings = self.invalidate_members_after_commit(&members).await;
         Ok(MutationResult {
-            value: role,
-            warnings: Vec::new(),
+            value: (role, members),
+            warnings,
         })
     }
 
@@ -646,10 +614,8 @@ impl OrganizationApplication {
                 .await?
                 .len());
         }
-        self.store
-            .role_by_id(role_id)
+        self.get_role(organization_id, role_id)
             .await?
-            .filter(|role| role.organization_id == organization_id)
             .ok_or(OrganizationApplicationError::RoleNotFound(role_id))?;
         Ok(self.store.member_ids_with_role(role_id).await?.len())
     }
@@ -659,10 +625,8 @@ impl OrganizationApplication {
         organization_id: Uuid,
         role_id: Uuid,
     ) -> Result<Vec<Member>, OrganizationApplicationError> {
-        self.store
-            .role_by_id(role_id)
+        self.get_role(organization_id, role_id)
             .await?
-            .filter(|role| role.organization_id == organization_id)
             .ok_or(OrganizationApplicationError::RoleNotFound(role_id))?;
         let member_ids = self.store.member_ids_with_role(role_id).await?;
         let mut members = Vec::with_capacity(member_ids.len());

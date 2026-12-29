@@ -62,9 +62,16 @@ Use only a disposable database with known local assignments.
    loopback. Keep the file out of source control, logs and public UI config.
 
 The service verifies active people, organizations and custom roles. A role
-must belong to exactly the mapped organization. Direct ordinary assignments
-must agree with effective memberships and the repeated person read must be
-unchanged. A final locked local read intersects the observed role IDs with
+must belong to exactly the mapped organization. Organization membership
+must be direct, ordinary and effective. A mapped role requires a matching
+direct assignment and effective membership, with one exception. A single
+first-order user inducement for ordinary members can supply the local
+default role. The observer must see the inducement target, focus type,
+order constraint and effective user role. The service rereads the
+organization when relying on this policy and always rereads the person.
+Changes invalidate the observation.
+
+A final locked local read intersects the observed role IDs with
 the active member's current roles. MidPoint can remove projected access or
 restore an existing entitlement within that limit. It cannot grant new
 local privileges. Ownership stays with the verified local primary owner.
@@ -152,9 +159,11 @@ removed. No unconditional assignment writer replaces it. Use midPoint's
 native cases for lifecycle qualification.
 
 The [disposable live lab](../../deploy/midpoint/lab/README.md)
-[verified](https://github.com/ElevenID/marty-ui/actions/runs/52565564988)
-tenant-scoped Users and Roles lists, membership removal, role removal and
-role grants. Approvals changed only the requested link. Rejections and
+[verified](https://github.com/ElevenID/marty-ui/actions/runs/52615106347)
+tenant-scoped Users and Roles lists, membership requests by existing users,
+membership removal, role removal and role grants. MidPoint supplied the
+default role on admission and retracted it on removal while preserving the
+user's other organization. No second role write was needed. Rejections and
 opposite decisions replayed on closed cases left assignments unchanged.
 This exercises synthetic native cases and read-only GUI access. It does
 not establish end-to-end Marty enforcement or production manager access.
@@ -172,7 +181,7 @@ original configuration rather than copying vendor documentation.
 
 ## Remaining rollout gates
 
-1. Prove enrollment, invitation acceptance, role defaults and replacement,
+1. Prove new identity enrollment, invitation acceptance, default replacement
    and scoped native manager and approver actions with managed login. Verify
    account switching, tenant isolation, accessibility and owner protection.
 2. Provision reviewed identity and role bindings, reconcile effective

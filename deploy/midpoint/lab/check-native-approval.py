@@ -181,11 +181,17 @@ def configure_default(admin, observer):
     org = probe["get_object"](observer, "orgs", ORG, "org")
     role = probe["get_object"](observer, "roles", DEFAULT_ROLE, "role")
     defaults = one_or_many(org.get("inducement"))
-    check(len(defaults) == 1 and defaults[0]["targetRef"]["oid"] == DEFAULT_ROLE
+    check(len(defaults) == 1, "expected one organization default")
+    rule = defaults[0]
+    order = one_or_many(rule["orderConstraint"])
+    check(rule["targetRef"]["oid"] == DEFAULT_ROLE
+          and rule["targetRef"].get("type") in ("RoleType", "c:RoleType")
+          and rule["targetRef"].get("relation") in (None, "default", "org:default")
+          and rule["focusType"] == "c:UserType" and len(order) == 1
+          and order[0]["order"] == 1 and order[0]["relation"] == "org:default"
           and [r["oid"] for r in one_or_many(role.get("parentOrgRef"))] == [ORG],
           "observer cannot verify the organization default")
-    print("PASS: observer confirmed the organization default",
-          defaults[0].get("focusType"), defaults[0].get("orderConstraint"))
+    print("PASS: observer confirmed the first-order user default and its tenant")
 
 
 def qualify(admin, reviewer, gate, requester, scope, observer):

@@ -1,4 +1,4 @@
-//! Compare direct, effective midPoint role assignments with the local read model.
+//! Compare verified midPoint role assignments with the local read model.
 //! Observations never update a member, grant permission or release a fence.
 
 use std::{collections::BTreeSet, sync::Arc};
@@ -32,7 +32,7 @@ struct RoleResponse {
     role: Focus,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Focus {
     oid: Uuid,
@@ -40,9 +40,23 @@ struct Focus {
     activation: Activation,
     #[serde(default, deserialize_with = "crate::midpoint::one_or_many")]
     parent_org_ref: Vec<Reference>,
+    #[serde(default)]
+    inducement: serde_json::Value,
 }
 
 impl Focus {
+    // Accept only the single ordinary, first-order user default qualified in the lab.
+    fn default_role(&self) -> Option<Uuid> {
+        let rule = super::single(&self.inducement)?;
+        let order = super::single(&rule["orderConstraint"])?;
+        let role = Reference::deserialize(&rule["targetRef"]).ok()?;
+        (role.ordinary("RoleType")
+            && rule["focusType"] == "c:UserType"
+            && order["order"] == 1
+            && order["relation"] == "org:default")
+            .then_some(role.oid)
+    }
+
     fn verify(&self, expected: Uuid) -> Result<(), Error> {
         if self.oid != expected
             || !super::valid_version(&self.version)
@@ -55,13 +69,20 @@ impl Focus {
 }
 
 impl User {
-    // An indirect membership alone cannot activate a mapped Marty role.
     // An ambiguous, filtered or ineffective direct assignment requires review.
-    fn direct_effective(&self, target: Uuid, kind: &str) -> Result<bool, Error> {
+    fn effective_assignment(
+        &self,
+        target: Uuid,
+        kind: &str,
+        default_role: Option<Uuid>,
+    ) -> Result<bool, Error> {
         let direct = self.matching(target);
         let mut effective = self.role_membership_ref.iter().filter(|r| r.oid == target);
         match (direct.as_slice(), effective.next(), effective.next()) {
             ([], None, None) => Ok(false),
+            ([], Some(r), None) if default_role == Some(target) && r.ordinary("RoleType") => {
+                Ok(true)
+            }
             ([a], Some(r), None)
                 if r.ordinary(kind) && a.target_ref.as_ref().is_some_and(|t| t.ordinary(kind)) =>
             {
@@ -77,7 +98,7 @@ impl User {
             .activation
             .as_ref()
             .is_none_or(|a| a.effective_status != "enabled")
-            || !self.direct_effective(org, "OrgType")?
+            || !self.effective_assignment(org, "OrgType", None)?
             || !self
                 .parent_org_ref
                 .iter()
@@ -220,10 +241,18 @@ impl PostgresOrganizationStore {
         tenant.org.verify(org)?;
         let user = client.get::<UserResponse>("users", person).await?.user;
         user.verify_scope(person, org)?;
+        let default_role = tenant
+            .org
+            .default_role()
+            .filter(|oid| user.matching(*oid).is_empty());
+        let mut inherited = None;
         let mut projected = Vec::new();
         for (oid, local) in bindings {
-            if !user.direct_effective(oid, "RoleType")? {
+            if !user.effective_assignment(oid, "RoleType", default_role)? {
                 continue;
+            }
+            if default_role == Some(oid) {
+                inherited = Some(local);
             }
             let role = client.get::<RoleResponse>("roles", oid).await?.role;
             role.verify(oid)?;
@@ -232,6 +261,10 @@ impl PostgresOrganizationStore {
                 return Err(Error::Unverified);
             }
             projected.push(local);
+        }
+        // Check the organization again only when its policy contributed a role.
+        if inherited.is_some() && client.get::<OrgResponse>("orgs", org).await?.org != tenant.org {
+            return Err(Error::Unverified);
         }
         // A concurrent assignment change invalidates the whole observation.
         let latest = client.get::<UserResponse>("users", person).await?.user;
@@ -261,9 +294,11 @@ impl PostgresOrganizationStore {
             .roles_by_ids_for_organization_in_transaction(&mut tx, organization_id, &projected)
             .await?;
         if roles.len() != projected.len()
-            || roles
-                .iter()
-                .any(|r| r.is_system || r.name.trim().eq_ignore_ascii_case("owner"))
+            || roles.iter().any(|r| {
+                r.is_system
+                    || r.name.trim().eq_ignore_ascii_case("owner")
+                    || (inherited == Some(r.id) && !r.is_default_for_new_members)
+            })
         {
             return Err(Error::Unverified);
         }
@@ -300,7 +335,7 @@ mod tests {
         let verify = |value| {
             let user: User = serde_json::from_value(value).unwrap();
             user.verify_scope(person, org)?;
-            user.direct_effective(role, "RoleType")
+            user.effective_assignment(role, "RoleType", None)
         };
         assert!(verify(source.clone()).unwrap());
         for (path, change) in [

@@ -248,7 +248,14 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let observed = user.clone();
     let router = Router::new()
         .route("/midpoint/ws/rest/orgs/{id}", get(move |Path(id): Path<Uuid>| async move {
-            Json(json!({"org":{"oid":id,"version":"1","activation":{"effectiveStatus":"enabled"}}}))
+            let mut org = json!({"oid":id,"version":"1","activation":{"effectiveStatus":"enabled"}});
+            if id == org_b {
+                org["inducement"] = json!({
+                    "targetRef":role(remote_b), "focusType":"c:UserType",
+                    "orderConstraint":{"@id":3,"order":1,"relation":"org:default"}
+                });
+            }
+            Json(json!({"org":org}))
         }))
         .route("/midpoint/ws/rest/roles/{id}", get(move |Path(id): Path<Uuid>| async move {
             assert!(id == remote_a || id == remote_b);
@@ -323,8 +330,23 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         let mut snapshot = user.write().await;
         let user = &mut snapshot["user"];
         user["version"] = json!("2");
-        user["roleMembershipRef"].as_array_mut().unwrap().pop();
         user["assignment"].as_array_mut().unwrap().pop();
+    }
+    // An inherited role needs an explicit local default as well.
+    assert!(matches!(
+        compare(b, member_b).await,
+        Err(MidpointMappingError::Unverified)
+    ));
+    let mut default_role = before.roles[0].clone();
+    default_role.is_default_for_new_members = true;
+    store.save_role(&default_role).await.unwrap();
+    let induced = directory.get_member(b, member_b).await.unwrap().unwrap();
+    assert_eq!(induced.roles, vec![default_role]);
+    {
+        let mut snapshot = user.write().await;
+        let user = &mut snapshot["user"];
+        user["version"] = json!("3");
+        user["roleMembershipRef"].as_array_mut().unwrap().pop();
     }
     let after = directory
         .get_membership(&user_id, b)
