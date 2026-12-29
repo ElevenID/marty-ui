@@ -10,8 +10,8 @@ import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react
  *   useEffect(() => { fetchFn().then(setData).catch(setError).finally(...) }, [...]);
  *
  * @example
- *   const { data: roles, loading, error, reload } = useAsyncData(
- *     () => listRoles(organizationId),
+ *   const { data: grants, loading, error, reload } = useAsyncData(
+ *     () => getMyPermissions(organizationId),
  *     [organizationId]
  *   );
  *

@@ -14,9 +14,7 @@ import OrganizationSettingsPage from './OrganizationSettingsPage';
 
 const api = vi.hoisted(() => ({
   getPreferences: vi.fn(), updatePreferences: vi.fn(), getMyOrganizations: vi.fn(),
-  getMyPermissions: vi.fn(), listRoles: vi.fn(), listPermissions: vi.fn(), setMemberRoles: vi.fn(),
-  createRole: vi.fn(), updateRole: vi.fn(), deleteRole: vi.fn(),
-  listMembers: vi.fn(), inviteMember: vi.fn(), removeMember: vi.fn(),
+  getMyPermissions: vi.fn(),
   loadOrgSettings: vi.fn(), saveOrgSettings: vi.fn(), showNotification: vi.fn(),
 }));
 const layout = vi.hoisted(() => ({ mobile: false }));
@@ -28,13 +26,7 @@ vi.mock('../../../services/preferencesApi', () => ({
   getPreferences: api.getPreferences, updatePreferences: api.updatePreferences,
 }));
 vi.mock('../../../services/organizationsApi', () => ({ getMyOrganizations: api.getMyOrganizations }));
-vi.mock('../../../services/rbacApi', () => ({
-  getMyPermissions: api.getMyPermissions, listRoles: api.listRoles, listPermissions: api.listPermissions,
-  setMemberRoles: api.setMemberRoles, createRole: api.createRole, updateRole: api.updateRole, deleteRole: api.deleteRole,
-}));
-vi.mock('../../../services/teamApi', () => ({ default: {
-  listMembers: api.listMembers, inviteMember: api.inviteMember, removeMember: api.removeMember,
-} }));
+vi.mock('../../../services/rbacApi', () => ({ getMyPermissions: api.getMyPermissions }));
 vi.mock('../../../application/orgSettings', () => ({
   loadOrgSettings: api.loadOrgSettings, saveOrgSettings: api.saveOrgSettings,
 }));
@@ -50,16 +42,13 @@ const organization = {
   membership: { status: 'active', roles: [{ id: 'role-admin', name: 'admin' }], has_org_console_access: true },
 };
 const otherOrganization = { ...organization, id: 'org-b', name: 'other-name', display_name: 'Other organization' };
-const currentMember = {
-  id: 'member-a', organization_id: 'org-a', user_id: 'user-a', email: 'current@example.invalid',
-  status: 'active', roles: organization.membership.roles, is_owner: false,
-};
+const currentEmail = 'current@example.invalid';
 const profile = {
   name: organization.name, displayName: organization.display_name, description: '',
   website: '', contactEmail: '', contactPhone: '', visibility: 'PRIVATE', joinMechanism: 'invite', requiresApproval: true,
 };
 const auth = {
-  user: { user_id: 'user-a', email: currentMember.email, roles: ['admin'], organizations: [organization, otherOrganization] },
+  user: { user_id: 'user-a', email: currentEmail, roles: ['admin'], organizations: [organization, otherOrganization] },
   isAuthenticated: true, isLoading: false, isVendor: true, isApplicant: false,
   isAdministrator: false, organizationId: organization.id, organizationName: organization.display_name,
   hasCapability: () => true,
@@ -107,7 +96,7 @@ describe('organization mutations and permission recovery with real console state
     window.localStorage.clear();
     (window as any).__MARTY_RUNTIME_CONFIG__ = { midpointConsoleOrigin: 'https://identity.example.test' };
     layout.mobile = false;
-    vi.stubGlobal('confirm', vi.fn(() => true));
+    vi.stubGlobal('fetch', vi.fn());
     api.getPreferences.mockResolvedValue({ last_view_mode: 'org', last_active_org_id: organization.id });
     api.updatePreferences.mockResolvedValue({});
     api.getMyOrganizations.mockResolvedValue([organization, otherOrganization]);
@@ -115,10 +104,6 @@ describe('organization mutations and permission recovery with real console state
       permissions: ['team:view', 'team:manage', 'role:view', 'role:assign', 'organization:view', 'organization:edit'],
       roles: organization.membership.roles,
     });
-    api.listRoles.mockResolvedValue({ roles: [] });
-    api.listPermissions.mockResolvedValue([]);
-    api.listMembers.mockResolvedValue([currentMember]);
-    api.removeMember.mockResolvedValue({ success: true });
     api.loadOrgSettings.mockResolvedValue({ org: profile, error: null });
     api.saveOrgSettings.mockResolvedValue({ org: { ...profile, name: 'updated-name', displayName: 'Updated organization' }, error: null });
   });
@@ -127,31 +112,23 @@ describe('organization mutations and permission recovery with real console state
   it.each(['team', 'membership-requests', 'roles', 'role-requests'])('offers retry after a %s permission transport failure without fetching protected inventory', async route => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     api.getMyPermissions.mockRejectedValue(new Error('Permissions temporarily unavailable'));
-    if (route === 'roles') api.listRoles.mockResolvedValue({ roles: [{
-      id: 'role-recovery', organization_id: organization.id, name: 'recovery', display_name: 'Recovery role', permissions: [],
-    }] });
     const { user } = renderWithRouter(<App />, { initialEntries: [`/console/org/${route}`] });
     expect((await screen.findAllByText('Permissions temporarily unavailable')).length).toBeGreaterThan(0);
     expect(screen.queryByText(/You do not have permission to view/)).not.toBeInTheDocument();
-    expect(api.listMembers).not.toHaveBeenCalled();
-    expect(api.listRoles).not.toHaveBeenCalled();
-    expect(api.listPermissions).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
     let finishRetry!: (value: { permissions: string[]; roles: any[] }) => void;
     api.getMyPermissions.mockReturnValue(new Promise(resolve => { finishRetry = resolve; }));
     const permissionReads = api.getMyPermissions.mock.calls.length;
     await user.click(screen.getByRole('button', { name: /Retry/i }));
     expect(api.getMyPermissions).toHaveBeenCalledTimes(permissionReads + 1);
-    expect(api.listMembers).not.toHaveBeenCalled();
-    expect(api.listRoles).not.toHaveBeenCalled();
-    expect(api.listPermissions).not.toHaveBeenCalled();
-    expect(screen.queryByText(currentMember.email)).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(screen.queryByText(currentEmail)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Retry/i })).not.toBeInTheDocument();
     await act(async () => finishRetry({ permissions: [['roles', 'role-requests'].includes(route) ? 'role:view' : 'team:view'], roles: [] }));
     expect(await screen.findByRole('link', { name: 'Open midPoint' })).toBeInTheDocument();
-    expect(api.listMembers).not.toHaveBeenCalled();
-    expect(api.listRoles).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
     expect(screen.queryByText('Permissions temporarily unavailable')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
   });
@@ -171,9 +148,7 @@ describe('organization mutations and permission recovery with real console state
     renderWithRouter(<App />, { initialEntries: [`/console/org/${route}`] });
     expect(await screen.findByText(/You do not have permission to view/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Retry/i })).not.toBeInTheDocument();
-    expect(api.listMembers).not.toHaveBeenCalled();
-    expect(api.listRoles).not.toHaveBeenCalled();
-    expect(api.listPermissions).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('restores native handoff from the page permission retry without leaving a separately failed gate behind', async () => {
@@ -186,12 +161,11 @@ describe('organization mutations and permission recovery with real console state
     api.getMyPermissions.mockReturnValue(new Promise(resolve => { finishRetry = resolve; }));
     await user.click(screen.getByRole('button', { name: /Retry/i }));
     expect(screen.queryByRole('link', { name: 'Open midPoint' })).not.toBeInTheDocument();
-    expect(api.listMembers).not.toHaveBeenCalled();
-    expect(api.listRoles).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
     await act(async () => finishRetry({ permissions: ['team:view', 'team:invite', 'role:view'], roles: [] }));
     expect(await screen.findByRole('link', { name: 'Open midPoint' })).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(api.inviteMember).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each(['expanded', 'collapsed', 'mobile'])('recovers navigation permissions by keyboard in the %s layout without exposing unresolved links', async variant => {
@@ -250,14 +224,12 @@ describe('organization mutations and permission recovery with real console state
     await screen.findByRole('link', { name: 'Open midPoint' });
     api.getMyOrganizations.mockRejectedValue(new Error('Inventory temporarily unavailable'));
     api.updatePreferences.mockRejectedValue(new Error('Preferences temporarily unavailable'));
-    api.listMembers.mockRejectedValue(Object.assign(new Error('Membership removed'), { status: 403 }));
     await user.click(screen.getByRole('button', { name: 'Observe membership removal' }));
     expect(await screen.findByRole('heading', { name: 'Choose an organization' })).toBeInTheDocument();
     expect(screen.getByTestId('selected-org')).toBeEmptyDOMElement();
     expect(JSON.parse(screen.getByTestId('memberships').textContent!)).toEqual([otherOrganization]);
     expect(window.localStorage.getItem('activeOrgId')).toBeNull();
-    expect(api.removeMember).not.toHaveBeenCalled();
-    expect(api.listMembers).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
     expect(api.getMyOrganizations).toHaveBeenCalledOnce();
     // Native projection must ultimately invoke this same local reconciliation path.
   });

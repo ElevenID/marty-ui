@@ -3954,13 +3954,6 @@
       ]
     },
     {
-      "source": "ui/src/services/teamApi.js",
-      "path": "ui/src/services/teamApi.js",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
       "source": "ui/src/services/templateCreationOperation.js",
       "path": "ui/src/services/templateCreationOperation.js",
       "roles": [
@@ -5494,10 +5487,6 @@
     },
     {
       "source": "ui/src/services/__tests__/subscriptionsApi.test.ts",
-      "role": "unselected-test"
-    },
-    {
-      "source": "ui/src/services/__tests__/teamApi.test.ts",
       "role": "unselected-test"
     },
     {
