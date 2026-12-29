@@ -91,7 +91,7 @@ def wait_pending(admin, original):
 def complete(credentials, item, outcome):
     cid, wid = item
     status, _ = post(credentials, f"cases/{cid}/workItems/{wid}/complete", {
-        "output": {"outcome": "http://midpoint.evolveum.com/xml/ns/public/model/approval/outcome#" + outcome}
+        "output": {"@type": "c:AbstractWorkItemOutputType", "outcome": "http://midpoint.evolveum.com/xml/ns/public/model/approval/outcome#" + outcome}
     })
     return status
 

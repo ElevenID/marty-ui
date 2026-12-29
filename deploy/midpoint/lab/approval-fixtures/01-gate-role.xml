@@ -7,9 +7,15 @@
   </authorization>
   <authorization>
     <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#completeWorkItem</action>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>
     <object>
       <parent><type>c:CaseType</type><path>workItem</path></parent>
       <assignee><special>self</special></assignee>
     </object>
+  </authorization>
+  <authorization>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>
+    <object><type>c:CaseType</type><assignee><special>self</special></assignee></object>
+    <exceptItem>workItem</exceptItem>
   </authorization>
 </role>
