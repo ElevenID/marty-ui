@@ -48,37 +48,28 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
     sqlx::raw_sql(include_str!("../migrations/0008_delegation_use_policy.sql"))
         .execute(&mut *transaction)
         .await?;
-    sqlx::raw_sql(include_str!(
-        "../migrations/0012_midpoint_shadow_mapping.sql"
-    ))
-    .execute(&mut *transaction)
-    .await?;
-    sqlx::raw_sql(include_str!(
-        "../migrations/0013_midpoint_revocation_intent.sql"
-    ))
-    .execute(&mut *transaction)
-    .await?;
-    sqlx::raw_sql(include_str!(
-        "../migrations/0014_midpoint_revocation_plans.sql"
-    ))
-    .execute(&mut *transaction)
-    .await?;
-    sqlx::raw_sql(include_str!(
-        "../migrations/0015_midpoint_native_case_binding.sql"
-    ))
-    .execute(&mut *transaction)
-    .await?;
-    sqlx::raw_sql(include_str!("../migrations/0016_midpoint_role_mapping.sql"))
-        .execute(&mut *transaction)
-        .await?;
     validate_connection(&mut transaction).await?;
+
+    // Keep the directory extension after all core identity migrations,
+    // under the same advisory lock and atomic schema transaction.
+    for migration in [
+        include_str!("../migrations/0012_midpoint_shadow_mapping.sql"),
+        include_str!("../migrations/0013_midpoint_revocation_intent.sql"),
+        include_str!("../migrations/0014_midpoint_revocation_plans.sql"),
+        include_str!("../migrations/0015_midpoint_native_case_binding.sql"),
+        include_str!("../migrations/0016_midpoint_role_mapping.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&mut *transaction).await?;
+    }
+    validate_midpoint_schema(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
 }
 
 pub async fn validate_organization_schema(pool: &PgPool) -> Result<(), OrganizationMigrationError> {
     let mut connection = pool.acquire().await?;
-    validate_connection(&mut connection).await
+    validate_connection(&mut connection).await?;
+    validate_midpoint_schema(&mut connection).await
 }
 
 async fn validate_connection(
@@ -276,6 +267,12 @@ async fn validate_connection(
     crate::delegation_use_policy::validate_delegation_use_policy_schema(connection)
         .await
         .map_err(|_| incompatible("delegation use policy schema or guards are missing"))?;
+    Ok(())
+}
+
+async fn validate_midpoint_schema(
+    connection: &mut PgConnection,
+) -> Result<(), OrganizationMigrationError> {
     let mapping_guards: bool = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM pg_constraint
           WHERE conrelid='organization_service.midpoint_object_mappings'::regclass
