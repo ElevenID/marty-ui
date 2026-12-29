@@ -2106,6 +2106,13 @@
       ]
     },
     {
+      "source": "ui/src/components/console/org/NativeLifecycleConsole.jsx",
+      "path": "ui/src/components/console/org/NativeLifecycleConsole.jsx",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
       "source": "ui/src/components/console/org/OrganizationSettingsPage.jsx",
       "path": "ui/src/components/console/org/OrganizationSettingsPage.jsx",
       "roles": [

@@ -139,8 +139,8 @@ vi.mock('../../components/console', async () => ({
   VerificationSessionsPage: () => <div data-testid="verification-sessions-page" />,
   OrganizationSettingsPage: () => <div data-testid="organization-settings-page" />,
   OrgSetupPage: () => <div data-testid="org-setup-page" />,
-  TeamPage: () => <div data-testid="team-page" />,
-  RolesPage: () => <div data-testid="roles-page" />,
+  TeamPage: (await import('../../components/console/org/TeamPage')).default,
+  RolesPage: (await import('../../components/console/org/RolesPage')).default,
   NotificationsPage: () => <div data-testid="notifications-page" />,
   MembershipRequestsPage: () => <div data-testid="membership-requests-page" />,
   RoleEscalationRequestsPage: (await import('../../components/console/org/RoleEscalationRequestsPage')).default,
@@ -182,6 +182,7 @@ describe('resource navigation through the console route table', () => {
     mockUseAuth.mockReturnValue({ isAuthenticated: true, isLoading: false });
     mockUseConsole.mockReturnValue({ mode: 'org', activeOrgId: 'org-1', memberships: [{ id: 'org-1' }], isLoading: false });
     mockUsePermissions.mockReturnValue({ can: () => true, isLoading: false });
+    (window as any).__MARTY_RUNTIME_CONFIG__ = { midpointConsoleOrigin: 'https://identity.example.test' };
   });
 
   it.each(['draft', 'active', 'deprecated', 'archived'])('opens the registered editor from the %s credential-template row action', async (status) => {
@@ -202,7 +203,7 @@ describe('resource navigation through the console route table', () => {
     expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/role-requests?source=bookmark');
     expect(screen.queryByRole('link', { name: 'View team' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('link', { name: 'View roles' }));
-    expect(await screen.findByTestId('roles-page')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Open midPoint' })).toHaveAttribute('href', 'https://identity.example.test/midpoint/');
     expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/roles');
   });
 
@@ -245,7 +246,7 @@ describe('resource navigation through the console route table', () => {
     expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
   });
 
-  it('preserves invitation intent when the dashboard Team action opens Team', async () => {
+  it('hands off the dashboard invitation shortcut to native administration', async () => {
     const { user } = renderConsoleRoutes('/console/org', <TeamSnapshotPanel teamData={{
       members: [{ id: 'member-1', email: 'operator@example.test' }],
       roleDistribution: { admin: 1 },
@@ -253,7 +254,7 @@ describe('resource navigation through the console route table', () => {
 
     await user.click(screen.getByRole('link', { name: 'Invite' }));
 
-    expect(await screen.findByTestId('team-page')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Open midPoint' })).toHaveAttribute('href', 'https://identity.example.test/midpoint/');
     expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/team?invite=1');
     expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
   });

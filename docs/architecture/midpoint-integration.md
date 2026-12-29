@@ -373,3 +373,38 @@ identity linkage, authorization and protocol-specific settings remain local.
 
 No paid infrastructure or weakening of merge/release protections is required.
 No public production endpoint is enabled by this branch's initial slice.
+
+## Native team and role cutover candidate
+
+The stacked draft branch replaces TeamPage and RolesPage with one native
+console handoff. This removes the custom tables, editors, dialogs and direct
+mutation calls, not the underlying Marty API contract. Old bookmarks and
+dashboard links still reach the handoff; query parameters are not forwarded.
+
+A deployment must explicitly publish `midpointConsoleOrigin` in the public
+runtime configuration after the authority cutover is admitted, pointing to a
+dedicated HTTPS origin serving native midPoint at /midpoint/. Do not configure
+the same origin as Marty, pass tokens, impersonate the user, or infer native
+permissions from the UI link. Missing and malformed configuration fail closed.
+Users must authenticate to midPoint and select their authorized organization.
+No production runtime config or credentials are changed by this candidate.
+
+Native equivalents: Org structure/manager-scoped member administration,
+role catalog and role details, native request-access and cases. See upstream
+[GUI authorization](https://docs.evolveum.com/midpoint/reference/support-4.11/security/authorization/admin-gui/),
+[multi-tenant administration](https://docs.evolveum.com/midpoint/reference/support-4.11/samples/multitenant-saas/)
+and [request access](https://docs.evolveum.com/midpoint/reference/support-4.11/admin-gui/request-access/).
+Use object/target/item authorization scoped to the authenticated native principal,
+not merely menu visibility.
+
+Do not merge this branch until a scoped native manager and role administrator
+can sign in and complete the applicable operations without cross-tenant access.
+Requalify the removed UI's behavioral requirements: invitations and admission,
+explicit default role/replacement behavior, system/owner role protection,
+separate view/invite/assign/manage grants, request and approval isolation,
+revocation fences, retry/restart, account/tenant switching, and keyboard use.
+Native role-to-Marty permission projection and revocation invalidation must be
+verified end to end before legacy editor removal is admitted. Keep backend
+tests and APIs while they remain active. The base branch retains the old UI and
+its UI tests until this candidate is admitted; do not deploy the candidate
+without the native service, admission checks and an operator rollback plan.
