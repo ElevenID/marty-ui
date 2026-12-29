@@ -17,6 +17,8 @@ import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import PendingIcon from '@mui/icons-material/Pending';
 import AdminPanelSettingsIcon from '@mui/icons-material/AdminPanelSettings';
 import AddIcon from '@mui/icons-material/Add';
+import SearchIcon from '@mui/icons-material/Search';
+import CodeIcon from '@mui/icons-material/Code';
 import { Link as RouterLink } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { ENABLE_ORGANIZATION_CREATION } from '@ui-public-config';
@@ -57,7 +59,7 @@ function getStatusBadge(status) {
     invited: { label: 'Invited', color: 'info', icon: <PendingIcon fontSize="small" /> },
     deactivated: { label: 'Deactivated', color: 'default', icon: null },
   };
-  const config = statusMap[status] || statusMap.active;
+  const config = statusMap[status] || { label: 'Unknown', color: 'default', icon: null };
 
   return <Chip icon={config.icon} label={config.label} color={config.color} size="small" />;
 }
@@ -109,6 +111,9 @@ function OrganizationMembershipHub({
   description = DEFAULT_DESCRIPTION,
   embedded = false,
   showManagePageLink = false,
+  setupMode = false,
+  onNavigate,
+  createPath = '/console/organizations/create',
   managePath = '/organizations',
   discoverPath = '/organizations/discover',
   joinPath = '/organizations/join',
@@ -118,6 +123,10 @@ function OrganizationMembershipHub({
   const { t } = useTranslation('console');
   const organizationCreationEnabled = isOrganizationCreationEnabled(ENABLE_ORGANIZATION_CREATION);
   const items = Array.isArray(organizations) ? organizations : [];
+  const navigationProps = (path) => onNavigate
+    ? { onClick: () => onNavigate(path) }
+    : { component: RouterLink, to: path };
+  const createLabel = setupMode ? 'Create Organization' : t('organizationCreation.createAction');
   const handleSwitchToOrg = async (organizationId) => {
     if (!onSwitchToOrg) return;
     const action = beginAction();
@@ -169,23 +178,27 @@ function OrganizationMembershipHub({
           <CardContent>
             <BusinessIcon sx={{ fontSize: 64, color: 'text.secondary', mb: 2 }} />
             <Typography variant="h6" gutterBottom>
-              No Organizations Yet
+              {setupMode ? t('org.setup.noMembershipsTitle', 'No Console Memberships Yet') : 'No Organizations Yet'}
             </Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-              {organizationCreationEnabled
-                ? t('organizationCreation.emptyDescription')
-                : "You're not a member of any organizations. Discover organizations or join one with a join code."}
+              {setupMode
+                ? (organizationCreationEnabled
+                  ? 'Create an organization, discover a public organization, or join with a code to get started.'
+                  : 'Discover a public organization or join with a code to get started.')
+                : (organizationCreationEnabled
+                  ? t('organizationCreation.emptyDescription')
+                  : "You're not a member of any organizations. Discover organizations or join one with a join code.")}
             </Typography>
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ justifyContent: 'center' }}>
               {organizationCreationEnabled && (
-                <Button component={RouterLink} to="/console/organizations/create" variant="outlined" startIcon={<AddIcon />}>
-                  {t('organizationCreation.createAction')}
+                <Button {...navigationProps(createPath)} variant={setupMode ? "contained" : "outlined"} startIcon={<AddIcon />}>
+                  {createLabel}
                 </Button>
               )}
-              <Button component={RouterLink} to={discoverPath} variant="contained">
+              <Button {...navigationProps(discoverPath)} variant={setupMode ? "outlined" : "contained"} startIcon={setupMode ? <SearchIcon /> : undefined}>
                 Discover Organizations
               </Button>
-              <Button component={RouterLink} to={joinPath} variant="outlined">
+              <Button {...navigationProps(joinPath)} variant="outlined" startIcon={setupMode ? <CodeIcon /> : undefined}>
                 Use Join Code
               </Button>
             </Stack>
@@ -193,11 +206,13 @@ function OrganizationMembershipHub({
         </Card>
       ) : (
         <>
+          {setupMode && <Typography variant="h6" gutterBottom sx={{ mb: 2 }}>Select from memberships</Typography>}
           <Grid container spacing={3}>
             {items.map((organization) => {
               const organizationName = getOrganizationName(organization);
               const roles = getMembershipRoles(organization);
-              const status = getMembershipStatus(organization);
+              // Setup is a protected route: an explicit active membership is required.
+              const status = setupMode ? organization?.membership?.status : getMembershipStatus(organization);
               const joinedAt = getJoinedAt(organization);
               const hasOrgConsoleAccess = membershipHasOrgConsoleAccess(organization);
 
@@ -301,26 +316,28 @@ function OrganizationMembershipHub({
             })}
           </Grid>
 
+          {setupMode && <Divider sx={{ my: 4 }} />}
           <Box sx={{ mt: 4, textAlign: embedded ? 'left' : 'center' }}>
+            {setupMode && <Typography variant="h6" gutterBottom>Manage Organizations</Typography>}
             <Stack
               direction={{ xs: 'column', sm: 'row' }}
               spacing={2}
               sx={{ justifyContent: embedded ? 'flex-start' : 'center' }}
             >
               {showManagePageLink && (
-                <Button component={RouterLink} to={managePath} variant="outlined">
+                <Button {...navigationProps(managePath)} variant="outlined">
                   View My Organizations
                 </Button>
               )}
               {organizationCreationEnabled && (
-                <Button component={RouterLink} to="/console/organizations/create" variant="outlined" startIcon={<AddIcon />}>
-                  {t('organizationCreation.createAction')}
+                <Button {...navigationProps(createPath)} variant="outlined" startIcon={<AddIcon />}>
+                  {createLabel}
                 </Button>
               )}
-              <Button component={RouterLink} to={discoverPath} variant="outlined">
-                Discover More Organizations
+              <Button {...navigationProps(discoverPath)} variant="outlined" startIcon={setupMode ? <SearchIcon /> : undefined}>
+                {setupMode ? 'Discover Organizations' : 'Discover More Organizations'}
               </Button>
-              <Button component={RouterLink} to={joinPath} variant="outlined">
+              <Button {...navigationProps(joinPath)} variant="outlined" startIcon={setupMode ? <CodeIcon /> : undefined}>
                 Use Join Code
               </Button>
             </Stack>

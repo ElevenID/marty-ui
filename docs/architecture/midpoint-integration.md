@@ -343,6 +343,17 @@ original configuration rather than copying vendor documentation.
 
 ## Milestones
 
+Deletion and reuse are prioritized before further adapter expansion when safe.
+Consolidate duplicate setup/membership presentation into the shared organization
+membership hub; preserve the guarded destination, explicit active-membership
+check and server-side authority. Keep native midPoint console adoption and
+removal of superseded lifecycle operations ahead of deployment packaging.
+Do not remove the active lifecycle implementation until its replacement passes
+authorization, reconciliation and cutover gates. In particular, organization
+creation, member/role/invitation mutation and SCIM endpoints need a verified
+replacement or an explicit compatibility contract; Marty session selection,
+identity linkage, authorization and protocol-specific settings remain local.
+
 1. **Lab**: startup and synthetic imports passed on stock 4.11.2, scoped
    governance passed; conditional write blocked. See live qualification below.
    Resource measurements and native console qualification remain pending.
@@ -356,9 +367,9 @@ original configuration rather than copying vendor documentation.
    writes, failure/restart, reconciliation and migration rollback.
 6. Package an admitted Compose/Helm deployment using reviewed image digests
    and secret custody, resource measurements, source notices and SBOM.
-7. Cut over a disposable full-stack installation before production; delete
-   superseded lifecycle and UI code, keeping only necessary compatibility
-   and Marty-domain responsibilities. Measure net maintained code removed.
+7. Cut over a disposable full-stack installation before production; complete
+   removal of superseded lifecycle/UI code after the gates pass. Measure net
+   maintained code removed; do not indefinitely retain parallel administration.
 
 No paid infrastructure or weakening of merge/release protections is required.
 No public production endpoint is enabled by this branch's initial slice.
