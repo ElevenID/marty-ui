@@ -104,7 +104,7 @@ or steady-state latency.
 
 ### Native approval qualification
 
-The automated runner also imports four independent synthetic approval fixtures
+The automated runner also imports six independent synthetic approval fixtures
 and installs one lab-only global policy matching a specific synthetic person
 and organization. It verifies pending removal, denial of an unrelated reviewer
 and of direct assignment writes by the gate identity, then native rejection and
@@ -113,3 +113,10 @@ synthetic checkpoint, not a Marty acknowledgement. The subsequent stock REST
 CAS probe remains intentionally fail-closed. Do not import the policy or gate
 credential into production. See the architecture checkpoint for live evidence
 and remaining scope, bypass, correlation and recovery qualifications.
+
+The requester is a separate native manager account. The role separates
+request-phase subject/target restrictions from execution-only assignment
+modification. The test rejects mixed and raw-mode unauthorized mutations,
+checks the exact native case delta, and verifies actual membership state
+after both decisions. The broad execution-phase candidate is lab-only;
+no runtime Marty fence acknowledgement or production case dispatch exists.

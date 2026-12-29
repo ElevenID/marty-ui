@@ -275,6 +275,61 @@ deletion. Evaluate upstream-supported provisioning as a separate mechanism
 for lifecycle state projection. Requalify the latest supported maintenance
 version and its default role security changes before production packaging.
 
+## Scoped requester and case correlation qualification
+
+The [initial trial](https://github.com/ElevenID/marty-ui/actions/runs/52425183268)
+denied unauthorized operations but also rejected the intended unassignment.
+Explicit assignment target values and narrow model reads allowed the
+[second trial](https://github.com/ElevenID/marty-ui/actions/runs/52425490131)
+to create and correlate a case, reject the removal, and accept approval,
+but the approved change did not converge with the execution selector
+still dependent on membership. A
+[stable synthetic-person execution selector](https://github.com/ElevenID/marty-ui/actions/runs/52425862401)
+then passed rejection and removal. This suggests the execution scope must
+not depend on the relationship being removed; it is not proof of the
+specific internal cause of the earlier failure.
+
+The [reusable requester trial](https://github.com/ElevenID/marty-ui/actions/runs/52426134895)
+passed in the disposable 4.11.2 lab (authenticated startup 30.5s). Its
+request authorization uses the native manager relation for direct
+descendant users and separately limits unassignment to the manager's
+reference organization and default membership relation. Execution-only
+assignment modification is typed to users, independent of that relationship;
+it grants no request-phase blanket modify. Narrow model name reads
+support native processing. This is a candidate role, not production
+authorization. Broad execution-phase scope requires adversarial validation
+of every reachable request and background execution route.
+
+The lab verified:
+
+- Out-of-scope subject and target removals, profile edits, assignment
+  additions, a mixed authorized/unauthorized delta, and tested raw-mode
+  removal attempts were denied before a case or membership change.
+- An ordinary manager requested an exact single assignment removal, which
+  remained pending; the case's requestor, person OID, target organization,
+  work-item assignee, primary delta kind/path and assignment ID correlated.
+  Additional primary delta containers or multiple deletion values fail
+  the lab check. A supplied target reference must agree with the known
+  assignment. This is a diagnostic parser for the qualified REST shape,
+  not a production contract or proof of immutability.
+- An unrelated reviewer could not complete the item and the gate identity
+  could not modify assignments directly. Rejection preserved both links;
+  approval removed the exact intended link and retained the other ID.
+- Earlier governance visibility checks passed. The direct REST CAS test
+  still fails without a strong ETag, so the independent live job remains red.
+
+Next: implement an append-only mapping of the exact instance/case/work
+item and local revocation intent, derive actor authorization from trusted
+identity mapping, and make the existing durable transaction fence a
+prerequisite to an approval decision. Revalidate the case and its exact
+delta on retry; qualify duplicate cases, case changes, restart, ambiguous
+completion, authorization revocation, privileged/background bypass and
+console routing. Do not enable a dispatcher based on the lab-only
+synthetic approval, or permit the independent upstream case to authorize
+Marty access. Generalize and admit the global policy coverage across
+governed memberships separately, rather than deploying its synthetic
+name selectors.
+
 ## License and packaging
 
 Use upstream midPoint 4.11.2 under EUPL-1.2-or-later; preserve notices and
