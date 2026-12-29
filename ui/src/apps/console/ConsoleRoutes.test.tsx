@@ -142,7 +142,7 @@ vi.mock('../../components/console', async () => ({
   TeamPage: (await import('../../components/console/org/TeamPage')).default,
   RolesPage: (await import('../../components/console/org/RolesPage')).default,
   NotificationsPage: () => <div data-testid="notifications-page" />,
-  MembershipRequestsPage: () => <div data-testid="membership-requests-page" />,
+  MembershipRequestsPage: (await import('../../components/console/org/MembershipRequestsPage')).default,
   RoleEscalationRequestsPage: (await import('../../components/console/org/RoleEscalationRequestsPage')).default,
   SigningKeysPage: () => <div data-testid="signing-keys-page" />,
   WebhooksPage: () => <div data-testid="webhooks-page" />,
@@ -195,16 +195,15 @@ describe('resource navigation through the console route table', () => {
     expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
   });
 
-  it('keeps the retired Role Requests deep link useful without requiring Team access', async () => {
-    mockUsePermissions.mockReturnValue({ can: (resource: string, action: string) => resource === 'role' && action === 'view', isLoading: false });
-    const { user } = renderConsoleRoutes('/console/org/role-requests?source=bookmark');
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('Role change requests are not available in this console.');
-    expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/role-requests?source=bookmark');
-    expect(screen.queryByRole('link', { name: 'View team' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('link', { name: 'View roles' }));
-    expect(await screen.findByRole('link', { name: 'Open midPoint' })).toHaveAttribute('href', 'https://identity.example.test/midpoint/');
-    expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/roles');
+  it('opens permission-scoped native review links from both old bookmarks', async () => {
+    for (const [path, resource] of [['role-requests', 'role'], ['membership-requests', 'team']]) {
+      mockUsePermissions.mockReturnValue({ can: (candidate: string, action: string) => candidate === resource && action === 'view', isLoading: false });
+      const view = renderConsoleRoutes('/console/org/' + path + '?source=bookmark');
+      expect(await screen.findByRole('link', { name: 'Open midPoint' })).toHaveAttribute('href', 'https://identity.example.test/midpoint/');
+      expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/' + path + '?source=bookmark');
+      expect(screen.queryByRole('button', { name: /approve|reject/i })).not.toBeInTheDocument();
+      view.unmount();
+    }
   });
 
   it('opens the operational instances page from the Flow Definitions tab', async () => {

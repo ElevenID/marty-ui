@@ -9,6 +9,7 @@ import SidebarNavigation from '../../navigation/SidebarNavigation';
 import TeamPage from './TeamPage';
 import RolesPage from './RolesPage';
 import MembershipRequestsPage from './MembershipRequestsPage';
+import RoleEscalationRequestsPage from './RoleEscalationRequestsPage';
 import OrganizationSettingsPage from './OrganizationSettingsPage';
 
 const api = vi.hoisted(() => ({
@@ -16,7 +17,6 @@ const api = vi.hoisted(() => ({
   getMyPermissions: vi.fn(), listRoles: vi.fn(), listPermissions: vi.fn(), setMemberRoles: vi.fn(),
   createRole: vi.fn(), updateRole: vi.fn(), deleteRole: vi.fn(),
   listMembers: vi.fn(), inviteMember: vi.fn(), removeMember: vi.fn(),
-  getPendingRequests: vi.fn(), approveMembershipRequest: vi.fn(),
   loadOrgSettings: vi.fn(), saveOrgSettings: vi.fn(), showNotification: vi.fn(),
 }));
 const layout = vi.hoisted(() => ({ mobile: false }));
@@ -35,9 +35,6 @@ vi.mock('../../../services/rbacApi', () => ({
 vi.mock('../../../services/teamApi', () => ({ default: {
   listMembers: api.listMembers, inviteMember: api.inviteMember, removeMember: api.removeMember,
 } }));
-vi.mock('../../../services/membershipApi', () => ({
-  getPendingRequests: api.getPendingRequests, approveMembershipRequest: api.approveMembershipRequest,
-}));
 vi.mock('../../../application/orgSettings', () => ({
   loadOrgSettings: api.loadOrgSettings, saveOrgSettings: api.saveOrgSettings,
 }));
@@ -94,6 +91,7 @@ function App({ shell = false, navigation = false, controls = false, authState = 
         <Route path="/console/org/team" element={<TeamPage />} />
         <Route path="/console/org/roles" element={<RolesPage />} />
         <Route path="/console/org/membership-requests" element={<MembershipRequestsPage />} />
+        <Route path="/console/org/role-requests" element={<RoleEscalationRequestsPage />} />
         <Route path="/console/org/settings" element={<OrganizationSettingsPage />} />
         <Route path="/console/org/setup" element={<h1>Choose an organization</h1>} />
         <Route path="/console/organizations" element={<h1>Organizations</h1>} />
@@ -121,13 +119,12 @@ describe('organization mutations and permission recovery with real console state
     api.listPermissions.mockResolvedValue([]);
     api.listMembers.mockResolvedValue([currentMember]);
     api.removeMember.mockResolvedValue({ success: true });
-    api.getPendingRequests.mockResolvedValue({ requests: [{ ...currentMember, status: 'pending' }] });
     api.loadOrgSettings.mockResolvedValue({ org: profile, error: null });
     api.saveOrgSettings.mockResolvedValue({ org: { ...profile, name: 'updated-name', displayName: 'Updated organization' }, error: null });
   });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); delete (window as any).__MARTY_RUNTIME_CONFIG__; });
 
-  it.each(['team', 'membership-requests', 'roles'])('offers retry after a %s permission transport failure without fetching protected inventory', async route => {
+  it.each(['team', 'membership-requests', 'roles', 'role-requests'])('offers retry after a %s permission transport failure without fetching protected inventory', async route => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     api.getMyPermissions.mockRejectedValue(new Error('Permissions temporarily unavailable'));
     if (route === 'roles') api.listRoles.mockResolvedValue({ roles: [{
@@ -137,7 +134,6 @@ describe('organization mutations and permission recovery with real console state
     expect((await screen.findAllByText('Permissions temporarily unavailable')).length).toBeGreaterThan(0);
     expect(screen.queryByText(/You do not have permission to view/)).not.toBeInTheDocument();
     expect(api.listMembers).not.toHaveBeenCalled();
-    expect(api.getPendingRequests).not.toHaveBeenCalled();
     expect(api.listRoles).not.toHaveBeenCalled();
     expect(api.listPermissions).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
@@ -147,20 +143,15 @@ describe('organization mutations and permission recovery with real console state
     await user.click(screen.getByRole('button', { name: /Retry/i }));
     expect(api.getMyPermissions).toHaveBeenCalledTimes(permissionReads + 1);
     expect(api.listMembers).not.toHaveBeenCalled();
-    expect(api.getPendingRequests).not.toHaveBeenCalled();
     expect(api.listRoles).not.toHaveBeenCalled();
     expect(api.listPermissions).not.toHaveBeenCalled();
     expect(screen.queryByText(currentMember.email)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Retry/i })).not.toBeInTheDocument();
-    await act(async () => finishRetry({ permissions: [route === 'roles' ? 'role:view' : 'team:view'], roles: [] }));
-    if (route === 'membership-requests') {
-      expect((await screen.findAllByText(currentMember.email)).length).toBeGreaterThan(0);
-    } else {
-      expect(await screen.findByRole('link', { name: 'Open midPoint' })).toBeInTheDocument();
-      expect(api.listMembers).not.toHaveBeenCalled();
-      expect(api.listRoles).not.toHaveBeenCalled();
-    }
+    await act(async () => finishRetry({ permissions: [['roles', 'role-requests'].includes(route) ? 'role:view' : 'team:view'], roles: [] }));
+    expect(await screen.findByRole('link', { name: 'Open midPoint' })).toBeInTheDocument();
+    expect(api.listMembers).not.toHaveBeenCalled();
+    expect(api.listRoles).not.toHaveBeenCalled();
     expect(screen.queryByText('Permissions temporarily unavailable')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
   });
@@ -172,6 +163,8 @@ describe('organization mutations and permission recovery with real console state
     { route: 'membership-requests', denial: 'empty grants' },
     { route: 'roles', denial: '403' },
     { route: 'roles', denial: 'empty grants' },
+    { route: 'role-requests', denial: '403' },
+    { route: 'role-requests', denial: 'empty grants' },
   ])('keeps a confirmed $route permission denial ($denial) distinct from a load failure', async ({ route, denial }) => {
     if (denial === '403') api.getMyPermissions.mockRejectedValue({ status: 403 });
     else api.getMyPermissions.mockResolvedValue({ permissions: [], roles: [] });
@@ -179,7 +172,6 @@ describe('organization mutations and permission recovery with real console state
     expect(await screen.findByText(/You do not have permission to view/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Retry/i })).not.toBeInTheDocument();
     expect(api.listMembers).not.toHaveBeenCalled();
-    expect(api.getPendingRequests).not.toHaveBeenCalled();
     expect(api.listRoles).not.toHaveBeenCalled();
     expect(api.listPermissions).not.toHaveBeenCalled();
   });

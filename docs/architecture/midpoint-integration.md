@@ -408,3 +408,12 @@ verified end to end before legacy editor removal is admitted. Keep backend
 tests and APIs while they remain active. The base branch retains the old UI and
 its UI tests until this candidate is admitted; do not deploy the candidate
 without the native service, admission checks and an operator rollback plan.
+
+The cutover candidate also replaces membership and role review bookmarks with
+the same handoff. Team review requires team:view; role review requires
+role:view (the previous unsupported role-review page only linked to the other
+screens). Native work-item authorization is separate; a Marty view grant
+never grants native case completion. The now-unused UI membership-review
+client and its legacy-page/client tests are removed on this stacked branch;
+the real permission-hook scope and no-legacy-request tests cover the handoff.
+Retain the previous native Marty API behavior tests on the base before cutover.
