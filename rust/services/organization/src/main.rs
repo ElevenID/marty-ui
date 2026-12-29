@@ -110,9 +110,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         let pilot: DirectoryPilot = serde_json::from_slice(&std::fs::read(file)?)
             .map_err(|_| "invalid midPoint directory configuration")?;
-        if pilot.organization_id == config.marty_organization_id {
-            return Err("midPoint pilot cannot manage the platform organization".into());
-        }
         let client = MidpointClient::new(
             pilot.instance_id,
             url::Url::parse(&pilot.rest_url).map_err(|_| "invalid midPoint REST URL")?,

@@ -100,6 +100,7 @@ impl OrganizationApplication {
     ) -> Result<Self, AppError> {
         if environment.is_deployed()
             || organization_id.is_nil()
+            || self.membership_policy.marty_organization_id == Some(organization_id)
             || self.midpoint_directory.is_some()
         {
             return Err(AppError::InvalidCommand("invalid midPoint pilot scope"));
@@ -119,6 +120,19 @@ impl OrganizationApplication {
             return Err(AppError::ActionNotAuthorized);
         }
         Ok(())
+    }
+
+    // A revoked membership must not hide unrelated organizations or members.
+    // Propagate outages so a partial directory is never reported as complete.
+    pub(crate) async fn visible_member(
+        &self,
+        mut member: Member,
+    ) -> Result<Option<Member>, AppError> {
+        match self.project_directory_member(&mut member).await {
+            Ok(()) => Ok(Some(member)),
+            Err(AppError::ActionNotAuthorized) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) async fn project_directory_member(

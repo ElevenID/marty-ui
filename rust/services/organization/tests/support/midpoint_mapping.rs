@@ -348,8 +348,12 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         first.projected_roles
     );
     user.write().await["user"]["activation"]["effectiveStatus"] = json!("disabled");
-    assert!(directory.get_member(b, member_b).await.is_err());
-    assert!(directory.get_member(a, member_a).await.unwrap().is_some());
+    assert!(directory.get_membership(&user_id, b).await.is_err());
+    assert!(directory.get_member(b, member_b).await.unwrap().is_none());
+    assert!(directory.list_members(b).await.unwrap().is_empty());
+    let visible = directory.get_user_organizations(&user_id).await.unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].id, a);
     server.abort();
     store.delete_organization(a).await.unwrap();
     store.delete_organization(b).await.unwrap();

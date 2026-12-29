@@ -558,7 +558,7 @@ impl OrganizationApplication {
         }
         let memberships = self.store.memberships_by_user(user_id).await?;
         let mut results = Vec::new();
-        for mut membership in memberships
+        for membership in memberships
             .into_iter()
             .filter(|membership| membership.status == MemberStatus::Active)
         {
@@ -567,8 +567,9 @@ impl OrganizationApplication {
                 .organization_by_id(membership.organization_id)
                 .await?
             {
-                self.project_directory_member(&mut membership).await?;
-                results.push((organization, membership));
+                if let Some(member) = self.visible_member(membership).await? {
+                    results.push((organization, member));
+                }
             }
         }
         Ok(results)
@@ -862,11 +863,17 @@ impl OrganizationApplication {
         &self,
         organization_id: Uuid,
     ) -> Result<Vec<Member>, OrganizationApplicationError> {
-        let mut members = self.store.members_by_organization(organization_id).await?;
-        for member in &mut members {
-            self.project_directory_member(member).await?;
+        let members = self.store.members_by_organization(organization_id).await?;
+        if self.native_directory(organization_id).is_none() {
+            return Ok(members);
         }
-        Ok(members)
+        let mut visible = Vec::with_capacity(members.len());
+        for member in members {
+            if let Some(member) = self.visible_member(member).await? {
+                visible.push(member);
+            }
+        }
+        Ok(visible)
     }
 
     pub async fn get_member(
@@ -874,15 +881,12 @@ impl OrganizationApplication {
         organization_id: Uuid,
         member_id: Uuid,
     ) -> Result<Option<Member>, OrganizationApplicationError> {
-        let mut member = self
-            .store
-            .member_by_id(member_id)
-            .await?
-            .filter(|member| member.organization_id == organization_id);
-        if let Some(value) = &mut member {
-            self.project_directory_member(value).await?;
+        match self.store.member_by_id(member_id).await? {
+            Some(member) if member.organization_id == organization_id => {
+                self.visible_member(member).await
+            }
+            _ => Ok(None),
         }
-        Ok(member)
     }
 
     pub async fn create_scim_member(
