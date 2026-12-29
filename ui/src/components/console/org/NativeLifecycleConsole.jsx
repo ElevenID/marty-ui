@@ -27,7 +27,7 @@ export default function NativeLifecycleConsole({ resource, title }) {
       {url ? (
         <>
           <Typography sx={{ mb: 2 }}>
-            Manage organization memberships, roles and requests in midPoint. Sign in there and select the authorized organization.
+            Sign in to midPoint and select your organization. Your midPoint permissions determine which members, roles and requests you can access.
           </Typography>
           <Button href={url} target="_blank" rel="noopener noreferrer" variant="contained">
             Open midPoint

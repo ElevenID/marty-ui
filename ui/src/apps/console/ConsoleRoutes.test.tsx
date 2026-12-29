@@ -6,7 +6,6 @@ import type { ReactNode } from 'react';
 import ConsoleRoutes from './ConsoleRoutes';
 import { get } from '../../services/api';
 import { NotificationProvider } from '../../contexts/NotificationContext';
-import { TeamSnapshotPanel } from '../../components/console/dashboard/TeamSnapshotPanel';
 import { SetupReadinessPanel } from '../../components/console/dashboard/SetupReadinessPanel';
 
 const { mockLogin, mockUseAuth, mockUseConsole, mockUsePermissions, mockCredentialTemplates } = vi.hoisted(() => ({
@@ -195,8 +194,8 @@ describe('resource navigation through the console route table', () => {
     expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
   });
 
-  it('opens permission-scoped native review links from both old bookmarks', async () => {
-    for (const [path, resource] of [['role-requests', 'role'], ['membership-requests', 'team']]) {
+  it('opens permission-scoped native administration from all four old bookmarks', async () => {
+    for (const [path, resource] of [['team', 'team'], ['roles', 'role'], ['role-requests', 'role'], ['membership-requests', 'team']]) {
       mockUsePermissions.mockReturnValue({ can: (candidate: string, action: string) => candidate === resource && action === 'view', isLoading: false });
       const view = renderConsoleRoutes('/console/org/' + path + '?source=bookmark');
       expect(await screen.findByRole('link', { name: 'Open midPoint' })).toHaveAttribute('href', 'https://identity.example.test/midpoint/');
@@ -242,19 +241,6 @@ describe('resource navigation through the console route table', () => {
     expect(await screen.findByTestId('verification-sessions-page')).toBeInTheDocument();
     expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/operate/verify');
     expect(screen.queryByTestId('flow-definition-wizard')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
-  });
-
-  it('hands off the dashboard invitation shortcut to native administration', async () => {
-    const { user } = renderConsoleRoutes('/console/org', <TeamSnapshotPanel teamData={{
-      members: [{ id: 'member-1', email: 'operator@example.test' }],
-      roleDistribution: { admin: 1 },
-    }} />);
-
-    await user.click(screen.getByRole('link', { name: 'Invite' }));
-
-    expect(await screen.findByRole('link', { name: 'Open midPoint' })).toHaveAttribute('href', 'https://identity.example.test/midpoint/');
-    expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/team?invite=1');
     expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
   });
 

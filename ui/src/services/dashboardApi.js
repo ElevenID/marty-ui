@@ -2,7 +2,6 @@
  * Dashboard Data Service
  *
  * API client functions for dashboard-specific data:
- * - Team/Member information
  * - Runtime operational status
  * - Critical events
  * - Environment settings
@@ -59,27 +58,6 @@ function requireOrganizationEnvironment(response) {
     throw error;
   }
   return response;
-}
-
-/**
- * Get team snapshot data for dashboard
- * @param {string} organizationId - Organization ID
- * @returns {Promise<Object>} Team data with members, roles, and invites
- */
-export async function getTeamSnapshot(organizationId) {
-  const orgId = requireOrganizationId(organizationId, 'loading team snapshot');
-  const response = requireDashboardFields(
-    await getDashboard(`${BASE_PATH}/${encodeURIComponent(orgId)}/team/snapshot`),
-    'Team snapshot',
-    ['members', 'pending_invites', 'role_distribution']
-  );
-  return {
-    members: Array.isArray(response.members) ? response.members : [],
-    pendingInvites: Array.isArray(response.pending_invites) ? response.pending_invites : [],
-    roleDistribution: response.role_distribution && typeof response.role_distribution === 'object'
-      ? response.role_distribution
-      : {},
-  };
 }
 
 /**

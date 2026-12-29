@@ -1728,13 +1728,6 @@
       ]
     },
     {
-      "source": "ui/src/components/console/dashboard/TeamSnapshotPanel.jsx",
-      "path": "ui/src/components/console/dashboard/TeamSnapshotPanel.jsx",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
       "source": "ui/src/components/console/dashboard/index.js",
       "path": "ui/src/components/console/dashboard/index.js",
       "roles": [
@@ -4951,10 +4944,6 @@
     },
     {
       "source": "ui/src/components/console/org/RequestReviewPages.test.tsx",
-      "role": "unselected-test"
-    },
-    {
-      "source": "ui/src/components/console/org/RolesPage.test.tsx",
       "role": "unselected-test"
     },
     {

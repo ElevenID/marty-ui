@@ -265,7 +265,11 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     }
     let (member_a, role_a, key_a) = tenants.remove(0);
     let (member_b, role_b, key_b) = tenants.remove(0);
-    for (org, role, remote) in [(a, role_b, remote_b), (a, role_a, person), (b, role_b, remote_a)] {
+    for (org, role, remote) in [
+        (a, role_b, remote_b),
+        (a, role_a, person),
+        (b, role_b, remote_a),
+    ] {
         assert!(store
             .record_midpoint_role_mapping(instance, org, role, remote)
             .await
@@ -334,8 +338,14 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let removal = compare(b, member_b).await.unwrap();
     assert!(removal.projected_roles.is_empty());
     assert_eq!(removal.local_only, BTreeSet::from([key_b]));
-    assert_eq!(store.roles_for_member(member_b).await.unwrap()[0].id, role_b);
-    assert_eq!(compare(a, member_a).await.unwrap().projected_roles, first.projected_roles);
+    assert_eq!(
+        store.roles_for_member(member_b).await.unwrap()[0].id,
+        role_b
+    );
+    assert_eq!(
+        compare(a, member_a).await.unwrap().projected_roles,
+        first.projected_roles
+    );
     user.write().await["user"]["activation"]["effectiveStatus"] = json!("disabled");
     assert!(compare(a, member_a).await.is_err());
     server.abort();
