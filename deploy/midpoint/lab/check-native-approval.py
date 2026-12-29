@@ -54,8 +54,8 @@ def post(credentials, path, payload):
         return error.code, b""
 
 
-def links(admin, scope):
-    obj = probe["get_object"](admin, "users", scope.person, "user")
+def links(credentials, scope):
+    obj = probe["get_object"](credentials, "users", scope.person, "user")
     assignments = one_or_many(obj["assignment"])
     targets = {}
     for item in assignments:
@@ -178,7 +178,7 @@ def deletion(assignment_id, target, kind="OrgType"):
     }}}
 
 
-def qualify(admin, reviewer, gate, requester, scope=MEMBERSHIP):
+def qualify(admin, reviewer, gate, requester, scope=MEMBERSHIP, *, observer=None):
     install_policy(admin, scope)
     path = f"users/{scope.person}"
     original = links(admin, scope)
@@ -270,4 +270,8 @@ def qualify(admin, reviewer, gate, requester, scope=MEMBERSHIP):
         current = probe["get_object"](admin, "cases", item[0], "case")
         check(current == closed and links(admin, scope) == expected and not open_items(admin, original[scope.target], scope),
               "replayed decision changed membership or case")
+        if observer is not None:
+            check(links(observer, scope) == expected,
+                  "read-only observer cannot confirm exact links after native decision")
+            print(f"PASS: observer confirmed exact direct and effective links after {scope.kind} {outcome}")
         print(f"PASS: native {scope.kind} {outcome} preserved expected links and decision on replay (HTTP {status})")

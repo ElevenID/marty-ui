@@ -202,3 +202,143 @@ async fn mappings_are_retained_exact_and_instance_scoped_when_configured() {
     store.delete_organization(c).await.unwrap();
     server.abort();
 }
+
+#[tokio::test]
+async fn midpoint_roles_project_only_bound_permissions_without_changing_members_when_configured() {
+    use axum::{extract::Path, routing::get, Json, Router};
+    use marty_organization::{Permission, Role};
+    use serde_json::json;
+    use std::{collections::BTreeSet, sync::Arc};
+    use tokio::sync::RwLock;
+
+    let Ok(url) = std::env::var("ORGANIZATION_POSTGRES_TEST_URL") else {
+        return;
+    };
+    let pool = PgPoolOptions::new().connect(&url).await.unwrap();
+    migrate_organization_schema(&pool).await.unwrap();
+    let store = PostgresOrganizationStore::new(pool);
+    let [instance, principal, person, a, b, org_a, org_b, remote_a, remote_b] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    let now = OffsetDateTime::now_utc();
+    let mut tenants = Vec::new();
+    for (org, remote_org, remote_role) in [(a, org_a, remote_a), (b, org_b, remote_b)] {
+        let member = create_member(&store, org, principal).await;
+        store
+            .record_midpoint_membership_mapping(MidpointMembershipMapping {
+                instance_id: instance,
+                organization_id: org,
+                principal_id: principal,
+                member_id: member,
+                remote_person: person,
+                remote_org,
+            })
+            .await
+            .unwrap();
+        let permission = Permission::new(format!("test-{org}"), "view");
+        store.save_permission(&permission).await.unwrap();
+        let mut role = Role {
+            id: Uuid::new_v4(),
+            organization_id: org,
+            name: "same-name-in-both-tenants".into(),
+            display_name: None,
+            description: None,
+            is_system: true,
+            is_default_for_new_members: false,
+            permissions: vec![permission.clone()],
+            created_at: now,
+            updated_at: now,
+        };
+        store.save_role(&role).await.unwrap();
+        assert!(store
+            .record_midpoint_role_mapping(instance, org, role.id, remote_role)
+            .await
+            .is_err());
+        role.is_system = false;
+        store.save_role(&role).await.unwrap();
+        for _ in 0..2 {
+            store
+                .record_midpoint_role_mapping(instance, org, role.id, remote_role)
+                .await
+                .unwrap();
+        }
+        tenants.push((member, role.id, permission.key()));
+    }
+    let (member_a, role_a, key_a) = tenants.remove(0);
+    let (member_b, role_b, key_b) = tenants.remove(0);
+    for (org, role, remote) in [(a, role_b, remote_b), (a, role_a, person), (b, role_b, remote_a)] {
+        assert!(store
+            .record_midpoint_role_mapping(instance, org, role, remote)
+            .await
+            .is_err());
+    }
+    store.add_member_role(member_b, role_b).await.unwrap();
+
+    let parent = |oid: Uuid| json!({"oid":oid, "type":"c:OrgType"});
+    let role = |oid: Uuid| json!({"oid":oid, "type":"c:RoleType"});
+    let enabled = json!({"effectiveStatus":"enabled"});
+    let user = Arc::new(RwLock::new(json!({"user":{
+        "oid":person, "version":"1", "activation":enabled,
+        "parentOrgRef":[parent(org_a),parent(org_b)],
+        "roleMembershipRef":[parent(org_a),parent(org_b),role(remote_a),role(remote_b)],
+        "assignment":[
+            {"@id":1,"targetRef":parent(org_a)},{"@id":2,"targetRef":parent(org_b)},
+            {"@id":3,"targetRef":role(remote_a)},{"@id":4,"targetRef":role(remote_b)}
+        ]
+    }})));
+    let observed = user.clone();
+    let router = Router::new()
+        .route("/midpoint/ws/rest/orgs/{id}", get(move |Path(id): Path<Uuid>| async move {
+            Json(json!({"org":{"oid":id,"version":"1","activation":{"effectiveStatus":"enabled"}}}))
+        }))
+        .route("/midpoint/ws/rest/roles/{id}", get(move |Path(id): Path<Uuid>| async move {
+            assert!(id == remote_a || id == remote_b);
+            let org = if id == remote_a { org_a } else { org_b };
+            Json(json!({"role":{"oid":id,"version":"1","activation":{"effectiveStatus":"enabled"},
+                "parentOrgRef":parent(org)}}))
+        }))
+        .route("/midpoint/ws/rest/users/{id}", get(move |Path(id): Path<Uuid>| {
+            let observed = observed.clone();
+            async move {
+                assert_eq!(id, person);
+                Json(observed.read().await.clone())
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    marty_service_runtime::install_tls_crypto_provider();
+    let client = MidpointClient::new(
+        instance,
+        url::Url::parse(&format!("http://{address}/midpoint/ws/rest/")).unwrap(),
+        "observer".into(),
+        "synthetic".into(),
+    )
+    .unwrap();
+    let compare = |org, member| store.compare_midpoint_permissions(&client, org, member, principal);
+    let first = compare(a, member_a).await.unwrap();
+    assert_eq!(first.projected_roles, BTreeSet::from([role_a]));
+    assert_eq!(first.midpoint_only, BTreeSet::from([key_a]));
+    assert!(first.local_only.is_empty());
+    assert!(store.roles_for_member(member_a).await.unwrap().is_empty());
+    let second = compare(b, member_b).await.unwrap();
+    assert_eq!(second.projected_roles, BTreeSet::from([role_b]));
+    assert!(second.midpoint_only.is_empty() && second.local_only.is_empty());
+    assert!(compare(a, member_b).await.is_err());
+    {
+        let mut snapshot = user.write().await;
+        let user = &mut snapshot["user"];
+        user["version"] = json!("2");
+        user["roleMembershipRef"].as_array_mut().unwrap().pop();
+        user["assignment"].as_array_mut().unwrap().pop();
+    }
+    let removal = compare(b, member_b).await.unwrap();
+    assert!(removal.projected_roles.is_empty());
+    assert_eq!(removal.local_only, BTreeSet::from([key_b]));
+    assert_eq!(store.roles_for_member(member_b).await.unwrap()[0].id, role_b);
+    assert_eq!(compare(a, member_a).await.unwrap().projected_roles, first.projected_roles);
+    user.write().await["user"]["activation"]["effectiveStatus"] = json!("disabled");
+    assert!(compare(a, member_a).await.is_err());
+    server.abort();
+    store.delete_organization(a).await.unwrap();
+    store.delete_organization(b).await.unwrap();
+}

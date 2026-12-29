@@ -62,7 +62,7 @@ pub enum MidpointReconciliationError {
     Observation(#[from] MidpointError),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Activation {
     effective_status: String,
@@ -73,7 +73,7 @@ struct UserResponse {
     user: User,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct User {
     oid: Uuid,
@@ -87,7 +87,7 @@ struct User {
     parent_org_ref: Vec<Reference>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Assignment {
     #[serde(rename = "@id")]
@@ -95,7 +95,7 @@ struct Assignment {
     target_ref: Option<Reference>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Reference {
     oid: Uuid,
     #[serde(rename = "type")]
@@ -253,7 +253,10 @@ fn correlate_case(
         .as_str()
         .filter(|v| valid_version(v))
         .ok_or_else(invalid)?;
-    if case_oid.is_nil() || gate.is_nil() || gate == requester || gate == person
+    if case_oid.is_nil()
+        || gate.is_nil()
+        || gate == requester
+        || gate == person
         || oid(&case["oid"]) != Some(case_oid)
         || case["state"].as_str() != Some("open")
         || oid(&case["objectRef"]["oid"]) != Some(person)
@@ -300,7 +303,9 @@ fn correlate_case(
 
     let work_items = &case["workItem"];
     let items = match work_items {
-        Value::Array(items) if items.iter().all(Value::is_object) => items.iter().collect::<Vec<_>>(),
+        Value::Array(items) if items.iter().all(Value::is_object) => {
+            items.iter().collect::<Vec<_>>()
+        }
         Value::Object(_) => vec![work_items],
         _ => return Err(invalid()),
     };
@@ -354,11 +359,13 @@ impl PostgresOrganizationStore {
         .bind(operation)
         .fetch_optional(self.pool())
         .await?;
-        Ok(row.map(|(assignment_id, observed_version)| MidpointRevocationPlan {
-            operation_id: operation,
-            assignment_id,
-            observed_version,
-        }))
+        Ok(
+            row.map(|(assignment_id, observed_version)| MidpointRevocationPlan {
+                operation_id: operation,
+                assignment_id,
+                observed_version,
+            }),
+        )
     }
 
     /// Freeze the first observed deletion candidate. Never re-plan a retry
@@ -410,12 +417,23 @@ impl PostgresOrganizationStore {
         )
         .bind(operation)
         .bind(client.instance_id())
-        .fetch_optional(self.pool()).await?
+        .fetch_optional(self.pool())
+        .await?
         .ok_or(MidpointReconciliationError::Missing)?;
-        let retained = self.retained_plan(operation).await?
+        let retained = self
+            .retained_plan(operation)
+            .await?
             .ok_or(MidpointReconciliationError::Missing)?;
         let case: Value = client.get("cases", case_oid).await?;
-        let binding = correlate_case(&case, case_oid, person, org, requester, gate_oid, retained.assignment_id)?;
+        let binding = correlate_case(
+            &case,
+            case_oid,
+            person,
+            org,
+            requester,
+            gate_oid,
+            retained.assignment_id,
+        )?;
         let response: UserResponse = client.get("users", person).await?;
         if readback(&retained, &response.user, person, org)? != ReadbackResult::Unchanged {
             return Err(MidpointReconciliationError::CaseMismatch);

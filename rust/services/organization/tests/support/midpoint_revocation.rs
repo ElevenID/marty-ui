@@ -325,25 +325,27 @@ async fn staged_revocation_is_atomic_idempotent_and_tenant_bound_when_configured
         "parentOrgRef": [{"oid":academy},{"oid":workforce}]
     }})));
     let shared = snapshot.clone();
-    let router = axum::Router::new().route(
-        "/midpoint/ws/rest/users/{oid}",
-        axum::routing::get(move |axum::extract::Path(oid): axum::extract::Path<Uuid>| {
-            let shared = shared.clone();
-            async move {
-                assert_eq!(oid, remote_person);
-                axum::Json(shared.read().await.clone())
-            }
-        }),
-    ).route(
-        "/midpoint/ws/rest/cases/{oid}",
-        axum::routing::get(move |axum::extract::Path(oid): axum::extract::Path<Uuid>| {
-            let case_server = case_server.clone();
-            async move {
-                assert_eq!(oid, case_oid);
-                axum::Json(case_server.read().await.clone())
-            }
-        }),
-    );
+    let router = axum::Router::new()
+        .route(
+            "/midpoint/ws/rest/users/{oid}",
+            axum::routing::get(move |axum::extract::Path(oid): axum::extract::Path<Uuid>| {
+                let shared = shared.clone();
+                async move {
+                    assert_eq!(oid, remote_person);
+                    axum::Json(shared.read().await.clone())
+                }
+            }),
+        )
+        .route(
+            "/midpoint/ws/rest/cases/{oid}",
+            axum::routing::get(move |axum::extract::Path(oid): axum::extract::Path<Uuid>| {
+                let case_server = case_server.clone();
+                async move {
+                    assert_eq!(oid, case_oid);
+                    axum::Json(case_server.read().await.clone())
+                }
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -362,16 +364,35 @@ async fn staged_revocation_is_atomic_idempotent_and_tenant_bound_when_configured
         .unwrap();
     assert_eq!(candidate.assignment_id, 5);
     assert_eq!(candidate.observed_version, "7");
-    let bound = application.store().bind_midpoint_native_case(&client, command.operation_id, case_oid, gate_oid).await.unwrap();
+    let bound = application
+        .store()
+        .bind_midpoint_native_case(&client, command.operation_id, case_oid, gate_oid)
+        .await
+        .unwrap();
     assert_eq!(bound.work_item_id, 4);
-    assert_eq!(application.store().bind_midpoint_native_case(&client, command.operation_id, case_oid, gate_oid).await.unwrap(), bound);
+    assert_eq!(
+        application
+            .store()
+            .bind_midpoint_native_case(&client, command.operation_id, case_oid, gate_oid)
+            .await
+            .unwrap(),
+        bound
+    );
     case.write().await["case"]["version"] = serde_json::json!("2");
     assert!(matches!(
-        application.store().bind_midpoint_native_case(&client, command.operation_id, case_oid, gate_oid).await,
+        application
+            .store()
+            .bind_midpoint_native_case(&client, command.operation_id, case_oid, gate_oid)
+            .await,
         Err(marty_organization::midpoint_reconciliation::MidpointReconciliationError::CaseConflict)
     ));
-    assert!(sqlx::query("DELETE FROM organization_service.midpoint_native_case_bindings WHERE operation_id=$1")
-        .bind(command.operation_id).execute(&pool).await.is_err());
+    assert!(sqlx::query(
+        "DELETE FROM organization_service.midpoint_native_case_bindings WHERE operation_id=$1"
+    )
+    .bind(command.operation_id)
+    .execute(&pool)
+    .await
+    .is_err());
     let unchanged = application
         .store()
         .readback_midpoint_revocation(&client, command.operation_id)

@@ -8,11 +8,8 @@ use uuid::Uuid;
 
 use super::{Activation, Reference, User, UserResponse};
 use crate::{
-    locked_membership,
-    midpoint::MidpointClient,
-    midpoint_mapping::MidpointMappingError as Error,
-    postgres::PostgresOrganizationStore,
-    MemberStatus, OrganizationStatus,
+    locked_membership, midpoint::MidpointClient, midpoint_mapping::MidpointMappingError as Error,
+    postgres::PostgresOrganizationStore, MemberStatus, OrganizationStatus,
 };
 
 /// A difference report, deliberately unusable as an authorized Member.
@@ -75,9 +72,15 @@ impl User {
 
     fn verify_scope(&self, person: Uuid, org: Uuid) -> Result<(), Error> {
         self.validate(person).map_err(|_| Error::Unverified)?;
-        if !self.activation.as_ref().is_some_and(|a| a.effective_status == "enabled")
+        if !self
+            .activation
+            .as_ref()
+            .is_some_and(|a| a.effective_status == "enabled")
             || !self.direct_effective(org, "OrgType")?
-            || !self.parent_org_ref.iter().any(|r| r.oid == org && r.ordinary("OrgType"))
+            || !self
+                .parent_org_ref
+                .iter()
+                .any(|r| r.oid == org && r.ordinary("OrgType"))
         {
             return Err(Error::Unverified);
         }
@@ -133,7 +136,7 @@ impl PostgresOrganizationStore {
         // A concurrent assignment change invalidates the whole observation.
         let latest = client.get::<UserResponse>("users", person).await?.user;
         latest.verify_scope(person, org)?;
-        if user.version != latest.version {
+        if user != latest {
             return Err(Error::Unverified);
         }
         let mut tx = self.pool().begin().await?;
@@ -158,7 +161,10 @@ impl PostgresOrganizationStore {
             .roles_by_ids_for_organization_in_transaction(&mut tx, organization_id, &projected)
             .await?;
         if member.roles.len() != projected.len()
-            || member.roles.iter().any(|r| r.is_system || r.name.trim().eq_ignore_ascii_case("owner"))
+            || member
+                .roles
+                .iter()
+                .any(|r| r.is_system || r.name.trim().eq_ignore_ascii_case("owner"))
         {
             return Err(Error::Unverified);
         }

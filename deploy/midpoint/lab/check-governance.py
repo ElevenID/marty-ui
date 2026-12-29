@@ -110,14 +110,17 @@ def strong_etag(etag):
     )
 
 
+class MissingConditionalWriteSupport(SystemExit):
+    """Only the initial fixture read may report this capability as unavailable."""
+
+
 def conditional_revocation(admin):
     """Destructive to one synthetic assignment; never run on a shared system."""
     path = f"users/{SHARED}"
 
-    def snapshot():
+    def snapshot(*, initial=False):
         status, body, etag = request_with_etag(*admin, path)
         check(status == 200, f"expected shared fixture, got HTTP {status}")
-        check(strong_etag(etag), "no strong ETag; CAS qualification blocked (no write)")
         user = json.loads(body)["user"]
         check(user["oid"] == SHARED, "fixture OID mismatch")
         name = user["name"]
@@ -137,9 +140,14 @@ def conditional_revocation(admin):
                   and ref["oid"] not in by_target, "ambiguous assignment")
             by_target[ref["oid"]] = aid
         refs = {ref["oid"] for ref in one_or_many(user["parentOrgRef"])}
+        check(set(by_target) == refs, "fixture assignment and organization links disagree")
+        if initial and etag is None:
+            check(refs == {ACADEMY, WORKFORCE}, "expected both original fixture links")
+            raise MissingConditionalWriteSupport("FAIL: no ETag; direct CAS blocked (no write)")
+        check(strong_etag(etag), "expected a strong ETag; CAS blocked")
         return user["version"], etag, by_target, refs
 
-    version, etag, original, refs = snapshot()
+    version, etag, original, refs = snapshot(initial=True)
     check(set(original) == refs == {ACADEMY, WORKFORCE}, "expected exactly two synthetic org links")
     # Change an unrelated synthetic field to obtain an actual obsolete token.
     patch = {"objectModification": {"itemDelta": {
