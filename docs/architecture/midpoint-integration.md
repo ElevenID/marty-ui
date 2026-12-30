@@ -105,7 +105,8 @@ An enrolled organization's HTTP representation includes `midpoint_managed`
 and omits the old join code. The Join page uses the same fixed native URL
 as the console, even when the original local join policy was open. No
 identity, token or organization ID is sent with the link. A native decision
-alone cannot create a Marty login or provision its local authorization.
+alone cannot create a Marty login. Only explicitly reviewed memberships
+can receive new local authorization from native decisions.
 
 In development or test, one trusted observer can cover multiple explicitly
 selected organizations in the same midPoint repository. The platform
@@ -129,17 +130,19 @@ assignments. Live changes and mixed configurations are unsupported.
    ending in `/midpoint/ws/rest/` at the root. HTTP is allowed only on numeric
    loopback. Keep the file out of source control, logs and public UI config.
 
-When supplied, `bindings` has two arrays. Every entry repeats the selected
-instance and organization IDs to prevent applying a review to another tenant.
+When supplied, `bindings` requires `memberships` and `roles` arrays and
+accepts an optional `provision` array. Use `[]` for an empty list. Every
+entry repeats the selected instance and organization IDs.
 
 | Array | Required UUID fields |
 | --- | --- |
 | `memberships` | `instance_id`, `organization_id`, `member_id`, `principal_id`, `remote_org`, `remote_person` |
+| `provision` | Same fields as `memberships`, with a stable member UUID reserved in advance for a new member |
 | `roles` | `instance_id`, `organization_id`, `role_id`, `remote_role` |
 
 At startup the service imports membership pairs first, then custom roles,
 then pins the selected organizations under the same database lock. A
-conflicting OID, missing local principal, system role or different instance
+conflicting OID, missing `memberships` row in Marty, system role or different instance
 aborts the entire transaction. An exact repeat is safe. Removing input rows
 never releases a retained binding. Review remote OIDs before the first run.
 The import only reserves identifiers. It performs no provider link, remote
@@ -147,7 +150,8 @@ write, local membership creation or permission grant.
 
 After enrollment, run `marty-organization midpoint-compare` with the same
 service environment and private file to compare active, non-owner members
-listed in `bindings.memberships`. It uses stored role mappings. The command
+listed in `bindings.memberships` and `bindings.provision`. Use it after
+new memberships have been created. It uses all stored role mappings. The command
 performs no migration or enrollment and emits one JSON object keyed by
 membership ID, with the observed person version, projected role IDs and
 the permission keys found only locally or only in midPoint. Compare before
@@ -166,9 +170,8 @@ organization when relying on this policy and always rereads the person.
 Changes invalidate the observation.
 
 A final locked local read intersects the observed role IDs with
-the active member's current roles. MidPoint can remove projected access or
-restore an existing entitlement within that limit. It cannot grant new
-local privileges. Ownership stays with the verified local primary owner.
+the active member's current roles. The default observer can only narrow
+access within that limit. Ownership stays with the verified local primary owner.
 
 These reads feed the organization picker, identity review, SCIM membership,
 role counts, HTTP membership checks and gRPC membership and permission
@@ -186,7 +189,33 @@ startup before requests are served. Restore the original configuration
 to recover. To reset the pilot, discard the disposable database. Do not
 reuse a local role set as a rollback source after native revocation.
 
-There is no production write dispatcher or automatic synchronization.
+### Reconcile reviewed memberships
+
+To enable local writes for a person, put the exact reviewed pair in
+`bindings.provision` only. For a new member, use the canonical Marty
+principal UUID and an unused member UUID. The observer never guesses an
+identity from an email, links a login or sends a command to midPoint.
+Include each approved custom role for the organization in `bindings.roles`.
+The service rejects duplicate targets, overlapping observation and
+provisioning entries, and targets without a reviewed role set.
+
+The development service runs one sequential pass on startup and waits
+60 seconds between passes. An effective organization membership plus at
+least one verified role can create a member. An existing active member
+can gain or lose reviewed roles, including the last one. Confirmed loss
+of organization membership or a disabled person clears roles and
+deactivates the member. Inactive members, owners and members with roles
+outside the reviewed set require operator review. There is no automatic
+reactivation, including after a staged revocation.
+
+Each pass checks the person twice and compares the local membership
+again under lock. A changed snapshot, ambiguous response or failed read
+defers that member while live authorization still requires a successful
+projection. Membership, role changes, system audit and outbox messages
+commit together. Replays produce no duplicate events. Cache invalidation
+follows commit. Removing a target stops reconciliation on restart and
+does not revoke stored roles. Revoke in midPoint and confirm the result
+before removing a target. Keep the original tenant pins in place.
 
 ## Retained mapping checkpoint
 
@@ -303,10 +332,9 @@ original configuration rather than copying vendor documentation.
    Verify account switching, tenant isolation, accessibility and owner
    protection. The disposable registration test uses a local password
    and redirected mail.
-2. Provision new memberships from reviewed identities, reconcile effective
-   grants and connect native decisions to durable local authorization.
-   Cover every protected write, cache invalidation, revocation races,
-   restart, retries and audit. Ambiguous outcomes must remain fenced.
+2. Qualify provisioning under concurrent native changes and service restarts.
+   Exercise every protected write, cache invalidation failure and revocation
+   race. Review recovery of disabled memberships and ambiguous decisions.
 3. Migrate existing API and SCIM consumers or preserve their contracts
    through the Organization service. Retire remaining local writers only
    after equivalent behavior is available with one lifecycle authority.

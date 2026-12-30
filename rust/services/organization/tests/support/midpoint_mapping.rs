@@ -165,6 +165,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     };
     use mmf_data::MemoryCache;
     use serde_json::json;
+    use sqlx::{postgres::PgTransactionManager, TransactionManager};
     use std::{collections::BTreeSet, sync::Arc};
     use tokio::sync::RwLock;
 
@@ -289,7 +290,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         Arc::new(MemoryCache::default()),
         Arc::new(MemoryCache::default()),
     );
-    let local = OrganizationApplication::new(store.clone(), cache).unwrap();
+    let local = OrganizationApplication::new(store.clone(), cache.clone()).unwrap();
     let pilot = |orgs| {
         local
             .clone()
@@ -317,6 +318,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
             role_id: role_a,
             remote_role: remote_a,
         }],
+        ..MidpointBindings::default()
     };
     let mut startup = store.begin_transaction().await.unwrap();
     one.pin_midpoint_directory(&mut startup, &bindings)
@@ -357,6 +359,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
             organization_id: tenant,
             ..bindings.roles[0]
         }],
+        ..MidpointBindings::default()
     };
     let mut failed = store.begin_transaction().await.unwrap();
     assert!(pilot(vec![tenant])
@@ -504,6 +507,86 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         compare(a, member_a).await.unwrap().projected_roles,
         first.projected_roles
     );
+    // Keep the immutable pilot pin local to this test. All reconciliation
+    // transactions on this single connection run as nested savepoints.
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let isolated = PostgresOrganizationStore::new(pool.clone());
+    let writer = OrganizationApplication::new(isolated.clone(), cache)
+        .unwrap()
+        .with_midpoint_directory(OrganizationEnvironment::Test, vec![a], observer())
+        .unwrap();
+    writer.outbox().migrate().await.unwrap();
+    PgTransactionManager::begin(&mut *pool.acquire().await.unwrap(), None)
+        .await
+        .unwrap();
+    bindings.memberships[0].remote_person = person;
+    bindings.provision.push(bindings.memberships[0]);
+    let mut tx = isolated.begin_transaction().await.unwrap();
+    assert!(writer
+        .pin_midpoint_directory(&mut tx, &bindings)
+        .await
+        .is_err());
+    tx.rollback().await.unwrap();
+    bindings.memberships.clear();
+    isolated.delete_member(member_a).await.unwrap();
+    let mut tx = isolated.begin_transaction().await.unwrap();
+    let targets = writer
+        .pin_midpoint_directory(&mut tx, &bindings)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let target = &targets[0];
+    let active = user.read().await.clone();
+    user.write().await["user"]["roleMembershipRef"] = json!([parent(org_a)]);
+    assert!(target.reconcile().await.is_err());
+    assert!(isolated.member_by_id(member_a).await.unwrap().is_none());
+    *user.write().await = active.clone();
+    assert!(target.reconcile().await.unwrap().value);
+    assert!(!target.reconcile().await.unwrap().value);
+    let added = isolated.member_by_id(member_a).await.unwrap().unwrap();
+    assert_eq!(added.user_id, user_id);
+    assert_eq!(added.roles[0].id, role_a);
+    {
+        let mut snapshot = user.write().await;
+        snapshot["user"]["assignment"].as_array_mut().unwrap().pop();
+        snapshot["user"]["roleMembershipRef"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+    }
+    assert!(target.reconcile().await.unwrap().value);
+    assert!(isolated.roles_for_member(member_a).await.unwrap().is_empty());
+    *user.write().await = active.clone();
+    assert!(target.reconcile().await.unwrap().value);
+    user.write().await["user"]["activation"]["effectiveStatus"] = json!("disabled");
+    assert!(target.reconcile().await.unwrap().value);
+    let removed = isolated.member_by_id(member_a).await.unwrap().unwrap();
+    assert_eq!(removed.status, MemberStatus::Deactivated);
+    assert!(removed.roles.is_empty());
+    *user.write().await = active;
+    assert!(!target.reconcile().await.unwrap().value);
+    assert_eq!(isolated.member_by_id(member_a).await.unwrap().unwrap(), removed);
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM organization_service.audit_events
+                 WHERE organization_id=$1 AND actor_type='system' AND actor_id=$2),
+                (SELECT count(*) FROM mmf_messaging.outbox_messages
+                 WHERE source_service='organization' AND tenant_id=$3)",
+    )
+    .bind(a)
+    .bind(format!("midpoint:{instance}"))
+    .bind(a.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // Addition, role loss, role restoration, role loss and deactivation.
+    assert_eq!(counts, (5, 5));
+    PgTransactionManager::rollback(&mut *pool.acquire().await.unwrap())
+        .await
+        .unwrap();
     user.write().await["user"]["activation"]["effectiveStatus"] = json!("disabled");
     assert!(directory.get_membership(&user_id, b).await.is_err());
     assert!(directory.get_member(b, member_b).await.unwrap().is_none());

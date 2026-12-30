@@ -24,6 +24,7 @@ use crate::domain::{
 };
 use crate::events::{OrganizationEvent, OrganizationEventError, OrganizationEventKind};
 use crate::midpoint_mapping::MidpointBindings;
+use crate::midpoint_reconciliation::provisioning::MidpointProvisioning;
 use crate::migration::{migrate_organization_schema, OrganizationMigrationError};
 use crate::postgres::{PostgresOrganizationStore, RepositoryError};
 
@@ -379,20 +380,20 @@ impl OrganizationApplication {
 
     pub async fn initialize(&self) -> Result<(), OrganizationApplicationError> {
         self.initialize_with_midpoint_bindings(&MidpointBindings::default())
-            .await
+            .await?;
+        Ok(())
     }
 
     pub async fn initialize_with_midpoint_bindings(
         &self,
         bindings: &MidpointBindings,
-    ) -> Result<(), OrganizationApplicationError> {
+    ) -> Result<Vec<MidpointProvisioning<'_>>, OrganizationApplicationError> {
         migrate_organization_schema(self.store.pool()).await?;
         self.outbox.migrate().await?;
         let mut transaction = self.store.begin_transaction().await?;
-        self.pin_midpoint_directory(&mut transaction, bindings)
-            .await?;
+        let targets = self.pin_midpoint_directory(&mut transaction, bindings).await?;
         transaction.commit().await.map_err(RepositoryError::from)?;
-        Ok(())
+        Ok(targets)
     }
 
     pub async fn create_organization(
@@ -1582,7 +1583,7 @@ fn validate_owner_roles(
     }
 }
 
-fn member_added_event(
+pub(crate) fn member_added_event(
     member: &Member,
     now: OffsetDateTime,
 ) -> Result<OrganizationEvent, OrganizationEventError> {

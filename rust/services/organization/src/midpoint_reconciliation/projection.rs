@@ -9,7 +9,7 @@ use std::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{Activation, Reference, User, UserResponse};
+use super::{provisioning::MidpointProvisioning, Activation, Reference, User, UserResponse};
 use crate::{
     locked_membership,
     midpoint::MidpointClient,
@@ -98,28 +98,29 @@ impl User {
         }
     }
 
-    fn verify_scope(&self, person: Uuid, org: Uuid) -> Result<(), Error> {
+    // Distinguish explicit loss of scope from a partial or ambiguous answer.
+    fn in_scope(&self, person: Uuid, org: Uuid) -> Result<bool, Error> {
         self.validate(person).map_err(|_| Error::Unverified)?;
-        if self
-            .activation
-            .as_ref()
-            .is_none_or(|a| a.effective_status != "enabled")
-            || !self.effective_assignment(org, "OrgType", None)?
-            || !self
-                .parent_org_ref
-                .iter()
-                .any(|r| r.oid == org && r.ordinary("OrgType"))
-        {
-            return Err(Error::Unverified);
+        match self.activation.as_ref().map(|a| a.effective_status.as_str()) {
+            Some("disabled") => return Ok(false),
+            Some("enabled") => {}
+            _ => return Err(Error::Unverified),
         }
-        Ok(())
+        let assigned = self.effective_assignment(org, "OrgType", None)?;
+        let mut parents = self.parent_org_ref.iter().filter(|r| r.oid == org);
+        match (assigned, parents.next(), parents.next()) {
+            (true, Some(r), None) if r.ordinary("OrgType") => Ok(true),
+            (false, None, None) => Ok(false),
+            _ => Err(Error::Unverified),
+        }
     }
 }
 
-fn binding_error(error: Error) -> AppError {
+pub(super) fn binding_error(error: Error) -> AppError {
     match error {
         Error::Repository(error) => AppError::Repository(error),
         Error::Storage(error) => AppError::Repository(error.into()),
+        Error::Observation(_) => AppError::DirectoryUnavailable,
         _ => AppError::InvalidCommand("unverified or conflicting midPoint binding"),
     }
 }
@@ -157,7 +158,7 @@ impl OrganizationApplication {
         &self,
         transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         bindings: &MidpointBindings,
-    ) -> Result<(), AppError> {
+    ) -> Result<Vec<MidpointProvisioning<'_>>, AppError> {
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(crate::migration::ADVISORY_LOCK_ID)
             .execute(&mut **transaction)
@@ -191,6 +192,9 @@ impl OrganizationApplication {
                 .await
                 .map_err(binding_error)?;
         }
+        let targets = self
+            .prepare_midpoint_provisioning(transaction, bindings)
+            .await?;
         for role in &bindings.roles {
             if !accepts(role.organization_id, role.instance_id) {
                 return Err(AppError::InvalidCommand("invalid midPoint role scope"));
@@ -217,7 +221,7 @@ impl OrganizationApplication {
             .await
             .map_err(RepositoryError::from)?;
         }
-        Ok(())
+        Ok(targets)
     }
 
     /// Operator diagnostic for the exact retained pairs in the input.
@@ -226,11 +230,11 @@ impl OrganizationApplication {
         &self,
         bindings: &MidpointBindings,
     ) -> Result<BTreeMap<Uuid, MidpointPermissionComparison>, Error> {
-        if bindings.memberships.is_empty() {
+        if bindings.memberships.is_empty() && bindings.provision.is_empty() {
             return Err(Error::Invalid);
         }
         let mut reports = BTreeMap::new();
-        for m in &bindings.memberships {
+        for m in bindings.memberships.iter().chain(&bindings.provision) {
             let client = self
                 .native_directory(m.organization_id)
                 .filter(|client| client.instance_id() == m.instance_id)
@@ -323,7 +327,95 @@ impl OrganizationApplication {
     }
 }
 
+pub(super) struct Observation {
+    pub(super) version: String,
+    pub(super) active: bool,
+    pub(super) projected: Vec<Uuid>,
+    inherited: Option<Uuid>,
+}
+
 impl PostgresOrganizationStore {
+    pub(super) async fn observe_midpoint(
+        &self,
+        client: &MidpointClient,
+        organization_id: Uuid,
+        org: Uuid,
+        person: Uuid,
+    ) -> Result<Observation, Error> {
+        let bindings: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT remote_oid,role_id FROM organization_service.midpoint_object_mappings
+             WHERE instance_id=$1 AND role_organization_id=$2 ORDER BY remote_oid",
+        )
+        .bind(client.instance_id())
+        .bind(organization_id)
+        .fetch_all(self.pool())
+        .await?;
+        if bindings.is_empty() {
+            return Err(Error::NotMapped);
+        }
+        let tenant: OrgResponse = client.get("orgs", org).await?;
+        tenant.org.verify(org)?;
+        let user = client.get::<UserResponse>("users", person).await?.user;
+        let active = user.in_scope(person, org)?;
+        let default_role = tenant
+            .org
+            .default_role()
+            .filter(|oid| user.matching(*oid).is_empty());
+        let mut inherited = None;
+        let mut projected = Vec::new();
+        for (oid, local) in bindings {
+            if !active || !user.effective_assignment(oid, "RoleType", default_role)? {
+                continue;
+            }
+            if default_role == Some(oid) {
+                inherited = Some(local);
+            }
+            let role = client.get::<RoleResponse>("roles", oid).await?.role;
+            role.verify(oid)?;
+            if !matches!(role.parent_org_ref.as_slice(), [r] if r.oid == org && r.ordinary("OrgType"))
+            {
+                return Err(Error::Unverified);
+            }
+            projected.push(local);
+        }
+        // Check the organization again only when its policy contributed a role.
+        if inherited.is_some() && client.get::<OrgResponse>("orgs", org).await?.org != tenant.org {
+            return Err(Error::Unverified);
+        }
+        // A concurrent assignment change invalidates the whole observation.
+        let latest = client.get::<UserResponse>("users", person).await?.user;
+        if user != latest {
+            return Err(Error::Unverified);
+        }
+        Ok(Observation {
+            version: user.version,
+            active,
+            projected,
+            inherited,
+        })
+    }
+
+    pub(super) async fn verified_roles(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        organization_id: Uuid,
+        observation: &Observation,
+    ) -> Result<Vec<crate::Role>, Error> {
+        let roles = self
+            .roles_by_ids_for_organization_in_transaction(tx, organization_id, &observation.projected)
+            .await?;
+        if roles.len() != observation.projected.len()
+            || roles.iter().any(|r| {
+                r.is_system
+                    || r.name.trim().eq_ignore_ascii_case("owner")
+                    || (observation.inherited == Some(r.id) && !r.is_default_for_new_members)
+            })
+        {
+            return Err(Error::Unverified);
+        }
+        Ok(roles)
+    }
+
     /// Compare only operator-bound roles for one active, non-owner member.
     /// No database transaction spans HTTP. The final local read rechecks
     /// membership under the same locks as an authorized organization write.
@@ -352,50 +444,10 @@ impl PostgresOrganizationStore {
         if status != "active" {
             return Err(Error::Unverified);
         }
-        let bindings: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT remote_oid,role_id FROM organization_service.midpoint_object_mappings
-             WHERE instance_id=$1 AND role_organization_id=$2 ORDER BY remote_oid",
-        )
-        .bind(client.instance_id())
-        .bind(organization_id)
-        .fetch_all(self.pool())
-        .await?;
-        if bindings.is_empty() {
-            return Err(Error::NotMapped);
-        }
-        let tenant: OrgResponse = client.get("orgs", org).await?;
-        tenant.org.verify(org)?;
-        let user = client.get::<UserResponse>("users", person).await?.user;
-        user.verify_scope(person, org)?;
-        let default_role = tenant
-            .org
-            .default_role()
-            .filter(|oid| user.matching(*oid).is_empty());
-        let mut inherited = None;
-        let mut projected = Vec::new();
-        for (oid, local) in bindings {
-            if !user.effective_assignment(oid, "RoleType", default_role)? {
-                continue;
-            }
-            if default_role == Some(oid) {
-                inherited = Some(local);
-            }
-            let role = client.get::<RoleResponse>("roles", oid).await?.role;
-            role.verify(oid)?;
-            if !matches!(role.parent_org_ref.as_slice(), [r] if r.oid == org && r.ordinary("OrgType"))
-            {
-                return Err(Error::Unverified);
-            }
-            projected.push(local);
-        }
-        // Check the organization again only when its policy contributed a role.
-        if inherited.is_some() && client.get::<OrgResponse>("orgs", org).await?.org != tenant.org {
-            return Err(Error::Unverified);
-        }
-        // A concurrent assignment change invalidates the whole observation.
-        let latest = client.get::<UserResponse>("users", person).await?.user;
-        latest.verify_scope(person, org)?;
-        if user != latest {
+        let observation = self
+            .observe_midpoint(client, organization_id, org, person)
+            .await?;
+        if !observation.active {
             return Err(Error::Unverified);
         }
         let mut tx = self.pool().begin().await?;
@@ -417,25 +469,16 @@ impl PostgresOrganizationStore {
             .ok_or(Error::Unverified)?;
         let current = member.effective_permissions();
         let roles = self
-            .roles_by_ids_for_organization_in_transaction(&mut tx, organization_id, &projected)
+            .verified_roles(&mut tx, organization_id, &observation)
             .await?;
-        if roles.len() != projected.len()
-            || roles.iter().any(|r| {
-                r.is_system
-                    || r.name.trim().eq_ignore_ascii_case("owner")
-                    || (inherited == Some(r.id) && !r.is_default_for_new_members)
-            })
-        {
-            return Err(Error::Unverified);
-        }
         let candidate: BTreeSet<_> = roles
             .iter()
             .flat_map(crate::Role::permission_keys)
             .collect();
         tx.commit().await?;
         let report = MidpointPermissionComparison {
-            person_version: user.version,
-            projected_roles: projected.into_iter().collect(),
+            person_version: observation.version,
+            projected_roles: observation.projected.into_iter().collect(),
             local_only: current.difference(&candidate).cloned().collect(),
             midpoint_only: candidate.difference(&current).cloned().collect(),
         };
@@ -460,7 +503,9 @@ mod tests {
         });
         let verify = |value| {
             let user: User = serde_json::from_value(value).unwrap();
-            user.verify_scope(person, org)?;
+            if !user.in_scope(person, org)? {
+                return Err(Error::Unverified);
+            }
             user.effective_assignment(role, "RoleType", None)
         };
         assert!(verify(source.clone()).unwrap());
