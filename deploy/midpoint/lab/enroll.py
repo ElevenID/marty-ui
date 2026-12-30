@@ -52,6 +52,8 @@ def delivery():
             check(mail.stdout.count(base) == 1 and ADDRESS in mail.stdout, "unexpected confirmation delivery")
             return match[1], match[0]
         time.sleep(1)
+    print("Delivery shape", [tuple(map(len, pair)) for pair in
+          re.findall(re.escape(base) + r"([^&\s]+)&token=([^\s]+)", mail.stdout)])
     raise SystemExit(f"FAIL: missing registration mail (present={bool(mail.stdout)}, "
                      f"recipient={ADDRESS in mail.stdout}, expected path={base in mail.stdout})")
 
@@ -63,7 +65,7 @@ def register(admin, native):
     try:
         with console["local_page"]() as page:
             page.goto(console["ROOT"] + "registration", wait_until="domcontentloaded")
-            names = page.locator('input[type="text"]:visible')
+            names = page.locator('input[type="text"][aria-label]:visible')
             names.first.fill("River")
             names.nth(1).fill("Example")
             page.locator('input[type="email"]:visible').fill(ADDRESS)
@@ -73,8 +75,20 @@ def register(admin, native):
             for field in fields.all():
                 field.fill(password)
             stage = "submission"
-            page.locator('button[type="submit"]:visible').click()
-            name, link = delivery()
+            button = page.locator('form .btn-primary.login-panel-control:visible')
+            print("Registration controls", names.count(), fields.count(), button.count(),
+                  page.locator('button[type="submit"]:visible').count())
+            fields.last.press("Tab")
+            button.click()
+            try:
+                name, link = delivery()
+            except SystemExit:
+                body = page.locator("body").inner_text().lower()
+                print("Registration feedback", [k for k in ("password", "required", "missing", "error",
+                      "invalid", "characters", "unable", "validation", "name", "policy", "email", "success",
+                      "technical", "register", "value", "failed", "null", "configuration", "unexpected",
+                      "empty", "allowed", "cannot", "required", "no value", "unsatisfied") if k in body])
+                raise
 
         stage = "account lookup"
         status, body = native["post"](admin, "users/search", {"query": {"filter": {"text": f"name = '{name}'"}}})
