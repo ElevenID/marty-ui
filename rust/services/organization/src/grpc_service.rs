@@ -8,18 +8,18 @@ use uuid::Uuid;
 
 use crate::{
     organization_proto::{
-        organization_service_server::OrganizationService,
-        CreateOrganizationRequest, GetMemberPermissionsRequest, GetMemberPermissionsResponse,
-        GetMemberRequest, GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse,
-        ListMembersRequest, ListMembersResponse, ListOrganizationsRequest,
-        ListOrganizationsResponse, MemberResponse, OrganizationResponse,
-        RecordExternalOidcOwnershipEvidenceRequest, RecordExternalOidcOwnershipEvidenceResponse,
-        ResolveExternalOidcPrincipalRequest,
-        ResolveExternalOidcPrincipalResponse, RoleSummary,
-        UpdateOrganizationRequest, ValidateApiKeyRequest, ValidateApiKeyResponse,
+        organization_service_server::OrganizationService, CreateOrganizationRequest,
+        GetMemberPermissionsRequest, GetMemberPermissionsResponse, GetMemberRequest,
+        GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse, ListMembersRequest,
+        ListMembersResponse, ListOrganizationsRequest, ListOrganizationsResponse, MemberResponse,
+        OrganizationResponse, RecordExternalOidcOwnershipEvidenceRequest,
+        RecordExternalOidcOwnershipEvidenceResponse, ResolveExternalOidcPrincipalRequest,
+        ResolveExternalOidcPrincipalResponse, RoleSummary, UpdateOrganizationRequest,
+        ValidateApiKeyRequest, ValidateApiKeyResponse,
     },
-    CreateOrganizationCommand, JoinMechanism, Member, Organization,
-    OrganizationApplication, OrganizationApplicationError, OrganizationType, UpdateOrganizationCommand, UpdateOrganizationPatch,
+    CreateOrganizationCommand, JoinMechanism, Member, Organization, OrganizationApplication,
+    OrganizationApplicationError, OrganizationType, UpdateOrganizationCommand,
+    UpdateOrganizationPatch,
 };
 
 pub const ORGANIZATION_GRPC_METHODS: &[&str] = &[

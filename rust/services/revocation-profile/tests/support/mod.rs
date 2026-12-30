@@ -1,9 +1,9 @@
 use marty_revocation_profile::organization_proto::{
     organization_service_server::{OrganizationService, OrganizationServiceServer},
-    CreateOrganizationRequest, GetMemberPermissionsRequest,
-    GetMemberPermissionsResponse, GetMemberRequest, GetOrganizationRequest, HealthCheckRequest,
-    HealthCheckResponse, ListMembersRequest, ListMembersResponse, ListOrganizationsRequest,
-    ListOrganizationsResponse, MemberResponse, OrganizationResponse, UpdateOrganizationRequest, ValidateApiKeyRequest,
+    CreateOrganizationRequest, GetMemberPermissionsRequest, GetMemberPermissionsResponse,
+    GetMemberRequest, GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse,
+    ListMembersRequest, ListMembersResponse, ListOrganizationsRequest, ListOrganizationsResponse,
+    MemberResponse, OrganizationResponse, UpdateOrganizationRequest, ValidateApiKeyRequest,
     ValidateApiKeyResponse,
 };
 use tokio::{net::TcpListener, sync::oneshot};

@@ -9,10 +9,9 @@ use marty_organization::{
     organization_core_router,
     organization_proto::organization_service_server::OrganizationServiceServer,
     postgres::PostgresOrganizationStore,
-    reconcile_organization_startup, EventStreamTransport,
-    OrganizationApplication, OrganizationCache, OrganizationDependency, OrganizationGrpcService,
-    OrganizationHttpState, OrganizationRuntime, OrganizationServiceConfig,
-    ORGANIZATION_CEDAR_SCHEMA,
+    reconcile_organization_startup, EventStreamTransport, OrganizationApplication,
+    OrganizationCache, OrganizationDependency, OrganizationGrpcService, OrganizationHttpState,
+    OrganizationRuntime, OrganizationServiceConfig, ORGANIZATION_CEDAR_SCHEMA,
 };
 use mmf_data::{CacheBackend, CacheConfig, RedisCache};
 use mmf_messaging::{run_outbox_dispatcher, MessageTransport};
