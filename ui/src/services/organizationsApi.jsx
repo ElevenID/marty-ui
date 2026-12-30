@@ -112,61 +112,6 @@ export async function joinOrganization(organizationId) {
 }
 
 /**
- * Validate an invitation token.
- * Public endpoint (no auth required).
- * @param {string} token - Invitation token/code
- * @returns {Promise<Object>} - Validation details
- */
-export async function validateOrganizationInvitation(token) {
-  const encoded = encodeURIComponent(token);
-  try {
-    return await get(`${BASE_PATH}/invitations/validate?token=${encoded}`);
-  } catch (error) {
-    const status = error?.status;
-    // Compatibility fallback for environments still serving legacy invite endpoints
-    if (status === 404 || status === 502 || status === 503 || status === 504) {
-      try {
-        return await validateJoinCode(token);
-      } catch {
-        try {
-          return await get(`/api/invitations/validate?token=${encoded}`);
-        } catch {
-          return get(`/api/onboarding/invitations/validate?token=${encoded}`);
-        }
-      }
-    }
-    throw error;
-  }
-}
-
-/**
- * Accept an invitation token.
- * Requires authenticated session.
- * @param {string} token - Invitation token/code
- * @returns {Promise<Object>} - Acceptance details
- */
-export async function acceptOrganizationInvitation(token) {
-  try {
-    return await post(`${BASE_PATH}/invitations/accept`, { token });
-  } catch (error) {
-    const status = error?.status;
-    // Compatibility fallback for environments still serving legacy invite endpoints
-    if (status === 404 || status === 502 || status === 503 || status === 504) {
-      try {
-        return await joinByCode(token);
-      } catch {
-        try {
-          return await post('/api/invitations/accept', { token });
-        } catch {
-          return post('/api/onboarding/invitations/accept', { token });
-        }
-      }
-    }
-    throw error;
-  }
-}
-
-/**
  * Update organization details
  * @param {string} organizationId - Organization ID
  * @param {Object} updates - Fields to update
@@ -226,8 +171,6 @@ export default {
   validateJoinCode,
   joinByCode,
   joinOrganization,
-  validateOrganizationInvitation,
-  acceptOrganizationInvitation,
   updateOrganization,
   getOrganizationDefaults,
   updateOrganizationDefaults,

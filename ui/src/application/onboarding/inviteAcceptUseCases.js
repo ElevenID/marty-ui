@@ -1,68 +1,18 @@
-import { getErrorMessage } from '../../services/api';
-import {
-  getInviteAcceptErrorText,
-  resolveInviteAcceptEntry,
-  resolveInviteAcceptSuccess,
-  resolveInviteAcceptValidation,
-} from './inviteAcceptFlow';
+import { JOIN_ORGANIZATION_INVITE_STATES } from './inviteAcceptFlow';
+import { getJoinOrganizationErrorText } from './joinOrganizationFlow';
 
-export async function loadInviteAcceptInvitation({
-  token,
-  isAuthenticated,
-  validateOrganizationInvitation,
-  getErrorMessageFn = getErrorMessage,
-}) {
-  const entry = resolveInviteAcceptEntry({ token, isAuthenticated });
-
-  if (!entry.shouldValidate) {
-    return {
-      state: entry.state,
-      invitation: null,
-      error: entry.error,
-      redirectTo: entry.redirectTo,
-    };
-  }
-
+export async function validateJoinOrganizationInvitation({ inviteToken, validateJoinCode, getErrorMessage }) {
   try {
-    const invitation = await validateOrganizationInvitation(token);
-    const result = resolveInviteAcceptValidation({ invitation, isAuthenticated });
-    return {
-      state: result.state,
-      invitation: result.invitation,
-      error: result.error,
-      redirectTo: null,
-    };
+    const invitation = await validateJoinCode(inviteToken);
+    if (invitation?.valid !== true || invitation.expired || !invitation.organization_id) {
+      throw new Error(invitation?.message || 'Invitation is invalid or expired');
+    }
+    return { inviteState: JOIN_ORGANIZATION_INVITE_STATES.VALID, invitation, error: null };
   } catch (error) {
     return {
-      state: 'error',
+      inviteState: JOIN_ORGANIZATION_INVITE_STATES.ERROR,
       invitation: null,
-      error: getInviteAcceptErrorText(error, getErrorMessageFn, 'Failed to validate invitation'),
-      redirectTo: null,
-    };
-  }
-}
-
-export async function submitInviteAcceptInvitation({
-  token,
-  invitation,
-  acceptOrganizationInvitation,
-  getErrorMessageFn = getErrorMessage,
-}) {
-  try {
-    const acceptedInvitation = await acceptOrganizationInvitation(token);
-    const result = resolveInviteAcceptSuccess({ invitation, acceptedInvitation });
-    return {
-      state: result.state,
-      invitation: result.invitation,
-      error: result.error,
-      redirectTo: result.redirectTo,
-    };
-  } catch (error) {
-    return {
-      state: 'error',
-      invitation,
-      error: getInviteAcceptErrorText(error, getErrorMessageFn, 'Failed to accept invitation'),
-      redirectTo: null,
+      error: getJoinOrganizationErrorText(error, getErrorMessage, 'Failed to validate invitation'),
     };
   }
 }
