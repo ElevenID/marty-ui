@@ -183,7 +183,9 @@ impl OrganizationApplication {
         };
         for member in &bindings.memberships {
             if !accepts(member.organization_id, member.instance_id) {
-                return Err(AppError::InvalidCommand("invalid midPoint membership scope"));
+                return Err(AppError::InvalidCommand(
+                    "invalid midPoint membership scope",
+                ));
             }
             PostgresOrganizationStore::bind_membership(transaction, *member)
                 .await
@@ -242,7 +244,12 @@ impl OrganizationApplication {
             }
             let report = self
                 .store
-                .compare_midpoint_permissions(client, m.organization_id, m.member_id, m.principal_id)
+                .compare_midpoint_permissions(
+                    client,
+                    m.organization_id,
+                    m.member_id,
+                    m.principal_id,
+                )
                 .await?;
             reports.insert(m.member_id, report);
         }

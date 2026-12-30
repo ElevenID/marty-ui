@@ -376,7 +376,10 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let client = observer();
     let compare = |org, member| store.compare_midpoint_permissions(&client, org, member, principal);
     let first = compare(a, member_a).await.unwrap();
-    let reports = directory.compare_midpoint_bindings(&bindings).await.unwrap();
+    let reports = directory
+        .compare_midpoint_bindings(&bindings)
+        .await
+        .unwrap();
     assert_eq!(reports[&member_a], first);
     bindings.memberships[0].remote_person = Uuid::new_v4();
     assert!(matches!(
