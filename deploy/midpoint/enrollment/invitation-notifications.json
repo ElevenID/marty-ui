@@ -9,20 +9,20 @@
           "operation": "add",
           "status": "success",
           "expressionFilter": {
-            "script": { "code": "def user = event.focusContext.objectNew?.asObjectable()\nreturn user?.lifecycleState == 'draft' && user.subtype.contains('marty-enrollment') && user.emailAddress != null" }
+            "script": { "code": "requestee.lifecycleState == 'draft' && 'marty-enrollment' in requestee.subtype && has(requestee.emailAddress)" }
           },
-          "recipientExpression": { "script": { "code": "event.focusContext.objectNew.asObjectable().emailAddress" } },
+          "recipientExpression": { "script": { "code": "requestee.emailAddress" } },
           "bodyExpression": {
-            "script": { "code": "def link = midpoint.createInvitationLink(event.focusContext.objectNew.asObjectable())\nif (!link) throw new IllegalStateException('Cannot create an invitation')\nreturn 'Complete your account registration within ten minutes.\\n' + link" }
+            "script": { "language": "http://midpoint.evolveum.com/xml/ns/public/expression/language#Groovy", "code": "def link = midpoint.createInvitationLink(requestee)\nif (!link) throw new IllegalStateException('Cannot create an invitation')\nreturn 'Complete your account registration within ten minutes.\\n' + link" }
           },
           "transport": "mail"
         },
         "userRegistrationNotifier": {
           "name": "Marty registration confirmation",
           "expressionFilter": {
-            "script": { "code": "def user = event.focusContext.objectNew?.asObjectable()\nreturn user?.lifecycleState == 'proposed' && user.subtype.contains('marty-enrollment')" }
+            "script": { "code": "requestee.lifecycleState == 'proposed' && 'marty-enrollment' in requestee.subtype && has(requestee.emailAddress)" }
           },
-          "recipientExpression": { "script": { "code": "event.focusContext.objectNew.asObjectable().emailAddress" } },
+          "recipientExpression": { "script": { "code": "requestee.emailAddress" } },
           "confirmationMethod": "link",
           "transport": "mail"
         }

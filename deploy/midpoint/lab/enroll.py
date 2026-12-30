@@ -58,8 +58,16 @@ def delivery(path, user):
                "Could not create invitation", "Could not save nonce", "Transport", "MessagingException",
                "SchemaException", "SecurityViolationException", "ConfigurationException", "Cannot create an invitation",
                "ClassCastException", "GroovyRuntimeException", "NullPointerException", "No recipient",
-               "UnsupportedOperationException", "IllegalArgumentException", "ScriptExecutionException"]
-    print("Enrollment diagnostics", [k for k in markers if k in log.stdout + log.stderr])
+               "UnsupportedOperationException", "IllegalArgumentException", "ScriptExecutionException",
+               "forbidden", "not allowed", "denied", "prohibited", "not supported", "not found", "profile",
+               "language", "Groovy", "MEL", "undeclared", "invalid", "unknown", "parse", "no such", "evaluation",
+               "requestee", "filter", "Filter", "recipient", "body", "compilation", "compile", "event",
+               "conversion", "no matching", "ExpressionSyntaxException", "syntax", "subtype", "lifecycleState",
+               "createInvitationLink", "emailAddress", "Unsupported", "null value", "Cannot convert", "Unrecognized",
+               "org.codehaus", "CelValidationException", "ScriptException", "for evaluator", "safety"]
+    for line in (log.stdout + log.stderr).splitlines():
+        if "ExpressionEvaluationException" in line or "Caused by:" in line or "ERROR" in line:
+            print("Enrollment diagnostics", [k for k in markers if k in line])
     raise SystemExit(f"FAIL: missing {path} delivery (mail present={bool(mail.stdout)}, "
                      f"recipient present={'applicant@example.invalid' in mail.stdout}, "
                      f"expected path present={base in mail.stdout})")
