@@ -51,6 +51,15 @@ def delivery(path, user):
                   "unexpected enrollment delivery")
             return links[0]
         time.sleep(1)
+    log = subprocess.run(["docker", "logs", "--tail", "500", os.environ["MIDPOINT_LAB_CONTAINER"]],
+                         text=True, capture_output=True, timeout=5)
+    markers = ["SimpleUserNotifier", "RegistrationConfirmationNotifier", "ExpressionEvaluationException",
+               "MissingMethodException", "MissingPropertyException", "IllegalStateException",
+               "Could not create invitation", "Could not save nonce", "Transport", "MessagingException",
+               "SchemaException", "SecurityViolationException", "ConfigurationException", "Cannot create an invitation",
+               "ClassCastException", "GroovyRuntimeException", "NullPointerException", "No recipient",
+               "UnsupportedOperationException", "IllegalArgumentException", "ScriptExecutionException"]
+    print("Enrollment diagnostics", [k for k in markers if k in log.stdout + log.stderr])
     raise SystemExit(f"FAIL: missing {path} delivery (mail present={bool(mail.stdout)}, "
                      f"recipient present={'applicant@example.invalid' in mail.stdout}, "
                      f"expected path present={base in mail.stdout})")
@@ -63,6 +72,8 @@ def activate(admin, native, applicant):
             check(not any(person.get(key) for key in ("assignment", "roleMembershipRef", "parentOrgRef")),
                   "registration cannot grant roles or memberships")
             if person.get("lifecycleState") == expected:
+                print("Enrollment marker and mail code present", "marty-enrollment" in person.get("subtype", []),
+                      bool(person.get("credentials", {}).get("nonce")))
                 check(person.get("emailAddress") == "applicant@example.invalid",
                       "changed enrollment recipient")
                 enabled = person.get("activation", {}).get("effectiveStatus") == "enabled"
