@@ -1,10 +1,7 @@
 use std::collections::HashSet;
 
-use base64::Engine as _;
-use rand::RngCore as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest as _, Sha256};
 use time::Duration;
 use uuid::Uuid;
 
@@ -145,9 +142,11 @@ pub struct Session {
     pub id_token: Option<String>,
     pub refresh_token: Option<String>,
     pub oidc_claims: Option<Value>,
-    /// Trusted account resolution, independent of application IDs or OIDC claims.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub keycloak_subject: Option<String>,
+    pub managed_authentication: Option<crate::ManagedOidcAuthentication>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_registration:
+        Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_authentication: Option<crate::NativeAuthenticationEvidence>,
 }
@@ -179,7 +178,8 @@ impl Session {
             id_token: spec.id_token,
             refresh_token: spec.refresh_token,
             oidc_claims: spec.oidc_claims,
-            keycloak_subject: None,
+            managed_authentication: None,
+            provider_registration: None,
             native_authentication: None,
         }
     }
@@ -223,6 +223,19 @@ pub struct PkceState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authentication_freshness: Option<crate::OidcAuthenticationFreshness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authentication_context: Option<crate::ManagedAuthenticationContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_registration:
+        Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_binding_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assurance: Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssurance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition: Option<crate::ManagedOidcCompositionReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_oidc_admission: Option<crate::ExternalOidcAdmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_proof_origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passkey_enrollment: Option<PasskeyEnrollmentBinding>,
@@ -242,30 +255,32 @@ impl PkceState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PkcePair {
     pub verifier: String,
-    pub challenge: String,
+    pub challenge: oauth2::PkceCodeChallenge,
 }
 
 #[must_use]
 pub fn generate_pkce_pair() -> PkcePair {
-    let verifier = random_urlsafe_token(64);
-    let challenge = pkce_s256_challenge(&verifier);
+    let (challenge, verifier) = oauth2::PkceCodeChallenge::new_random_sha256_len(64);
     PkcePair {
-        verifier,
+        verifier: verifier.secret().clone(),
         challenge,
     }
 }
 
 #[must_use]
-pub fn random_urlsafe_token(byte_count: usize) -> String {
-    let mut bytes = vec![0_u8; byte_count];
-    rand::rng().fill_bytes(&mut bytes);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+pub fn random_urlsafe_token(byte_count: u32) -> String {
+    oauth2::CsrfToken::new_random_len(byte_count)
+        .secret()
+        .clone()
 }
 
 #[must_use]
 pub fn pkce_s256_challenge(verifier: &str) -> String {
-    let digest = Sha256::digest(verifier.as_bytes());
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+    oauth2::PkceCodeChallenge::from_code_verifier_sha256(&oauth2::PkceCodeVerifier::new(
+        verifier.to_owned(),
+    ))
+    .as_str()
+    .to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

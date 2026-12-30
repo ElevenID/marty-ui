@@ -103,7 +103,8 @@ def flow(tmp_path, monkeypatch):
         "contexts": [{"name": "retained-fixture"}], "users": [{"token": "PRIVATE_KUBECONFIG_CANARY"}]}))
     for name in ("openbao-initialization.json", "static.key", "root.token"):
         write(state / name, b"PRIVATE_ROOT_CANARY_NEVER_READ", 0o400)
-    inputs = renewable | set(bootstrap.TOKEN_FILES.values())
+    # The broker bridge token is a scalar preserved during TLS/KMS renewal.
+    inputs = renewable | set(bootstrap.TOKEN_FILES.values()) | {"keycloak_flow_service_token"}
     snapshot = {name: (("PRIVATE_CURRENT_CANARY_" + name).encode(), 0o600) for name in inputs}
     snapshot["workload_identity_ca_cert"] = b"PUBLIC_WORKLOAD_CA_CANARY", 0o444
     snapshot["openbao_tls_ca_cert"] = b"PUBLIC_OPENBAO_CA_CANARY", 0o644

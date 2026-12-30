@@ -1,5 +1,6 @@
 //! Operator-reviewed mappings. Never register a mapping from provider claims.
 
+use serde::Deserialize;
 use sqlx::{Postgres, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
@@ -9,7 +10,26 @@ use crate::{
     postgres::{PostgresOrganizationStore, RepositoryError},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Explicitly reviewed local IDs and remote OIDs. Bindings are reservations,
+/// never membership grants. Only a selected development directory may import.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MidpointBindings {
+    pub memberships: Vec<MidpointMembershipMapping>,
+    pub roles: Vec<MidpointRoleMapping>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MidpointRoleMapping {
+    pub instance_id: Uuid,
+    pub organization_id: Uuid,
+    pub role_id: Uuid,
+    pub remote_role: Uuid,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MidpointMembershipMapping {
     pub instance_id: Uuid,
     pub remote_org: Uuid,
@@ -45,8 +65,17 @@ impl PostgresOrganizationStore {
         &self,
         mapping: MidpointMembershipMapping,
     ) -> Result<(), MidpointMappingError> {
-        validate_mapping(mapping)?;
         let mut tx = self.pool().begin().await?;
+        Self::bind_membership(&mut tx, mapping).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn bind_membership(
+        tx: &mut Transaction<'_, Postgres>,
+        mapping: MidpointMembershipMapping,
+    ) -> Result<(), MidpointMappingError> {
+        validate_mapping(mapping)?;
         let principal = mapping.principal_id.to_string();
         let local: Option<String> = sqlx::query_scalar(
             "SELECT user_id FROM organization_service.members
@@ -55,27 +84,25 @@ impl PostgresOrganizationStore {
         .bind(mapping.member_id)
         .bind(mapping.organization_id)
         .bind(&principal)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         if local.as_deref() != Some(principal.as_str()) {
             return Err(MidpointMappingError::NotMapped);
         }
         reserve_object(
-            &mut tx,
+            tx,
             mapping.instance_id,
             mapping.remote_org,
             Binding::Organization(mapping.organization_id),
         )
         .await?;
         reserve_object(
-            &mut tx,
+            tx,
             mapping.instance_id,
             mapping.remote_person,
             Binding::Person(mapping.principal_id),
         )
-        .await?;
-        tx.commit().await?;
-        Ok(())
+        .await
     }
 
     /// Operator-reviewed OID binding. A name, provider claim or display label
@@ -87,13 +114,34 @@ impl PostgresOrganizationStore {
         role_id: Uuid,
         remote_role: Uuid,
     ) -> Result<(), MidpointMappingError> {
+        let mut tx = self.pool().begin().await?;
+        let mapping = MidpointRoleMapping {
+            instance_id,
+            organization_id,
+            role_id,
+            remote_role,
+        };
+        Self::bind_role(&mut tx, mapping).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn bind_role(
+        tx: &mut Transaction<'_, Postgres>,
+        mapping: MidpointRoleMapping,
+    ) -> Result<(), MidpointMappingError> {
+        let MidpointRoleMapping {
+            instance_id,
+            organization_id,
+            role_id,
+            remote_role,
+        } = mapping;
         if [instance_id, organization_id, role_id, remote_role]
             .iter()
             .any(Uuid::is_nil)
         {
             return Err(MidpointMappingError::Invalid);
         }
-        let mut tx = self.pool().begin().await?;
         let role = sqlx::query_scalar::<_, Uuid>(
             "SELECT r.id FROM organization_service.roles r
              JOIN organization_service.midpoint_object_mappings o
@@ -104,18 +152,16 @@ impl PostgresOrganizationStore {
         .bind(instance_id)
         .bind(organization_id)
         .bind(role_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(MidpointMappingError::NotMapped)?;
         reserve_object(
-            &mut tx,
+            tx,
             instance_id,
             remote_role,
             Binding::Role(role, organization_id),
         )
-        .await?;
-        tx.commit().await?;
-        Ok(())
+        .await
     }
 
     /// Resolve the exact local member and both mappings under one database

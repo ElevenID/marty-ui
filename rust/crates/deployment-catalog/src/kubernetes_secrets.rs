@@ -505,15 +505,18 @@ mod tests {
                 values["MARTY_DB_PASSWORD"]
             )
         );
+        let keycloak = &items
+            .iter()
+            .find(|v| v["metadata"]["name"] == "keycloak-kms")
+            .unwrap()["stringData"];
+        assert_eq!(keycloak.as_object().unwrap().len(), 10);
         assert_eq!(
-            items
-                .iter()
-                .find(|v| v["metadata"]["name"] == "keycloak-kms")
-                .unwrap()["stringData"]
-                .as_object()
-                .unwrap()
-                .len(),
-            8
+            keycloak["keycloak_flow_service_token"],
+            values["KEYCLOAK_FLOW_SERVICE_TOKEN"]
+        );
+        assert_eq!(
+            keycloak["workload_identity_ca_cert"],
+            values["MARTY_WORKLOAD_IDENTITY_CA_CERT"]
         );
         for item in items {
             assert!(!item["stringData"]

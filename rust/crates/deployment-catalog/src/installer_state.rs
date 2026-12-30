@@ -12,6 +12,7 @@ use crate::installer_openbao_owner_transition::{self, Evidence as OpenBaoOwnerEv
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     ffi::CString,
     fs::File,
     io::{Read, Write},
@@ -29,7 +30,7 @@ const JOURNAL: &str = "installation.json";
 const SCHEMA: &str = "elevenid.installer-state/v1";
 pub const PASSWORD_POLICY: &str =
     "length(8) and upperCase(1) and lowerCase(1) and digits(1) and specialChars(1)";
-pub const SCALAR_SECRETS: [&str; 17] = [
+pub const SCALAR_SECRETS: [&str; 18] = [
     "device_registration_gateway_key",
     "device_registration_signing_keys_key",
     "flow_application_event_hmac_key",
@@ -38,6 +39,7 @@ pub const SCALAR_SECRETS: [&str; 17] = [
     "issuance_api_key",
     "keycloak_admin_password",
     "keycloak_db_password",
+    "keycloak_flow_service_token",
     "marty_api_client_secret",
     "marty_db_password",
     "notification_applicant_event_token",
@@ -48,9 +50,10 @@ pub const SCALAR_SECRETS: [&str; 17] = [
     "signing_keys_service_sign_gateway_key",
     "token_hmac_key",
 ];
-pub(crate) const LOCAL_AUTH_SCALAR_SECRETS: [&str; 3] = [
+pub(crate) const LOCAL_AUTH_SCALAR_SECRETS: [&str; 4] = [
     "keycloak_admin_password",
     "keycloak_db_password",
+    "keycloak_flow_service_token",
     "marty_api_client_secret",
 ];
 
@@ -73,6 +76,20 @@ impl Identity {
             )
         {
             return Err("invalid installation identity".into());
+        }
+        Ok(())
+    }
+
+    fn validate_for_scope(&self, scope: &ExecutionScope) -> Result<()> {
+        let ExecutionScope::ManagedAuthOwnerReview(evidence) = scope else {
+            return self.validate();
+        };
+        evidence.validate()?;
+        if !digest_field(&self.source_sha, 40)
+            || self.release_tag != format!("qualification-{}", self.source_sha)
+            || self.inventory_sha256 != format!("sha256:{}", evidence.qualification_inputs_sha256)
+        {
+            return Err("invalid Managed Auth owner review identity".into());
         }
         Ok(())
     }
@@ -176,6 +193,41 @@ pub struct CandidateTestScope {
     pub build_run_id: u64,
     pub build_run_attempt: u64,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedAuthOwnerScope {
+    pub(crate) permit_sha256: String,
+    pub(crate) controller_consumption_sha256: String,
+    pub(crate) context_sha256: String,
+    pub(crate) qualification_inputs_sha256: String,
+    pub(crate) guest_consumption_sha256: String,
+}
+
+fn digest_field(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl ManagedAuthOwnerScope {
+    fn validate(&self) -> Result<()> {
+        if [
+            &self.permit_sha256,
+            &self.controller_consumption_sha256,
+            &self.context_sha256,
+            &self.qualification_inputs_sha256,
+            &self.guest_consumption_sha256,
+        ]
+        .iter()
+        .any(|digest| !digest_field(digest, 64))
+        {
+            return Err("invalid Managed Auth owner review evidence binding".into());
+        }
+        Ok(())
+    }
+}
 #[cfg(feature = "installer-development")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -260,6 +312,7 @@ pub enum ExecutionScope {
     Unclassified,
     AcceptanceOnly(AcceptanceScope),
     CandidateTest(CandidateTestScope),
+    ManagedAuthOwnerReview(ManagedAuthOwnerScope),
     #[cfg(feature = "installer-development")]
     UnsignedDevelopment(UnsignedDevelopmentScope),
 }
@@ -330,7 +383,7 @@ impl Journal {
         format!("marty-install-{}", self.installation_id.simple())
     }
     fn validate(&self) -> Result<()> {
-        self.identity.validate()?;
+        self.identity.validate_for_scope(&self.scope)?;
         if self.feature_profile_sha256.as_ref().is_some_and(|value| {
             self.phase == Phase::Initialized
                 || self.external_postgres_selection_sha256.is_some()
@@ -421,6 +474,19 @@ impl Journal {
                 }
             }
             ExecutionScope::Unclassified => {}
+            ExecutionScope::ManagedAuthOwnerReview(_) => {
+                if self
+                    .runtime
+                    .as_ref()
+                    .is_none_or(|runtime| runtime.profile != RuntimeProfile::Rootless)
+                    || matches!(self.phase, Phase::Provisioned | Phase::Ready)
+                {
+                    return Err(
+                        "Managed Auth owner review requires rootless Provisioning or earlier"
+                            .into(),
+                    );
+                }
+            }
         }
         if !matches!(self.scope, ExecutionScope::Unclassified) && self.phase == Phase::Ready {
             return Err("test execution cannot claim installation Ready".into());
@@ -1485,6 +1551,9 @@ impl InstallerState {
                 "generation-transfer",
                 "application-generation",
                 "organization-bootstrap-output",
+                "managed-auth-output",
+                "managed-auth-inspection",
+                "auth-provider-inputs",
                 "feature-identity-output",
                 "feature-profile-generations",
             ]
@@ -2496,6 +2565,64 @@ impl InstallerState {
         Ok(())
     }
 
+    /// Immutable, individually mounted inputs for the Auth registry owner. The
+    /// enclosing directory remains private; no service receives the directory.
+    /// Auth copies credential inputs into its own private tmpfs before startup.
+    pub(crate) fn stage_auth_provider_inputs(
+        &mut self,
+        values: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<()> {
+        self.require_live_phase(Phase::Provisioning)?;
+        let mut allowed = BTreeSet::from([
+            "oidc-provider-registry.json",
+            "oidc-provider-credentials.json",
+            "native-publishable-key",
+        ]);
+        if matches!(
+            self.journal().execution_scope(),
+            ExecutionScope::ManagedAuthOwnerReview(_)
+        ) {
+            allowed.insert(crate::installer_oidc_registry::REVIEWED_CA);
+        }
+        if values.keys().map(String::as_str).collect::<BTreeSet<_>>() != allowed
+            || values.values().any(|bytes| {
+                bytes.is_empty() || bytes.len() > 65_536 || !bytes.is_ascii() || bytes.contains(&0)
+            })
+        {
+            return Err("invalid managed authentication projection".into());
+        }
+        self.create_private_directory("auth-provider-inputs")?;
+        let output = open_at(
+            &self.directory,
+            &name("auth-provider-inputs"),
+            libc::O_RDONLY | libc::O_DIRECTORY,
+            0,
+        )?;
+        private(&output, true)?;
+        self.poisoned = true;
+        for (entry, bytes) in values {
+            let mut file = open_at(
+                &output,
+                &name(entry),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+                0o600,
+            )?;
+            private(&file, false)?;
+            file.write_all(bytes)
+                .map_err(|_| "cannot stage Auth registry input")?;
+            if unsafe { libc::fchmod(file.as_raw_fd(), 0o444) } != 0 {
+                return Err(error("set Auth input projection mode"));
+            }
+            file.sync_all()
+                .map_err(|_| "cannot persist Auth registry input")?;
+        }
+        output
+            .sync_all()
+            .map_err(|_| "cannot persist Auth registry projection")?;
+        self.poisoned = false;
+        Ok(())
+    }
+
     /// Creates a NEW directory only. Existing empty directories are not adopted.
     /// Failure may leave a private directory requiring explicit inspection.
     pub fn create(path: &Path, identity: Identity) -> Result<Self> {
@@ -2542,6 +2669,31 @@ impl InstallerState {
             identity,
             Some(runtime),
             ExecutionScope::AcceptanceOnly(scope),
+            installation_id,
+        )
+    }
+
+    /// The caller must authenticate the protected stage and controller receipt
+    /// and durably consume the guest nonce before creating this private journal.
+    pub(crate) fn create_managed_auth_owner_review(
+        path: &Path,
+        identity: Identity,
+        runtime: RuntimeBinding,
+        scope: ManagedAuthOwnerScope,
+        installation_id: uuid::Uuid,
+    ) -> Result<Self> {
+        runtime.validate()?;
+        if runtime.profile != RuntimeProfile::Rootless
+            || installation_id.get_version_num() != 4
+            || installation_id.get_variant() != uuid::Variant::RFC4122
+        {
+            return Err("Managed Auth owner review requires the approved rootless target".into());
+        }
+        Self::create_internal(
+            path,
+            identity,
+            Some(runtime),
+            ExecutionScope::ManagedAuthOwnerReview(scope),
             installation_id,
         )
     }
@@ -2597,7 +2749,7 @@ impl InstallerState {
         scope: ExecutionScope,
         installation_id: uuid::Uuid,
     ) -> Result<Self> {
-        identity.validate()?;
+        identity.validate_for_scope(&scope)?;
         let (parent, leaf) = parent(path)?;
         if unsafe { libc::mkdirat(parent.as_raw_fd(), leaf.as_ptr(), 0o700) } != 0 {
             return Err(error("create new installation directory"));
@@ -2746,6 +2898,53 @@ impl InstallerState {
             openbao_creation: None,
         })
     }
+    /// Continue only the retained, completed owner-startup review boundary.
+    /// The caller authenticates the installation-specific grant under the same
+    /// held lock; no fresh resource-creation capability or setup replay is minted.
+    pub(crate) fn continue_managed_auth(
+        inspection: LockedInspection,
+        installation: &Path,
+        identity: &Identity,
+        qualification: bool,
+    ) -> Result<Self> {
+        identity.validate_for_scope(inspection.journal.execution_scope())?;
+        inspection.require_path_binding(installation)?;
+        let expected_scope = if qualification {
+            matches!(
+                inspection.journal.execution_scope(),
+                ExecutionScope::ManagedAuthOwnerReview(_)
+            )
+        } else {
+            matches!(
+                inspection.journal.execution_scope(),
+                ExecutionScope::Unclassified
+            )
+        };
+        if inspection.journal.identity() != identity
+            || inspection.journal.phase() != Phase::Provisioning
+            || !expected_scope
+            || maintenance_started(&inspection.directory)?
+        {
+            return Err(
+                "managed authentication continuation requires its exact fresh review boundary"
+                    .into(),
+            );
+        }
+        crate::installer_managed_auth::require_review_boundary(
+            &inspection,
+            installation,
+            qualification,
+        )?;
+        Ok(Self {
+            directory: inspection.directory,
+            journal: inspection.journal,
+            poisoned: false,
+            creation: None,
+            credential_creation: None,
+            application_creation: None,
+            openbao_creation: None,
+        })
+    }
     pub fn journal(&self) -> &Journal {
         &self.journal
     }
@@ -2758,6 +2957,14 @@ impl InstallerState {
         }
         if next == Phase::Ready && !matches!(self.journal.scope, ExecutionScope::Unclassified) {
             return Err("test execution requires external runtime qualification; installation Ready is not granted".into());
+        }
+        if next == Phase::Provisioned
+            && matches!(
+                self.journal.scope,
+                ExecutionScope::ManagedAuthOwnerReview(_)
+            )
+        {
+            return Err("Managed Auth owner review stops at Provisioning".into());
         }
         if !matches!(
             (self.journal.phase, next),
@@ -3277,6 +3484,72 @@ mod tests {
             &expected
         );
     }
+    #[test]
+    fn owner_review_is_separate_from_release_and_cannot_complete() {
+        let root = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let path = root.path().join("owner-review");
+        let scope = ManagedAuthOwnerScope {
+            permit_sha256: "a".repeat(64),
+            controller_consumption_sha256: "b".repeat(64),
+            context_sha256: "c".repeat(64),
+            qualification_inputs_sha256: "d".repeat(64),
+            guest_consumption_sha256: "e".repeat(64),
+        };
+        let source_sha = "f".repeat(40);
+        let identity = Identity {
+            release_tag: format!("qualification-{source_sha}"),
+            source_sha,
+            inventory_sha256: format!("sha256:{}", scope.qualification_inputs_sha256),
+        };
+        let mut runtime = acceptance_runtime();
+        runtime.profile = RuntimeProfile::Rootless;
+        let uid = unsafe { libc::geteuid() };
+        runtime.docker_host = format!("unix:///run/user/{uid}/docker.sock");
+        let installation_id = uuid::Uuid::new_v4();
+        assert!(
+            InstallerState::create_with_runtime(&path, identity.clone(), runtime.clone()).is_err()
+        );
+        assert!(!path.exists());
+        if uid == 0 {
+            assert!(InstallerState::create_managed_auth_owner_review(
+                &path,
+                identity,
+                runtime,
+                scope,
+                installation_id,
+            )
+            .is_err());
+            assert!(!path.exists());
+            return;
+        }
+        let mut state = InstallerState::create_managed_auth_owner_review(
+            &path,
+            identity.clone(),
+            runtime,
+            scope.clone(),
+            installation_id,
+        )
+        .unwrap();
+        assert_eq!(state.journal().installation_id(), installation_id);
+        assert_eq!(
+            InstallerState::inspect(&path).unwrap().execution_scope(),
+            &ExecutionScope::ManagedAuthOwnerReview(scope)
+        );
+        state.advance(Phase::Verified).unwrap();
+        state.advance(Phase::Provisioning).unwrap();
+        assert!(state.advance(Phase::Provisioned).is_err());
+        assert!(state.advance(Phase::Ready).is_err());
+        drop(state);
+        assert!(InstallerState::resume(&path, &identity).is_err());
+        assert_eq!(
+            InstallerState::inspect(&path).unwrap().phase(),
+            Phase::Provisioning
+        );
+    }
+
     #[test]
     fn public_candidate_test_scope_cannot_resume_or_claim_ready() {
         let root = tempfile::tempdir().unwrap();
@@ -4223,7 +4496,7 @@ mod tests {
             assert!(values.insert(value));
             assert_eq!(std::fs::metadata(file).unwrap().mode() & 0o777, 0o444);
         }
-        assert_eq!(std::fs::read_dir(path.join("secrets")).unwrap().count(), 17);
+        assert_eq!(std::fs::read_dir(path.join("secrets")).unwrap().count(), 18);
         assert_eq!(
             std::fs::metadata(path.join("secrets")).unwrap().mode() & 0o777,
             0o700

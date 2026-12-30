@@ -19,13 +19,13 @@ from installer_candidate_vm_guest_readiness import (
 )
 from installer_candidate_vm_runtime import _same_path
 import installer_candidate_dispatch as dispatch
-from installer_host_probe import command
+from installer_host_probe import command, locked_image_requests
 import installer_release as release
 
 SSH = Path("/usr/bin/ssh")
 
 
-def probe(binding: dict, harness_source_sha: str, *, run=command) -> bytes:
+def probe(binding: dict, harness_source_sha: str, *, image_references=(), run=command) -> bytes:
     """Execute only the exact signed harness probe; return bounded raw stdout."""
     release.require(os.geteuid() == 0 and type(binding) is dict
                     and binding.get("qualified") is False
@@ -38,6 +38,9 @@ def probe(binding: dict, harness_source_sha: str, *, run=command) -> bytes:
     else:
         release.require(not (set(binding) & ROOTLESS_FACT_FIELDS),
                         "VM probe contains an incomplete rootless selection")
+    references = locked_image_requests(image_references)
+    release.require(not references or resource_profile is not None,
+                    "Locked image observation requires a rootless VM binding")
     ssh = binding.get("ssh")
     release.exact(ssh, {"host", "port", "user", "control_dir",
                         "controller_key_sha256", "known_hosts_sha256"},
@@ -75,6 +78,8 @@ def probe(binding: dict, harness_source_sha: str, *, run=command) -> bytes:
         remote = ("exec env -i HOME=/home/" + GUEST_USER
                   + " PATH=/usr/bin:/bin /usr/bin/python3 -I -c "
                   + shlex.quote(code))
+        if references:
+            remote += " " + shlex.join([f"--observe-locked-image={ref}" for ref in references])
         options = dispatch.ssh_options(control_dir / "controller_ed25519",
                                        control_dir / "known_hosts", ssh["port"])
         options.extend(["-o", "HostKeyAlgorithms=ssh-ed25519"])

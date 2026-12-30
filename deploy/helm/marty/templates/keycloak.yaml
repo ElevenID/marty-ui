@@ -170,6 +170,12 @@ spec:
                 configMapKeyRef:
                   name: marty-config
                   key: KEYCLOAK_KMS_KEY_VERSION
+            - name: KEYCLOAK_FLOW_URL
+              value: https://flow:8443
+            - name: KEYCLOAK_FLOW_CA_CERT_FILE
+              value: /run/secrets/workload_identity_ca_cert
+            - name: KEYCLOAK_FLOW_SERVICE_TOKEN_FILE
+              value: /run/secrets/keycloak_flow_service_token
             - name: JAVA_OPTS_APPEND
               value: {{ .Values.keycloak.javaOptsAppend | quote }}
           resources:
@@ -263,7 +269,7 @@ spec:
                 secretKeyRef:
                   name: {{ include "marty.secretName" (dict "root" . "name" "marty-operator") }}
                   key: password
-            {{- range $name := list "KEYCLOAK_ADMIN" "KEYCLOAK_ADMIN_PASSWORD" "MARTY_API_CLIENT_SECRET" "GOOGLE_CLIENT_ID" "GOOGLE_CLIENT_SECRET" "SMTP_PASSWORD" }}
+            {{- range $name := list "KEYCLOAK_ADMIN" "KEYCLOAK_ADMIN_PASSWORD" "MARTY_API_CLIENT_SECRET" "SMTP_PASSWORD" }}
             - name: {{ $name }}
               {{- if and (eq $name "SMTP_PASSWORD") $unauthenticatedSmtp }}
               # A retained mail password must not authenticate a selected relay.

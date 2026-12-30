@@ -115,21 +115,12 @@ describe('ProfilePage', () => {
     vi.unstubAllGlobals();
   });
 
-  it('opens the server-selected native console and explains the remaining-method safeguard', () => {
-    const managementUrl = 'https://identity.example/realms/11id/account/account-security/signing-in';
-    mockAuthState.user = { ...mockAuthState.user, passkey_enrollment_available: true, passkey_management_url: managementUrl };
-    render(<ProfilePage />);
-    expect(screen.getByRole('link', { name: 'Manage passkeys' })).toHaveAttribute('href', managementUrl);
-    expect(screen.getByText(/Keep another passkey or a working password/)).toBeInTheDocument();
-  });
-
-  it('shows email confirmation and prevents duplicate requests on the badge enrollment path', async () => {
+  it('prevents duplicate requests while opening managed passkey enrollment', async () => {
     mockAuthState.user = { ...mockAuthState.user, passkey_enrollment_available: true };
-    vi.mocked(startPasskeyEnrollment).mockResolvedValue({ email_sent: true });
+    vi.mocked(startPasskeyEnrollment).mockResolvedValue(undefined);
     render(<ProfilePage />);
     fireEvent.click(screen.getByRole('button', { name: 'Create a passkey' }));
-    await waitFor(() => expect(screen.getByText(/Check your account email/)).toBeInTheDocument());
-    expect(screen.getByRole('button', { name: 'Enrollment email sent' })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Opening passkey setup…' })).toBeDisabled());
     expect(startPasskeyEnrollment).toHaveBeenCalledTimes(1);
   });
 

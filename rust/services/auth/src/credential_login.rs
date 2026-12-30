@@ -1,8 +1,7 @@
 use crate::{AuthenticatedUser, OidcUserInfo, UserType};
 
-/// Build the credential-login session identity exclusively from the exact,
-/// existing organization member returned by the principal resolver. Credential
-/// claims are deliberately absent from this API.
+/// Build every authentication session identity from the exact existing
+/// organization member. Neither wallet nor OIDC claims grant account authority.
 #[must_use]
 pub fn credential_user_from_member(member: &OidcUserInfo) -> AuthenticatedUser {
     let user_type = if member

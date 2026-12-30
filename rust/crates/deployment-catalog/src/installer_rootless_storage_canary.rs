@@ -1547,6 +1547,7 @@ fn require_verified_scope(view: &LockedInspection, operator_sha: &str) -> Result
             crate::installer_candidate_command::require_retained_scope(view, operator_sha)
                 .map(|_| ())
         }
+        ExecutionScope::ManagedAuthOwnerReview(_) => Err(REFUSED.into()),
         #[cfg(feature = "installer-development")]
         ExecutionScope::UnsignedDevelopment(scope) => {
             require(

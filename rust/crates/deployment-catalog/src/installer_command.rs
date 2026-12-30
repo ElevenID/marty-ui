@@ -227,6 +227,9 @@ fn options(args: &[String]) -> Result<Options> {
     let foundation_file = values.remove("--foundation-file").map(PathBuf::from);
     let external_oidc_file = values.remove("--external-oidc-file").map(PathBuf::from);
     let external_postgres_file = values.remove("--external-postgres-file").map(PathBuf::from);
+    if external_oidc_file.is_some() || foundation_file.is_some() {
+        return Err(crate::installer_oidc_command::MIGRATION_REQUIRED.into());
+    }
     if external_postgres_file.is_some()
         && (external_oidc_file.is_none() || foundation_file.is_some())
     {
@@ -790,8 +793,99 @@ pub(crate) fn provision_runtime(
     invocation: RuntimeInvocation<'_>,
     port_reservation: std::net::TcpListener,
 ) -> Result<()> {
+    provision_runtime_inner(
+        docker,
+        installation,
+        bundle,
+        RuntimeAdmission::Release(inventory),
+        state,
+        invocation,
+        port_reservation,
+    )
+}
+
+enum RuntimeAdmission<'a> {
+    Release(&'a release::Inventory),
+    OwnerReview {
+        images: &'a BTreeMap<String, String>,
+        package_version: &'a str,
+    },
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Owner startup binds its protected package version separately from the draft operator."
+)]
+pub(crate) fn provision_owner_runtime(
+    docker: &Path,
+    installation: &Path,
+    bundle: &Path,
+    images: &BTreeMap<String, String>,
+    package_version: &str,
+    state: &mut InstallerState,
+    operator_sha: &str,
+    port_reservation: std::net::TcpListener,
+) -> Result<()> {
+    provision_runtime_inner(
+        docker,
+        installation,
+        bundle,
+        RuntimeAdmission::OwnerReview {
+            images,
+            package_version,
+        },
+        state,
+        RuntimeInvocation {
+            operator_sha,
+            completion: RuntimeCompletion::HoldIncomplete,
+        },
+        port_reservation,
+    )
+}
+
+fn provision_runtime_inner(
+    docker: &Path,
+    installation: &Path,
+    bundle: &Path,
+    admission: RuntimeAdmission<'_>,
+    state: &mut InstallerState,
+    invocation: RuntimeInvocation<'_>,
+    port_reservation: std::net::TcpListener,
+) -> Result<()> {
     state.require_live_phase(Phase::Verified)?;
     let hosting = state.with_inspection(crate::installer_hosting::resolve)?;
+    let (inventory, images, owner_version) = match admission {
+        RuntimeAdmission::Release(inventory) => (Some(inventory), &inventory.images, None),
+        RuntimeAdmission::OwnerReview {
+            images,
+            package_version,
+        } => (None, images, Some(package_version)),
+    };
+    let owner_review = owner_version.is_some();
+    if owner_review
+        != matches!(
+            state.journal().execution_scope(),
+            ExecutionScope::ManagedAuthOwnerReview(_)
+        )
+        || (owner_review
+            && (hosting.is_recorded()
+                || state
+                    .with_inspection(crate::installer_oidc::external)?
+                    .is_none()
+                || state
+                    .with_inspection(crate::installer_foundation::load)?
+                    .is_some()
+                || state
+                    .with_inspection(crate::installer_postgres::load)?
+                    .is_some()
+                || state
+                    .with_inspection(crate::installer_features::load)?
+                    .is_some()))
+    {
+        return Err(
+            "managed Auth owner review requires the exact local installation configuration".into(),
+        );
+    }
     // Other independently authenticated fresh entry points share these same
     // defaults. Bind them before provisioning instead of leaving an implicit
     // unrecorded application policy in candidate qualification runs.
@@ -807,21 +901,20 @@ pub(crate) fn provision_runtime(
             state,
         )?;
     }
-    if state
-        .with_inspection(crate::installer_oidc::external)?
-        .is_some()
+    if !owner_review
+        && state
+            .with_inspection(crate::installer_oidc::external)?
+            .is_some()
     {
         crate::installer_oidc_command::before_provisioning(
             installation,
             docker,
-            inventory
-                .images
-                .get("auth")
-                .ok_or("admitted Auth image missing")?,
+            images.get("auth").ok_or("admitted Auth image missing")?,
             state,
         )?;
     }
     if let Some(foundation) = state.with_inspection(crate::installer_foundation::load)? {
+        let inventory = inventory.ok_or("foundation requires an admitted release")?;
         state.advance(Phase::Provisioning)?;
         eprintln!("Marty runtime stage: local credentials and preprovisioned AWS inputs");
         state.generate_external_auth_credentials()?;
@@ -883,15 +976,13 @@ pub(crate) fn provision_runtime(
     }
     hosting.import_connector(state)?;
     drop(port_reservation);
-    let plugin = inventory
-        .images
+    let plugin = images
         .get("openbao_didcomm_image")
         .ok_or("admitted OpenBao image missing")?;
-    let services_image = inventory
-        .images
+    let services_image = images
         .get("gateway")
         .ok_or("admitted gateway image missing")?;
-    if inventory.images.get("signing-keys") != Some(services_image) {
+    if images.get("signing-keys") != Some(services_image) {
         return Err(
             "TLS bootstrap requires identical admitted gateway and signing-keys images".into(),
         );
@@ -901,7 +992,7 @@ pub(crate) fn provision_runtime(
         installation,
         bundle,
         state,
-        &inventory.images,
+        images,
         &nonce,
     )?;
     eprintln!("Marty runtime stage: OpenBao through Compose");
@@ -1011,6 +1102,7 @@ pub(crate) fn provision_runtime(
         &serde_json::to_vec(&ingress).map_err(|_| "cannot encode ingress observation")?,
     )?;
     if hosting.certificate_source() == crate::installer_hosting::CertificateSource::Acme {
+        let inventory = inventory.ok_or("ACME requires an admitted release")?;
         eprintln!("Marty runtime stage: durable application and renewal preparation before ACME");
         crate::installer_acme_preparation::prepare(state, installation)?;
         let authority = state.with_inspection(|view| {
@@ -1102,17 +1194,42 @@ pub(crate) fn provision_runtime(
         &serde_json::to_vec(&generation).map_err(|_| "cannot encode generation observation")?,
     )?;
     eprintln!("Marty runtime stage: native Compose application startup");
+    if let Some(package_version) = owner_version {
+        crate::installer_application::start_owner_review(
+            docker,
+            installation,
+            bundle,
+            state,
+            &infrastructure,
+            images,
+            &bootstrap,
+            receipt,
+            package_version,
+        )?;
+        return crate::installer_managed_auth::record_qualification_owner_boundary(
+            installation,
+            state,
+            invocation.operator_sha,
+        );
+    }
     crate::installer_application::start(
         docker,
         installation,
         bundle,
         state,
         &infrastructure,
-        &inventory.images,
+        images,
         &bootstrap,
         receipt,
     )?;
-    validate_and_complete(docker, installation, bundle, state, inventory, invocation)
+    validate_and_complete(
+        docker,
+        installation,
+        bundle,
+        state,
+        inventory.ok_or("runtime completion requires an admitted release")?,
+        invocation,
+    )
 }
 
 fn acme_continuation_command(installation: &Path, docker: &Path) -> Vec<PathBuf> {
@@ -1362,6 +1479,15 @@ fn validate_and_complete(
     inventory: &release::Inventory,
     invocation: RuntimeInvocation<'_>,
 ) -> Result<()> {
+    // This source path is reached only after ordinary signed release admission
+    // and the external activation guard. The first owner and its approved Flow
+    // require an additional installation-specific review before completion.
+    crate::installer_managed_auth::stage_review(
+        installation,
+        state,
+        inventory,
+        invocation.operator_sha,
+    )?;
     if state
         .with_inspection(crate::installer_foundation::load)?
         .is_some()
@@ -1414,13 +1540,12 @@ fn validate_and_complete(
         serde_json::to_string(&lifecycle)
             .map_err(|_| "cannot encode customer lifecycle commands")?
     );
-    completion_after_validation(state, invocation.completion, installation)
+    completion_after_validation(state, invocation.completion)
 }
 
 fn completion_after_validation(
     state: &InstallerState,
     completion: RuntimeCompletion,
-    installation: &Path,
 ) -> Result<()> {
     state.require_live_phase(Phase::Provisioning)?;
     if completion == RuntimeCompletion::CandidateTrialObserved {
@@ -1433,7 +1558,7 @@ fn completion_after_validation(
         eprintln!(
             "CANDIDATE TRIAL OBSERVED: application startup and required read-only validation passed. This experimental rootless stack is not production ready; the journal remains Provisioning, installation_ready is false, and installed-journey qualification was not performed."
         );
-        eprintln!("Retained Marty trial state: {:?}", installation);
+        eprintln!("Marty trial state is retained in the requested installation directory.");
         eprintln!(
             "Report feedback and the first failing stage to https://github.com/ElevenID/marty-ui/issues/1350"
         );
@@ -1557,21 +1682,15 @@ mod tests {
         state.advance(Phase::Verified).unwrap();
         state.advance(Phase::Provisioning).unwrap();
         let before = std::fs::read(directory.join("installation.json")).unwrap();
-        assert!(completion_after_validation(
-            &state,
-            RuntimeCompletion::CandidateTrialObserved,
-            &directory
-        )
-        .is_ok());
+        assert!(
+            completion_after_validation(&state, RuntimeCompletion::CandidateTrialObserved).is_ok()
+        );
         assert_eq!(state.journal().phase(), Phase::Provisioning);
         assert_eq!(
             std::fs::read(directory.join("installation.json")).unwrap(),
             before
         );
-        assert!(
-            completion_after_validation(&state, RuntimeCompletion::HoldIncomplete, &directory)
-                .is_err()
-        );
+        assert!(completion_after_validation(&state, RuntimeCompletion::HoldIncomplete).is_err());
         assert!(state.advance(Phase::Ready).is_err());
         let admitted_path = root.path().join("admitted");
         let mut admitted = InstallerState::create(
@@ -1585,12 +1704,10 @@ mod tests {
         .unwrap();
         admitted.advance(Phase::Verified).unwrap();
         admitted.advance(Phase::Provisioning).unwrap();
-        assert!(completion_after_validation(
-            &admitted,
-            RuntimeCompletion::CandidateTrialObserved,
-            &admitted_path,
-        )
-        .is_err());
+        assert!(
+            completion_after_validation(&admitted, RuntimeCompletion::CandidateTrialObserved)
+                .is_err()
+        );
     }
     #[test]
     fn shared_runtime_refuses_unverified_state_before_reading_bundle_or_running_docker() {
@@ -1702,59 +1819,40 @@ mod tests {
             invalid.extend(extra.into_iter().map(str::to_owned));
             assert!(candidate_test_options(&invalid).is_err());
         }
-        let mut oidc_args = args.clone();
-        oidc_args.extend(["--external-oidc-file".into(), "/private/oidc.json".into()]);
-        assert_eq!(
-            candidate_test_options(&oidc_args)
-                .unwrap()
-                .external_oidc_file,
-            Some(PathBuf::from("/private/oidc.json"))
-        );
-        let mut admitted_oidc = oidc_args.clone();
-        admitted_oidc[2] = "--verified-admission".into();
-        assert!(options(&admitted_oidc).is_ok());
-        *oidc_args.last_mut().unwrap() = "relative.json".into();
-        assert!(candidate_test_options(&oidc_args).is_err());
-        *oidc_args.last_mut().unwrap() = "/private/oidc.json".into();
-        for extra in [
-            ["--external-oidc-file", "/private/second.json"],
-            ["--foundation-file", "/private/foundation.json"],
-        ] {
-            let mut invalid = oidc_args.clone();
-            invalid.extend(extra.map(str::to_owned));
-            assert!(candidate_test_options(&invalid).is_err());
-        }
-        let mut postgres_args = oidc_args.clone();
-        postgres_args.extend([
-            "--external-postgres-file".into(),
-            "/private/postgres.json".into(),
-        ]);
-        assert_eq!(
-            candidate_test_options(&postgres_args)
-                .unwrap()
-                .external_postgres_file,
-            Some(PathBuf::from("/private/postgres.json"))
-        );
-        let mut admitted_postgres = postgres_args.clone();
-        admitted_postgres[2] = "--verified-admission".into();
-        assert!(options(&admitted_postgres).is_ok());
-        for extra in [
-            vec!["--external-postgres-file", "/private/second.json"],
+        for retired in [
+            vec!["--external-oidc-file", "/private/oidc.json"],
             vec!["--foundation-file", "/private/foundation.json"],
-            vec!["--check-compatibility"],
+            vec![
+                "--external-oidc-file",
+                "/private/oidc.json",
+                "--foundation-file",
+                "/private/foundation.json",
+            ],
+            vec![
+                "--external-oidc-file",
+                "/private/oidc.json",
+                "--external-postgres-file",
+                "/private/postgres.json",
+            ],
         ] {
-            let mut invalid = postgres_args.clone();
-            invalid.extend(extra.into_iter().map(str::to_owned));
-            assert!(candidate_test_options(&invalid).is_err());
+            let mut candidate = args.clone();
+            candidate.extend(retired.into_iter().map(str::to_owned));
+            assert_eq!(
+                candidate_test_options(&candidate).err().as_deref(),
+                Some(crate::installer_oidc_command::MIGRATION_REQUIRED),
+            );
+            candidate[2] = "--verified-admission".into();
+            assert_eq!(
+                options(&candidate).err().as_deref(),
+                Some(crate::installer_oidc_command::MIGRATION_REQUIRED),
+            );
         }
-        *postgres_args.last_mut().unwrap() = "relative.json".into();
-        assert!(candidate_test_options(&postgres_args).is_err());
-        let mut missing_oidc = args.clone();
-        missing_oidc.extend([
+        let mut standalone_postgres = args.clone();
+        standalone_postgres.extend([
             "--external-postgres-file".into(),
             "/private/postgres.json".into(),
         ]);
-        assert!(candidate_test_options(&missing_oidc).is_err());
+        assert!(candidate_test_options(&standalone_postgres).is_err());
         let mut hosting_args = args.clone();
         hosting_args.extend(["--hosting-file".into(), "/private/hosting.json".into()]);
         assert_eq!(
@@ -1793,14 +1891,19 @@ mod tests {
         let mut external_login_features = feature_args.clone();
         external_login_features
             .extend(["--external-oidc-file".into(), "/private/oidc.json".into()]);
-        assert!(candidate_test_options(&external_login_features).is_ok());
+        assert_eq!(
+            candidate_test_options(&external_login_features)
+                .err()
+                .as_deref(),
+            Some(crate::installer_oidc_command::MIGRATION_REQUIRED),
+        );
         for extra in [
             vec!["--feature-profile-file", "/private/second.json"],
             vec!["--foundation-file", "/private/foundation.json"],
             vec!["--external-postgres-file", "/private/postgres.json"],
             vec!["--check-compatibility"],
         ] {
-            let mut invalid = external_login_features.clone();
+            let mut invalid = feature_args.clone();
             invalid.extend(extra.into_iter().map(str::to_owned));
             assert!(candidate_test_options(&invalid).is_err());
         }

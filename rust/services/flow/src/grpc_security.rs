@@ -11,6 +11,26 @@ use crate::{FlowServiceConfig, WorkloadServerTlsFiles};
 pub const START_VERIFICATION_METHOD: &str = "/marty.ui.flow.v1.FlowService/StartVerification";
 pub const START_BOUND_VERIFICATION_METHOD: &str =
     "/marty.ui.flow.v1.FlowService/StartBoundVerification";
+pub const CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/ConsumeBoundOidcAuthentication";
+pub const START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/StartBoundExternalOidcAuthentication";
+pub const COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/CompleteBoundExternalOidcAuthentication";
+pub const VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/ValidateBoundOidcAuthentication";
+pub const RESOLVE_BOUND_OIDC_PROVIDER_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/ResolveBoundOidcProvider";
+pub const START_BOUND_OIDC_COMPOSITION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/StartBoundOidcComposition";
+pub const GET_BOUND_OIDC_COMPOSITION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/GetBoundOidcComposition";
+pub const ADVANCE_BOUND_OIDC_COMPOSITION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/AdvanceBoundOidcComposition";
+pub const CONSUME_BOUND_OIDC_COMPOSITION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/ConsumeBoundOidcComposition";
+pub const CANCEL_BOUND_OIDC_COMPOSITION_METHOD: &str =
+    "/marty.ui.flow.v1.FlowService/CancelBoundOidcComposition";
 pub const APPLICATION_APPROVED_METHOD: &str = "/marty.ui.flow.v1.FlowService/ApplicationApproved";
 pub const AUTH_WORKLOAD_IDENTITY: &str = "spiffe://marty.internal/service/auth";
 pub const APPLICANT_WORKLOAD_IDENTITY: &str = "spiffe://marty.internal/service/applicant";
@@ -49,6 +69,46 @@ impl FlowGrpcSecurity {
             ));
         }
         let workload_policy = WorkloadIdentityPolicy::new(BTreeMap::from([
+            (
+                START_BOUND_OIDC_COMPOSITION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                GET_BOUND_OIDC_COMPOSITION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                ADVANCE_BOUND_OIDC_COMPOSITION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                CONSUME_BOUND_OIDC_COMPOSITION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                CANCEL_BOUND_OIDC_COMPOSITION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                RESOLVE_BOUND_OIDC_PROVIDER_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
+            (
+                VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD.into(),
+                BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
+            ),
             (
                 START_BOUND_VERIFICATION_METHOD.into(),
                 BTreeSet::from([AUTH_WORKLOAD_IDENTITY.into()]),
@@ -133,21 +193,28 @@ mod tests {
     #[test]
     fn sensitive_methods_require_the_exact_workload_identity() {
         let security = security();
-        let method = START_BOUND_VERIFICATION_METHOD;
-        assert!(security
-            .authorize_evidence(method, [AUTH_WORKLOAD_IDENTITY])
-            .is_ok());
-        assert_eq!(
-            security.authorize_evidence(method, []).unwrap_err().code(),
-            tonic::Code::Unauthenticated
-        );
-        assert_eq!(
-            security
-                .authorize_evidence(method, [APPLICANT_WORKLOAD_IDENTITY])
-                .unwrap_err()
-                .code(),
-            tonic::Code::PermissionDenied
-        );
+        for method in [
+            START_BOUND_VERIFICATION_METHOD,
+            CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD,
+            START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+            COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+            VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD,
+        ] {
+            assert!(security
+                .authorize_evidence(method, [AUTH_WORKLOAD_IDENTITY])
+                .is_ok());
+            assert_eq!(
+                security.authorize_evidence(method, []).unwrap_err().code(),
+                tonic::Code::Unauthenticated
+            );
+            assert_eq!(
+                security
+                    .authorize_evidence(method, [APPLICANT_WORKLOAD_IDENTITY])
+                    .unwrap_err()
+                    .code(),
+                tonic::Code::PermissionDenied
+            );
+        }
         assert!(security
             .authorize_evidence(APPLICATION_APPROVED_METHOD, [APPLICANT_WORKLOAD_IDENTITY])
             .is_ok());
@@ -183,7 +250,14 @@ mod tests {
         valid
             .metadata_mut()
             .insert("x-user-id", AUTH_WORKLOAD_IDENTITY.parse().unwrap());
-        for method in [START_VERIFICATION_METHOD, START_BOUND_VERIFICATION_METHOD] {
+        for method in [
+            START_VERIFICATION_METHOD,
+            START_BOUND_VERIFICATION_METHOD,
+            CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD,
+            START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+            COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+            VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD,
+        ] {
             assert_eq!(
                 security
                     .authorize_workload(&valid, method)
@@ -214,7 +288,14 @@ mod tests {
         let security = FlowGrpcSecurity::from_config(&config).unwrap();
         assert!(security.server_tls.is_none());
         assert!(security.authenticate_service(&Request::new(())).is_ok());
-        for method in [START_VERIFICATION_METHOD, START_BOUND_VERIFICATION_METHOD] {
+        for method in [
+            START_VERIFICATION_METHOD,
+            START_BOUND_VERIFICATION_METHOD,
+            CONSUME_BOUND_OIDC_AUTHENTICATION_METHOD,
+            START_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+            COMPLETE_BOUND_EXTERNAL_OIDC_AUTHENTICATION_METHOD,
+            VALIDATE_BOUND_OIDC_AUTHENTICATION_METHOD,
+        ] {
             assert_eq!(
                 security
                     .authorize_workload(&Request::new(()), method)

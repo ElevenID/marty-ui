@@ -25,6 +25,9 @@ import time
 
 LIMIT = 256 * 1024
 MAX_RESOURCES = 512
+MAX_LOCKED_IMAGES = 64
+LOCKED_IMAGE = r"[a-z0-9][a-z0-9./:_-]{0,254}@sha256:[a-f0-9]{64}"
+IMAGE_FORMAT = '{"id":{{json .Id}},"os":{{json .Os}},"architecture":{{json .Architecture}}}'
 SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 DEVTOOLS = ("git", "rustc", "cargo", "node", "npm", "gcc", "g++", "make")
 INFO_FORMAT = '{' + ','.join('"' + key + '":{{json .' + key + '}}' for key in (
@@ -117,6 +120,25 @@ def identifiers(raw, expression, *, deduplicate=False):
     require(len(values) <= MAX_RESOURCES and (deduplicate or len(set(values)) == len(values)))
     require(all(re.fullmatch(expression, value) for value in values))
     return sorted(set(values))
+
+
+def locked_image_requests(references):
+    """Validate a bounded list before using references in Docker or SSH arguments."""
+    require(len(references) <= MAX_LOCKED_IMAGES
+            and all(isinstance(ref, str) and re.fullmatch(LOCKED_IMAGE, ref) for ref in references)
+            and len(references) == len(set(references)))
+    return sorted(references)
+
+
+def observe_locked_images(run, references, listed_images):
+    result = {}
+    for reference in locked_image_requests(references):
+        image = decode(run("image", "inspect", "--format", IMAGE_FORMAT, reference))
+        require(isinstance(image, dict) and set(image) == {"id", "os", "architecture"}
+                and image["os"] == "linux" and image["architecture"] == "amd64"
+                and isinstance(image["id"], str) and image["id"] in listed_images)
+        result[reference] = image["id"]
+    return result
 
 
 def validate_workloads(records, containers, *, stopped=False):
@@ -475,7 +497,7 @@ class Filesystem:
 
 
 def observe(docker, config, *, runner=command, filesystem=None, ambient=None, observe_workloads=False,
-            stopped_containers=()):
+            stopped_containers=(), locked_images=()):
     fs = filesystem or Filesystem()
     ambient = os.environ if ambient is None else ambient
     runtime = fs.socket()
@@ -517,6 +539,7 @@ def observe(docker, config, *, runner=command, filesystem=None, ambient=None, ob
                 and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.~-]+)?", value))
     containers = identifiers(run("ps", "-aq", "--no-trunc"), CONTAINER_ID)
     images = identifiers(run("image", "ls", "-q", "--no-trunc"), r"sha256:[0-9a-f]{64}", deduplicate=True)
+    resolved_images = observe_locked_images(run, locked_images, images) if locked_images else None
     volumes = identifiers(run("volume", "ls", "-q"), r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}")
     network_ids = identifiers(run("network", "ls", "-q", "--no-trunc"), r"[0-9a-f]{64}")
     networks = []
@@ -567,6 +590,8 @@ def observe(docker, config, *, runner=command, filesystem=None, ambient=None, ob
         result["running_workloads"] = workloads
     if stopped is not None:
         result["stopped_workloads"] = stopped
+    if resolved_images is not None:
+        result["locked_images"] = resolved_images
     require(len(json.dumps(result).encode()) <= LIMIT)
     return result
 
@@ -575,6 +600,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--docker-bin", type=Path, default=Path("/usr/bin/docker"))
     parser.add_argument("--observe-running-workloads", action="store_true")
+    parser.add_argument("--observe-locked-image", action="append", default=[], metavar="IMAGE_DIGEST_REFERENCE")
     parser.add_argument("--expect-stopped-container", action="append", default=[], metavar="FULL_CONTAINER_ID")
     parser.add_argument("--stopped-before-reboot", type=Path, metavar="PRIVATE_HOST_OBSERVATION")
     parser.add_argument("--stopped-before-sha256")
@@ -587,6 +613,7 @@ def main():
     args = parser.parse_args()
     try:
         require(sys.platform == "linux")
+        locked_images = locked_image_requests(args.observe_locked_image)
         require((args.stopped_before_reboot is None) == (args.stopped_before_sha256 is None))
         prior = None
         if args.stopped_before_reboot is not None:
@@ -606,7 +633,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="installer-host-probe-") as directory:
             def observe_host():
                 return observe(args.docker_bin, Path(directory), observe_workloads=args.observe_running_workloads,
-                               stopped_containers=args.expect_stopped_container)
+                               stopped_containers=args.expect_stopped_container, locked_images=locked_images)
 
             if any(installed_native):
                 require(all(installed_native))

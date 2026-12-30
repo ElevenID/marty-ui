@@ -26,7 +26,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
         .init();
 
-    if let Some(command) = schema_command::parse(std::env::args().skip(1))? {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments == ["installer-auth-bootstrap"] {
+        marty_flow::run_installer_auth_bootstrap().await?;
+        return Ok(());
+    }
+    if let Some(command) = schema_command::parse(arguments.into_iter())? {
         schema_command::run(command).await?;
         return Ok(());
     }
@@ -88,7 +93,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Some(https) => Some(
             marty_service_runtime::https::BoundKeylessHttpsServer::bind(
                 https,
-                marty_flow::flow_wallet_authority_router(http_state.clone()),
+                marty_flow::flow_wallet_authority_router(http_state.clone()).merge(
+                    marty_flow::flow_oidc_authority_router(
+                        http_state.clone(),
+                        config.keycloak_flow_service_token.clone(),
+                    ),
+                ),
             )
             .await?,
         ),

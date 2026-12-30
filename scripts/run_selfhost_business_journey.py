@@ -76,6 +76,11 @@ def optional_local_secrets(catalog_path: Path = SECRET_CATALOG) -> frozenset[str
 
 OPTIONAL_LOCAL_SECRET_NAMES = optional_local_secrets()
 FALSE_VALUES = frozenset({"false", "0", "no", "n", "off"})
+RETIRED_GLOBAL_LOGIN_FLAGS = frozenset({
+    "KEYCLOAK_SOCIAL_LOGIN_ENABLED", "KEYCLOAK_USER_REGISTRATION_ENABLED",
+    "KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED",
+})
+RETIRED_GLOBAL_PROVIDER_SECRETS = frozenset({"google_client_id", "google_client_secret"})
 PASSPORT_DISABLED_FLAGS = {
     "gateway": ("PASSPORT_NATIVE_GATEWAY_ENABLED", "PASSPORT_PROVIDER_INGRESS_GATEWAY_ENABLED",
                 "PASSPORT_INTERNAL_SERVICE_AUTH_ENABLED"),
@@ -308,16 +313,26 @@ def disabled_optional_secrets(model: dict | None) -> frozenset[str]:
                                      or "-canvas-" in name.replace("_", "-")):
             raise ValueError("retired connector service in self-host model")
         env = entry.get("environment", {}) if isinstance(entry, dict) else {}
-        keys = env if isinstance(env, dict) else (
-            item.split("=", 1)[0] for item in env if isinstance(item, str)
-        ) if isinstance(env, list) else ()
+        settings = list(env.items()) if isinstance(env, dict) else [
+            (item.partition("=")[0], item.partition("=")[2])
+            for item in env if isinstance(item, str)
+        ] if isinstance(env, list) else []
         if any(key.startswith(("CANVAS_", "ISSUANCE_CANVAS_"))
                or key in {"SIGN_GRANT_MINT_ISSUANCE_CANVAS_TOKEN",
-                          "KEYCLOAK_SEED_CANVAS_ADMIN_USER"} for key in keys):
+                          "KEYCLOAK_SEED_CANVAS_ADMIN_USER"} for key, _ in settings):
             raise ValueError("retired connector configuration in self-host model")
+        for key, value in settings:
+            if (key in RETIRED_GLOBAL_LOGIN_FLAGS
+                    and (not isinstance(value, str) or value.lower() not in FALSE_VALUES)):
+                raise ValueError("retired global login configuration in self-host model")
+            if key in {"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_ID_FILE",
+                       "GOOGLE_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET_FILE"}:
+                raise ValueError("retired global provider credentials in self-host model")
     if any(isinstance(name, str) and (name.startswith("canvas_") or "_canvas_" in name)
            for name in model.get("secrets", {})):
         raise ValueError("retired connector secret in self-host model")
+    if RETIRED_GLOBAL_PROVIDER_SECRETS.intersection(model.get("secrets", {})):
+        raise ValueError("retired global provider credentials in self-host model")
 
     def environment(service: str) -> dict | None:
         entry = services.get(service)
@@ -334,9 +349,6 @@ def disabled_optional_secrets(model: dict | None) -> frozenset[str]:
             and notification.get("NOTIFICATION_RESEND_API_KEY", "") == ""):
         allowed.add("notification_resend_api_key")
     if keycloak is not None:
-        social = keycloak.get("KEYCLOAK_SOCIAL_LOGIN_ENABLED")
-        if isinstance(social, str) and social.lower() in FALSE_VALUES:
-            allowed.update(("google_client_id", "google_client_secret"))
         if (notification is not None
                 and keycloak.get("KEYCLOAK_SMTP_USERNAME") == ""
                 and notification.get("SMTP_USERNAME") == ""):

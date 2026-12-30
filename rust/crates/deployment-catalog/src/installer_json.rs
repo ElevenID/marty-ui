@@ -26,7 +26,8 @@ impl<'de> DeserializeSeed<'de> for UniqueSeed {
         }
         // Read the original JSON token so numbers are decoded by serde_json,
         // independently of arbitrary_precision feature unification. Objects go
-        // through our map visitor, keeping literal private-marker keys as keys.
+        // through our map visitor, keeping literal Number markers as keys
+        // and refusing the reserved RawValue marker rather than interpreting it.
         let raw = <&serde_json::value::RawValue>::deserialize(deserializer)?;
         let mut parser = serde_json::Deserializer::from_str(raw.get());
         struct UniqueVisitor(usize);
@@ -51,6 +52,11 @@ impl<'de> DeserializeSeed<'de> for UniqueSeed {
             ) -> std::result::Result<Unique, A::Error> {
                 let mut values = serde_json::Map::new();
                 while let Some(key) = map.next_key::<String>()? {
+                    // Match the patched serde_json RawValue admission policy,
+                    // including keys decoded from JSON escapes.
+                    if key == "$serde_json::private::RawValue" {
+                        return Err(de::Error::custom("reserved JSON field"));
+                    }
                     if values.contains_key(&key) {
                         return Err(de::Error::custom("duplicate JSON field"));
                     }
@@ -112,11 +118,15 @@ mod tests {
         assert_eq!(value["$serde_json::private::Number"], "1.5");
         assert_eq!(value["nested"]["text"], "$serde_json::private::RawValue");
         assert!(value.is_object());
-        assert!(decode(br#"{"$serde_json::private::Number":"1.5","nested":{"$serde_json::private::RawValue":"{}"}}"#).is_err());
-        assert!(decode(
+        for bytes in [
             br#"{"$serde_json::private::Number":"1","$serde_json::private::Number":"2"}"#
-        )
-        .is_err());
+                .as_slice(),
+            br#"{"$serde_json::private::RawValue":"{}"}"#,
+            br#"{"nested":{"$serde_json::private::RawValue":"{}"}}"#,
+            br#"[{"\u0024serde_json::private::RawValue":"{}"}]"#,
+        ] {
+            assert!(decode(bytes).is_err());
+        }
     }
 
     #[test]

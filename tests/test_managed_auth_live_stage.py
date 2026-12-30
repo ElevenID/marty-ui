@@ -31,11 +31,13 @@ HOST = {
     "engine_id": TARGET["engine_id"], "runtime": SOCKET,
     "docker_data_filesystem": {"device": 32, "free_bytes": 21 * 1024**3},
     "resources": {"containers": [], "volumes": [], "images": [IMAGE]},
+    "locked_images": dict(RUNTIME["images"]),
 }
 BINDING = {"target": TARGET, "runtime": SOCKET}
 
 
-@pytest.mark.parametrize("changed", ["engine", "socket", "disk", "images", "running", "volume"])
+@pytest.mark.parametrize("changed", ["engine", "socket", "disk", "images", "reference_missing",
+                                     "reference_reassigned", "running", "volume"])
 def test_live_vm_rejects_stage_drift(changed):
     observed = deepcopy(HOST)
     if changed == "engine":
@@ -46,6 +48,12 @@ def test_live_vm_rejects_stage_drift(changed):
         observed["docker_data_filesystem"]["device"] += 1
     if changed == "images":
         observed["resources"]["images"] = []
+    if changed == "reference_missing":
+        del observed["locked_images"]
+    if changed == "reference_reassigned":
+        different = "sha256:" + "e" * 64
+        observed["resources"]["images"].append(different)
+        observed["locked_images"][next(iter(RUNTIME["images"]))] = different
     if changed == "running":
         observed["resources"]["containers"] = ["d" * 64]
     if changed == "volume":

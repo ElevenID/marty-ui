@@ -6,7 +6,7 @@ use crate::{
     installer_compose::{ComposeInputs, ComposeReceipt, ComposeSession},
     installer_openbao::OpenBaoInventory,
     installer_runtime::DockerRunner,
-    installer_state::{InstallerState, Phase},
+    installer_state::{InstallerState, LockedInspection, Phase},
     installer_verify,
 };
 use serde_json::Value;
@@ -130,7 +130,7 @@ fn image_policy(image: &Value, service: &Value, keycloak: bool, tls: bool) -> Re
     clippy::too_many_arguments,
     reason = "Keep independently bound provisioning inputs explicit at this boundary."
 )]
-pub(crate) fn run(
+fn prepare(
     dockerpath: &Path,
     installation: &Path,
     bundle: &Path,
@@ -140,7 +140,8 @@ pub(crate) fn run(
     service: &str,
     expected_image: &str,
     expected_operator_sha: &str,
-) -> Result<CompletedJob> {
+    pull: bool,
+) -> Result<ComposeSession> {
     state.require_live_phase(Phase::Provisioning)?;
     require(
         InstallerState::inspect(installation)? == *state.journal()
@@ -148,7 +149,16 @@ pub(crate) fn run(
             && inputs.project == state.journal().compose_project()
             && inputs.services == [service]
             && (inputs.profiles == ["setup"]
-                || (bao.is_none() && inputs.profiles == ["setup", "installer-init"]))
+                || (inputs.profiles == ["setup", "installer-init"]
+                    && (bao.is_none()
+                        || (matches!(
+                            service,
+                            "installer-managed-auth-apply" | "installer-managed-auth-rollback"
+                        ) && crate::installer_managed_auth::validate_inputs(&inputs)?)
+                        || (service == "installer-managed-auth-inspect"
+                            && crate::installer_managed_auth::validate_inspection_inputs(
+                                &inputs,
+                            )?))))
             && inputs.prior.is_some(),
     )?;
     let binding = state.journal().runtime().ok_or(REFUSED)?.clone();
@@ -185,10 +195,24 @@ pub(crate) fn run(
     require(bundle.starts_with(installation))?;
     let operator = installation.join("marty-deploy");
     require(installer_verify::operator_digest(&operator)? == expected_operator_sha)?;
-    let session = ComposeSession::new(dockerpath, &binding, inputs)?;
+    let session = if matches!(
+        service,
+        "installer-managed-auth-inspect"
+            | "installer-managed-auth-apply"
+            | "installer-managed-auth-rollback"
+    ) {
+        // These jobs extend one retained full-model session. Each operation
+        // still selects one fixed helper; managed writes retain its identity
+        // before starting it, while the inspection job uses the ordinary path.
+        ComposeSession::new_generation(dockerpath, &binding, inputs)?
+    } else {
+        ComposeSession::new(dockerpath, &binding, inputs)?
+    };
     let model = &session.model()["services"][service];
     require(model["image"] == expected_image)?;
-    session.pull()?;
+    if pull {
+        session.pull()?;
+    }
     let images: Vec<Value> =
         serde_json::from_str(&docker.run_checked(&["image", "inspect", expected_image])?)
             .map_err(|_| REFUSED)?;
@@ -205,8 +229,128 @@ pub(crate) fn run(
         service == "installer-tls",
     )?;
     require(installer_verify::operator_digest(&operator)? == expected_operator_sha)?;
+    Ok(session)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep independently bound provisioning inputs explicit at this boundary."
+)]
+pub(crate) fn run(
+    dockerpath: &Path,
+    installation: &Path,
+    bundle: &Path,
+    state: &mut InstallerState,
+    bao: Option<&OpenBaoInventory>,
+    inputs: ComposeInputs,
+    service: &str,
+    expected_image: &str,
+    expected_operator_sha: &str,
+) -> Result<CompletedJob> {
+    require(!matches!(
+        service,
+        "installer-managed-auth-apply" | "installer-managed-auth-rollback"
+    ))?;
+    let session = prepare(
+        dockerpath,
+        installation,
+        bundle,
+        state,
+        bao,
+        inputs,
+        service,
+        expected_image,
+        expected_operator_sha,
+        true,
+    )?;
     let receipt = session.run_setup_job(state, service)?;
     state.require_live_phase(Phase::Provisioning)?;
+    completed(receipt, service, expected_image)
+}
+
+/// Start one never-created managed owner job after its exact preparation is
+/// admitted. Recheck the caller's authority before both create and first start.
+/// Retained preparation uses only the already present immutable image.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep original job admission and each mutation boundary explicit."
+)]
+pub(crate) fn start_managed_auth(
+    dockerpath: &Path,
+    installation: &Path,
+    bundle: &Path,
+    state: &mut InstallerState,
+    bao: Option<&OpenBaoInventory>,
+    inputs: ComposeInputs,
+    service: &str,
+    expected_image: &str,
+    expected_operator_sha: &str,
+    pull: bool,
+    before_phase: impl Fn(&LockedInspection) -> Result<()>,
+) -> Result<CompletedJob> {
+    require(matches!(
+        service,
+        "installer-managed-auth-apply" | "installer-managed-auth-rollback"
+    ))?;
+    let session = prepare(
+        dockerpath,
+        installation,
+        bundle,
+        state,
+        bao,
+        inputs,
+        service,
+        expected_image,
+        expected_operator_sha,
+        pull,
+    )?;
+    let receipt = session.run_managed_auth_setup_job(state, service, before_phase)?;
+    state.require_live_phase(Phase::Provisioning)?;
+    completed(receipt, service, expected_image)
+}
+
+/// Continue only the original managed helper's successful retained prefix.
+/// This shares ordinary admission and image policy, but never pulls an image
+/// or invokes a fresh create lifecycle on the recovery path.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep original job admission and first-start authority explicit."
+)]
+pub(crate) fn reconcile_managed_auth(
+    dockerpath: &Path,
+    installation: &Path,
+    bundle: &Path,
+    state: &mut InstallerState,
+    bao: Option<&OpenBaoInventory>,
+    inputs: ComposeInputs,
+    service: &str,
+    expected_image: &str,
+    expected_operator_sha: &str,
+    authorize_first_start: impl FnOnce(&LockedInspection) -> Result<()>,
+) -> Result<CompletedJob> {
+    require(matches!(
+        service,
+        "installer-managed-auth-apply" | "installer-managed-auth-rollback"
+    ))?;
+    let session = prepare(
+        dockerpath,
+        installation,
+        bundle,
+        state,
+        bao,
+        inputs,
+        service,
+        expected_image,
+        expected_operator_sha,
+        false,
+    )?;
+    let receipt =
+        session.reconcile_managed_auth_setup_job(state, service, authorize_first_start)?;
+    state.require_live_phase(Phase::Provisioning)?;
+    completed(receipt, service, expected_image)
+}
+
+fn completed(receipt: ComposeReceipt, service: &str, expected_image: &str) -> Result<CompletedJob> {
     let identity = receipt
         .resources
         .as_ref()

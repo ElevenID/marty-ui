@@ -45,11 +45,13 @@ import VisibilityIcon from '@mui/icons-material/Visibility';
 import WarningIcon from '@mui/icons-material/Warning';
 
 import { ResourcePage, EmptyState, EmptyStates, StatusChip } from '../../common';
+import AuthenticationApprovalPanel from './AuthenticationApprovalPanel';
 import { useConsole } from '../../../contexts/ConsoleContext';
 import { useAsyncData } from '../../../hooks/useAsyncData';
 import { usePermissions } from '../../../hooks/usePermissions';
 import { getOperateTabs } from '../../../config/operateTabs';
 import { advanceFlowInstance, cancelFlowExecution, getFlowInstance, listFlowInstances, listFlows } from '../../../services/flowsApi';
+import { OIDC_AUTHENTICATION_COMPOSITION_EXTENSION } from '../../../services/applicationFlowBindingsApi';
 
 function requireInstanceScope(instance, organizationId, instanceId) {
   if (!instance?.id || instance.organization_id !== organizationId || (instanceId && instance.id !== instanceId)) {
@@ -68,8 +70,10 @@ function ExecutionActions({ instance, organizationId, loading, reload }) {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => { setAction(null); setError(''); setRequiresRefresh(false); }, [instance]);
   const advance = ['in_progress', 'awaiting_wallet'].includes(instance.status)
+    && !instance.authenticationComposition
     && !grantsLoading && can('flow-instance', 'advance');
   const cancel = ['pending', 'in_progress', 'awaiting_wallet', 'awaiting_approval', 'awaiting_evidence'].includes(instance.status)
+    && !instance.authenticationComposition
     && !grantsLoading && can('flow-instance', 'cancel');
   if (!advance && !cancel) return null;
   const disabled = loading || busy || requiresRefresh;
@@ -130,6 +134,8 @@ function normalizeInstance(instance, flow) {
     flowType: instance?.flow_type || flow?.flow_type || 'unknown',
     status: String(instance?.status || 'unknown').toLowerCase(),
     currentStep: instance?.current_step || instance?.currentStep || null,
+    authenticationComposition: flow?.extension?.extension_uri === OIDC_AUTHENTICATION_COMPOSITION_EXTENSION
+      || ['verify_credential', 'verify_authentication_credential', 'approve_authentication'].includes(instance?.current_step || instance?.currentStep),
     currentStepNumber: Number.isInteger(currentStepIndex) ? currentStepIndex + 1 : null,
     totalSteps,
     startedAt: instance?.started_at || instance?.startedAt || instance?.created_at || null,
@@ -257,6 +263,8 @@ function InstanceDetail({ instance, organizationId, loading, error, reload, tabs
       {instance && (
         <Stack spacing={3}>
           <ExecutionActions instance={instance} organizationId={organizationId} loading={loading} reload={reload} />
+          {instance.currentStep === 'approve_authentication' && <AuthenticationApprovalPanel instanceId={instance.id}
+            organizationId={organizationId} disabled={loading} onChanged={reload} />}
           <Paper variant="outlined" sx={{ p: 3 }}>
             <Stack direction={{ xs: 'column', md: 'row' }} sx={{ justifyContent: "space-between", gap: 2 }}>
               <Box>

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "package": "marty.ui.flow.v1",
   "implementation_owner": "marty-flow.grpc_service",
-  "operation_count": 16,
+  "operation_count": 26,
   "operations": [
     "CreateFlowDefinition",
     "GetFlowDefinition",
@@ -17,6 +17,16 @@
     "GetFlowResult",
     "ListFlowArtifacts",
     "StartBoundVerification",
+    "ConsumeBoundOidcAuthentication",
+    "StartBoundExternalOidcAuthentication",
+    "CompleteBoundExternalOidcAuthentication",
+    "ValidateBoundOidcAuthentication",
+    "ResolveBoundOidcProvider",
+    "StartBoundOidcComposition",
+    "GetBoundOidcComposition",
+    "AdvanceBoundOidcComposition",
+    "ConsumeBoundOidcComposition",
+    "CancelBoundOidcComposition",
     "ApplicationApproved",
     "StreamFlowUpdates",
     "HealthCheck"
@@ -29,7 +39,17 @@
   },
   "workload_authenticated_operations": {
     "StartBoundVerification": "spiffe://marty.internal/service/auth",
-    "ApplicationApproved": "spiffe://marty.internal/service/applicant"
+    "ConsumeBoundOidcAuthentication": "spiffe://marty.internal/service/auth",
+    "ApplicationApproved": "spiffe://marty.internal/service/applicant",
+    "StartBoundExternalOidcAuthentication": "spiffe://marty.internal/service/auth",
+    "CompleteBoundExternalOidcAuthentication": "spiffe://marty.internal/service/auth",
+    "ValidateBoundOidcAuthentication": "spiffe://marty.internal/service/auth",
+    "ResolveBoundOidcProvider": "spiffe://marty.internal/service/auth",
+    "StartBoundOidcComposition": "spiffe://marty.internal/service/auth",
+    "GetBoundOidcComposition": "spiffe://marty.internal/service/auth",
+    "AdvanceBoundOidcComposition": "spiffe://marty.internal/service/auth",
+    "ConsumeBoundOidcComposition": "spiffe://marty.internal/service/auth",
+    "CancelBoundOidcComposition": "spiffe://marty.internal/service/auth"
   },
   "application_event_authentication": {
     "owner": "mmf-security.application_event",

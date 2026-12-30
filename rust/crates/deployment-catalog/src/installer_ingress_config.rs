@@ -84,6 +84,7 @@ pub(crate) fn render_for_application(
             if matches!(
                 trimmed,
                 "location = /.well-known/ai-plugin.json {"
+                    | "location = /auth/continue {"
                     | "location = /console {"
                     | "location ^~ /console/ {"
                     | "location / {"
@@ -174,7 +175,7 @@ pub(crate) fn render_for_application(
         || output.contains("flow:8011")
         || output.contains("keycloak:8080")
         || (application.is_some()
-            && (application_routes != 4
+            && (application_routes != 5
                 || skipping_application_route
                 || output.contains("ui:80")
                 || output.contains("$ui_upstream")))
@@ -248,14 +249,20 @@ mod tests {
             output
                 .matches("return 308 \"https://console.example.com$request_uri\";")
                 .count(),
-            4
+            5
         );
         assert_eq!(
             output
                 .matches("if ($request_method !~ \"^(GET|HEAD)$\") { return 405; }")
                 .count(),
-            4
+            5
         );
+        assert!(output.contains(concat!(
+            "location = /auth/continue {\n",
+            "        if ($request_method !~ \"^(GET|HEAD)$\") { return 405; }\n",
+            "        return 308 \"https://console.example.com$request_uri\";\n",
+            "    }"
+        )));
         for route in [
             "location /v1/ {",
             "location /api/ {",

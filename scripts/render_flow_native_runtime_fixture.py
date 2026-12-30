@@ -29,6 +29,7 @@ SECRET_VALUES = {
     "signing_keys_issuer_sign_key": "synthetic-flow-issuer-sign-key-32-chars",
     "marty_db_password": "synthetic-flow-database-password",
     "flow_webhook_secret": "synthetic-flow-rendered-webhook-secret",
+    "keycloak_flow_service_token": "synthetic-flow-keycloak-bridge-service-token",
     "flow_application_event_hmac_key": "synthetic-flow-rendered-event-hmac-key",
     "sign_grant_mint_flow_wallet_token": "synthetic-flow-grant-mint-capability",
     "flow_client_tls_kms_token": "synthetic-flow-client-tls-sign-capability",

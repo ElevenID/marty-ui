@@ -95,6 +95,30 @@ def test_readonly_observations_separate_predicates_and_limitations():
     assert all(args[0] in {"info", "compose", "ps", "image", "volume", "network"} for args in docker.calls)
 
 
+@pytest.mark.parametrize("architecture,listed", [("amd64", True), ("arm64", True), ("amd64", False)])
+def test_locked_image_observation_resolves_the_exact_reference(architecture, listed):
+    reference = "localhost:5000/service@sha256:" + "a" * 64
+    image_id = "sha256:" + "b" * 64
+    docker = Docker()
+    docker.resources["image"] = (image_id + "\n").encode() if listed else b""
+
+    def run(argv, *, env):
+        if argv[5:7] == ["image", "inspect"]:
+            assert argv[7:] == ["--format", probe.IMAGE_FORMAT, reference]
+            return json.dumps({"id": image_id, "os": "linux", "architecture": architecture}).encode()
+        return docker(argv, env=env)
+
+    def report():
+        return probe.observe(Path("/usr/bin/docker"), Path("/private/empty"), runner=run,
+                             filesystem=Files(), locked_images=[reference])
+
+    if architecture == "amd64" and listed:
+        assert report()["locked_images"] == {reference: image_id}
+    else:
+        with pytest.raises(ValueError):
+            report()
+
+
 def test_dirty_resources_and_capacity_do_not_become_acceptance():
     docker = Docker()
     docker.info["MemTotal"] -= 1

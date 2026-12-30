@@ -15,8 +15,11 @@ from scripts.check_beta_keycloak_kms import validate_model
 from scripts.dev import worktree_stack
 
 ROOT = Path(__file__).resolve().parents[1]
+# The conformance launcher includes the beta workload/managed-auth overlay.
+# Base alone is not the deployed managed Keycloak graph.
 FILES = (
     "docker-compose.base.yml",
+    "docker-compose.beta.yml",
     "docker-compose.profile.conformance-images.yml",
 )
 
@@ -34,7 +37,12 @@ def render(tmp_path: Path, files: tuple[str, ...], settings: dict[str, str]) -> 
         command = [docker, "compose"]
 
     required = set()
-    for name in (*files, "docker-compose.profile.issuance-native.yml"):
+    inputs = (*files, "docker-compose.profile.issuance-native.yml")
+    if "docker-compose.beta.yml" in files:
+        # The beta native issuance service extends a separate service file.
+        # Compose interpolates it as well as the explicitly supplied overlays.
+        inputs += ("docker-compose.service.issuance-native.yml",)
+    for name in inputs:
         required.update(re.findall(r"\$\{([A-Z][A-Z0-9_]*):\?", (ROOT / name).read_text(encoding="utf-8")))
     environment = os.environ.copy()
     for key in ("PUBLIC_API_URL", "PUBLIC_DOMAIN", "GATEWAY_HOST_PORT"):
@@ -43,8 +51,9 @@ def render(tmp_path: Path, files: tuple[str, ...], settings: dict[str, str]) -> 
     for name in required:
         if name.endswith("_FILE"):
             source = tmp_path / name.lower()
-            if name == "OPENBAO_TLS_CA_CERT_FILE" or name in {
-                "KEYCLOAK_MASTER_RS256_CERT_FILE", "KEYCLOAK_11ID_RS256_CERT_FILE"
+            if name in {
+                "OPENBAO_TLS_CA_CERT_FILE", "MARTY_WORKLOAD_IDENTITY_CA_CERT_FILE",
+                "KEYCLOAK_MASTER_RS256_CERT_FILE", "KEYCLOAK_11ID_RS256_CERT_FILE",
             }:
                 source.write_text(
                     "-----BEGIN CERTIFICATE-----\ncHVibGlj\n-----END CERTIFICATE-----\n"
@@ -76,7 +85,12 @@ def render(tmp_path: Path, files: tuple[str, ...], settings: dict[str, str]) -> 
 
 
 def test_conformance_compose_keeps_keycloak_in_remote_custody(tmp_path: Path) -> None:
-    validate_model(render(tmp_path, FILES, {}), check_files=True)
+    origin = "https://gateway.example.test"
+    validate_model(render(tmp_path, FILES, {
+        "PUBLIC_API_URL": origin,
+        "PUBLIC_DOMAIN": "gateway.example.test",
+        "CORS_ORIGINS": origin,
+    }), check_files=True)
 
 
 @pytest.mark.parametrize(("profile", "settings", "origin"), [

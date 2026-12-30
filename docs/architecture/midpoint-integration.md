@@ -17,10 +17,8 @@ Production rollout requires the remaining checks below.
 | Marty services | Trust, credential templates, issuance, verification, presentation, machine identities and delegation |
 | Deployment | Provider registrations, OpenBao custody, versioned configuration and release qualification |
 
-PR [#2253](https://github.com/ElevenID/marty-ui/pull/2253) remains an independent
-authentication migration. Start from main and integrate its accepted changes
-when available. Preserve the trusted provider registry and exact issuer/subject
-ownership flow. midPoint does not issue a Marty session. Treat the console as a
+[Managed login](https://github.com/ElevenID/marty-ui/pull/2253) uses the
+trusted provider registry and exact issuer/subject ownership flow. midPoint does not issue a Marty session. Treat the console as a
 separately registered relying party. Qualify managed Keycloak issuer behavior
 first, and direct Supabase independently. Do not accept raw browser tokens,
 email matching, JIT linking, or provider roles as Marty authority. Keep
@@ -40,11 +38,20 @@ tenant identifier or query string. Missing, invalid and same-origin
 configuration disable the link. This setting is independent of the server
 pilot. Leave deployed runtime configuration unchanged until rollout.
 
-Before integrating [managed login](https://github.com/ElevenID/marty-ui/pull/2253),
-keep the provider return to `/console/org/team` separate from the handoff.
-Review the member and verification IDs inside Marty, remove them from the
-address bar and require fresh member scope, owner and permission checks
-before applying any change. Never forward these parameters to midPoint.
+The Team page also offers Marty sign-in identity review by exact membership
+ID. The provider returns to `/console/org/team`. Marty removes the member
+and verification parameters from the address bar, fetches only the selected
+organization's matching membership and requires an explicit confirmation.
+Changing the principal or organization discards the review. No provider
+parameters go to midPoint.
+
+For enrolled tenants, external principal resolution and identity review use
+the live directory projection. Identity operations check the actor before
+opening a write transaction, then restrict the locked local grants to the
+same verified roles and permissions. Enrollment and proof recording also
+recheck the target's active membership. An authorized operator can revoke
+links on an inactive target. A remote change after the last observation
+still needs reconciliation. Protected installer activation stays closed.
 
 ## Native account enrollment
 
@@ -109,10 +116,10 @@ assignments. Live changes and mixed configurations are unsupported.
 1. Run the Organization migrations. Assign a stable instance UUID to the
    midPoint repository and keep it across URL changes. Use a new instance
    UUID if the repository is replaced.
-2. Bind existing members and custom roles with the trusted repository
-   methods `record_midpoint_membership_mapping` and
-   `record_midpoint_role_mapping`. These require reviewed identifiers.
-   No public registration endpoint, claim matching or automatic import exists.
+2. Review the existing member, principal and custom role IDs against
+   midPoint OIDs. Include the reviewed pairs under `bindings` in the private
+   file below. Existing installations can keep their stored mappings and
+   omit `bindings`. Each new tenant needs at least one membership pair.
 3. Mount a private JSON file readable by the service. Set
    `MARTY_MIDPOINT_DIRECTORY_FILE` to its path and restart. The file must
    contain `instance_id`, `organization_ids`, `rest_url`, `username` and
@@ -121,6 +128,32 @@ assignments. Live changes and mixed configurations are unsupported.
    read-only technical observer and an HTTPS URL
    ending in `/midpoint/ws/rest/` at the root. HTTP is allowed only on numeric
    loopback. Keep the file out of source control, logs and public UI config.
+
+When supplied, `bindings` has two arrays. Every entry repeats the selected
+instance and organization IDs to prevent applying a review to another tenant.
+
+| Array | Required UUID fields |
+| --- | --- |
+| `memberships` | `instance_id`, `organization_id`, `member_id`, `principal_id`, `remote_org`, `remote_person` |
+| `roles` | `instance_id`, `organization_id`, `role_id`, `remote_role` |
+
+At startup the service imports membership pairs first, then custom roles,
+then pins the selected organizations under the same database lock. A
+conflicting OID, missing local principal, system role or different instance
+aborts the entire transaction. An exact repeat is safe. Removing input rows
+never releases a retained binding. Review remote OIDs before the first run.
+The import only reserves identifiers. It performs no provider link, remote
+write, local membership creation or permission grant.
+
+After enrollment, run `marty-organization midpoint-compare` with the same
+service environment and private file to compare active, non-owner members
+listed in `bindings.memberships`. It uses stored role mappings. The command
+performs no migration or enrollment and emits one JSON object keyed by
+membership ID, with the observed person version, projected role IDs and
+the permission keys found only locally or only in midPoint. Compare before
+relying on the pilot. Any failed observation or mismatched member pair
+fails the command without a partial report. Treat this output as private
+diagnostic data. A difference never grants access.
 
 The service verifies active people, organizations and custom roles. A role
 must belong to exactly the mapped organization. Organization membership
@@ -137,7 +170,7 @@ the active member's current roles. MidPoint can remove projected access or
 restore an existing entitlement within that limit. It cannot grant new
 local privileges. Ownership stays with the verified local primary owner.
 
-These reads feed the organization picker, team roster, SCIM membership,
+These reads feed the organization picker, identity review, SCIM membership,
 role counts, HTTP membership checks and gRPC membership and permission
 responses. An unverified active member is excluded from directory results
 and denied membership authorization. Unavailable dependencies return errors.
@@ -158,14 +191,14 @@ There is no production write dispatcher or automatic synchronization.
 ## Retained mapping checkpoint
 
 Migration 0012 adds an append-only object mapping table in the existing
-Organization database. Numbers 0009–0011 remain reserved for #2253. The
+Organization database. Migrations 0009–0011 install managed identity support. The
 single typed table reserves each object OID uniquely per midPoint instance.
 A local organization and a canonical principal each map to one object in
 that instance. The instance UUID is assigned by the trusted deployment
 operator and must change when replacing the identity repository, not when
 merely changing its URL. The client is bound to that explicit instance.
 
-The operator-only repository method takes an exact existing member ID,
+The operator-reviewed membership binding takes an exact existing member ID,
 organization UUID and canonical v4 principal UUID, locks that local
 membership, and records both mappings in one transaction. It never
 overwrites conflicts, creates members, binds OIDC subjects, or grants
@@ -173,8 +206,7 @@ permissions. A shared canonical principal can map to the same midPoint
 person across multiple organizations. Legacy noncanonical IDs require a
 reviewed migration before mapping. The mapper is not evidence that an
 existing UUID is canonical. No login claim or email is accepted as proof.
-The verified identity-link ownership and installer flows in #2253 remain
-separate. No remote endpoint or startup sync calls the mapper.
+The identity-link ownership and installer flows remain separate. Only the private startup file supplies mappings to the service.
 
 Migration 0016 extends the same instance-scoped mapping to custom role IDs
 and their owning organization. System and owner roles are excluded. Keep
@@ -271,7 +303,7 @@ original configuration rather than copying vendor documentation.
    Verify account switching, tenant isolation, accessibility and owner
    protection. The disposable registration test uses a local password
    and redirected mail.
-2. Provision reviewed identity and role bindings, reconcile effective
+2. Provision new memberships from reviewed identities, reconcile effective
    grants and connect native decisions to durable local authorization.
    Cover every protected write, cache invalidation, revocation races,
    restart, retries and audit. Ambiguous outcomes must remain fenced.

@@ -102,14 +102,14 @@ def test_login_policy_typo_cannot_fall_back_to_a_different_policy(tmp_path: Path
 @pytest.mark.parametrize("value", ["TRUE", "1", "yes", "y", "ON", "false", "0", "NO", "n", "off"])
 def test_existing_setup_boolean_spellings_remain_supported(tmp_path: Path, value: str) -> None:
     values = installation_values()
-    values["config"] = {"KEYCLOAK_USER_REGISTRATION_ENABLED": value}
+    values["config"] = smtp_settings() | {"KEYCLOAK_VERIFY_EMAIL": value}
     values_file = tmp_path / "installation.yaml"
     # Helm's YAML parser recognizes unquoted y/n as booleans; config is a string map.
     values_file.write_text(yaml.safe_dump(values, default_style='"'), encoding="utf-8")
     result = subprocess.run(helm_command(values_file), capture_output=True, text=True, check=True)
     documents = [doc for doc in yaml.load_all(result.stdout, Loader=UniqueLoader) if doc]
     config = resources(documents, "ConfigMap")["marty-config"]["data"]
-    assert config["KEYCLOAK_USER_REGISTRATION_ENABLED"] == value
+    assert config["KEYCLOAK_VERIFY_EMAIL"] == value
 
 
 @pytest.mark.parametrize("key", ["KEYCLOAK_VERIFY_EMAIL", "KEYCLOAK_RESET_PASSWORD_ENABLED"])

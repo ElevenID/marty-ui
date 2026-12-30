@@ -364,7 +364,9 @@ def renewal_publication(tmp_path):
     current.mkdir(mode=0o700)
     candidate.mkdir(mode=0o700)
     changed = (set(bootstrap.SELFHOST_TLS_FILES) | bootstrap.KEYCLOAK_FILES) - {"workload_identity_ca_cert"}
-    names = changed | set(bootstrap.TOKEN_FILES.values()) | {"workload_identity_ca_cert", "openbao_tls_ca_cert"}
+    names = changed | set(bootstrap.TOKEN_FILES.values()) | {
+        "workload_identity_ca_cert", "openbao_tls_ca_cert", "keycloak_flow_service_token",
+    }
     before, after = {}, {}
     for name in names:
         before[name] = ("PRIVATE_CURRENT_CANARY_" + name).encode()
@@ -379,7 +381,8 @@ def renewal_publication(tmp_path):
 
     def build(name):
         entry = next(entry for entry in catalog["secrets"] if entry["name"] == name)
-        fields = {key: field["env"].lower() for key, field in entry["fields"].items()}
+        fields = {key: ("workload_identity_ca_cert" if field["env"] == "MARTY_WORKLOAD_IDENTITY_CA_CERT"
+                        else field["env"].lower()) for key, field in entry["fields"].items()}
         selected = {key: file for key, file in fields.items() if file in changed}
         secret = {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
                   "metadata": {"name": name, "namespace": "marty-test", "uid": "existing-secret-uid",
@@ -423,6 +426,11 @@ def test_native_renewal_publication_has_private_per_secret_patches_and_exact_rea
         {"op": "test", "path": "/metadata/resourceVersion", "value": "41"},
     ]
     assert len(patch) == len(selected) + 3
+    if secret_name == "keycloak-kms":
+        for key in ("keycloak_flow_service_token", "workload_identity_ca_cert"):
+            assert before[key] == after[key]
+            assert key not in selected
+            assert not any(operation["path"] == f"/data/{key}" for operation in patch)
     applied = json.loads(json.dumps(secret))
     for key, file in selected.items():
         published = base64.b64encode(after[file].replace(b"\r", b"").rstrip(b"\n")).decode()
@@ -446,7 +454,10 @@ def test_native_renewal_publication_has_private_per_secret_patches_and_exact_rea
     assert not (tmp_path / "native-manifest.json").exists()
 
 
-@pytest.mark.parametrize("fault", ["foreign-owner", "changed-live-ca", "unrelated-generation"])
+@pytest.mark.parametrize("fault", [
+    "foreign-owner", "changed-live-ca", "unrelated-generation",
+    "changed-live-bridge-token", "changed-bridge-generation",
+])
 def test_native_renewal_publication_refuses_other_owners_trust_and_generation_changes(
     native_tools, tmp_path, renewal_publication, fault,
 ):
@@ -455,6 +466,10 @@ def test_native_renewal_publication_refuses_other_owners_trust_and_generation_ch
         secret["metadata"]["ownerReferences"] = [{"kind": "Certificate", "uid": "foreign-owner"}]
     elif fault == "changed-live-ca":
         secret["data"]["openbao_tls_ca_cert"] = base64.b64encode(b"PRIVATE_WRONG_CA_CANARY").decode()
+    elif fault == "changed-live-bridge-token":
+        secret["data"]["keycloak_flow_service_token"] = base64.b64encode(b"PRIVATE_WRONG_BRIDGE_CANARY").decode()
+    elif fault == "changed-bridge-generation":
+        (Path(request["candidate"]) / "keycloak_flow_service_token").write_bytes(b"PRIVATE_CHANGED_BRIDGE_CANARY")
     else:
         (Path(request["candidate"]) / "openbao_tls_ca_cert").write_bytes(b"PRIVATE_CHANGED_CA_CANARY")
     Path(request["observed"]).write_text(json.dumps(secret))

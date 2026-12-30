@@ -37,7 +37,7 @@ your copied install inputs:
 
 ```sh
 cargo +1.95.0 install --locked --debug --target-dir rust/target \
-  --git https://github.com/ElevenID/platform.git --rev 2e969b576bb9e719b99308050cc19cc1b331c8cc \
+  --git https://github.com/ElevenID/platform.git --rev f402f74aeaf4ab4e4563e054aa232591c64bd00a \
   --root rust/target/platform-preflight --bin check-selfhost-secret-closure marty-selfhost-bundle
 rust/target/platform-preflight/bin/check-selfhost-secret-closure \
   --compose /path/to/compose.yml --catalog /path/to/secrets.json \

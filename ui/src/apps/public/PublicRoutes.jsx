@@ -4,6 +4,7 @@ import { useAuth } from '../../hooks/useAuth';
 import ProtectedRoute, { ApplicantRoute, VendorRoute } from '../../components/ProtectedRoute';
 import LoginPage from '../../components/LoginPage';
 import AuthCallback from '../../components/AuthCallback';
+import AuthContinuationPage from '../../components/AuthContinuationPage';
 import WalletSetup from '../../components/WalletSetup';
 import InviteAcceptPage from '../../components/InviteAcceptPage';
 import ApplyPage from '../../components/ApplyPage';
@@ -46,6 +47,7 @@ function PublicRoutes() {
     return (
       <Routes>
         <Route path="/auth/callback" element={<AuthCallback />} />
+        <Route path="/auth/continue" element={<AuthContinuationPage />} />
         <Route path="*" element={<WebSectionUnavailable />} />
       </Routes>
     );
@@ -88,6 +90,7 @@ function PublicRoutes() {
         <Route path="/" element={renderPublicRoot({ isAuthenticated, isAdministrator, isVendor, isApplicant })} />
         <Route path="/login" element={<LoginPage fallbackRedirectTo={loginFallbackRedirect} />} />
         <Route path="/auth/callback" element={<AuthCallback />} />
+        <Route path="/auth/continue" element={<AuthContinuationPage />} />
         <Route path="/verify" element={<PublicVerificationPage />} />
         <Route path="/apply" element={<ApplyPage />} />
         <Route path="/apply/:credentialType" element={<ApplyPage />} />

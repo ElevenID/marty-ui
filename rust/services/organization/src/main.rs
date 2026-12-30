@@ -1,9 +1,10 @@
-use marty_service_runtime::{shutdown_signal, wait_for_shutdown};
+use marty_service_runtime::{keyless_incoming, shutdown_signal, wait_for_shutdown};
 use std::{error::Error, future::Future, pin::Pin, sync::Arc, time::Duration};
 use time::OffsetDateTime;
 
 use marty_organization::{
     midpoint::MidpointClient,
+    midpoint_mapping::MidpointBindings,
     migration::{migrate_organization_schema, validate_organization_schema},
     organization_core_router,
     organization_proto::organization_service_server::OrganizationServiceServer,
@@ -34,6 +35,8 @@ struct DirectoryPilot {
         deserialize_with = "marty_organization::midpoint::one_or_many"
     )]
     organization_ids: Vec<uuid::Uuid>,
+    #[serde(default)]
+    bindings: MidpointBindings,
     rest_url: String,
     username: String,
     password: String,
@@ -51,6 +54,57 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let [command] = arguments.as_slice() {
+        if command == "installer-auth-bootstrap" {
+            return marty_organization::installer_auth_bootstrap::run_installer_auth_bootstrap()
+                .await;
+        }
+        if command == "oidc-bootstrap-inspect" {
+            return marty_organization::oidc_bootstrap_inspect::run_oidc_bootstrap_inspect().await;
+        }
+        if command == "oidc-bootstrap-status" {
+            return marty_organization::oidc_bootstrap_status::run_oidc_bootstrap_status().await;
+        }
+        if command == "oidc-identity-link" {
+            // Trusted local migration operation. Never accept these requests
+            // from an Auth callback or a public HTTP endpoint.
+            use std::io::Read as _;
+            let mut body = Vec::new();
+            std::io::stdin()
+                .take(16 * 1024 + 1)
+                .read_to_end(&mut body)?;
+            if body.len() > 16 * 1024 {
+                return Err("OIDC identity link input exceeds its limit".into());
+            }
+            let input: marty_organization::oidc_identity_links::OidcIdentityLinkCommand =
+                serde_json::from_slice(&body).map_err(|_| "invalid OIDC identity link input")?;
+            if matches!(
+                input.action,
+                marty_organization::oidc_identity_links::OidcIdentityLinkAction::BootstrapAdmin
+            ) && std::env::var("MARTY_ORG_ID")
+                .ok()
+                .and_then(|value| uuid::Uuid::parse_str(&value).ok())
+                != Some(input.organization_id)
+            {
+                return Err(
+                    "OIDC administrator bootstrap requires the exact installation organization"
+                        .into(),
+                );
+            }
+            let pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&std::env::var("DATABASE_URL")?)
+                .await?;
+            validate_organization_schema(&pool).await?;
+            let changed = PostgresOrganizationStore::new(pool.clone())
+                .apply_oidc_identity_link(&input)
+                .await?;
+            pool.close().await;
+            if !changed {
+                return Err("OIDC identity link was not changed; reconcile the exact member and existing link".into());
+            }
+            println!("OIDC identity link operation confirmed");
+            return Ok(());
+        }
         if command == "migrate" || command == "verify-owned-schema" {
             let database_url = std::env::var("DATABASE_URL")?;
             let pool = PgPoolOptions::new()
@@ -66,7 +120,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
     }
-    if !arguments.is_empty() {
+    let compare = matches!(arguments.as_slice(), [command] if command == "midpoint-compare");
+    if !arguments.is_empty() && !compare {
         return Err("unsupported Organization command".into());
     }
 
@@ -108,12 +163,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         OrganizationApplication::new(PostgresOrganizationStore::new(pool), cache)?
             .with_membership_policy(membership_policy)
             .with_policy_validator(validator);
+    let mut bindings = MidpointBindings::default();
     if let Some(file) = std::env::var_os("MARTY_MIDPOINT_DIRECTORY_FILE") {
         if config.environment.is_deployed() {
             return Err("midPoint directory pilot requires development or test".into());
         }
         let pilot: DirectoryPilot = serde_json::from_slice(&std::fs::read(file)?)
             .map_err(|_| "invalid midPoint directory configuration")?;
+        bindings = pilot.bindings;
         let client = MidpointClient::new(
             pilot.instance_id,
             url::Url::parse(&pilot.rest_url).map_err(|_| "invalid midPoint REST URL")?,
@@ -126,8 +183,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
             client,
         )?;
     }
+    if compare {
+        let reports = application.compare_midpoint_bindings(&bindings).await?;
+        println!("{}", serde_json::to_string(&reports)?);
+        return Ok(());
+    }
     let application = Arc::new(application);
-    application.initialize().await?;
+    application
+        .initialize_with_midpoint_bindings(&bindings)
+        .await?;
+    drop(bindings);
     application.outbox().health().await?;
     runtime.mark_healthy(OrganizationDependency::TransactionalOutbox)?;
 
@@ -195,12 +260,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let grpc_service = OrganizationGrpcService::new(
         Arc::clone(&application),
         config.service_token.clone(),
-        config.environment.is_deployed(),
+        config.environment.is_deployed() || config.auth_grpc.is_some(),
     )?;
 
     let http_listener = TcpListener::bind(config.http_addr).await?;
     runtime.mark_healthy(OrganizationDependency::HttpListener)?;
     let grpc_listener = TcpListener::bind(config.grpc_addr).await?;
+    let auth_grpc = if let Some((address, ca)) = &config.auth_grpc {
+        let identity = config
+            .grpc_server_tls
+            .as_ref()
+            .ok_or("private Auth listener requires the Organization server identity")?;
+        let acceptor = identity
+            .grpc_acceptor(ca, 64, Duration::from_secs(15))
+            .await?;
+        Some((TcpListener::bind(address).await?, acceptor))
+    } else {
+        None
+    };
     runtime.mark_healthy(OrganizationDependency::GrpcListener)?;
 
     let (worker_shutdown_tx, worker_shutdown_rx) = watch::channel(false);
@@ -218,6 +295,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .merge(agent_admin),
     );
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
+    let auth_server = OrganizationServiceServer::with_interceptor(
+        grpc_service.clone(),
+        marty_organization::require_auth_workload,
+    );
     let organization_server = OrganizationServiceServer::new(grpc_service);
     let tls_acceptor = if let Some(files) = &config.grpc_server_tls {
         Some(files.acceptor().await?)
@@ -226,6 +307,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let (listener_shutdown_tx, listener_shutdown_rx) = watch::channel(false);
     let mut http_shutdown = listener_shutdown_rx.clone();
+    let mut auth_grpc_shutdown = listener_shutdown_rx.clone();
     let mut grpc_shutdown = listener_shutdown_rx;
     let http = http.with_graceful_shutdown(async move {
         wait_for_shutdown(&mut http_shutdown).await;
@@ -235,7 +317,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .add_service(organization_server);
     let grpc: Pin<Box<dyn Future<Output = Result<(), tonic::transport::Error>> + Send>> =
         if let Some(acceptor) = tls_acceptor {
-            let incoming = marty_service_runtime::keyless_incoming(grpc_listener, acceptor);
+            let incoming = keyless_incoming(grpc_listener, acceptor);
             Box::pin(
                 grpc_router.serve_with_incoming_shutdown(incoming, async move {
                     wait_for_shutdown(&mut grpc_shutdown).await;
@@ -249,6 +331,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 ),
             )
         };
+
+    // Existing consumers keep server-only TLS on the established listener.
+    // The optional private listener requires the Auth workload certificate in
+    // addition to each RPC's existing service-token authorization.
+    let private_grpc = async move {
+        if let Some((listener, acceptor)) = auth_grpc {
+            Server::builder()
+                .add_service(auth_server)
+                .serve_with_incoming_shutdown(keyless_incoming(listener, acceptor), async move {
+                    wait_for_shutdown(&mut auth_grpc_shutdown).await
+                })
+                .await?;
+        }
+        Ok::<(), tonic::transport::Error>(())
+    };
 
     runtime.activate()?;
     health_reporter
@@ -270,6 +367,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             },
             async {
                 grpc.await
+                    .map_err(|error| Box::new(error) as Box<dyn Error>)
+            },
+            async {
+                private_grpc
+                    .await
                     .map_err(|error| Box::new(error) as Box<dyn Error>)
             },
         )

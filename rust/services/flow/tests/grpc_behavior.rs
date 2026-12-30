@@ -30,6 +30,16 @@ struct OrdinaryAuthentication {
 #[serde(rename_all = "PascalCase")]
 struct WorkloadOperations {
     start_bound_verification: String,
+    consume_bound_oidc_authentication: String,
+    start_bound_external_oidc_authentication: String,
+    complete_bound_external_oidc_authentication: String,
+    validate_bound_oidc_authentication: String,
+    resolve_bound_oidc_provider: String,
+    start_bound_oidc_composition: String,
+    get_bound_oidc_composition: String,
+    advance_bound_oidc_composition: String,
+    consume_bound_oidc_composition: String,
+    cancel_bound_oidc_composition: String,
     application_approved: String,
 }
 
@@ -96,7 +106,7 @@ fn released_grpc_surface_is_owned_by_one_fail_closed_rust_adapter() {
     assert_eq!(contract.schema_version, 1);
     assert_eq!(contract.package, "marty.ui.flow.v1");
     assert_eq!(contract.implementation_owner, "marty-flow.grpc_service");
-    assert_eq!(contract.operation_count, 16);
+    assert_eq!(contract.operation_count, 26);
     assert_eq!(contract.operations.len(), contract.operation_count);
     assert_eq!(
         contract.operations.first().map(String::as_str),
@@ -130,9 +140,44 @@ fn released_grpc_surface_is_owned_by_one_fail_closed_rust_adapter() {
     assert_eq!(
         contract
             .workload_authenticated_operations
+            .consume_bound_oidc_authentication,
+        "spiffe://marty.internal/service/auth"
+    );
+    assert_eq!(
+        contract
+            .workload_authenticated_operations
+            .start_bound_external_oidc_authentication,
+        "spiffe://marty.internal/service/auth"
+    );
+    assert_eq!(
+        contract
+            .workload_authenticated_operations
+            .complete_bound_external_oidc_authentication,
+        "spiffe://marty.internal/service/auth"
+    );
+    assert_eq!(
+        contract
+            .workload_authenticated_operations
+            .validate_bound_oidc_authentication,
+        "spiffe://marty.internal/service/auth"
+    );
+    assert_eq!(
+        contract
+            .workload_authenticated_operations
             .application_approved,
         "spiffe://marty.internal/service/applicant"
     );
+    let workload = &contract.workload_authenticated_operations;
+    for identity in [
+        &workload.resolve_bound_oidc_provider,
+        &workload.start_bound_oidc_composition,
+        &workload.get_bound_oidc_composition,
+        &workload.advance_bound_oidc_composition,
+        &workload.consume_bound_oidc_composition,
+        &workload.cancel_bound_oidc_composition,
+    ] {
+        assert_eq!(identity, "spiffe://marty.internal/service/auth");
+    }
 }
 
 #[test]

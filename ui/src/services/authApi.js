@@ -112,32 +112,6 @@ export function initiateLogin(redirectUri = '/', locale = null) {
 }
 
 /**
- * Initiate registration through the configured identity provider
- * @param {string} [redirectUri] - Where to redirect after registration
- * @param {string} [locale] - Preferred sign-in language (e.g., 'en', 'de', 'ja')
- */
-export function initiateRegister(redirectUri = '/', locale = null) {
-  let registerPath = authUrl('/register');
-  const params = new URLSearchParams();
-  
-  if (redirectUri) {
-    params.append('redirect_uri', browserReturnUri(redirectUri));
-  }
-  
-  // Use the same provider-neutral locale contract as login.
-  if (locale) {
-    params.append('ui_locales', locale);
-  }
-  
-  const queryString = params.toString();
-  if (queryString) {
-    registerPath += `?${queryString}`;
-  }
-  
-  navigateAuthRequest(registerPath);
-}
-
-/**
  * End the application session and use provider logout when available
  */
 export function initiateLogout() {
@@ -234,9 +208,6 @@ export async function startPasskeyEnrollment(redirectUri = '/console/applicant/p
     body: JSON.stringify({ redirect_uri: browserReturnUri(redirectUri) }),
   });
   const result = await response.json().catch(() => ({}));
-  if (response.ok && result.email_sent === true) {
-    return { email_sent: true };
-  }
   if (!response.ok || typeof result.authorization_url !== 'string') {
     throw new Error(result.detail || 'Passkey enrollment could not be started. Please sign in again and retry.');
   }
@@ -251,7 +222,6 @@ export async function startPasskeyEnrollment(redirectUri = '/console/applicant/p
 export default {
   getCurrentUser,
   initiateLogin,
-  initiateRegister,
   initiateLogout,
   isAuthenticated,
   getUserOrganizations,

@@ -147,11 +147,36 @@ fn selected_corpus(
             result.push(generation.read(installation, name)?);
         }
     }
-    result.extend(crate::installer_oidc_rotation::redaction_values(
-        state,
-        installation,
-    )?);
+    result.extend(historical_oidc_secrets(state, installation)?);
     Ok(result)
+}
+
+// Retired rotations can still appear in historical logs. Read their existing
+// private values for filtering without restoring a credential mutation path.
+fn historical_oidc_secrets(view: &LockedInspection, installation: &Path) -> Result<Vec<Vec<u8>>> {
+    view.require_path_binding(installation)?;
+    let directory = crate::installer_host_fs::directory(&installation.join("evidence"), REFUSED)?;
+    let names = crate::installer_host_fs::file_names(&directory, REFUSED)?;
+    let mut values = Vec::new();
+    let mut total = 0usize;
+    for name in names {
+        if let Some(sequence) = name
+            .strip_prefix("generation-oidc-")
+            .and_then(|name| name.strip_suffix("-secret"))
+        {
+            require(
+                sequence.len() == 20
+                    && sequence.bytes().all(|value| value.is_ascii_digit())
+                    && values.len() < 10000,
+            )?;
+            let bytes = view.read_evidence(&name)?;
+            crate::installer_oidc::validate_secret_bytes(&bytes)?;
+            total = total.checked_add(bytes.len()).ok_or(REFUSED)?;
+            require(total <= 4 * 1024 * 1024)?;
+            values.push(bytes);
+        }
+    }
+    Ok(values)
 }
 fn patterns(corpus: &[Vec<u8>]) -> Result<Vec<String>> {
     let mut patterns = BTreeSet::new();
@@ -505,6 +530,46 @@ mod tests {
         let output = redact(&format!("old {old}\ncurrent {current}\n"), &patterns).unwrap();
         assert!(!output.contains(old) && !output.contains(current));
         assert!(!installation.join("operator-password").exists());
+    }
+
+    #[test]
+    fn retired_oidc_rotations_remain_in_historical_log_redaction() {
+        let (_parent, installation, mut state) = external_installation(true);
+        for (sequence, secret) in [
+            (1, b"historical-client-secret-one".as_slice()),
+            (2, b"historical-client-secret-two".as_slice()),
+        ] {
+            state
+                .write_evidence(&format!("generation-oidc-{sequence:020}-secret"), secret)
+                .unwrap();
+        }
+        drop(state);
+        let view = LockedInspection::open(&installation).unwrap();
+        let corpus = selected_corpus(&view, &BTreeSet::new(), &installation, None).unwrap();
+        let patterns = patterns(&corpus).unwrap();
+        for secret in [
+            "historical-client-secret-one",
+            "historical-client-secret-two",
+        ] {
+            assert!(patterns.contains(&secret.into()));
+            assert!(!redact(&format!("previous {secret}"), &patterns)
+                .unwrap()
+                .contains(secret));
+        }
+    }
+
+    #[test]
+    fn malformed_historical_oidc_secret_evidence_refuses_log_output() {
+        let (_parent, installation, mut state) = external_installation(true);
+        state
+            .write_evidence(
+                "generation-oidc-invalid-secret",
+                b"historical-client-secret",
+            )
+            .unwrap();
+        drop(state);
+        let view = LockedInspection::open(&installation).unwrap();
+        assert!(selected_corpus(&view, &BTreeSet::new(), &installation, None).is_err());
     }
 
     #[test]

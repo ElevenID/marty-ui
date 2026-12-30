@@ -1,6 +1,7 @@
 """Pinned source-bound guest host probe transport; no release admission claim."""
 import os
 from pathlib import Path
+import shlex
 import sys
 
 import pytest
@@ -86,6 +87,28 @@ def test_rootless_host_probe_rebinds_observed_runtime_to_authenticated_vm(pinned
     else:
         assert host_probe.probe(binding, "a" * 40, run=lambda *_a, **_k: raw) == raw
         assert binding["resource_profile"] == PROFILE
+
+
+def test_rootless_host_probe_passes_locked_references_to_the_pinned_script(pinned):
+    from test_installer_candidate_vm_rootless import guest_facts
+
+    binding, _, _ = pinned
+    facts = guest_facts()
+    binding.update({key: facts[key] for key in host_probe.ROOTLESS_FACT_FIELDS})
+    binding["target"] = dict(engine_id=facts["docker_engine_id"])
+    observed = dict(schema="elevenid.installer-host-observation/v2", acceptance=False,
+                    engine_id=facts["docker_engine_id"],
+                    **{key: facts[key] for key in host_probe.ROOTLESS_FACT_FIELDS - {"resource_profile"}})
+    refs = tuple("localhost:5000/service@sha256:" + char * 64 for char in ("b", "a"))
+
+    def run(argv, **_options):
+        assert shlex.split(argv[-1])[-2:] == [f"--observe-locked-image={ref}" for ref in sorted(refs)]
+        return release.encode(observed)
+
+    assert host_probe.probe(binding, "a" * 40, image_references=refs, run=run) == release.encode(observed)
+    with pytest.raises(ValueError):
+        host_probe.probe(binding, "a" * 40, image_references=("service:latest",),
+                         run=lambda *_a, **_k: pytest.fail("SSH must not start"))
 
 
 @pytest.mark.parametrize("change", ["host", "user", "port", "key_hash"])

@@ -31,7 +31,7 @@ WORKDIR /work
 COPY keycloak/openbao-provider/pom.xml ./
 COPY keycloak/openbao-provider/src ./src
 # Maven resolves the fork-built SPI and services artifacts from the preceding install.
-RUN mvn --settings central-mirror.xml --batch-mode --strict-checksums --no-transfer-progress -q -DskipTests package
+RUN mvn --settings central-mirror.xml --batch-mode --strict-checksums --no-transfer-progress -q verify
 
 FROM upstream
 ARG KEYCLOAK_FORK_REVISION

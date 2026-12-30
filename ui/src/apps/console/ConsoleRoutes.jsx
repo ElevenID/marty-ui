@@ -6,6 +6,7 @@ import { Alert, Box, CircularProgress, Typography } from '@mui/material';
 import { get } from '../../services/api';
 import ProtectedRoute, { ApplicantConsoleRoute, OrgConsoleRoute } from '../../components/ProtectedRoute';
 import AuthCallback from '../../components/AuthCallback';
+import AuthContinuationPage from '../../components/AuthContinuationPage';
 import AuthUnavailable from '../../components/AuthUnavailable';
 import LoginPage from '../../components/LoginPage';
 import ProfilePage from '../../components/ProfilePage';
@@ -174,6 +175,7 @@ function ConsoleRoutes() {
       <Route path="/login" element={<LoginPage fallbackRedirectTo="/console" />} />
       <Route path="/console/auth/callback" element={<AuthCallback />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
+      <Route path="/auth/continue" element={<AuthContinuationPage />} />
       <Route
         path="/console/org"
         element={

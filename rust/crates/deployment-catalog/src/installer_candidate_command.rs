@@ -150,7 +150,7 @@ fn now() -> Result<u64> {
         .map(|d| d.as_secs())
         .map_err(|_| REFUSED.into())
 }
-fn account_home() -> Result<PathBuf> {
+pub(crate) fn account_home() -> Result<PathBuf> {
     // HOME is caller-controlled; bind the fixed registry to the current account
     // so changing an environment variable cannot select a fresh nonce ledger.
     use std::os::unix::ffi::OsStrExt;

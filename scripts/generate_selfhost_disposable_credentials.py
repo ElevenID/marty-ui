@@ -27,6 +27,7 @@ GENERATED = frozenset({
     "issuance_api_key",
     "keycloak_admin_password",
     "keycloak_db_password",
+    "keycloak_flow_service_token",
     "marty_api_client_secret",
     "marty_db_password",
     "notification_applicant_event_token",

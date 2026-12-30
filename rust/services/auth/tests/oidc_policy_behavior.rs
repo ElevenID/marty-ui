@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 
 use marty_auth::{
     oidc_config_from_values, oidc_preflight_config_from_values, validate_ui_locales,
-    OidcAuthenticationFreshness, OidcClientAuthMethod, OidcMaxAge, OidcPrompt, OidcUserInfoMode,
+    OidcAuthenticationFreshness, OidcClientAuthMethod, OidcMaxAge, OidcPrompt,
 };
 use serde_json::json;
 
-fn external() -> BTreeMap<String, String> {
+fn keycloak() -> BTreeMap<String, String> {
     [
-        ("OIDC_PROVIDER_MODE", "external"),
+        ("KEYCLOAK_REALM", "marty"),
         ("OIDC_ISSUER_URL", "https://identity.example"),
         ("OIDC_CLIENT_ID", "client"),
         ("OIDC_REDIRECT_URI", "https://ui.example/v1/auth/callback"),
@@ -20,7 +20,7 @@ fn external() -> BTreeMap<String, String> {
 
 #[test]
 fn explicit_api_callback_origin_binds_full_and_metadata_only_oidc_configuration() {
-    let mut values = external();
+    let mut values = keycloak();
     values.remove("OIDC_REDIRECT_URI");
     values.insert("UI_BASE_URL".into(), "https://console.example".into());
     values.insert(
@@ -51,7 +51,7 @@ fn explicit_api_callback_origin_binds_full_and_metadata_only_oidc_configuration(
 
 #[test]
 fn oidc_only_configuration_needs_no_database_and_preserves_legacy_defaults() {
-    let values = external();
+    let values = keycloak();
     let config = oidc_config_from_values(values.clone()).unwrap();
     assert_eq!(
         config.selected_client_auth_method(),
@@ -59,8 +59,6 @@ fn oidc_only_configuration_needs_no_database_and_preserves_legacy_defaults() {
     );
     assert_eq!(config.prompt, [OidcPrompt::Consent, OidcPrompt::Login]);
     assert_eq!(config.max_age, OidcMaxAge::Seconds(0));
-    assert_eq!(config.userinfo_mode, OidcUserInfoMode::Disabled);
-    assert!(config.provider_name.is_none());
     let mut values = values;
     values.insert("OIDC_CLIENT_SECRET".into(), "synthetic-secret".into());
     assert_eq!(
@@ -80,14 +78,14 @@ fn oidc_only_configuration_needs_no_database_and_preserves_legacy_defaults() {
 
 #[test]
 fn metadata_preflight_needs_no_secret_while_runtime_still_requires_one() {
-    let mut inherited = external();
+    let mut inherited = keycloak();
     inherited.insert(
         "OIDC_CLIENT_SECRET_FILE".into(),
         "/nonexistent/private/secret".into(),
     );
     assert!(oidc_preflight_config_from_values(inherited).is_err());
     for method in ["client_secret_post", "client_secret_basic"] {
-        let mut values = external();
+        let mut values = keycloak();
         values.insert("OIDC_TOKEN_ENDPOINT_AUTH_METHOD".into(), method.into());
         values.insert(
             "OIDC_CLIENT_SECRET_FILE".into(),
@@ -103,7 +101,7 @@ fn metadata_preflight_needs_no_secret_while_runtime_still_requires_one() {
 
 #[test]
 fn explicit_policy_preserves_empty_prompt_and_validates_new_configuration() {
-    let mut values = external();
+    let mut values = keycloak();
     values.insert("OIDC_CLIENT_SECRET".into(), "synthetic-secret".into());
     values.insert(
         "OIDC_TOKEN_ENDPOINT_AUTH_METHOD".into(),
@@ -111,7 +109,6 @@ fn explicit_policy_preserves_empty_prompt_and_validates_new_configuration() {
     );
     values.insert("OIDC_PROMPT".into(), String::new());
     values.insert("OIDC_MAX_AGE_SECONDS".into(), "omit".into());
-    values.insert("OIDC_USERINFO_MODE".into(), "fallback".into());
     let config = oidc_config_from_values(values.clone()).unwrap();
     assert!(config.prompt.is_empty());
     assert_eq!(config.max_age, OidcMaxAge::Omit);
@@ -119,7 +116,6 @@ fn explicit_policy_preserves_empty_prompt_and_validates_new_configuration() {
         config.selected_client_auth_method(),
         OidcClientAuthMethod::ClientSecretBasic
     );
-    assert_eq!(config.userinfo_mode, OidcUserInfoMode::Fallback);
     for (name, value) in [
         ("OIDC_TOKEN_ENDPOINT_AUTH_METHOD", "private_key_jwt"),
         ("OIDC_PROMPT", "none login"),

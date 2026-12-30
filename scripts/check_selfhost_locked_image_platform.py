@@ -8,7 +8,10 @@ import sys
 import time
 from pathlib import Path
 
-from build_selfhost_image_lock import EXACT_IMAGE
+if __package__:
+    from .build_selfhost_image_lock import EXACT_IMAGE
+else:
+    from build_selfhost_image_lock import EXACT_IMAGE
 
 
 PULL_DELAYS = (0, 3, 12)
@@ -26,6 +29,20 @@ def accepted_repo_digests(ref: str) -> set[str]:
         if image and "/" not in image:
             accepted.add(f"{image}@{digest}")
     return accepted
+
+
+def validate_locked_image(ref: str, record: dict) -> None:
+    """Check a Docker inspection without pulling or changing the selected image."""
+    if not isinstance(ref, str) or EXACT_IMAGE.fullmatch(ref) is None:
+        raise ValueError("image probe requires exact digests")
+    if (not isinstance(record, dict) or record.get("Os") != "linux"
+            or record.get("Architecture") != "amd64"):
+        raise ValueError(f"locked image is not Linux/amd64: {ref}")
+    digests = record.get("RepoDigests")
+    accepted = accepted_repo_digests(ref)
+    if not isinstance(digests, list) or not any(
+            isinstance(digest, str) and digest in accepted for digest in digests):
+        raise ValueError(f"inspected image is not associated with locked digest: {ref}")
 
 
 def pull_exact_image(ref: str) -> None:
@@ -59,15 +76,7 @@ def probe_images(references: set[str]) -> dict[str, str]:
             )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             raise ValueError(f"cannot inspect anonymously pulled locked image {ref}") from error
-        entries = json.loads(inspected.stdout)
-        if (not isinstance(entries, dict) or entries.get("Os") != "linux"
-                or entries.get("Architecture") != "amd64"):
-            raise ValueError(f"locked image is not Linux/amd64: {ref}")
-        digests = entries.get("RepoDigests")
-        accepted = accepted_repo_digests(ref)
-        if not isinstance(digests, list) or not any(
-                isinstance(digest, str) and digest in accepted for digest in digests):
-            raise ValueError(f"inspected image is not associated with locked digest: {ref}")
+        validate_locked_image(ref, json.loads(inspected.stdout))
         platforms[ref] = "linux/amd64"
     return platforms
 

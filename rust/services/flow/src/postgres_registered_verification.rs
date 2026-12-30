@@ -107,7 +107,7 @@ impl PostgresFlowRepository {
         {
             return Ok(RegisteredStart::Unavailable);
         }
-        let outcome = if insert_started_instance(&mut tx, instance).await? {
+        let outcome = if insert_instance(&mut tx, instance).await? {
             RegisteredStart::Created
         } else {
             let previous = sqlx::query(

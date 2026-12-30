@@ -109,6 +109,16 @@ impl InMemoryFlowRepository {
     }
 
     pub fn save_instance(&self, instance: FlowInstance) -> Result<(), RepositoryError> {
+        if instance
+            .context
+            .get(crate::oidc_authentication::OIDC_CONTEXT)
+            .is_some()
+        {
+            return Err(FlowRecordError::InvalidStoredState(
+                "OIDC authentication requires its admitted owner".into(),
+            )
+            .into());
+        }
         crate::issuance_prerequisite::reject_supplied_intent(&instance.context)?;
         crate::verification_receipt::reject_supplied_receipt(
             &instance.context,

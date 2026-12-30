@@ -66,6 +66,8 @@
     "UpdateOrganization",
     "ListOrganizations",
     "GetMember",
+    "ResolveExternalOidcPrincipal",
+    "RecordExternalOidcOwnershipEvidence",
     "AddMember",
     "UpdateMember",
     "RemoveMember",

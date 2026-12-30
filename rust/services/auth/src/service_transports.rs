@@ -1,32 +1,30 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-
 use mmf_messaging::{
     DeliveryGuarantee, EventKind, Message, MessageMetadata, MessagePriority, MessageStatus,
     MessageTransport, MessagingPattern,
 };
-use mmf_platform::{
-    GrpcChannelFactory, OutboundHttpClient, OutboundHttpMethod, OutboundHttpRequest,
-};
-use serde::Deserialize;
-use serde_json::{json, Value};
+use mmf_platform::GrpcChannelFactory;
 use tonic::{metadata::AsciiMetadataValue, transport::Channel, Code, Request};
-use url::Url;
 
 use crate::{
-    flow_proto::{flow_service_client::FlowServiceClient, StartBoundVerificationRequest},
-    organization_proto::{
-        organization_service_client::OrganizationServiceClient, AddMemberRequest, GetMemberRequest,
-        GetOrganizationRequest,
+    flow_proto::{
+        flow_service_client::FlowServiceClient, BoundOidcAuthenticationResponse,
+        CompleteBoundExternalOidcAuthenticationRequest, ConsumeBoundOidcAuthenticationRequest,
+        StartBoundExternalOidcAuthenticationRequest, StartBoundVerificationRequest,
+        ValidateBoundOidcAuthenticationRequest,
     },
-    ApplicantProfile, ApplicantProvisioningStore, ApplicantUpsert, AuthEvent, AuthEventPublisher,
-    AuthenticatedUser, CredentialVerificationFlow, CredentialVerificationStarter,
-    ManagedCredentialFlowBinding, ManagedCredentialPrincipalResolver, OidcUserInfo,
-    OrganizationContext, OrganizationProvisioning, PortError, StartCredentialVerification,
+    organization_proto::{
+        organization_service_client::OrganizationServiceClient, GetMemberRequest,
+        ResolveExternalOidcPrincipalRequest,
+    },
+    AuthEvent, AuthEventPublisher, CredentialVerificationFlow, CredentialVerificationStarter,
+    ExternalOidcAdmission, ExternalOidcAttempt, ExternalOidcEvidence, ManagedAuthenticationContext,
+    ManagedCredentialFlowBinding, ManagedCredentialPrincipalResolver, ManagedOidcAuthentication,
+    ManagedOidcAuthenticationConsumer, OidcUserInfo, PortError, StartCredentialVerification,
 };
 
-const APPLICANT_PROFILE_RESPONSE_LIMIT: usize = 64 * 1024;
 const AUTH_EVENT_TOPIC: &str = "auth.events";
 const SERVICE_TOKEN_HEADER: &str = "x-service-token";
 
@@ -93,15 +91,13 @@ impl AuthGrpcClients {
     }
 
     #[must_use]
-    pub fn organization_provisioning(
-        &self,
-        default_organization_id: impl Into<String>,
-    ) -> GrpcOrganizationProvisioning {
-        GrpcOrganizationProvisioning::new(
-            self.organization.clone(),
-            default_organization_id,
-            self.service_token.clone(),
-        )
+    pub fn managed_oidc_authentication(&self) -> GrpcManagedOidcAuthentication {
+        GrpcManagedOidcAuthentication {
+            client: self.flow.clone(),
+            service_token: self.service_token.clone(),
+            provider_registration: None,
+            assurance_evidence: None,
+        }
     }
 }
 
@@ -209,6 +205,51 @@ pub struct GrpcManagedCredentialPrincipals {
 
 #[async_trait]
 impl ManagedCredentialPrincipalResolver for GrpcManagedCredentialPrincipals {
+    async fn resolve_external_subject(
+        &self,
+        organization_id: &str,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<Option<String>, PortError> {
+        let response = self
+            .client
+            .clone()
+            .resolve_external_oidc_principal(service_request(
+                ResolveExternalOidcPrincipalRequest {
+                    organization_id: organization_id.into(),
+                    issuer: issuer.into(),
+                    subject: subject.into(),
+                },
+                &self.service_token,
+            )?)
+            .await;
+        let link = match response {
+            Ok(response) => response.into_inner(),
+            Err(status) if status.code() == Code::NotFound => return Ok(None),
+            Err(status) => {
+                return Err(PortError::new(
+                    "external_identity_link_unavailable",
+                    format!("Organization identity lookup failed: {}", status.code()),
+                ));
+            }
+        };
+        if link.organization_id != organization_id
+            || link.principal_id.is_empty()
+            || link.principal_id.len() > 255
+            || !link
+                .principal_id
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic())
+            || link.principal_id.starts_with("api_key:")
+        {
+            return Err(PortError::new(
+                "external_identity_link_invalid",
+                "Organization returned a mismatched identity link",
+            ));
+        }
+        Ok(Some(link.principal_id))
+    }
+
     async fn resolve_existing_principal(
         &self,
         organization_id: &str,
@@ -278,359 +319,504 @@ pub fn managed_credential_principal(
 }
 
 #[derive(Clone)]
-pub struct GrpcOrganizationProvisioning {
-    client: OrganizationServiceClient<Channel>,
-    default_organization_id: String,
+pub struct GrpcManagedOidcAuthentication {
+    client: FlowServiceClient<Channel>,
     service_token: String,
-}
-
-impl GrpcOrganizationProvisioning {
-    #[must_use]
-    pub fn new(
-        client: OrganizationServiceClient<Channel>,
-        default_organization_id: impl Into<String>,
-        service_token: impl Into<String>,
-    ) -> Self {
-        Self {
-            client,
-            default_organization_id: default_organization_id.into(),
-            service_token: service_token.into(),
-        }
-    }
+    provider_registration:
+        Option<marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference>,
+    assurance_evidence:
+        Option<marty_service_contracts::oidc_assurance::OidcRelyingPartyAssuranceEvidence>,
 }
 
 #[async_trait]
-impl OrganizationProvisioning for GrpcOrganizationProvisioning {
-    async fn ensure_default_member(&self, user_id: &str, email: &str) -> Result<(), PortError> {
-        if self.default_organization_id.trim().is_empty()
-            || user_id.trim().is_empty()
-            || email.trim().is_empty()
-        {
-            return Err(PortError::new(
-                "organization_provisioning_invalid",
-                "Default organization, user ID and email are required",
-            ));
-        }
-        let mut client = self.client.clone();
-        match client
-            .add_member(service_request(
-                AddMemberRequest {
-                    organization_id: self.default_organization_id.clone(),
-                    user_id: user_id.into(),
-                    email: email.into(),
-                    role_ids: Vec::new(),
-                },
-                &self.service_token,
-            )?)
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(status) if status.code() == Code::AlreadyExists => Ok(()),
-            Err(status) => Err(PortError::new(
-                "organization_member_add_failed",
-                format!("Organization AddMember failed with {}", status.code()),
-            )),
-        }
-    }
-
-    async fn resolve_default_context(
+impl ManagedOidcAuthenticationConsumer for GrpcManagedOidcAuthentication {
+    fn with_assurance_evidence(
         &self,
-        user_id: &str,
-    ) -> Result<Option<OrganizationContext>, PortError> {
-        if self.default_organization_id.trim().is_empty() || user_id.trim().is_empty() {
+        evidence: &marty_service_contracts::oidc_assurance::OidcRelyingPartyAssuranceEvidence,
+    ) -> Result<Arc<dyn ManagedOidcAuthenticationConsumer>, PortError> {
+        if self.provider_registration.is_none() {
             return Err(PortError::new(
-                "organization_provisioning_invalid",
-                "Default organization and user ID are required",
+                "oidc_assurance_unavailable",
+                "Assurance requires an exact registered provider",
             ));
         }
-        let mut client = self.client.clone();
-        let member = match client
-            .get_member(service_request(
-                GetMemberRequest {
-                    organization_id: self.default_organization_id.clone(),
-                    user_id: user_id.into(),
-                },
-                &self.service_token,
-            )?)
-            .await
-        {
-            Ok(response) => response.into_inner(),
-            Err(status) if status.code() == Code::NotFound => return Ok(None),
-            Err(status) => {
-                return Err(PortError::new(
-                    "organization_member_lookup_failed",
-                    format!("Organization GetMember failed with {}", status.code()),
-                ));
-            }
-        };
-        if member.organization_id.trim().is_empty() {
-            return Ok(None);
-        }
-        let organization_name = client
-            .get_organization(service_request(
-                GetOrganizationRequest {
-                    organization_id: member.organization_id.clone(),
-                },
-                &self.service_token,
-            )?)
-            .await
-            .ok()
-            .map(tonic::Response::into_inner)
-            .and_then(|organization| {
-                [organization.display_name, organization.name]
-                    .into_iter()
-                    .find(|value| !value.trim().is_empty())
-            });
-        Ok(Some(OrganizationContext {
-            organization_id: member.organization_id,
-            organization_name,
-            role_names: member.roles.into_iter().map(|role| role.name).collect(),
-            has_org_console_access: member.has_org_console_access,
-        }))
-    }
-}
-
-#[derive(Clone)]
-pub struct MmfApplicantProfileProvisioner {
-    client: Arc<dyn OutboundHttpClient>,
-    service_url: String,
-}
-
-impl MmfApplicantProfileProvisioner {
-    pub fn new(
-        client: Arc<dyn OutboundHttpClient>,
-        service_url: impl Into<String>,
-    ) -> Result<Self, PortError> {
-        let service_url = service_url.into();
-        let parsed = Url::parse(&service_url).map_err(|_| {
-            PortError::new(
-                "applicant_profile_configuration_invalid",
-                "Applicant service URL is invalid",
-            )
-        })?;
-        if !matches!(parsed.scheme(), "http" | "https")
-            || parsed.host_str().is_none()
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || !matches!(parsed.path(), "" | "/")
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-        {
-            return Err(PortError::new(
-                "applicant_profile_configuration_invalid",
-                "Applicant service URL must be an uncredentialed HTTP(S) origin",
-            ));
-        }
-        Ok(Self {
-            client,
-            service_url: service_url.trim_end_matches('/').into(),
-        })
+        let mut selected = self.clone();
+        selected.assurance_evidence = Some(evidence.clone());
+        Ok(Arc::new(selected))
     }
 
-    async fn upsert_profile(
+    fn for_provider_registration(
         &self,
-        user_id: &str,
-        email: &str,
-        organization_id: &str,
-        given_name: Option<&str>,
-        family_name: Option<&str>,
-        vetting_data_patch: Option<&Value>,
-    ) -> Result<Value, PortError> {
-        let mut payload = json!({
-            "email": email,
-            "given_name": given_name,
-            "family_name": family_name,
-        });
-        if let (Some(payload), Some(patch)) = (payload.as_object_mut(), vetting_data_patch) {
-            payload.insert("vetting_data_patch".into(), patch.clone());
-        }
-        let body = serde_json::to_vec(&payload)
-            .map_err(|error| transport_error("applicant_profile_request_invalid", error))?;
+        reference: &marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference,
+    ) -> Result<Arc<dyn ManagedOidcAuthenticationConsumer>, PortError> {
+        reference
+            .validate()
+            .map_err(|message| PortError::new("oidc_provider_registration_invalid", message))?;
+        let mut selected = self.clone();
+        selected.provider_registration = Some(reference.clone());
+        selected.assurance_evidence = None;
+        Ok(Arc::new(selected))
+    }
+
+    async fn resolve_provider(
+        &self,
+        context: &ManagedAuthenticationContext,
+    ) -> Result<crate::ManagedOidcProviderSelection, PortError> {
         let response = self
             .client
-            .execute(OutboundHttpRequest {
-                method: OutboundHttpMethod::Patch,
-                url: format!("{}/v1/me/applicant-profile", self.service_url),
-                headers: BTreeMap::from([
-                    ("content-type".into(), "application/json".into()),
-                    ("x-user-id".into(), user_id.into()),
-                    ("x-user-email".into(), email.into()),
-                    ("x-organization-id".into(), organization_id.into()),
-                ]),
-                body: Some(body),
-                maximum_response_bytes: APPLICANT_PROFILE_RESPONSE_LIMIT,
-            })
+            .clone()
+            .resolve_bound_oidc_provider(service_request(
+                crate::flow_proto::ResolveBoundOidcProviderRequest {
+                    organization_id: context.organization_id.clone(),
+                    application_id: context.application_id.clone(),
+                },
+                &self.service_token,
+            )?)
             .await
-            .map_err(|error| transport_error("applicant_profile_unavailable", error))?;
-        if !(200..300).contains(&response.status) {
-            return Err(PortError::new(
-                "applicant_profile_rejected",
-                format!(
-                    "Applicant profile service returned HTTP {}",
-                    response.status
-                ),
-            ));
-        }
-        response
-            .json_object("applicant profile provisioning")
-            .map_err(|error| transport_error("applicant_profile_response_invalid", error))
-    }
-}
-
-impl MmfApplicantProfileProvisioner {
-    pub async fn ensure_profile(
-        &self,
-        user: &AuthenticatedUser,
-    ) -> Result<Option<String>, PortError> {
-        if user
-            .applicant_id
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty())
-        {
-            return Ok(user.applicant_id.clone());
-        }
-        let Some(organization_id) = user.organization_id.as_deref() else {
-            return Ok(user.applicant_id.clone());
+            .map_err(managed_oidc_status)?
+            .into_inner();
+        let invalid = || {
+            PortError::new(
+                "oidc_provider_registration_invalid",
+                "Flow provider selection does not match the trusted application scope",
+            )
         };
-        if user.user_id.trim().is_empty() || user.email.trim().is_empty() {
-            return Ok(user.applicant_id.clone());
+        let reference = response.provider_registration.ok_or_else(invalid)?;
+        let provider_registration =
+            marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference {
+                id: reference.id,
+                revision: reference.revision,
+                configuration_digest: reference.configuration_digest,
+            };
+        if response.organization_id != context.organization_id
+            || response.application_id != context.application_id
+            || response.binding_revision == 0
+            || response.client_id.is_empty()
+            || provider_registration.validate().is_err()
+        {
+            return Err(invalid());
         }
-        let payload = self
-            .upsert_profile(
-                &user.user_id,
-                &user.email,
-                organization_id,
-                user.given_name.as_deref(),
-                user.family_name.as_deref(),
-                None,
-            )
-            .await?;
-        Ok(payload
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-            .or_else(|| user.applicant_id.clone()))
-    }
-}
-
-#[derive(Clone)]
-pub struct MmfApplicantProvisioningStore {
-    profiles: MmfApplicantProfileProvisioner,
-    default_organization_id: String,
-}
-
-impl MmfApplicantProvisioningStore {
-    pub fn new(
-        profiles: MmfApplicantProfileProvisioner,
-        default_organization_id: impl Into<String>,
-    ) -> Result<Self, PortError> {
-        let default_organization_id = default_organization_id.into();
-        if default_organization_id.trim().is_empty() {
-            return Err(PortError::new(
-                "applicant_profile_configuration_invalid",
-                "Default organization ID is required for applicant provisioning",
-            ));
-        }
-        Ok(Self {
-            profiles,
-            default_organization_id,
+        Ok(crate::ManagedOidcProviderSelection {
+            provider_registration,
+            organization_id: response.organization_id,
+            application_id: response.application_id,
+            client_id: response.client_id,
+            external_issuer: (!response.external_issuer.is_empty())
+                .then_some(response.external_issuer),
+            binding_revision: response.binding_revision,
+            assurance: response.assurance.map(|assurance| {
+                marty_service_contracts::oidc_assurance::OidcRelyingPartyAssurance {
+                    schema_version: assurance.schema_version,
+                    fresh_authentication: assurance.fresh_authentication,
+                    native_password_totp: assurance.native_password_totp,
+                    maximum_clock_skew_seconds: assurance.maximum_clock_skew_seconds,
+                }
+            }),
+            composition: response.composition.map(|composition| {
+                crate::ManagedOidcCompositionReference {
+                    flow_definition_id: composition.flow_definition_id,
+                    flow_definition_version: composition.flow_definition_version,
+                }
+            }),
         })
     }
-}
 
-#[derive(Debug, Deserialize)]
-struct ApplicantServiceProfile {
-    id: String,
-    user_id: Option<String>,
-    email: String,
-    given_name: Option<String>,
-    family_name: Option<String>,
-    status: String,
-    #[serde(default)]
-    application_data: Value,
-    #[serde(with = "marty_service_contracts::utc_timestamp")]
-    created_at: time::OffsetDateTime,
-    #[serde(with = "marty_service_contracts::utc_timestamp")]
-    updated_at: time::OffsetDateTime,
-}
+    async fn admit_external(
+        &self,
+        attempt: &ExternalOidcAttempt<'_>,
+    ) -> Result<ExternalOidcAdmission, PortError> {
+        let response = self
+            .client
+            .clone()
+            .start_bound_external_oidc_authentication(registered_service_request(
+                StartBoundExternalOidcAuthenticationRequest {
+                    organization_id: attempt.context.organization_id.clone(),
+                    application_id: attempt.context.application_id.clone(),
+                    client_id: attempt.context.client_id.clone(),
+                    issuer: attempt.issuer.into(),
+                    authentication_session_id: attempt.state.into(),
+                    nonce: attempt.nonce.into(),
+                },
+                &self.service_token,
+                self.provider_registration.as_ref(),
+            )?)
+            .await
+            .map_err(managed_oidc_status)?
+            .into_inner();
+        Ok(ExternalOidcAdmission {
+            issuer: attempt.issuer.into(),
+            flow: managed_oidc_response(response, attempt.context)?,
+        })
+    }
 
-#[async_trait]
-impl ApplicantProvisioningStore for MmfApplicantProvisioningStore {
-    async fn upsert(&self, plan: &ApplicantUpsert) -> Result<ApplicantProfile, PortError> {
-        let payload = self
-            .profiles
-            .upsert_profile(
-                &plan.account_id,
-                &plan.email,
-                &self.default_organization_id,
-                plan.given_names.as_deref(),
-                plan.surname.as_deref(),
-                Some(&plan.extra_data_patch),
-            )
-            .await?;
-        let profile: ApplicantServiceProfile = serde_json::from_value(payload)
-            .map_err(|error| transport_error("applicant_profile_response_invalid", error))?;
-        if profile.id.trim().is_empty()
-            || profile.email != plan.email
-            || profile.user_id.as_deref() != Some(plan.account_id.as_str())
+    async fn complete_external(
+        &self,
+        attempt: &ExternalOidcAttempt<'_>,
+        admission: &ExternalOidcAdmission,
+        evidence: &ExternalOidcEvidence<'_>,
+    ) -> Result<ManagedOidcAuthentication, PortError> {
+        admission.flow.validate(attempt.context)?;
+        if admission.issuer != attempt.issuer {
+            return Err(PortError::new(
+                "managed_authentication_result_invalid",
+                "External OIDC issuer changed during authentication",
+            ));
+        }
+        let response = self
+            .client
+            .clone()
+            .complete_bound_external_oidc_authentication(registered_service_request(
+                CompleteBoundExternalOidcAuthenticationRequest {
+                    instance_id: admission.flow.instance_id.clone(),
+                    organization_id: attempt.context.organization_id.clone(),
+                    application_id: attempt.context.application_id.clone(),
+                    client_id: attempt.context.client_id.clone(),
+                    issuer: attempt.issuer.into(),
+                    authentication_session_id: attempt.state.into(),
+                    nonce: attempt.nonce.into(),
+                    external_subject: evidence.external_subject.into(),
+                    principal_id: evidence.principal_id.into(),
+                    assurance_evidence: self
+                        .assurance_evidence
+                        .as_ref()
+                        .map(proto_assurance_evidence),
+                },
+                &self.service_token,
+                self.provider_registration.as_ref(),
+            )?)
+            .await
+            .map_err(managed_oidc_status)?
+            .into_inner();
+        let completed = managed_oidc_response(response, attempt.context)?;
+        if completed != admission.flow {
+            return Err(PortError::new(
+                "managed_authentication_result_invalid",
+                "Completed Flow differs from the original external admission",
+            ));
+        }
+        Ok(completed)
+    }
+
+    async fn validate_binding(
+        &self,
+        context: &ManagedAuthenticationContext,
+        external_issuer: Option<&str>,
+        authentication: &ManagedOidcAuthentication,
+    ) -> Result<bool, PortError> {
+        authentication.validate(context)?;
+        let response = self
+            .client
+            .clone()
+            .validate_bound_oidc_authentication(registered_service_request(
+                ValidateBoundOidcAuthenticationRequest {
+                    authentication: Some(proto_managed_authentication(authentication)),
+                    client_id: context.client_id.clone(),
+                    external_issuer: external_issuer.unwrap_or_default().into(),
+                },
+                &self.service_token,
+                self.provider_registration.as_ref(),
+            )?)
+            .await
+            .map_err(managed_oidc_status)?
+            .into_inner();
+        Ok(response.current)
+    }
+
+    async fn consume(
+        &self,
+        context: &ManagedAuthenticationContext,
+        nonce: &str,
+        subject: &str,
+    ) -> Result<ManagedOidcAuthentication, PortError> {
+        let response = self
+            .client
+            .clone()
+            .consume_bound_oidc_authentication(registered_service_request(
+                ConsumeBoundOidcAuthenticationRequest {
+                    organization_id: context.organization_id.clone(),
+                    application_id: context.application_id.clone(),
+                    client_id: context.client_id.clone(),
+                    nonce: nonce.into(),
+                    subject: subject.into(),
+                    assurance_evidence: self
+                        .assurance_evidence
+                        .as_ref()
+                        .map(proto_assurance_evidence),
+                },
+                &self.service_token,
+                self.provider_registration.as_ref(),
+            )?)
+            .await
+            .map_err(managed_oidc_status)?
+            .into_inner();
+        managed_oidc_response(response, context)
+    }
+
+    async fn composition_progress(
+        &self,
+        operation: crate::ManagedOidcCompositionOperation,
+        context: &crate::ManagedOidcCompositionContext,
+    ) -> Result<crate::ManagedOidcCompositionProgress, PortError> {
+        if self.provider_registration.is_none() {
+            return Err(PortError::new(
+                "authentication_composition_unavailable",
+                "Composition requires a registered provider",
+            ));
+        }
+        let request = registered_service_request(
+            proto_composition_request(context)?,
+            &self.service_token,
+            self.provider_registration.as_ref(),
+        )?;
+        let mut client = self.client.clone();
+        use crate::ManagedOidcCompositionOperation as Operation;
+        let response = match operation {
+            Operation::Start => client.start_bound_oidc_composition(request).await,
+            Operation::Read => client.get_bound_oidc_composition(request).await,
+            Operation::Advance => client.advance_bound_oidc_composition(request).await,
+            Operation::Cancel => client.cancel_bound_oidc_composition(request).await,
+        }
+        .map_err(managed_oidc_status)?
+        .into_inner();
+        managed_composition_progress(response, context)
+    }
+
+    async fn consume_composition(
+        &self,
+        context: &crate::ManagedOidcCompositionContext,
+    ) -> Result<ManagedOidcAuthentication, PortError> {
+        if self.provider_registration.is_none() || context.composition_instance_id.is_empty() {
+            return Err(PortError::new(
+                "authentication_composition_unavailable",
+                "Composition requires its bound parent",
+            ));
+        }
+        let response = self
+            .client
+            .clone()
+            .consume_bound_oidc_composition(registered_service_request(
+                proto_composition_request(context)?,
+                &self.service_token,
+                self.provider_registration.as_ref(),
+            )?)
+            .await
+            .map_err(managed_oidc_status)?
+            .into_inner();
+        let result = managed_oidc_response(response, &context.context)?;
+        if result
+            .composition
+            .as_ref()
+            .is_none_or(|composition| composition.instance_id != context.composition_instance_id)
         {
             return Err(PortError::new(
-                "applicant_profile_response_invalid",
-                "Applicant profile service returned an inconsistent identity",
+                "authentication_composition_invalid",
+                "Composition result differs from the pending parent",
             ));
         }
-        let identity_proofing_completed = profile
-            .application_data
-            .get("identity_proofing_completed")
-            .and_then(Value::as_bool)
-            .unwrap_or({
-                matches!(
-                    profile.status.as_str(),
-                    "APPROVED" | "OFFERED" | "CREDENTIALED"
-                )
-            });
-        let identity_proofing_date = profile
-            .application_data
-            .get("identity_proofing_date")
-            .and_then(Value::as_str)
-            .and_then(marty_service_contracts::utc_timestamp::parse)
-            .or_else(|| identity_proofing_completed.then_some(profile.updated_at));
-        let date_of_birth = profile
-            .application_data
-            .get("date_of_birth")
-            .and_then(Value::as_str)
-            .and_then(crate::provisioning::date_serde::parse)
-            .unwrap_or(plan.date_of_birth);
-        let nationality = profile
-            .application_data
-            .get("nationality")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or(&plan.nationality)
-            .to_owned();
-        let suspended = profile.status == "SUSPENDED";
-        Ok(ApplicantProfile {
-            id: profile.id,
-            account_id: profile.user_id,
-            email: profile.email,
-            surname: profile
-                .family_name
-                .unwrap_or_else(|| plan.fallback_surname.clone()),
-            given_names: profile
-                .given_name
-                .unwrap_or_else(|| plan.fallback_given_names.clone()),
-            date_of_birth,
-            nationality,
-            identity_proofing_completed,
-            identity_proofing_date,
-            active: !suspended,
-            suspended,
-            extra_data: profile.application_data,
-            created_at: profile.created_at,
-            updated_at: profile.updated_at,
-        })
+        Ok(result)
     }
+}
+
+fn proto_managed_authentication(
+    value: &ManagedOidcAuthentication,
+) -> BoundOidcAuthenticationResponse {
+    BoundOidcAuthenticationResponse {
+        instance_id: value.instance_id.clone(),
+        flow_definition_id: value.flow_definition_id.clone(),
+        flow_definition_version: value.flow_definition_version,
+        binding_revision: value.binding_revision,
+        organization_id: value.organization_id.clone(),
+        application_id: value.application_id.clone(),
+        composition_instance_id: value
+            .composition
+            .as_ref()
+            .map(|item| item.instance_id.clone())
+            .unwrap_or_default(),
+        composition_definition_id: value
+            .composition
+            .as_ref()
+            .map(|item| item.definition.flow_definition_id.clone())
+            .unwrap_or_default(),
+        composition_definition_version: value
+            .composition
+            .as_ref()
+            .map_or(0, |item| item.definition.flow_definition_version),
+    }
+}
+
+fn proto_composition_request(
+    value: &crate::ManagedOidcCompositionContext,
+) -> Result<crate::flow_proto::BoundOidcCompositionRequest, PortError> {
+    value.authentication.validate(&value.context)?;
+    if value.authentication.composition.is_some()
+        || !(16..=512).contains(&value.nonce.len())
+        || value.principal_id.is_empty()
+        || value.principal_id.len() > 255
+    {
+        return Err(PortError::new(
+            "authentication_composition_invalid",
+            "Composition scope is incomplete",
+        ));
+    }
+    Ok(crate::flow_proto::BoundOidcCompositionRequest {
+        authentication: Some(proto_managed_authentication(&value.authentication)),
+        client_id: value.context.client_id.clone(),
+        external_issuer: value.external_issuer.clone().unwrap_or_default(),
+        nonce: value.nonce.clone(),
+        principal_id: value.principal_id.clone(),
+        composition_instance_id: value.composition_instance_id.clone(),
+    })
+}
+
+fn managed_composition_progress(
+    response: crate::flow_proto::BoundOidcCompositionProgress,
+    context: &crate::ManagedOidcCompositionContext,
+) -> Result<crate::ManagedOidcCompositionProgress, PortError> {
+    let invalid = || {
+        PortError::new(
+            "authentication_composition_invalid",
+            "Composition progress does not match the pending authentication",
+        )
+    };
+    let definition = crate::ManagedOidcCompositionReference {
+        flow_definition_id: response.flow_definition_id,
+        flow_definition_version: response.flow_definition_version,
+    };
+    definition.validate()?;
+    if !uuid::Uuid::parse_str(&response.instance_id)
+        .is_ok_and(|id| !id.is_nil() && id.to_string() == response.instance_id)
+        || (!context.composition_instance_id.is_empty()
+            && context.composition_instance_id != response.instance_id)
+    {
+        return Err(invalid());
+    }
+    use crate::ManagedOidcCompositionStatus as Status;
+    let status = match response.status.as_str() {
+        "awaiting_credential" => Status::AwaitingCredential,
+        "awaiting_approval" => Status::AwaitingApproval,
+        "completed" => Status::Completed,
+        "consumed" => Status::Consumed,
+        "rejected" => Status::Rejected,
+        "cancelled" => Status::Cancelled,
+        "expired" => Status::Expired,
+        _ => return Err(invalid()),
+    };
+    let expires_at = time::OffsetDateTime::parse(
+        &response.expires_at,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .map_err(|_| invalid())?;
+    let (authorization_url, verification_session_id) = if let Some(credential) = response.credential
+    {
+        if status != Status::AwaitingCredential
+            || credential.instance_id.is_empty()
+            || credential.qr_code_data.len() > 8192
+            || credential.request_uri != credential.qr_code_data
+        {
+            return Err(invalid());
+        }
+        let uri = url::Url::parse(&credential.qr_code_data).map_err(|_| invalid())?;
+        let pairs = uri.query_pairs().collect::<Vec<_>>();
+        // The existing Flow transport's request_uri field is the complete
+        // authorization URI, as is qr_code_data. The signed request endpoint
+        // is its single nested request_uri parameter.
+        let nested_request = pairs
+            .iter()
+            .find(|(key, _)| key.as_ref() == "request_uri")
+            .map(|(_, value)| value.as_ref())
+            .ok_or_else(invalid)?;
+        if nested_request.len() > 4096 {
+            return Err(invalid());
+        }
+        let request_uri = url::Url::parse(nested_request).map_err(|_| invalid())?;
+        let loopback = matches!(
+            request_uri.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]")
+        );
+        if uri.scheme() != "openid4vp"
+            || uri.host_str() != Some("authorize")
+            || uri.fragment().is_some()
+            || !uri.username().is_empty()
+            || uri.password().is_some()
+            || uri.port().is_some()
+            || !uri.path().is_empty()
+            || pairs.len() != 2
+            || pairs
+                .iter()
+                .filter(|(key, value)| key.as_ref() == "client_id" && !value.is_empty())
+                .count()
+                != 1
+            || pairs
+                .iter()
+                .filter(|(key, _)| key.as_ref() == "request_uri")
+                .count()
+                != 1
+            || (request_uri.scheme() != "https" && !(request_uri.scheme() == "http" && loopback))
+            || request_uri.host_str().is_none()
+            || !request_uri.username().is_empty()
+            || request_uri.password().is_some()
+            || request_uri.fragment().is_some()
+            || request_uri.query().is_some()
+            || request_uri.path()
+                != format!("/v1/flows/instances/{}/request", credential.instance_id)
+        {
+            return Err(invalid());
+        }
+        (Some(credential.qr_code_data), Some(credential.instance_id))
+    } else {
+        (None, None)
+    };
+    Ok(crate::ManagedOidcCompositionProgress {
+        instance_id: response.instance_id,
+        definition,
+        status,
+        expires_at,
+        authorization_url,
+        verification_session_id,
+    })
+}
+
+fn managed_oidc_status(status: tonic::Status) -> PortError {
+    PortError::new(
+        "managed_authentication_required",
+        format!("Managed OIDC Flow request failed: {}", status.code()),
+    )
+}
+
+fn managed_oidc_response(
+    response: BoundOidcAuthenticationResponse,
+    context: &ManagedAuthenticationContext,
+) -> Result<ManagedOidcAuthentication, PortError> {
+    let composition = if response.composition_instance_id.is_empty() {
+        if !response.composition_definition_id.is_empty()
+            || response.composition_definition_version != 0
+        {
+            return Err(PortError::new(
+                "authentication_composition_invalid",
+                "Incomplete composition receipt",
+            ));
+        }
+        None
+    } else {
+        Some(crate::ManagedOidcCompositionReceipt {
+            instance_id: response.composition_instance_id,
+            definition: crate::ManagedOidcCompositionReference {
+                flow_definition_id: response.composition_definition_id,
+                flow_definition_version: response.composition_definition_version,
+            },
+        })
+    };
+    let result = ManagedOidcAuthentication {
+        instance_id: response.instance_id,
+        flow_definition_id: response.flow_definition_id,
+        flow_definition_version: response.flow_definition_version,
+        binding_revision: response.binding_revision,
+        organization_id: response.organization_id,
+        application_id: response.application_id,
+        composition,
+    };
+    result.validate(context)?;
+    Ok(result)
 }
 
 #[derive(Clone)]
@@ -713,6 +899,64 @@ pub fn auth_event_message(event: &AuthEvent) -> Result<Message, PortError> {
 
 fn transport_error(code: &str, error: impl std::fmt::Display) -> PortError {
     PortError::new(code, error.to_string())
+}
+
+fn proto_assurance_evidence(
+    evidence: &marty_service_contracts::oidc_assurance::OidcRelyingPartyAssuranceEvidence,
+) -> crate::flow_proto::OidcRelyingPartyAssuranceEvidence {
+    crate::flow_proto::OidcRelyingPartyAssuranceEvidence {
+        schema_version: evidence.schema_version,
+        issuer: evidence.issuer.clone(),
+        subject: evidence.subject.clone(),
+        nonce_digest: evidence.nonce_digest.clone(),
+        authentication_started_at: evidence.authentication_started_at,
+        authentication_verified_at: evidence.authentication_verified_at,
+        authenticated_at: evidence.authenticated_at,
+        native_password_totp: evidence.native_password_totp.as_ref().map(|native| {
+            crate::flow_proto::OidcNativePasswordTotpEvidence {
+                provider_session_id: native.provider_session_id.clone(),
+                password_authenticated_at: native.password_authenticated_at,
+                factor_authenticated_at: native.factor_authenticated_at,
+            }
+        }),
+    }
+}
+
+fn registered_service_request<T>(
+    body: T,
+    service_token: &str,
+    reference: Option<
+        &marty_service_contracts::oidc_provider_registry::OidcProviderRegistrationReference,
+    >,
+) -> Result<Request<T>, PortError> {
+    use marty_service_contracts::oidc_provider_registry::{
+        PROVIDER_DIGEST_METADATA, PROVIDER_ID_METADATA, PROVIDER_REVISION_METADATA,
+    };
+    let mut request = service_request(body, service_token)?;
+    if let Some(reference) = reference {
+        reference
+            .validate()
+            .map_err(|message| PortError::new("oidc_provider_registration_invalid", message))?;
+        for (name, value) in [
+            (PROVIDER_ID_METADATA, reference.id.clone()),
+            (PROVIDER_REVISION_METADATA, reference.revision.to_string()),
+            (
+                PROVIDER_DIGEST_METADATA,
+                reference.configuration_digest.clone(),
+            ),
+        ] {
+            request.metadata_mut().insert(
+                name,
+                AsciiMetadataValue::try_from(value.as_str()).map_err(|_| {
+                    PortError::new(
+                        "oidc_provider_registration_invalid",
+                        "Provider registration metadata is invalid",
+                    )
+                })?,
+            );
+        }
+    }
+    Ok(request)
 }
 
 fn service_request<T>(body: T, service_token: &str) -> Result<Request<T>, PortError> {

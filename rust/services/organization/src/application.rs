@@ -23,6 +23,7 @@ use crate::domain::{
     OrganizationType, Permission, Role,
 };
 use crate::events::{OrganizationEvent, OrganizationEventError, OrganizationEventKind};
+use crate::midpoint_mapping::MidpointBindings;
 use crate::migration::{migrate_organization_schema, OrganizationMigrationError};
 use crate::postgres::{PostgresOrganizationStore, RepositoryError};
 
@@ -377,10 +378,19 @@ impl OrganizationApplication {
     }
 
     pub async fn initialize(&self) -> Result<(), OrganizationApplicationError> {
+        self.initialize_with_midpoint_bindings(&MidpointBindings::default())
+            .await
+    }
+
+    pub async fn initialize_with_midpoint_bindings(
+        &self,
+        bindings: &MidpointBindings,
+    ) -> Result<(), OrganizationApplicationError> {
         migrate_organization_schema(self.store.pool()).await?;
         self.outbox.migrate().await?;
         let mut transaction = self.store.begin_transaction().await?;
-        self.pin_midpoint_directory(&mut transaction).await?;
+        self.pin_midpoint_directory(&mut transaction, bindings)
+            .await?;
         transaction.commit().await.map_err(RepositoryError::from)?;
         Ok(())
     }

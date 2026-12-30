@@ -1,12 +1,24 @@
 use std::{
-    sync::{Arc, RwLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
 use marty_oid4vci::jose::validate_public_signing_jwk_json;
 use marty_oid4vci::oidc::{validate_id_token, OidcIdTokenPolicy, OidcValidationError};
-use serde::Serialize;
+use marty_service_contracts::oidc_provider_registry::{
+    valid_https_endpoint, OIDC_SIGNING_ALGORITHMS,
+};
+use oauth2::{
+    basic::{
+        BasicErrorResponse, BasicRevocationErrorResponse, BasicTokenIntrospectionResponse,
+        BasicTokenType,
+    },
+    AuthType, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, HttpRequest,
+    HttpResponse, PkceCodeVerifier, RedirectUrl, RequestTokenError, Scope, StandardRevocableToken,
+    StandardTokenResponse, TokenResponse, TokenUrl,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
 use url::Url;
@@ -14,39 +26,24 @@ use url::Url;
 use crate::{
     validate_ui_locales, OidcAuthenticationFreshness, OidcAuthorizationRequest,
     OidcClientAuthMethod, OidcCodeExchange, OidcLogoutRequest, OidcMaxAge, OidcPrompt,
-    OidcProvider, OidcProviderCapabilities, OidcTokenSet, OidcUserInfo, OidcUserInfoMode,
-    OidcValidatedIdentity, PortError,
+    OidcProvider, OidcProviderCapabilities, OidcTokenSet, OidcUserInfo, OidcValidatedIdentity,
+    PortError,
 };
 
 pub const OIDC_DISCOVERY_MAX_BYTES: usize = 256 * 1024;
 pub const OIDC_JWKS_MAX_BYTES: usize = 1024 * 1024;
 pub const OIDC_TOKEN_RESPONSE_MAX_BYTES: usize = 256 * 1024;
-pub const OIDC_USERINFO_MAX_BYTES: usize = 256 * 1024;
 const OIDC_ENDPOINT_MAX_BYTES: usize = 2_048;
-const OIDC_TRUSTED_ORIGINS_MAX: usize = 8;
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum OidcProviderMode {
-    #[default]
-    Keycloak,
-    External,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OidcConfig {
-    pub provider_mode: OidcProviderMode,
-    pub trusted_endpoint_origins: Vec<String>,
     pub issuer_url: String,
     pub external_issuer_url: String,
     pub client_id: String,
     pub client_secret: Option<String>,
     pub client_auth_method: Option<OidcClientAuthMethod>,
-    pub userinfo_mode: OidcUserInfoMode,
     pub prompt: Vec<OidcPrompt>,
     pub max_age: OidcMaxAge,
-    pub provider_name: Option<String>,
-    pub account_url: Option<String>,
-    pub recovery_url: Option<String>,
     pub redirect_uri: String,
     pub scopes: Vec<String>,
     pub allowed_algorithms: Vec<String>,
@@ -56,44 +53,22 @@ pub struct OidcConfig {
 
 impl OidcConfig {
     pub fn validate(mut self) -> Result<Self, PortError> {
-        match self.provider_mode {
-            OidcProviderMode::Keycloak => {
-                self.issuer_url = normalize_issuer(&self.issuer_url, "internal issuer")?;
-                self.external_issuer_url =
-                    normalize_issuer(&self.external_issuer_url, "external issuer")?;
-                if !self.trusted_endpoint_origins.is_empty() {
-                    return Err(config_error(
-                        "OIDC trusted endpoint origins require external provider mode",
-                    ));
-                }
-            }
-            OidcProviderMode::External => {
-                let issuer = external_https_url(&self.issuer_url)?;
-                if issuer.query().is_some() || self.issuer_url != self.external_issuer_url {
-                    return Err(config_error(
-                        "External OIDC requires one exact HTTPS issuer without a query",
-                    ));
-                }
-                if self.trusted_endpoint_origins.len() > OIDC_TRUSTED_ORIGINS_MAX {
-                    return Err(config_error(
-                        "OIDC supports at most eight extra endpoint origins",
-                    ));
-                }
-                let mut origins = std::collections::HashSet::new();
-                for origin in &mut self.trusted_endpoint_origins {
-                    let parsed = external_https_url(origin)?;
-                    if parsed.path() != "/" || parsed.query().is_some() {
-                        return Err(config_error(
-                            "OIDC endpoint allowlist must contain origins only",
-                        ));
-                    }
-                    *origin = parsed.origin().ascii_serialization();
-                    if !origins.insert(origin.clone()) {
-                        return Err(config_error("OIDC endpoint origins must be unique"));
-                    }
-                }
-            }
+        self.issuer_url = normalize_issuer(&self.issuer_url, "internal issuer")?;
+        self.external_issuer_url = normalize_issuer(&self.external_issuer_url, "public issuer")?;
+        self.validate_common()
+    }
+
+    pub(crate) fn validate_external(self) -> Result<Self, PortError> {
+        external_https_url(&self.issuer_url)?;
+        if self.issuer_url != self.external_issuer_url {
+            return Err(config_error(
+                "External OIDC requires one exact registered issuer",
+            ));
         }
+        self.validate_common()
+    }
+
+    fn validate_common(self) -> Result<Self, PortError> {
         if self.client_id.trim().is_empty() {
             return Err(config_error("OIDC client ID is required"));
         }
@@ -123,38 +98,6 @@ impl OidcConfig {
         {
             return Err(config_error("OIDC max age must not exceed 86400 seconds"));
         }
-        if self.provider_name.as_ref().is_some_and(|name| {
-            name.trim() != name
-                || name.is_empty()
-                || name.len() > 80
-                || name.chars().any(char::is_control)
-        }) {
-            return Err(config_error(
-                "OIDC provider name must contain 1..80 bytes without control characters",
-            ));
-        }
-        for link in [&self.account_url, &self.recovery_url]
-            .into_iter()
-            .flatten()
-        {
-            if link.len() > OIDC_ENDPOINT_MAX_BYTES
-                || link.trim() != link
-                || link.chars().any(char::is_control)
-            {
-                return Err(config_error("OIDC account links are invalid or too long"));
-            }
-            let mut parsed =
-                Url::parse(link).map_err(|_| config_error("OIDC account link is invalid"))?;
-            parsed.set_fragment(None);
-            self.trusted_external_url(parsed.as_str())?;
-        }
-        if self.userinfo_mode == OidcUserInfoMode::Fallback
-            && self.provider_mode != OidcProviderMode::External
-        {
-            return Err(config_error(
-                "UserInfo fallback requires external OIDC mode",
-            ));
-        }
         if self.redirect_uri.trim().is_empty() {
             return Err(config_error("OIDC redirect URI is required"));
         }
@@ -163,16 +106,8 @@ impl OidcConfig {
         if self.scopes.is_empty() || self.scopes.iter().any(|scope| scope.trim().is_empty()) {
             return Err(config_error("OIDC scopes must contain non-empty values"));
         }
-        if self.provider_mode == OidcProviderMode::External
-            && (!self.scopes.iter().any(|scope| scope == "openid")
-                || self
-                    .client_secret
-                    .as_ref()
-                    .is_some_and(|secret| secret.is_empty()))
-        {
-            return Err(config_error(
-                "External OIDC requires the openid scope and a non-empty client secret when supplied",
-            ));
+        if !self.scopes.iter().any(|scope| scope == "openid") {
+            return Err(config_error("OIDC requires the openid scope"));
         }
         if self.allowed_algorithms.is_empty() {
             return Err(config_error(
@@ -186,20 +121,11 @@ impl OidcConfig {
         if unique.len() != self.allowed_algorithms.len() {
             return Err(config_error("OIDC allowed algorithms must be unique"));
         }
-        if self.allowed_algorithms.iter().any(|algorithm| {
-            !matches!(
-                algorithm.as_str(),
-                "ES256"
-                    | "ES384"
-                    | "EdDSA"
-                    | "RS256"
-                    | "RS384"
-                    | "RS512"
-                    | "PS256"
-                    | "PS384"
-                    | "PS512"
-            )
-        }) {
+        if self
+            .allowed_algorithms
+            .iter()
+            .any(|algorithm| !OIDC_SIGNING_ALGORITHMS.contains(&algorithm.as_str()))
+        {
             return Err(config_error(
                 "OIDC algorithm policy contains an unsupported signature algorithm",
             ));
@@ -227,31 +153,9 @@ impl OidcConfig {
             })
     }
 
-    fn trusted_external_url(&self, value: &str) -> Result<Url, PortError> {
-        let url = external_https_url(value)?;
-        let issuer = Url::parse(&self.external_issuer_url)
-            .map_err(|_| config_error("OIDC issuer is invalid"))?;
-        let origin = url.origin().ascii_serialization();
-        if url.origin() != issuer.origin() && !self.trusted_endpoint_origins.contains(&origin) {
-            return Err(PortError::new(
-                "untrusted_oidc_endpoint",
-                "OIDC URL origin is not trusted",
-            ));
-        }
-        Ok(url)
-    }
-
     #[must_use]
     pub fn authorization_endpoint(&self) -> String {
         format!("{}/protocol/openid-connect/auth", self.external_issuer_url)
-    }
-
-    #[must_use]
-    pub fn registration_endpoint(&self) -> String {
-        format!(
-            "{}/protocol/openid-connect/registrations",
-            self.external_issuer_url
-        )
     }
 
     #[must_use]
@@ -274,30 +178,6 @@ impl OidcConfig {
             self.issuer_url.trim_end_matches('/')
         )
     }
-}
-
-fn external_https_url(value: &str) -> Result<Url, PortError> {
-    if value.len() > OIDC_ENDPOINT_MAX_BYTES
-        || value.trim() != value
-        || value.chars().any(char::is_control)
-    {
-        return Err(config_error(
-            "External OIDC URL is invalid or exceeds the size limit",
-        ));
-    }
-    let parsed = Url::parse(value).map_err(|_| config_error("External OIDC URL is invalid"))?;
-    if parsed.scheme() != "https"
-        || parsed.host_str().is_none()
-        || parsed.host_str().is_some_and(|host| host.contains('*'))
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.fragment().is_some()
-    {
-        return Err(config_error(
-            "External OIDC URLs must use HTTPS without user information or fragments",
-        ));
-    }
-    Ok(parsed)
 }
 
 fn normalize_issuer(value: &str, name: &str) -> Result<String, PortError> {
@@ -337,49 +217,43 @@ pub trait OidcHttpClient: Send + Sync {
         document_name: &str,
     ) -> Result<Value, PortError>;
 
-    async fn get_userinfo_json_object(
+    /// Execute an SDK-built request without redirects or unbounded response buffering.
+    async fn request(
         &self,
-        _url: &str,
-        _access_token: &str,
-        _max_bytes: usize,
-    ) -> Result<Value, PortError> {
-        Err(PortError::new(
-            "unsupported_oidc_http_authorization",
-            "OIDC HTTP transport does not support UserInfo",
-        ))
-    }
-
-    async fn post_form_json_object(
-        &self,
-        url: &str,
-        form: &[(String, String)],
+        request: HttpRequest,
         max_bytes: usize,
         document_name: &str,
-    ) -> Result<Value, PortError>;
-
-    async fn post_form_json_object_basic(
-        &self,
-        _url: &str,
-        _form: &[(String, String)],
-        _client_id: &str,
-        _client_secret: &str,
-        _max_bytes: usize,
-        _document_name: &str,
-    ) -> Result<Value, PortError> {
-        Err(PortError::new(
-            "unsupported_oidc_http_authorization",
-            "OIDC HTTP transport does not support Basic client authentication",
-        ))
-    }
+    ) -> Result<HttpResponse, PortError>;
 }
 
-#[async_trait]
-pub trait ExchangedTokenValidator: Send + Sync {
-    async fn validate_exchanged_identity(
-        &self,
-        tokens: &Value,
-        expected_audience: &str,
-    ) -> Result<Option<OidcValidatedIdentity>, PortError>;
+type OAuthClient = oauth2::Client<
+    BasicErrorResponse,
+    StandardTokenResponse<OidcTokenFields, BasicTokenType>,
+    BasicTokenIntrospectionResponse,
+    StandardRevocableToken,
+    BasicRevocationErrorResponse,
+>;
+
+// Treat the ID token as opaque text until Marty Core verifies the original JWT.
+#[derive(Debug, Deserialize, Serialize)]
+struct OidcTokenFields {
+    id_token: Option<String>,
+}
+
+impl oauth2::ExtraTokenFields for OidcTokenFields {}
+
+struct TokenExchangeTransport(Arc<dyn OidcHttpClient>);
+
+impl<'c> oauth2::AsyncHttpClient<'c> for TokenExchangeTransport {
+    type Error = PortError;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<HttpResponse, PortError>> + Send + 'c>,
+    >;
+
+    fn call(&'c self, request: HttpRequest) -> Self::Future {
+        self.0
+            .request(request, OIDC_TOKEN_RESPONSE_MAX_BYTES, "token response")
+    }
 }
 
 #[derive(Clone)]
@@ -398,10 +272,31 @@ impl ReqwestOidcHttpClient {
     }
 
     async fn bounded_json(
-        mut response: reqwest::Response,
+        response: reqwest::Response,
         max_bytes: usize,
         document_name: &str,
     ) -> Result<Value, PortError> {
+        let body = Self::bounded_response(response, max_bytes, document_name).await?;
+        let value: Value = serde_json::from_slice(body.body()).map_err(|_| {
+            PortError::new(
+                "invalid_oidc_json",
+                format!("OIDC {document_name} is not valid JSON"),
+            )
+        })?;
+        if !value.is_object() {
+            return Err(PortError::new(
+                "invalid_oidc_json",
+                format!("OIDC {document_name} must be an object"),
+            ));
+        }
+        Ok(value)
+    }
+
+    async fn bounded_response(
+        mut response: reqwest::Response,
+        max_bytes: usize,
+        document_name: &str,
+    ) -> Result<HttpResponse, PortError> {
         if !response.status().is_success() {
             return Err(PortError::new(
                 "oidc_http_request_failed",
@@ -417,13 +312,16 @@ impl ReqwestOidcHttpClient {
                 format!("OIDC {document_name} exceeds the size limit"),
             ));
         }
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|error| {
+        let mut result = HttpResponse::new(Vec::new());
+        *result.status_mut() = response.status();
+        *result.headers_mut() = response.headers().clone();
+        while let Some(chunk) = response.chunk().await.map_err(|_| {
             PortError::new(
                 "oidc_http_request_failed",
-                format!("OIDC {document_name} read failed: {error}"),
+                format!("OIDC {document_name} read failed"),
             )
         })? {
+            let body = result.body_mut();
             if body.len().saturating_add(chunk.len()) > max_bytes {
                 return Err(PortError::new(
                     "oidc_resource_limit",
@@ -432,19 +330,7 @@ impl ReqwestOidcHttpClient {
             }
             body.extend_from_slice(&chunk);
         }
-        let value: Value = serde_json::from_slice(&body).map_err(|error| {
-            PortError::new(
-                "invalid_oidc_json",
-                format!("OIDC {document_name} is not valid JSON: {error}"),
-            )
-        })?;
-        if !value.is_object() {
-            return Err(PortError::new(
-                "invalid_oidc_json",
-                format!("OIDC {document_name} must be an object"),
-            ));
-        }
-        Ok(value)
+        Ok(result)
     }
 }
 
@@ -507,110 +393,37 @@ impl OidcHttpClient for ReqwestOidcHttpClient {
         Self::bounded_json(response, max_bytes, document_name).await
     }
 
-    async fn get_userinfo_json_object(
+    async fn request(
         &self,
-        url: &str,
-        access_token: &str,
-        max_bytes: usize,
-    ) -> Result<Value, PortError> {
-        let response = self
-            .client
-            .get(url)
-            .bearer_auth(access_token)
-            .send()
-            .await
-            .map_err(|_| {
-                PortError::new("oidc_http_request_failed", "OIDC UserInfo request failed")
-            })?;
-        Self::bounded_json(response, max_bytes, "UserInfo").await
-    }
-
-    async fn post_form_json_object(
-        &self,
-        url: &str,
-        form: &[(String, String)],
+        request: HttpRequest,
         max_bytes: usize,
         document_name: &str,
-    ) -> Result<Value, PortError> {
-        let body = {
-            let mut encoded = url::form_urlencoded::Serializer::new(String::new());
-            for (name, value) in form {
-                encoded.append_pair(name, value);
-            }
-            encoded.finish()
-        };
+    ) -> Result<HttpResponse, PortError> {
+        let (parts, body) = request.into_parts();
         let response = self
             .client
-            .post(url)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
-            .await
-            .map_err(|error| {
-                PortError::new(
-                    "oidc_http_request_failed",
-                    format!("OIDC {document_name} request failed: {error}"),
-                )
-            })?;
-        Self::bounded_json(response, max_bytes, document_name).await
-    }
-
-    async fn post_form_json_object_basic(
-        &self,
-        url: &str,
-        form: &[(String, String)],
-        client_id: &str,
-        client_secret: &str,
-        max_bytes: usize,
-        document_name: &str,
-    ) -> Result<Value, PortError> {
-        // RFC 6749 section 2.3.1 applies form encoding to each credential
-        // before constructing Basic authentication, including colon/space.
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(form)
-            .finish();
-        let response = self
-            .client
-            .post(url)
-            .basic_auth(
-                oauth_basic_component(client_id),
-                Some(oauth_basic_component(client_secret)),
-            )
-            .header("content-type", "application/x-www-form-urlencoded")
+            .request(parts.method, parts.uri.to_string())
+            .headers(parts.headers)
             .body(body)
             .send()
             .await
             .map_err(|_| {
                 PortError::new(
                     "oidc_http_request_failed",
-                    "OIDC authenticated token request failed",
+                    format!("OIDC {document_name} request failed"),
                 )
             })?;
-        Self::bounded_json(response, max_bytes, document_name).await
+        let response = Self::bounded_response(response, max_bytes, document_name).await?;
+        // Require one complete JSON document before the SDK reads token fields.
+        serde_json::from_slice::<serde::de::IgnoredAny>(response.body())
+            .map_err(|_| invalid_token_response())?;
+        Ok(response)
     }
-}
-
-fn oauth_basic_component(value: &str) -> String {
-    let encoded = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("", value)
-        .finish();
-    encoded.strip_prefix('=').unwrap_or_default().to_owned()
 }
 
 struct JwksCache {
     document: Option<Value>,
     expires_at: Instant,
-}
-
-#[derive(Clone)]
-struct ExternalProviderMetadata {
-    authorization_endpoint: String,
-    token_endpoint: String,
-    jwks_uri: String,
-    end_session_endpoint: Option<String>,
-    registration_supported: bool,
-    userinfo_endpoint: Option<String>,
-    signing_algorithms: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -620,32 +433,178 @@ pub struct OidcPreflightReport {
     pub issuer: String,
     pub token_endpoint_auth_method: OidcClientAuthMethod,
     pub compatible_signing_algorithms: Vec<String>,
-    pub userinfo_fallback_enabled: bool,
     pub provider: OidcProviderCapabilities,
     pub limitations: Vec<&'static str>,
 }
 
 /// Opaque metadata-only configuration. It cannot be passed to the operational
 /// provider or code-exchange constructors, and carries no operator credential.
-pub struct OidcPreflightConfig(pub(crate) OidcConfig);
-
-/// Read discovery and public keys only. This cannot verify client registration,
-/// credentials, callback registration, returned identity claims or JIT access.
-pub async fn preflight_oidc(config: OidcPreflightConfig) -> Result<OidcPreflightReport, PortError> {
-    KeycloakOidcProvider::with_reqwest(config.0)?
-        .preflight()
-        .await
+pub struct OidcPreflightConfig {
+    pub(crate) config: OidcConfig,
+    pub(crate) external: bool,
 }
 
-pub struct KeycloakOidcProvider {
+/// Read discovery and public keys only. This cannot verify client registration,
+/// credentials, callback registration, returned identity claims or managed Flow completion.
+pub async fn preflight_oidc(config: OidcPreflightConfig) -> Result<OidcPreflightReport, PortError> {
+    if config.external {
+        let client =
+            OidcClient::discover_external(config.config, Arc::new(ReqwestOidcHttpClient::new()?))
+                .await?;
+        client.preflight_report(&client.provider_jwks(false).await?)
+    } else {
+        OidcClient::with_reqwest(config.config)?.preflight().await
+    }
+}
+
+/// Discovery-backed endpoints for an explicitly registered external issuer.
+/// Endpoints are frozen at construction; a JWKS refresh cannot silently change
+/// the token destination or move client credentials to a different origin.
+#[derive(Clone, Debug)]
+struct ExternalOidcEndpoints {
+    authorization: String,
+    token: String,
+    jwks: String,
+    logout: Option<String>,
+}
+
+fn external_https_url(value: &str) -> Result<Url, PortError> {
+    if value.len() > OIDC_ENDPOINT_MAX_BYTES
+        || value.trim() != value
+        || value.chars().any(char::is_control)
+    {
+        return Err(config_error(
+            "External OIDC URL is invalid or exceeds the size limit",
+        ));
+    }
+    let url = Url::parse(value).map_err(|_| config_error("External OIDC URL is invalid"))?;
+    if !valid_https_endpoint(&url) {
+        return Err(config_error(
+            "External OIDC URLs require HTTPS without credentials, query or fragment",
+        ));
+    }
+    Ok(url)
+}
+
+fn metadata_values<'a>(
+    document: &'a Value,
+    field: &str,
+) -> Result<Option<Vec<&'a str>>, PortError> {
+    let Some(value) = document.get(field) else {
+        return Ok(None);
+    };
+    let invalid = || {
+        config_error(format!(
+            "OIDC discovery {field} must be a bounded string array"
+        ))
+    };
+    let values = value
+        .as_array()
+        .filter(|values| values.len() <= 64)
+        .ok_or_else(invalid)?;
+    values
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(invalid)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+impl ExternalOidcEndpoints {
+    fn from_discovery(config: &OidcConfig, document: &Value) -> Result<Self, PortError> {
+        if document.get("issuer").and_then(Value::as_str)
+            != Some(config.external_issuer_url.as_str())
+        {
+            return Err(PortError::new(
+                "oidc_discovery_issuer_mismatch",
+                "OIDC discovery issuer does not match configured issuer",
+            ));
+        }
+        let issuer = external_https_url(&config.external_issuer_url)?;
+        let endpoint = |field: &str| {
+            let raw = document
+                .get(field)
+                .and_then(Value::as_str)
+                .ok_or_else(|| config_error(format!("OIDC discovery requires {field}")))?;
+            let url = external_https_url(raw)?;
+            if url.origin() != issuer.origin() {
+                return Err(PortError::new(
+                    "untrusted_oidc_endpoint",
+                    "OIDC endpoint origin does not match the registered issuer",
+                ));
+            }
+            Ok(url.to_string())
+        };
+        let method = config.selected_client_auth_method().as_str();
+        if !metadata_values(document, "token_endpoint_auth_methods_supported")?
+            .unwrap_or_else(|| vec!["client_secret_basic"])
+            .contains(&method)
+        {
+            return Err(config_error(
+                "OIDC discovery does not support the registered client authentication method",
+            ));
+        }
+        if !metadata_values(document, "response_types_supported")?
+            .is_some_and(|types| types.contains(&"code"))
+            || !metadata_values(document, "code_challenge_methods_supported")?
+                .is_some_and(|methods| methods.contains(&"S256"))
+        {
+            return Err(config_error(
+                "OIDC discovery must advertise code and S256 PKCE",
+            ));
+        }
+        if !metadata_values(document, "id_token_signing_alg_values_supported")?.is_some_and(
+            |algorithms| {
+                config
+                    .allowed_algorithms
+                    .iter()
+                    .any(|algorithm| algorithms.contains(&algorithm.as_str()))
+            },
+        ) {
+            return Err(config_error(
+                "OIDC discovery must advertise a registered signing algorithm",
+            ));
+        }
+        if metadata_values(document, "prompt_values_supported")?.is_some_and(|supported| {
+            config
+                .prompt
+                .iter()
+                .any(|prompt| !supported.contains(&prompt.as_str()))
+        }) {
+            return Err(config_error(
+                "OIDC discovery does not support the registered prompt policy",
+            ));
+        }
+        Ok(Self {
+            authorization: endpoint("authorization_endpoint")?,
+            token: endpoint("token_endpoint")?,
+            jwks: endpoint("jwks_uri")?,
+            logout: document
+                .get("end_session_endpoint")
+                .map(|_| endpoint("end_session_endpoint"))
+                .transpose()?,
+        })
+    }
+}
+
+/// Shared OIDC relying-party client. Keycloak's internal/public URL mapping
+/// is a deployment adapter; external providers use validated discovery.
+pub struct OidcClient {
     config: OidcConfig,
     http: Arc<dyn OidcHttpClient>,
     jwks: Mutex<JwksCache>,
-    external_metadata: RwLock<Option<ExternalProviderMetadata>>,
+    external: Option<ExternalOidcEndpoints>,
     native_authentication: Option<crate::SupabaseNativeConfig>,
 }
 
-impl KeycloakOidcProvider {
+/// Compatibility name for existing managed-Keycloak callers. No second client.
+pub type KeycloakOidcProvider = OidcClient;
+
+impl OidcClient {
     pub fn new(config: OidcConfig, http: Arc<dyn OidcHttpClient>) -> Result<Self, PortError> {
         Ok(Self {
             config: config.validate()?,
@@ -654,23 +613,58 @@ impl KeycloakOidcProvider {
                 document: None,
                 expires_at: Instant::now(),
             }),
-            external_metadata: RwLock::new(None),
+            external: None,
             native_authentication: None,
         })
     }
 
-    pub fn with_reqwest(config: OidcConfig) -> Result<Self, PortError> {
-        Self::new(config, Arc::new(ReqwestOidcHttpClient::new()?))
+    /// Construct the protocol adapter for an operator-registered external
+    /// issuer. This is not an application admission decision: callers must
+    /// independently select and enforce an approved organization Flow.
+    /// Never pass browser input or arbitrary organization-supplied URLs here.
+    pub async fn discover_external(
+        config: OidcConfig,
+        http: Arc<dyn OidcHttpClient>,
+    ) -> Result<Self, PortError> {
+        let config = config.validate_external()?;
+        let document = http
+            .get_json_object(
+                &config.discovery_endpoint(),
+                OIDC_DISCOVERY_MAX_BYTES,
+                "discovery document",
+            )
+            .await?;
+        let external = ExternalOidcEndpoints::from_discovery(&config, &document)?;
+        let client = Self {
+            config,
+            http,
+            jwks: Mutex::new(JwksCache {
+                document: None,
+                expires_at: Instant::now(),
+            }),
+            external: Some(external),
+            native_authentication: None,
+        };
+        client.preflight().await?;
+        Ok(client)
     }
 
-    pub fn with_native_authentication(
+    /// Enable signed native proof only on a validated external client.
+    pub fn with_supabase_native(
         mut self,
-        config: Option<crate::SupabaseNativeConfig>,
+        config: crate::SupabaseNativeConfig,
     ) -> Result<Self, PortError> {
-        self.native_authentication = config
-            .map(|value| value.validate(&self.config))
-            .transpose()?;
+        if self.external.is_none() {
+            return Err(config_error(
+                "Supabase native proof requires external discovery",
+            ));
+        }
+        self.native_authentication = Some(config.validate(&self.config)?);
         Ok(self)
+    }
+
+    pub fn with_reqwest(config: OidcConfig) -> Result<Self, PortError> {
+        Self::new(config, Arc::new(ReqwestOidcHttpClient::new()?))
     }
 
     /// Resolve discovery and JWKS before the service becomes ready.
@@ -680,6 +674,10 @@ impl KeycloakOidcProvider {
 
     pub async fn preflight(&self) -> Result<OidcPreflightReport, PortError> {
         let jwks = self.provider_jwks(true).await?;
+        self.preflight_report(&jwks)
+    }
+
+    fn preflight_report(&self, jwks: &Value) -> Result<OidcPreflightReport, PortError> {
         let keys = jwks
             .get("keys")
             .and_then(Value::as_array)
@@ -701,24 +699,16 @@ impl KeycloakOidcProvider {
                 "OIDC preflight refuses malformed or private key material",
             ));
         }
-        let advertised = if self.config.provider_mode == OidcProviderMode::External {
-            self.external_metadata()?.signing_algorithms
-        } else {
-            None
-        };
         let compatible_signing_algorithms = self
             .config
             .allowed_algorithms
             .iter()
             .filter(|algorithm| {
-                advertised
-                    .as_ref()
-                    .is_none_or(|advertised| advertised.contains(algorithm))
-                    && keys.iter().any(|key| {
-                        unambiguous_key_id(key, keys)
-                            && compatible_key_type(key, algorithm)
-                            && validate_public_signing_jwk_json(&key.to_string(), algorithm).is_ok()
-                    })
+                keys.iter().any(|key| {
+                    unambiguous_key_id(key, keys)
+                        && compatible_key_type(key, algorithm)
+                        && validate_public_signing_jwk_json(&key.to_string(), algorithm).is_ok()
+                })
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -734,9 +724,8 @@ impl KeycloakOidcProvider {
             issuer: self.config.external_issuer_url.clone(),
             token_endpoint_auth_method: self.config.selected_client_auth_method(),
             compatible_signing_algorithms,
-            userinfo_fallback_enabled: self.config.userinfo_mode == OidcUserInfoMode::Fallback,
             provider: self.capabilities()?,
-            limitations: vec!["Client credentials and redirect registration were not tested", "A live login must verify returned claims, email verification and organization access"],
+            limitations: vec!["Client credentials and redirect registration were not tested", "A live login must verify claims, managed Flow completion and existing organization membership"],
         })
     }
 
@@ -752,6 +741,9 @@ impl KeycloakOidcProvider {
     }
 
     async fn fetch_provider_jwks(&self) -> Result<Value, PortError> {
+        if let Some(external) = &self.external {
+            return self.fetch_jwks(&external.jwks).await;
+        }
         let discovery = self
             .http
             .get_json_object(
@@ -764,36 +756,26 @@ impl KeycloakOidcProvider {
             .get("issuer")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let discovered_issuer = if self.config.provider_mode == OidcProviderMode::Keycloak {
-            discovered_issuer.trim_end_matches('/')
-        } else {
-            discovered_issuer
-        };
+        let discovered_issuer = discovered_issuer.trim_end_matches('/');
         if discovered_issuer != self.config.external_issuer_url {
             return Err(PortError::new(
                 "oidc_discovery_issuer_mismatch",
                 "OIDC discovery issuer does not match configured issuer",
             ));
         }
-        let external_metadata = if self.config.provider_mode == OidcProviderMode::External {
-            Some(self.parse_external_metadata(&discovery)?)
-        } else {
-            None
-        };
-        let jwks_uri = if let Some(metadata) = &external_metadata {
-            metadata.jwks_uri.clone()
-        } else {
-            self.trusted_internal_jwks_uri(
-                discovery
-                    .get("jwks_uri")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            )?
-            .into()
-        };
+        let jwks_uri = self.trusted_internal_jwks_uri(
+            discovery
+                .get("jwks_uri")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
+        self.fetch_jwks(jwks_uri.as_str()).await
+    }
+
+    async fn fetch_jwks(&self, jwks_uri: &str) -> Result<Value, PortError> {
         let jwks = self
             .http
-            .get_json_object(&jwks_uri, OIDC_JWKS_MAX_BYTES, "JWKS document")
+            .get_json_object(jwks_uri, OIDC_JWKS_MAX_BYTES, "JWKS document")
             .await?;
         if !jwks.get("keys").is_some_and(Value::is_array) {
             return Err(PortError::new(
@@ -801,261 +783,17 @@ impl KeycloakOidcProvider {
                 "OIDC JWKS response is malformed",
             ));
         }
-        if let Some(metadata) = external_metadata {
-            *self
-                .external_metadata
-                .write()
-                .map_err(|_| metadata_unavailable())? = Some(metadata);
-        }
         Ok(jwks)
-    }
-
-    fn parse_external_metadata(
-        &self,
-        discovery: &Value,
-    ) -> Result<ExternalProviderMetadata, PortError> {
-        let selected_auth_method = self.config.selected_client_auth_method().as_str();
-        let supported_auth_methods =
-            metadata_values(discovery, "token_endpoint_auth_methods_supported")?
-                .unwrap_or_else(|| vec!["client_secret_basic"]);
-        if !supported_auth_methods.contains(&selected_auth_method) {
-            return Err(PortError::new(
-                "unsupported_oidc_client_authentication",
-                "OIDC discovery does not support the configured client authentication method",
-            ));
-        }
-        // Preserve existing compatibility when the metadata is absent. A
-        // present list must overlap the operator's policy; discovery never
-        // adds an algorithm to the token validator's configured allowlist.
-        if let Some(algorithms) =
-            metadata_values(discovery, "id_token_signing_alg_values_supported")?
-        {
-            if !algorithms.iter().any(|&algorithm| {
-                algorithm != "none"
-                    && self
-                        .config
-                        .allowed_algorithms
-                        .iter()
-                        .any(|allowed| allowed == algorithm)
-            }) {
-                return Err(PortError::new(
-                    "unsupported_oidc_signing_algorithm",
-                    "OIDC discovery does not support a configured ID-token signing algorithm",
-                ));
-            }
-        }
-        // Discovery section 3 permits supported scopes to be unadvertised;
-        // scopes_supported is not a complete scope allowlist for the client.
-        if !metadata_values(discovery, "response_types_supported")?
-            .is_some_and(|types| types.contains(&"code"))
-            || metadata_values(discovery, "code_challenge_methods_supported")?
-                .is_some_and(|methods| !methods.contains(&"S256"))
-        {
-            return Err(PortError::new(
-                "unsupported_oidc_code_flow",
-                "OIDC discovery does not support the required authorization-code flow with S256 PKCE",
-            ));
-        }
-        let prompts = metadata_values(discovery, "prompt_values_supported")?;
-        if prompts.as_ref().is_some_and(|supported| {
-            self.config
-                .prompt
-                .iter()
-                .any(|prompt| !supported.contains(&prompt.as_str()))
-        }) {
-            return Err(PortError::new(
-                "unsupported_oidc_prompt",
-                "OIDC discovery does not support the configured prompt policy",
-            ));
-        }
-        let userinfo_endpoint = if self.config.userinfo_mode == OidcUserInfoMode::Fallback {
-            Some(self.external_endpoint(discovery, "userinfo_endpoint")?)
-        } else {
-            None
-        };
-        Ok(ExternalProviderMetadata {
-            authorization_endpoint: self.external_endpoint(discovery, "authorization_endpoint")?,
-            token_endpoint: self.external_endpoint(discovery, "token_endpoint")?,
-            jwks_uri: self.external_endpoint(discovery, "jwks_uri")?,
-            end_session_endpoint: discovery
-                .get("end_session_endpoint")
-                .map(|_| self.external_endpoint(discovery, "end_session_endpoint"))
-                .transpose()?,
-            registration_supported: prompts.is_some_and(|prompts| prompts.contains(&"create")),
-            userinfo_endpoint,
-            signing_algorithms: metadata_values(
-                discovery,
-                "id_token_signing_alg_values_supported",
-            )?
-            .map(|values| values.into_iter().map(str::to_owned).collect()),
-        })
-    }
-
-    fn external_endpoint(&self, discovery: &Value, field: &str) -> Result<String, PortError> {
-        let value = discovery
-            .get(field)
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                PortError::new(
-                    "invalid_oidc_metadata",
-                    format!("OIDC discovery requires a string {field}"),
-                )
-            })?;
-        let endpoint = self.config.trusted_external_url(value)?;
-        if endpoint.query_pairs().any(|(name, _)| {
-            matches!(
-                name.as_ref(),
-                "client_id"
-                    | "client_secret"
-                    | "response_type"
-                    | "redirect_uri"
-                    | "scope"
-                    | "state"
-                    | "nonce"
-                    | "code"
-                    | "code_verifier"
-                    | "grant_type"
-                    | "code_challenge"
-                    | "code_challenge_method"
-                    | "prompt"
-                    | "max_age"
-                    | "ui_locales"
-                    | "kc_locale"
-                    | "access_token"
-                    | "id_token_hint"
-                    | "post_logout_redirect_uri"
-            )
-        }) {
-            return Err(PortError::new(
-                "invalid_oidc_metadata",
-                format!("OIDC {field} must not prepopulate authentication parameters"),
-            ));
-        }
-        Ok(endpoint.into())
-    }
-
-    fn external_metadata(&self) -> Result<ExternalProviderMetadata, PortError> {
-        self.external_metadata
-            .read()
-            .map_err(|_| metadata_unavailable())?
-            .clone()
-            .ok_or_else(metadata_unavailable)
     }
 
     fn validated_identity(&self, claims: Value) -> Result<OidcValidatedIdentity, PortError> {
         let access_claims = Value::Object(serde_json::Map::new());
         let user_info = OidcUserInfo::from_claims(&claims, Some(&access_claims));
-        // Organization bootstrap links the trusted principal to an email-bound
-        // membership. Never let an unverified external email claim reach JIT.
-        if self.config.provider_mode == OidcProviderMode::External
-            && (!user_info.email_verified
-                || user_info.email.trim().is_empty()
-                || user_info.sub.trim().is_empty())
-        {
-            return Err(PortError::new(
-                "oidc_verified_email_required",
-                "External OIDC requires a verified email and a non-empty subject",
-            ));
-        }
         Ok(OidcValidatedIdentity {
             user_info,
             id_token_claims: claims,
             access_token_claims: access_claims,
         })
-    }
-
-    async fn validated_identity_with_userinfo(
-        &self,
-        claims: Value,
-        access_token: &str,
-    ) -> Result<OidcValidatedIdentity, PortError> {
-        if self.config.userinfo_mode != OidcUserInfoMode::Fallback {
-            return self.validated_identity(claims);
-        }
-        let id_user = OidcUserInfo::from_claims(&claims, None);
-        // A signed negative verification claim is authoritative. Fallback
-        // fills missing profile information; it cannot overturn that claim.
-        if claims
-            .get("email_verified")
-            .is_some_and(|value| value != &Value::Bool(true))
-        {
-            return self.validated_identity(claims);
-        }
-        let profile_missing = id_user.email.trim().is_empty()
-            || !id_user.email_verified
-            || id_user.name.is_none()
-            || id_user.given_name.is_none()
-            || id_user.family_name.is_none();
-        if !profile_missing {
-            return self.validated_identity(claims);
-        }
-        let endpoint = self.external_metadata()?.userinfo_endpoint.ok_or_else(|| {
-            PortError::new(
-                "invalid_oidc_metadata",
-                "OIDC UserInfo fallback requires a trusted endpoint",
-            )
-        })?;
-        let userinfo = self
-            .http
-            .get_userinfo_json_object(&endpoint, access_token, OIDC_USERINFO_MAX_BYTES)
-            .await?;
-        if userinfo.get("sub").and_then(Value::as_str) != Some(id_user.sub.as_str()) {
-            return Err(PortError::new(
-                "oidc_userinfo_subject_mismatch",
-                "OIDC UserInfo subject does not match the ID token",
-            ));
-        }
-        if !id_user.email.trim().is_empty()
-            && userinfo
-                .get("email")
-                .is_some_and(|value| value.as_str() != Some(id_user.email.as_str()))
-        {
-            return Err(PortError::new(
-                "oidc_userinfo_email_mismatch",
-                "OIDC UserInfo email conflicts with the ID token",
-            ));
-        }
-        if (id_user.email.trim().is_empty() || !id_user.email_verified)
-            && (userinfo.get("email_verified") != Some(&Value::Bool(true))
-                || userinfo
-                    .get("email")
-                    .and_then(Value::as_str)
-                    .is_none_or(|email| email.trim().is_empty()))
-        {
-            return Err(PortError::new(
-                "oidc_verified_email_required",
-                "OIDC UserInfo requires the matching verified email",
-            ));
-        }
-        let mut profile = claims.clone();
-        let profile_object = profile.as_object_mut().ok_or_else(|| {
-            PortError::new("invalid_oidc_claims", "OIDC claims must be an object")
-        })?;
-        // UserInfo has no authority over roles, organization, issuer, nonce,
-        // authentication time or token claims. Copy only missing profile data.
-        for name in [
-            "email",
-            "email_verified",
-            "name",
-            "given_name",
-            "family_name",
-            "preferred_username",
-            "picture",
-            "locale",
-        ] {
-            let missing = profile_object.get(name).is_none_or(|value| {
-                value.is_null() || value.as_str().is_some_and(|text| text.is_empty())
-            });
-            if missing {
-                if let Some(value) = userinfo.get(name) {
-                    profile_object.insert(name.into(), value.clone());
-                }
-            }
-        }
-        let mut identity = self.validated_identity(profile)?;
-        // Preserve the actual signed claims for session assurance/provenance.
-        identity.id_token_claims = claims;
-        Ok(identity)
     }
 
     fn trusted_internal_jwks_uri(&self, jwks_uri: &str) -> Result<Url, PortError> {
@@ -1145,43 +883,20 @@ impl KeycloakOidcProvider {
             "OIDC.KEY_NOT_FOUND: provider key was not found after refresh",
         ))
     }
-
-    pub async fn validate_exchanged_tokens(
-        &self,
-        tokens: &Value,
-        expected_audience: &str,
-    ) -> Result<Option<OidcValidatedIdentity>, PortError> {
-        let id_token = tokens
-            .get("id_token")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let access_token = tokens
-            .get("access_token")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if id_token.is_empty() && access_token.is_empty() {
-            return Ok(None);
-        }
-        if id_token.is_empty() {
-            return Err(PortError::new(
-                "oidc_id_token_required",
-                "OIDC token exchange requires a verifiable ID token",
-            ));
-        }
-        let claims = self
-            .validate(
-                id_token,
-                expected_audience,
-                None,
-                (!access_token.is_empty()).then_some(access_token),
-            )
-            .await?;
-        self.validated_identity(claims).map(Some)
-    }
 }
 
 #[async_trait]
-impl OidcProvider for KeycloakOidcProvider {
+impl OidcProvider for OidcClient {
+    fn issuer(&self) -> Option<&str> {
+        Some(&self.config.external_issuer_url)
+    }
+
+    fn external_issuer(&self) -> Option<&str> {
+        self.external
+            .as_ref()
+            .map(|_| self.config.external_issuer_url.as_str())
+    }
+
     fn native_authentication_origin(&self) -> Option<&str> {
         self.native_authentication
             .as_ref()
@@ -1228,36 +943,26 @@ impl OidcProvider for KeycloakOidcProvider {
             .await
     }
     fn capabilities(&self) -> Result<OidcProviderCapabilities, PortError> {
-        let external = self.config.provider_mode == OidcProviderMode::External;
-        let metadata = if external {
-            Some(self.external_metadata()?)
-        } else {
-            None
-        };
         Ok(OidcProviderCapabilities {
-            provider_mode: if external { "external" } else { "keycloak" },
-            provider_name: self.config.provider_name.clone().unwrap_or_else(|| {
-                if external {
-                    "Identity provider"
-                } else {
-                    "11ID"
-                }
-                .into()
-            }),
-            registration_supported: metadata
+            provider_mode: if self.external.is_some() {
+                "external"
+            } else {
+                "keycloak"
+            },
+            provider_name: if self.external.is_some() {
+                "OIDC".into()
+            } else {
+                "11ID".into()
+            },
+            registration_supported: false,
+            account_url: None,
+            recovery_url: None,
+            passkey_enrollment_supported: self.supports_passkey_enrollment(),
+            provider_logout_supported: self
+                .external
                 .as_ref()
-                .is_none_or(|metadata| metadata.registration_supported),
-            account_url: self.config.account_url.clone().or_else(|| {
-                (!external
-                    && Url::parse(&self.config.external_issuer_url)
-                        .is_ok_and(|issuer| issuer.scheme() == "https"))
-                .then(|| format!("{}/account/", self.config.external_issuer_url))
-            }),
-            recovery_url: self.config.recovery_url.clone(),
-            passkey_enrollment_supported: !external,
-            provider_logout_supported: metadata
-                .as_ref()
-                .is_none_or(|metadata| metadata.end_session_endpoint.is_some()),
+                .is_none_or(|endpoints| endpoints.logout.is_some())
+                && self.native_authentication.is_none(),
         })
     }
 
@@ -1279,30 +984,8 @@ impl OidcProvider for KeycloakOidcProvider {
         })
     }
 
-    fn passkey_management_url(&self, return_uri: &str) -> Option<String> {
-        if self.config.provider_mode != OidcProviderMode::Keycloak {
-            return None;
-        }
-        let target = Url::parse(return_uri).ok()?;
-        if !matches!(target.scheme(), "https" | "http")
-            || !target.username().is_empty()
-            || target.password().is_some()
-        {
-            return None;
-        }
-        let mut url = Url::parse(&format!(
-            "{}/account/account-security/signing-in",
-            self.config.external_issuer_url
-        ))
-        .ok()?;
-        url.query_pairs_mut()
-            .append_pair("referrer", &self.config.client_id)
-            .append_pair("referrer_uri", return_uri);
-        Some(url.into())
-    }
-
     fn supports_passkey_enrollment(&self) -> bool {
-        self.config.provider_mode == OidcProviderMode::Keycloak
+        self.external.is_none()
     }
 
     fn passkey_enrollment_url(
@@ -1327,131 +1010,117 @@ impl OidcProvider for KeycloakOidcProvider {
     }
 
     fn authorization_url(&self, request: &OidcAuthorizationRequest) -> Result<String, PortError> {
-        let endpoint = if self.config.provider_mode == OidcProviderMode::External {
-            let metadata = self.external_metadata()?;
-            if request.registration && !metadata.registration_supported {
-                return Err(PortError::new(
-                    "oidc_registration_unsupported",
-                    "OIDC provider does not advertise user registration support",
-                ));
-            }
-            metadata.authorization_endpoint
-        } else if request.registration {
-            self.config.registration_endpoint()
-        } else {
-            self.config.authorization_endpoint()
-        };
-        let mut url = Url::parse(&endpoint).map_err(|error| config_error(error.to_string()))?;
-        let redirect_uri = request
-            .redirect_uri
-            .as_deref()
-            .unwrap_or(&self.config.redirect_uri);
-        {
-            let mut query = url.query_pairs_mut();
-            query
-                .append_pair("response_type", "code")
-                .append_pair("client_id", &self.config.client_id)
-                .append_pair("redirect_uri", redirect_uri)
-                .append_pair("scope", &self.config.scopes.join(" "))
-                .append_pair("state", &request.state)
-                .append_pair("nonce", &request.nonce)
-                .append_pair("code_challenge", &request.code_challenge)
-                .append_pair("code_challenge_method", "S256");
-            if !request.registration {
-                let prompts = if request.reauthenticate
-                    && self.config.provider_mode == OidcProviderMode::Keycloak
-                {
-                    vec![OidcPrompt::Consent, OidcPrompt::Login]
-                } else {
-                    self.config.prompt.clone()
-                };
-                if !prompts.is_empty() {
-                    query.append_pair(
-                        "prompt",
-                        &prompts
-                            .iter()
-                            .map(|prompt| prompt.as_str())
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    );
-                }
-                if let Some(freshness) = self.authentication_freshness(request) {
-                    query.append_pair("max_age", &freshness.max_age_seconds.to_string());
-                }
-            } else if self.config.provider_mode == OidcProviderMode::External {
-                query.append_pair("prompt", "create");
-            }
-            if let Some(locales) = &request.ui_locales {
-                query.append_pair("ui_locales", &validate_ui_locales(locales)?);
-            }
+        if request.registration {
+            return Err(PortError::new(
+                "oidc_registration_unsupported",
+                "Authentication requires an existing organization member",
+            ));
         }
-        Ok(url.into())
+        if request.code_challenge.method().as_str() != "S256" {
+            return Err(config_error("OIDC authorization requires S256 PKCE"));
+        }
+        let endpoint = self.external.as_ref().map_or_else(
+            || self.config.authorization_endpoint(),
+            |endpoints| endpoints.authorization.clone(),
+        );
+        let client = OAuthClient::new(ClientId::new(self.config.client_id.clone()))
+            .set_auth_uri(AuthUrl::new(endpoint).map_err(|error| config_error(error.to_string()))?)
+            .set_redirect_uri(
+                RedirectUrl::new(
+                    request
+                        .redirect_uri
+                        .as_ref()
+                        .unwrap_or(&self.config.redirect_uri)
+                        .clone(),
+                )
+                .map_err(|error| config_error(error.to_string()))?,
+            );
+        // Preserve the server-owned challenge and state; the SDK owns standard
+        // OAuth parameter serialization. Only OIDC extensions are extra params.
+        let mut authorization = client
+            .authorize_url(|| CsrfToken::new(request.state.clone()))
+            .add_scopes(self.config.scopes.iter().cloned().map(Scope::new))
+            .set_pkce_challenge(request.code_challenge.clone())
+            .add_extra_param("nonce", request.nonce.as_str());
+        let prompts = if request.reauthenticate {
+            vec![OidcPrompt::Consent, OidcPrompt::Login]
+        } else {
+            self.config.prompt.clone()
+        };
+        if !prompts.is_empty() {
+            authorization = authorization.add_extra_param(
+                "prompt",
+                prompts
+                    .iter()
+                    .map(|prompt| prompt.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        if let Some(freshness) = self.authentication_freshness(request) {
+            authorization =
+                authorization.add_extra_param("max_age", freshness.max_age_seconds.to_string());
+        }
+        if let Some(locales) = &request.ui_locales {
+            authorization =
+                authorization.add_extra_param("ui_locales", validate_ui_locales(locales)?);
+        }
+        Ok(authorization.url().0.into())
     }
 
     async fn exchange_code(&self, request: &OidcCodeExchange) -> Result<OidcTokenSet, PortError> {
-        let token_endpoint = if self.config.provider_mode == OidcProviderMode::External {
-            self.provider_jwks(false).await?;
-            self.external_metadata()?.token_endpoint
-        } else {
-            self.config.token_endpoint()
-        };
-        let method = self.config.selected_client_auth_method();
-        let mut form = vec![
-            ("grant_type".to_owned(), "authorization_code".to_owned()),
-            ("code".to_owned(), request.code.clone()),
-            (
-                "redirect_uri".to_owned(),
-                request
-                    .redirect_uri
-                    .clone()
-                    .unwrap_or_else(|| self.config.redirect_uri.clone()),
-            ),
-            ("code_verifier".to_owned(), request.code_verifier.clone()),
-        ];
-        if method != OidcClientAuthMethod::ClientSecretBasic {
-            form.push(("client_id".into(), self.config.client_id.clone()));
-        }
-        if method == OidcClientAuthMethod::ClientSecretPost {
-            form.push((
-                "client_secret".to_owned(),
-                self.config.client_secret.clone().unwrap_or_default(),
-            ));
-        }
-        let tokens = if method == OidcClientAuthMethod::ClientSecretBasic {
-            self.http
-                .post_form_json_object_basic(
-                    &token_endpoint,
-                    &form,
-                    &self.config.client_id,
-                    self.config.client_secret.as_deref().unwrap_or_default(),
-                    OIDC_TOKEN_RESPONSE_MAX_BYTES,
-                    "token response",
+        let token_endpoint = self.external.as_ref().map_or_else(
+            || self.config.token_endpoint(),
+            |endpoints| endpoints.token.clone(),
+        );
+        let mut client = OAuthClient::new(ClientId::new(self.config.client_id.clone()))
+            .set_auth_type(
+                if self.config.selected_client_auth_method()
+                    == OidcClientAuthMethod::ClientSecretBasic
+                {
+                    AuthType::BasicAuth
+                } else {
+                    AuthType::RequestBody
+                },
+            )
+            .set_token_uri(
+                TokenUrl::new(token_endpoint).map_err(|error| config_error(error.to_string()))?,
+            )
+            .set_redirect_uri(
+                RedirectUrl::new(
+                    request
+                        .redirect_uri
+                        .clone()
+                        .unwrap_or_else(|| self.config.redirect_uri.clone()),
                 )
-                .await?
-        } else {
-            self.http
-                .post_form_json_object(
-                    &token_endpoint,
-                    &form,
-                    OIDC_TOKEN_RESPONSE_MAX_BYTES,
-                    "token response",
-                )
-                .await?
-        };
+                .map_err(|error| config_error(error.to_string()))?,
+            );
+        if let Some(secret) = &self.config.client_secret {
+            client = client.set_client_secret(ClientSecret::new(secret.clone()));
+        }
+        let transport = TokenExchangeTransport(Arc::clone(&self.http));
+        let tokens = client
+            .exchange_code(AuthorizationCode::new(request.code.clone()))
+            .set_pkce_verifier(PkceCodeVerifier::new(request.code_verifier.clone()))
+            .request_async(&transport)
+            .await
+            .map_err(|error| match error {
+                RequestTokenError::Request(error) => error,
+                // SDK errors may contain token bodies or provider-controlled error_description.
+                // Neither belongs in logs or a public authentication error.
+                _ => invalid_token_response(),
+            })?;
+        if tokens.token_type() != &BasicTokenType::Bearer
+            || tokens.access_token().secret().is_empty()
+        {
+            return Err(invalid_token_response());
+        }
+        // Parsing is not authentication: the original signed token goes to Marty Core's
+        // canonical validator before any claims can create a principal or session.
         Ok(OidcTokenSet {
-            access_token: tokens
-                .get("access_token")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            id_token: tokens
-                .get("id_token")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            refresh_token: tokens
-                .get("refresh_token")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            access_token: tokens.access_token().secret().clone(),
+            id_token: tokens.extra_fields().id_token.clone(),
+            refresh_token: tokens.refresh_token().map(|token| token.secret().clone()),
         })
     }
 
@@ -1469,18 +1138,20 @@ impl OidcProvider for KeycloakOidcProvider {
                 Some(access_token),
             )
             .await?;
-        self.validated_identity_with_userinfo(claims, access_token)
-            .await
+        self.validated_identity(claims)
     }
 
     fn logout_url(&self, request: &OidcLogoutRequest) -> Result<Option<String>, PortError> {
-        let endpoint = if self.config.provider_mode == OidcProviderMode::External {
-            let Some(endpoint) = self.external_metadata()?.end_session_endpoint else {
-                return Ok(None);
-            };
-            endpoint
-        } else {
-            self.config.logout_endpoint()
+        // Native bootstrap grants are revoked before Marty session creation.
+        if self.native_authentication.is_some() {
+            return Ok(None);
+        }
+        let endpoint = match &self.external {
+            Some(endpoints) => match &endpoints.logout {
+                Some(endpoint) => endpoint.clone(),
+                None => return Ok(None),
+            },
+            None => self.config.logout_endpoint(),
         };
         let mut url = Url::parse(&endpoint).map_err(|error| config_error(error.to_string()))?;
         {
@@ -1498,43 +1169,10 @@ impl OidcProvider for KeycloakOidcProvider {
     }
 }
 
-fn metadata_values<'a>(
-    discovery: &'a Value,
-    field: &str,
-) -> Result<Option<Vec<&'a str>>, PortError> {
-    let Some(value) = discovery.get(field) else {
-        return Ok(None);
-    };
-    let values = value
-        .as_array()
-        .filter(|values| values.len() <= 64)
-        .ok_or_else(|| {
-            PortError::new(
-                "invalid_oidc_metadata",
-                format!("OIDC {field} must be a bounded string array"),
-            )
-        })?;
-    values
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    PortError::new(
-                        "invalid_oidc_metadata",
-                        format!("OIDC {field} must contain non-empty strings"),
-                    )
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
-}
-
-fn metadata_unavailable() -> PortError {
+fn invalid_token_response() -> PortError {
     PortError::new(
-        "oidc_metadata_unavailable",
-        "OIDC discovery must be validated before use",
+        "invalid_oidc_token_response",
+        "OIDC token response is invalid",
     )
 }
 
@@ -1560,16 +1198,4 @@ fn unambiguous_key_id(key: &Value, keys: &[Value]) -> bool {
         .filter(|candidate| candidate.get("kid").and_then(Value::as_str) == Some(kid))
         .count()
         == 1
-}
-
-#[async_trait]
-impl ExchangedTokenValidator for KeycloakOidcProvider {
-    async fn validate_exchanged_identity(
-        &self,
-        tokens: &Value,
-        expected_audience: &str,
-    ) -> Result<Option<OidcValidatedIdentity>, PortError> {
-        self.validate_exchanged_tokens(tokens, expected_audience)
-            .await
-    }
 }

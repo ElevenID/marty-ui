@@ -129,6 +129,7 @@ def probe(output: Path, assets_dir: Path | None = None) -> dict:
                 "console assets must contain both application entry documents"
             )
         expected_console = (assets / "console/index.html").read_bytes().decode("utf-8")
+        expected_public = (assets / "index.html").read_bytes().decode("utf-8")
         network = docker("network", "create", "--internal", "--label", label, prefix)
 
         def create(role: str, *args: str) -> str:
@@ -251,6 +252,8 @@ def probe(output: Path, assets_dir: Path | None = None) -> dict:
         plain = console("plain", "http://backend:8000")
         for path in (
             "/v1/profiles?next=a%2Fb",
+            "/v1/auth/continuation",
+            "/auth/provider",
             "/openapi.json",
             "/docs",
             "/realms/example",
@@ -288,6 +291,14 @@ def probe(output: Path, assets_dir: Path | None = None) -> dict:
             or request(plain, "/locales/missing.json")["status"] != 404
         ):
             raise RuntimeError("console static routing regressed")
+        for path in ("/auth/callback", "/auth/continue"):
+            response = request(plain, path)
+            if (
+                response["status"] != 200
+                or response["body"] != expected_public
+                or response["headers"].get("cache-control") != "no-store"
+            ):
+                raise RuntimeError("console authentication route did not serve the uncached UI shell")
         if "HttpOnly" not in request(plain, "/v1/cookie")["headers"].get(
             "set-cookie", ""
         ):
@@ -322,7 +333,7 @@ def probe(output: Path, assets_dir: Path | None = None) -> dict:
         for index, origin in enumerate(invalid):
             console("invalid-" + str(index), origin, invalid=True)
         result = {
-            "public_api_paths": 6,
+            "public_api_paths": 8,
             "payload_and_auth_preserved": True,
             "upstream_failures_preserved": True,
             "tls_verified": True,

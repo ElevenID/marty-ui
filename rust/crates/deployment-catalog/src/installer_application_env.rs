@@ -28,6 +28,9 @@ pub const OPTIONAL_INTEGRATION_SECRETS: [&str; 8] = [
     "notification_resend_api_key",
 ];
 
+pub(crate) const QUALIFICATION_SERVICES_PREFIX: &str =
+    "localhost:5000/marty-auth-preview/services@sha256:";
+
 pub struct ApplicationParameters {
     pub installation: PathBuf,
     pub applicant_container_group: ApplicantContainerGroup,
@@ -39,6 +42,12 @@ pub struct ApplicationParameters {
     pub edge_port: u16,
     pub openbao_port: u16,
 }
+pub(crate) enum ApplicationImages<'a> {
+    Released(&'a BTreeMap<String, String>),
+    // These references come from the signed disposable stage's verified lock.
+    ManagedAuthQualification(&'a BTreeMap<String, String>),
+}
+
 #[derive(Serialize)]
 pub struct ApplicationEnvironment {
     pub env_bytes: Vec<u8>,
@@ -124,7 +133,7 @@ pub fn render(
         compose,
         tls_fragment,
         p,
-        images,
+        ApplicationImages::Released(images),
         None,
         None,
         None,
@@ -141,13 +150,17 @@ pub(crate) fn render_selected(
     compose: &str,
     tls_fragment: &str,
     p: &ApplicationParameters,
-    images: &BTreeMap<String, String>,
+    image_source: ApplicationImages<'_>,
     foundation: Option<&crate::installer_foundation::Selection>,
     hosting: Option<&crate::installer_hosting::Selection>,
     settings: Option<&crate::installer_settings::Selection>,
     external_oidc: Option<&crate::installer_oidc::ExternalOidc>,
 ) -> Result<ApplicationEnvironment> {
-    require(!(foundation.is_some() && external_oidc.is_some()))?;
+    if foundation.is_some()
+        || external_oidc.is_some_and(|oidc| oidc.validate_managed_transport().is_err())
+    {
+        return Err(crate::installer_oidc_command::MIGRATION_REQUIRED.into());
+    }
     let baseline = parse(EXAMPLE)?;
     let mut values = parse(example)?;
     require(values == baseline)?;
@@ -178,13 +191,28 @@ pub(crate) fn render_selected(
         ports.iter().all(|port| *port >= 1024)
             && ports.into_iter().collect::<BTreeSet<_>>().len() == 5,
     )?;
-    let image_pattern=regex::Regex::new(r"\Aghcr\.io/elevenid/marty-ui-oss/(services|keycloak|openbao-didcomm)@sha256:[0-9a-f]{64}\z").unwrap();
+    let (images, qualification) = match image_source {
+        ApplicationImages::Released(images) => (images, false),
+        ApplicationImages::ManagedAuthQualification(images) => {
+            require(external_oidc.is_some())?;
+            (images, true)
+        }
+    };
     let selected = |role: &str, repository: &str| -> Result<String> {
         let image = images.get(role).ok_or(REFUSED)?;
-        require(
-            image_pattern.is_match(image)
-                && image.starts_with(&format!("ghcr.io/elevenid/marty-ui-oss/{repository}@")),
-        )?;
+        let released = format!("ghcr.io/elevenid/marty-ui-oss/{repository}@sha256:");
+        let digest = image
+            .strip_prefix(&released)
+            .or_else(|| match (qualification, repository) {
+                (true, "services") => image.strip_prefix(QUALIFICATION_SERVICES_PREFIX),
+                _ => None,
+            });
+        require(digest.is_some_and(|value| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }))?;
         Ok(image.clone())
     };
     let services = selected("gateway", "services")?;
@@ -344,6 +372,18 @@ pub(crate) fn render_selected(
     }
     if let Some(oidc) = external_oidc {
         oidc.apply_environment(&mut values)?;
+        values.insert("AUTH_PUBLIC_API_ORIGIN".into(), p.origin.clone());
+        // Match the retained canonical organization and approved application
+        // binding; this renderer does not create a member or activate a Flow.
+        let organization = values.get("MARTY_ORG_ID").ok_or(REFUSED)?.clone();
+        require(
+            uuid::Uuid::parse_str(&organization)
+                .is_ok_and(|id| !id.is_nil() && id.to_string() == organization),
+        )?;
+        values.insert("AUTH_ORGANIZATION_ID".into(), organization);
+        values
+            .entry("AUTH_APPLICATION_ID".into())
+            .or_insert_with(|| "oidc-login".into());
     }
     required_variables(compose, &values)?;
     let mut env_bytes = Vec::new();
@@ -560,7 +600,7 @@ mod tests {
             COMPOSE,
             &tls(),
             &parameters(),
-            &images(),
+            ApplicationImages::Released(&images()),
             None,
             Some(&selection),
             None,
@@ -574,7 +614,7 @@ mod tests {
         assert!(text.contains("OIDC_REDIRECT_URI='https://localhost:18443/v1/auth/callback'\n"));
     }
     #[test]
-    fn external_login_keeps_openbao_and_needs_no_keycloak_image() {
+    fn legacy_external_login_without_assurance_cannot_render_a_runtime() {
         let oidc: crate::installer_oidc::ExternalOidc = serde_json::from_value(serde_json::json!({
             "issuer_url": "https://identity.example.test/tenant", "client_id": "beta-client",
             "admin_email": "owner@example.test", "allowed_algorithms": ["ES256"],
@@ -584,32 +624,100 @@ mod tests {
         let mut selected_images = images();
         selected_images.remove("keycloak");
         selected_images.remove("keycloak-configurator");
-        let rendered = render_selected(
+        assert_eq!(
+            render_selected(
+                EXAMPLE,
+                COMPOSE,
+                &tls(),
+                &parameters(),
+                ApplicationImages::Released(&selected_images),
+                None,
+                None,
+                None,
+                Some(&oidc),
+            )
+            .err()
+            .as_deref(),
+            Some(crate::installer_oidc_command::MIGRATION_REQUIRED),
+        );
+    }
+
+    #[test]
+    fn managed_external_transport_renders_without_keycloak_but_does_not_activate_login() {
+        let oidc: crate::installer_oidc::ExternalOidc = serde_json::from_value(serde_json::json!({
+            "issuer_url": "https://project.supabase.invalid/auth/v1",
+            "client_id": "11111111-1111-4111-8111-111111111111",
+            "admin_email": "owner@example.test",
+            "allowed_algorithms": ["ES256"],
+            "client_auth_method": "none",
+            "native_supabase_totp": {
+                "authorization_origin": "https://authorization.example.test",
+                "publishable_key": "sb_publishable_synthetic_fixture_key"
+            }
+        }))
+        .unwrap();
+        let mut selected_images = images();
+        selected_images.remove("keycloak");
+        selected_images.remove("keycloak-configurator");
+        let result = render_selected(
             EXAMPLE,
             COMPOSE,
             &tls(),
             &parameters(),
-            &selected_images,
+            ApplicationImages::Released(&selected_images),
             None,
             None,
             None,
             Some(&oidc),
         )
         .unwrap();
-        let text = String::from_utf8(rendered.env_bytes).unwrap();
-        assert!(
-            text.contains("MARTY_EXTERNAL_OIDC_ISSUER='https://identity.example.test/tenant'\n")
+        let text = String::from_utf8(result.env_bytes).unwrap();
+        assert!(text.contains("AUTH_PUBLIC_API_ORIGIN='https://localhost:18443'\n"));
+        assert!(text.contains("AUTH_ORGANIZATION_ID='00000000-0000-0000-0000-000000000001'\n"));
+        assert!(text.contains("AUTH_APPLICATION_ID='oidc-login'\n"));
+        assert!(text.contains("MARTY_EXTERNAL_OIDC_NATIVE_PROOF_MODE='supabase_totp'\n"));
+        assert!(!text.contains("KEYCLOAK_REALM="));
+        assert!(!result.operator_account_created);
+        assert!(!result.installation_ready);
+
+        let preview_services = format!(
+            "localhost:5000/marty-auth-preview/services@sha256:{}",
+            "a".repeat(64)
         );
-        assert!(text.contains("MARTY_ORG_ADMIN_EMAIL='owner@example.test'\n"));
-        assert!(text.contains("MARTY_EXTERNAL_OIDC_SCOPES='openid,email,urn:example:groups'\n"));
-        assert!(text.contains("MARTY_OPENBAO_DIDCOMM_IMAGE="));
-        assert!(text.contains("BAO_ADDR='https://openbao:8200'\n"));
-        assert!(text.contains("AUTH_TLS_KMS_ADDR='https://openbao:8200'\n"));
-        assert!(!text
-            .lines()
-            .any(|line| line.starts_with("KEYCLOAK_")
-                || line.starts_with("MARTY_KEYCLOAK_KMS_IMAGE=")));
-        assert!(text.contains("OIDC_REDIRECT_URI='https://localhost:18443/v1/auth/callback'\n"));
+        for role in ["gateway", "signing-keys", "issuance", "issuance-native"] {
+            selected_images.insert(role.into(), preview_services.clone());
+        }
+        let render_with = |images| {
+            render_selected(
+                EXAMPLE,
+                COMPOSE,
+                &tls(),
+                &parameters(),
+                images,
+                None,
+                None,
+                None,
+                Some(&oidc),
+            )
+        };
+        assert!(render_with(ApplicationImages::Released(&selected_images)).is_err());
+        let preview = render_with(ApplicationImages::ManagedAuthQualification(
+            &selected_images,
+        ))
+        .unwrap();
+        let text = String::from_utf8(preview.env_bytes).unwrap();
+        assert!(text.contains(&format!("MARTY_ISSUANCE_IMAGE='{preview_services}'\n")));
+        assert!(!preview.installation_ready);
+
+        let mut wrong_repository = selected_images.clone();
+        wrong_repository.insert(
+            "gateway".into(),
+            preview_services.replace("localhost:5000", "registry.example.test"),
+        );
+        assert!(render_with(ApplicationImages::ManagedAuthQualification(
+            &wrong_repository
+        ))
+        .is_err());
     }
 
     #[test]
@@ -653,7 +761,7 @@ mod tests {
             COMPOSE,
             &tls(),
             &parameters,
-            &images(),
+            ApplicationImages::Released(&images()),
             None,
             Some(&selection),
             None,
@@ -690,7 +798,7 @@ mod tests {
             COMPOSE,
             &tls(),
             &parameters,
-            &images(),
+            ApplicationImages::Released(&images()),
             None,
             Some(&selection),
             None,

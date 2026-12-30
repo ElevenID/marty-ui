@@ -68,13 +68,18 @@ def test_enabled_integration_cannot_receive_empty_secret(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     secret_root, install_root, env_file = setup(tmp_path, monkeypatch)
-    data = disabled_model()
-    data["services"]["keycloak-configurator"]["environment"][
-        "KEYCLOAK_SOCIAL_LOGIN_ENABLED"] = "true"
-    monkeypatch.setattr(optional, "render_model", lambda *_: data)
-    with pytest.raises(ValueError, match="not all optional integrations"):
-        optional.stage(secret_root, install_root, env_file, PROJECT)
-    assert not list(secret_root.iterdir())
+    for owner, setting, value, error in (
+        ("keycloak-configurator", "KEYCLOAK_SOCIAL_LOGIN_ENABLED", "true",
+         "retired global login configuration"),
+        ("notification", "NOTIFICATION_EMAIL_PROVIDER", "resend",
+         "not all optional integrations"),
+    ):
+        data = disabled_model()
+        data["services"][owner]["environment"][setting] = value
+        monkeypatch.setattr(optional, "render_model", lambda *_: data)
+        with pytest.raises(ValueError, match=error):
+            optional.stage(secret_root, install_root, env_file, PROJECT)
+        assert not list(secret_root.iterdir())
 
 
 def test_late_mode_failure_rolls_back_owned_outputs(

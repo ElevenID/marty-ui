@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the managed owner HTTPS contract with isolated native OpenBao.
+"""Run managed owner and workload TLS contracts with isolated native OpenBao.
 
 Before using this fixture, verify the official OpenBao 2.5.5 release archive
 against its published checksum and signature, then provide its extracted binary
@@ -26,6 +26,15 @@ path is MARTY_TEST_POLICY_WORKLOAD_CA_CERT. Each signer token is restricted to i
 own non-exportable key. The existing MARTY_TEST_POLICY_OWNER_TLS values remain
 available for the independent owner HTTPS contract.
 
+Select --profile organization-auth for the private Auth-to-Organization gRPC
+contract. It reuses this lifecycle and CA with separate Organization-server and
+Auth-client signers, plus a same-key client certificate carrying only the wrong
+Gateway URI. It supplies MARTY_TEST_ORGANIZATION_GRPC_SERVER_TLS and
+MARTY_TEST_ORGANIZATION_AUTH_CLIENT_TLS file-based identity prefixes and
+MARTY_TEST_ORGANIZATION_WORKLOAD_CA_CERT. The selected Rust test also requires a
+fresh loopback marty_organization_tls_test database through
+ORGANIZATION_POSTGRES_TEST_URL. The default policy-flow profile is unchanged.
+
 The joined issuance contract also receives a separate Ed25519 Transit signer
 through the MARTY_TEST_ISSUANCE_SIGNING_ environment prefix: KMS_URL,
 KMS_CA_CERT_FILE, KMS_TOKEN_FILE, KEY_NAME and PUBLIC_JWK_FILE. The key is fixed
@@ -42,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -66,6 +76,52 @@ TLS_PREFIX = "MARTY_TEST_POLICY_OWNER_TLS_"
 FLOW_TLS_PREFIX = "MARTY_TEST_POLICY_FLOW_CLIENT_TLS_"
 POLICY_TLS_PREFIX = "MARTY_TEST_POLICY_GRPC_SERVER_TLS_"
 OPENBAO_VERSION = re.compile(r"\AOpenBao v2\.5\.5(?:\s|$)")
+
+
+@dataclass(frozen=True)
+class WorkloadProfile:
+    ca_variable: str
+    client_prefix: str
+    client_role: str
+    client_service: str
+    server_prefix: str
+    server_role: str
+    server_service: str
+    wrong_uri_variable: str
+    wrong_uri_service: str
+
+
+WORKLOAD_PROFILES = {
+    "policy-flow": WorkloadProfile(
+        ca_variable="MARTY_TEST_POLICY_WORKLOAD_CA_CERT",
+        client_prefix=FLOW_TLS_PREFIX,
+        client_role="policy-flow-client",
+        client_service="flow",
+        server_prefix=POLICY_TLS_PREFIX,
+        server_role="policy-grpc-server",
+        server_service="presentation-policy",
+        wrong_uri_variable="MARTY_TEST_POLICY_FLOW_CLIENT_WRONG_URI_CERT_FILE",
+        wrong_uri_service="auth",
+    ),
+    "organization-auth": WorkloadProfile(
+        ca_variable="MARTY_TEST_ORGANIZATION_WORKLOAD_CA_CERT",
+        client_prefix="MARTY_TEST_ORGANIZATION_AUTH_CLIENT_TLS_",
+        client_role="organization-auth-client",
+        client_service="auth",
+        server_prefix="MARTY_TEST_ORGANIZATION_GRPC_SERVER_TLS_",
+        server_role="organization-grpc-server",
+        server_service="organization",
+        wrong_uri_variable="MARTY_TEST_ORGANIZATION_AUTH_CLIENT_WRONG_URI_CERT_FILE",
+        wrong_uri_service="gateway",
+    ),
+}
+
+
+def workload_profile(name: str) -> WorkloadProfile:
+    try:
+        return WORKLOAD_PROFILES[name]
+    except KeyError:
+        raise ValueError("unknown native workload fixture profile") from None
 
 
 def compatible_executable(path: Path) -> Path:
@@ -198,11 +254,13 @@ def owner_environment(bao: Bao, root: Path, address: str, *, reuse_transit: bool
 
 
 def policy_workload_environment(
-    bao: Bao, root: Path, address: str, owner: dict[str, str]
+    bao: Bao, root: Path, address: str, owner: dict[str, str],
+    *, profile: str = "policy-flow",
 ) -> dict[str, str]:
     """Add a workload pair to the already provisioned owner CA and Transit mount."""
+    selected = workload_profile(profile)
     environment = {
-        "MARTY_TEST_POLICY_WORKLOAD_CA_CERT": owner["MARTY_TEST_POLICY_OWNER_CA_CERT"],
+        selected.ca_variable: owner["MARTY_TEST_POLICY_OWNER_CA_CERT"],
     }
     signers = {
         owner[TLS_PREFIX + "KMS_KEY_NAME"]: Path(
@@ -210,12 +268,18 @@ def policy_workload_environment(
         ).read_text(encoding="ascii"),
     }
     for prefix, role, common_name, service, server in (
-        (FLOW_TLS_PREFIX, "policy-flow-client", "flow", "flow", False),
         (
-            POLICY_TLS_PREFIX,
-            "policy-grpc-server",
+            selected.client_prefix,
+            selected.client_role,
+            selected.client_service,
+            selected.client_service,
+            False,
+        ),
+        (
+            selected.server_prefix,
+            selected.server_role,
             "localhost",
-            "presentation-policy",
+            selected.server_service,
             True,
         ),
     ):
@@ -262,8 +326,8 @@ def policy_workload_environment(
         )
         if not server:
             # Same CA, public key and client-only EKU; only the workload URI is
-            # different, so the live negative proves the Policy method ACL.
-            wrong_uri = "spiffe://marty.internal/service/auth"
+            # different, so the live negative isolates workload authorization.
+            wrong_uri = f"spiffe://marty.internal/service/{selected.wrong_uri_service}"
             wrong_uri_role = role + "-wrong-uri"
             bao.request("POST", f"pki/roles/{wrong_uri_role}", {
                 **role_configuration,
@@ -277,9 +341,7 @@ def policy_workload_environment(
                 ),
                 encoding="ascii",
             )
-            environment["MARTY_TEST_POLICY_FLOW_CLIENT_WRONG_URI_CERT_FILE"] = str(
-                wrong_uri_certificate
-            )
+            environment[selected.wrong_uri_variable] = str(wrong_uri_certificate)
         policy_name = role + "-" + secrets.token_hex(4)
         bao.request("PUT", f"sys/policies/acl/{policy_name}", {
             "policy": (
@@ -410,7 +472,11 @@ def issuance_signing_environment(
     }
 
 
-def execute(executable: Path, command: list[str], *, poison_proxy: bool = False) -> int:
+def execute(
+    executable: Path, command: list[str], *, poison_proxy: bool = False,
+    profile: str = "policy-flow",
+) -> int:
+    workload_profile(profile)
     with tempfile.TemporaryDirectory(prefix="marty-policy-owner-kms-") as temporary:
         root = Path(temporary)
         root.chmod(0o700)
@@ -442,8 +508,12 @@ def execute(executable: Path, command: list[str], *, poison_proxy: bool = False)
             environment = os.environ.copy()
             owner = owner_environment(bao, root, address)
             environment.update(owner)
-            environment.update(policy_workload_environment(bao, root, address, owner))
-            environment.update(issuance_signing_environment(bao, root, address, owner))
+            environment.update(policy_workload_environment(
+                bao, root, address, owner, profile=profile,
+            ))
+            if profile == "policy-flow":
+                environment.update(issuance_signing_environment(bao, root, address, owner))
+            environment["MARTY_TEST_NATIVE_WORKLOAD_PROFILE"] = profile
             environment["MARTY_TEST_OPENBAO_EXECUTABLE"] = str(executable)
             # The ordinary run must keep its legacy HTTP decoy reachable:
             # an inherited dead proxy could otherwise conceal a fallback attempt.
@@ -460,7 +530,9 @@ def execute(executable: Path, command: list[str], *, poison_proxy: bool = False)
                 environment["NO_PROXY"] = ""
                 environment["no_proxy"] = ""
             print(
-                "Isolated owner TLS fixtures ready (remote key versions 1 and 2).",
+                "Isolated owner TLS fixtures ready (remote key versions 1 and 2)."
+                if profile == "policy-flow" else
+                "Isolated organization-auth TLS fixtures ready (non-exportable remote keys).",
                 flush=True,
             )
             return subprocess.run(command, env=environment).returncode
@@ -482,6 +554,12 @@ def main() -> int:
         help="path to the verified official OpenBao 2.5.5 executable",
     )
     parser.add_argument(
+        "--profile",
+        choices=tuple(WORKLOAD_PROFILES),
+        default="policy-flow",
+        help="select the workload pair; existing Policy/Flow fixtures are the default",
+    )
+    parser.add_argument(
         "--poison-proxy",
         action="store_true",
         help="set unusable proxies only for the test child to verify HTTPS bypass",
@@ -500,6 +578,7 @@ def main() -> int:
             compatible_executable(arguments.openbao),
             command,
             poison_proxy=arguments.poison_proxy,
+            profile=arguments.profile,
         )
     except KeyboardInterrupt:
         return 130

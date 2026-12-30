@@ -159,6 +159,7 @@ async fn mappings_are_retained_exact_and_instance_scoped_when_configured() {
 async fn midpoint_roles_project_only_bound_permissions_without_changing_members_when_configured() {
     use axum::{extract::Path, routing::get, Json, Router};
     use marty_organization::{
+        midpoint_mapping::{MidpointBindings, MidpointRoleMapping},
         JoinCode, OrganizationApplication, OrganizationCache, OrganizationEnvironment, Permission,
         Role, SetMemberRolesCommand,
     };
@@ -300,24 +301,91 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let directory = pilot(vec![a, b]).unwrap();
     // Exercise repeated startup and missing configuration without committing
     // these synthetic tenant bindings into the shared test database.
-    let mut startup = store.begin_transaction().await.unwrap();
     let one = pilot(vec![a]).unwrap();
-    one.pin_midpoint_directory(&mut startup).await.unwrap();
-    directory
-        .pin_midpoint_directory(&mut startup)
+    let mut bindings = MidpointBindings {
+        memberships: vec![MidpointMembershipMapping {
+            instance_id: instance,
+            remote_org: org_a,
+            remote_person: person,
+            organization_id: a,
+            member_id: member_a,
+            principal_id: principal,
+        }],
+        roles: vec![MidpointRoleMapping {
+            instance_id: instance,
+            organization_id: a,
+            role_id: role_a,
+            remote_role: remote_a,
+        }],
+    };
+    let mut startup = store.begin_transaction().await.unwrap();
+    one.pin_midpoint_directory(&mut startup, &bindings)
         .await
         .unwrap();
-    directory
-        .pin_midpoint_directory(&mut startup)
+    for _ in 0..2 {
+        directory
+            .pin_midpoint_directory(&mut startup, &bindings)
+            .await
+            .unwrap();
+    }
+    let empty = MidpointBindings::default();
+    assert!(one
+        .pin_midpoint_directory(&mut startup, &empty)
         .await
-        .unwrap();
-    assert!(one.pin_midpoint_directory(&mut startup).await.is_err());
-    assert!(local.pin_midpoint_directory(&mut startup).await.is_err());
+        .is_err());
+    assert!(local
+        .pin_midpoint_directory(&mut startup, &empty)
+        .await
+        .is_err());
     startup.rollback().await.unwrap();
+
+    // A fresh tenant and person must not be partially reserved if a
+    // subsequent role belongs to another tenant.
+    let tenant = Uuid::new_v4();
+    let newcomer = Uuid::new_v4();
+    let pair = MidpointMembershipMapping {
+        instance_id: instance,
+        remote_org: Uuid::new_v4(),
+        remote_person: Uuid::new_v4(),
+        organization_id: tenant,
+        member_id: create_member(&store, tenant, newcomer).await,
+        principal_id: newcomer,
+    };
+    let bad_batch = MidpointBindings {
+        memberships: vec![pair],
+        roles: vec![MidpointRoleMapping {
+            organization_id: tenant,
+            ..bindings.roles[0]
+        }],
+    };
+    let mut failed = store.begin_transaction().await.unwrap();
+    assert!(pilot(vec![tenant])
+        .unwrap()
+        .pin_midpoint_directory(&mut failed, &bad_batch)
+        .await
+        .is_err());
+    failed.rollback().await.unwrap();
+    store
+        .record_midpoint_membership_mapping(MidpointMembershipMapping {
+            remote_org: Uuid::new_v4(),
+            ..pair
+        })
+        .await
+        .unwrap();
 
     let client = observer();
     let compare = |org, member| store.compare_midpoint_permissions(&client, org, member, principal);
     let first = compare(a, member_a).await.unwrap();
+    let reports = directory
+        .compare_midpoint_bindings(&bindings)
+        .await
+        .unwrap();
+    assert_eq!(reports[&member_a], first);
+    bindings.memberships[0].remote_person = Uuid::new_v4();
+    assert!(matches!(
+        directory.compare_midpoint_bindings(&bindings).await,
+        Err(MidpointMappingError::Conflict)
+    ));
     assert_eq!(first.projected_roles, BTreeSet::from([role_a]));
     assert_eq!(first.midpoint_only, BTreeSet::from([key_a]));
     assert!(first.local_only.is_empty());
@@ -384,7 +452,25 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     default_role.is_default_for_new_members = true;
     store.save_role(&default_role).await.unwrap();
     let induced = directory.get_member(b, member_b).await.unwrap().unwrap();
-    assert_eq!(induced.roles, vec![default_role]);
+    assert_eq!(induced.roles, vec![default_role.clone()]);
+    // The same persisted member and role must lose identity review as
+    // soon as the effective permission disappears in midPoint.
+    let mut tx = store.begin_transaction().await.unwrap();
+    let view = store
+        .upsert_permission_in_transaction(&mut tx, &Permission::new("team", "view"))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let removed_permissions = BTreeSet::from([key_b, view.key()]);
+    default_role.permissions.push(view);
+    store.save_role(&default_role).await.unwrap();
+    let actor = marty_organization::ForwardedPrincipal::User {
+        user_id: user_id.clone(),
+    };
+    directory
+        .list_identity_links(b, member_b, &actor, 1, None)
+        .await
+        .unwrap();
     {
         let mut snapshot = user.write().await;
         let user = &mut snapshot["user"];
@@ -397,13 +483,19 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         .unwrap()
         .unwrap();
     assert!(after.effective_permissions().is_empty());
+    assert!(matches!(
+        directory
+            .list_identity_links(b, member_b, &actor, 1, None)
+            .await,
+        Err(marty_organization::identity_lifecycle::IdentityLifecycleError::Denied)
+    ));
     assert_eq!(
         directory.count_members_with_role(b, role_b).await.unwrap(),
         0
     );
     let removal = compare(b, member_b).await.unwrap();
     assert!(removal.projected_roles.is_empty());
-    assert_eq!(removal.local_only, BTreeSet::from([key_b]));
+    assert_eq!(removal.local_only, removed_permissions);
     assert_eq!(
         store.roles_for_member(member_b).await.unwrap()[0].id,
         role_b

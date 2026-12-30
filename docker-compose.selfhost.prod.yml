@@ -140,8 +140,6 @@ services:
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-11id}
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-localhost}
       UI_BASE_URL: ${UI_BASE_URL:?UI_BASE_URL must be set}
-      GOOGLE_CLIENT_ID_FILE: /run/secrets/google_client_id
-      GOOGLE_CLIENT_SECRET_FILE: /run/secrets/google_client_secret
       MARTY_API_CLIENT_SECRET_FILE: /run/secrets/marty_api_client_secret
       BAO_ADDR: ${KEYCLOAK_KMS_ADDR:-}
       BAO_CACERT: /run/secrets/openbao_tls_ca_cert
@@ -150,12 +148,15 @@ services:
       MARTY_KEYCLOAK_JWE_TOKEN_DIR: /run/secrets
       MARTY_KEYCLOAK_JWE_MOUNT: didcomm
       MARTY_KEYCLOAK_KMS_KEY_PREFIX: keycloak
+      KEYCLOAK_FLOW_URL: https://flow:8443
+      KEYCLOAK_FLOW_CA_CERT_FILE: /run/secrets/workload_identity_ca_cert
+      KEYCLOAK_FLOW_SERVICE_TOKEN_FILE: /run/secrets/keycloak_flow_service_token
       MARTY_KEYCLOAK_KMS_KEY_VERSION: ${KEYCLOAK_KMS_KEY_VERSION:-}
     secrets:
       - keycloak_admin_password
       - keycloak_db_password
-      - google_client_id
-      - google_client_secret
+      - keycloak_flow_service_token
+      - workload_identity_ca_cert
       - marty_api_client_secret
       - openbao_tls_ca_cert
       - keycloak_signing_kms_token
@@ -197,18 +198,18 @@ services:
       KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
       KEYCLOAK_ADMIN_PASSWORD_FILE: /run/secrets/keycloak_admin_password
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-11id}
-      GOOGLE_CLIENT_ID_FILE: /run/secrets/google_client_id
-      GOOGLE_CLIENT_SECRET_FILE: /run/secrets/google_client_secret
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-localhost}
       UI_BASE_URL: ${UI_BASE_URL:?UI_BASE_URL must be set}
       UI_ADDITIONAL_BASE_URLS: ${UI_ADDITIONAL_BASE_URLS:-}
       MARTY_API_CLIENT_SECRET_FILE: /run/secrets/marty_api_client_secret
+      AUTH_ORGANIZATION_ID: ${AUTH_ORGANIZATION_ID:-${MARTY_ORG_ID:-00000000-0000-0000-0000-000000000001}}
+      AUTH_APPLICATION_ID: ${AUTH_APPLICATION_ID:-oidc-login}
       MARTY_ORG_NAME: ${MARTY_ORG_NAME:-Marty}
       MARTY_ORG_DOMAIN: ${MARTY_ORG_DOMAIN:-marty.localhost}
       MARTY_ORG_ADMIN_EMAIL: ${MARTY_ORG_ADMIN_EMAIL:-}
       KEYCLOAK_REMOVE_DEMO_USERS: ${KEYCLOAK_REMOVE_DEMO_USERS:-true}
       KEYCLOAK_REPLACE_UI_ORIGINS: ${KEYCLOAK_REPLACE_UI_ORIGINS:-true}
-      KEYCLOAK_USER_REGISTRATION_ENABLED: ${KEYCLOAK_USER_REGISTRATION_ENABLED:-true}
+      KEYCLOAK_USER_REGISTRATION_ENABLED: ${KEYCLOAK_USER_REGISTRATION_ENABLED:-false}
       KEYCLOAK_PASSKEYS_ENABLED: ${KEYCLOAK_PASSKEYS_ENABLED:-}
       KEYCLOAK_PASSKEY_RP_ID: ${KEYCLOAK_PASSKEY_RP_ID:-}
       KEYCLOAK_VERIFY_EMAIL: ${KEYCLOAK_VERIFY_EMAIL:-true}
@@ -225,8 +226,6 @@ services:
       KEYCLOAK_SMTP_STARTTLS: ${KEYCLOAK_SMTP_STARTTLS:-true}
     secrets:
       - keycloak_admin_password
-      - google_client_id
-      - google_client_secret
       - marty_api_client_secret
       - smtp_password
     volumes:
@@ -506,9 +505,8 @@ services:
       SESSION_TTL_SECONDS: "86400"
       COOKIE_SECURE: "true"
       COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
-      KEYCLOAK_ADMIN_URL: http://keycloak:8080
-      MARTY_API_CLIENT_ID: ${MARTY_API_CLIENT_ID:-marty-api}
-      MARTY_API_CLIENT_SECRET_FILE: /run/secrets/marty_api_client_secret
+      AUTH_ORGANIZATION_ID: ${AUTH_ORGANIZATION_ID:-${MARTY_ORG_ID:-00000000-0000-0000-0000-000000000001}}
+      AUTH_APPLICATION_ID: ${AUTH_APPLICATION_ID:-oidc-login}
       CREDENTIAL_LOGIN_APPLICATION_ID: ${CREDENTIAL_LOGIN_APPLICATION_ID-credential-login}
       CREDENTIAL_LOGIN_ORGANIZATION_ID: ${CREDENTIAL_LOGIN_ORGANIZATION_ID-${MARTY_ORG_ID-00000000-0000-0000-0000-000000000001}}
       AUTH_SERVICE_INTERNAL_URL: http://auth:8001
@@ -542,7 +540,6 @@ services:
       GRPC_WORKLOAD_TLS_CA_CERT: /run/secrets/workload_identity_ca_cert
       FLOW_WEBHOOK_SECRET_FILE: /run/secrets/flow_webhook_secret
     secrets:
-      - marty_api_client_secret
       - marty_db_password
       - grpc_service_token
       - auth_workload_client_cert
@@ -1123,6 +1120,15 @@ services:
       GRPC_WORKLOAD_TLS_SERVER_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}
       GRPC_WORKLOAD_TLS_SERVER_KMS_KEY_VERSION: ${FLOW_SERVER_TLS_KMS_KEY_VERSION:-}
       GRPC_WORKLOAD_TLS_CA_CERT: /run/secrets/workload_identity_ca_cert
+      KEYCLOAK_FLOW_SERVICE_TOKEN_FILE: /run/secrets/keycloak_flow_service_token
+      MANAGED_AUTHORITY_HTTPS_ADDR: 0.0.0.0:8443
+      MANAGED_AUTHORITY_TLS_CERT_FILE: /run/secrets/flow_workload_server_cert
+      MANAGED_AUTHORITY_TLS_KMS_PROVIDER: openbao-transit
+      MANAGED_AUTHORITY_TLS_KMS_ADDR: ${FLOW_SERVER_TLS_KMS_ADDR:-}
+      MANAGED_AUTHORITY_TLS_KMS_CA_CERT_FILE: /run/secrets/openbao_tls_ca_cert
+      MANAGED_AUTHORITY_TLS_KMS_TOKEN_FILE: /run/secrets/flow_server_tls_kms_token
+      MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}
+      MANAGED_AUTHORITY_TLS_KMS_KEY_VERSION: ${FLOW_SERVER_TLS_KMS_KEY_VERSION:-}
       FLOW_SERVICE_PORT: "8011"
       DATABASE_URL_TEMPLATE: *database-url-template
       MARTY_DB_PASSWORD_FILE: /run/secrets/marty_db_password
@@ -1166,6 +1172,7 @@ services:
       - flow_server_tls_kms_token
       - workload_identity_ca_cert
       - flow_webhook_secret
+      - keycloak_flow_service_token
       - flow_application_event_hmac_key
       - issuance_api_key
       - signing_keys_issuer_sign_key
@@ -1532,6 +1539,8 @@ secrets:
     file: ${SELFHOST_SECRET_DIR:?SELFHOST_SECRET_DIR must be set}/compliance_profile_workload_client_cert
   compliance_profile_tls_kms_token:
     file: ${SELFHOST_SECRET_DIR:?SELFHOST_SECRET_DIR must be set}/compliance_profile_tls_kms_token
+  keycloak_flow_service_token:
+    file: ${SELFHOST_SECRET_DIR:?SELFHOST_SECRET_DIR must be set}/keycloak_flow_service_token
   flow_webhook_secret:
     file: ${SELFHOST_SECRET_DIR:?SELFHOST_SECRET_DIR must be set}/flow_webhook_secret
   flow_application_event_hmac_key:

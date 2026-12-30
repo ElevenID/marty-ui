@@ -27,6 +27,7 @@ const FILES: &[&str] = &[
     "sign_grant_mint_flow_wallet_token",
     "marty_db_password",
     "flow_webhook_secret",
+    "keycloak_flow_service_token",
     "flow_application_event_hmac_key",
     "flow_client_tls_kms_token",
     "flow_server_tls_kms_token",

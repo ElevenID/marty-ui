@@ -131,6 +131,7 @@ pub fn organization_core_router(state: OrganizationHttpState) -> Router {
         .merge(crate::scim_http::organization_scim_read_router())
         .merge(crate::policy_audit_http::organization_policy_router())
         .merge(crate::offline_audit_http::organization_offline_audit_router())
+        .merge(crate::identity_lifecycle_http::organization_identity_lifecycle_router())
         .with_state(state)
 }
 
@@ -174,6 +175,7 @@ struct PaginationQuery {
 
 #[derive(Deserialize)]
 struct MemberPaginationQuery {
+    member_id: Option<Uuid>,
     limit: Option<u32>,
     offset: Option<u32>,
     status: Option<MemberStatus>,
@@ -842,11 +844,22 @@ async fn list_members(
 ) -> Result<Json<Vec<MemberResponse>>, OrganizationHttpError> {
     authorize_action(&state, &headers, organization_id, "team:view").await?;
     let (offset, limit) = bounded_page(query.limit, query.offset, 500)?;
-    let members = state
-        .application
-        .list_members(organization_id)
-        .await
-        .map_err(application_error)?;
+    // A sign-in review needs one exact member. Avoid scanning every
+    // midPoint principal in the organization to resolve a callback.
+    let members = match query.member_id {
+        Some(id) => state
+            .application
+            .get_member(organization_id, id)
+            .await
+            .map_err(application_error)?
+            .into_iter()
+            .collect(),
+        None => state
+            .application
+            .list_members(organization_id)
+            .await
+            .map_err(application_error)?,
+    };
     Ok(Json(
         members
             .iter()

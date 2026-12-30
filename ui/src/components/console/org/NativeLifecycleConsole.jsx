@@ -7,10 +7,10 @@ import { usePermissions } from '../../../hooks/usePermissions';
 import { getMidpointConsoleUrl } from '../../../utils/runtimeConfig';
 
 /** Native administration only. No Marty lifecycle inventory or mutation calls. */
-export default function NativeLifecycleConsole({ resource, title }) {
+export default function NativeLifecycleConsole({ resource, title, children }) {
   const { activeOrgId } = useConsole();
   const { isAuthenticated } = useAuth();
-  const { can, isLoading, error, refresh } = usePermissions();
+  const { can, roles, isLoading, error, refresh } = usePermissions();
 
   if (!isAuthenticated || !activeOrgId) {
     return <Alert severity="warning">Select an organization to continue.</Alert>;
@@ -38,6 +38,7 @@ export default function NativeLifecycleConsole({ resource, title }) {
           Native organization management is not configured for this deployment.
         </Alert>
       )}
+      {children?.({ can, roles })}
     </ResourcePage>
   );
 }

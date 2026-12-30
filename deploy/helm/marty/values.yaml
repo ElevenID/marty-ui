@@ -17,8 +17,8 @@ organization:
   slug: marty
   adminEmail: ''
   did: ''
-# Login selection is independent of OpenBao. Select external only on a fresh
-# installation; its immutable selection is verified during credential renewal.
+# Select a registered provider transport. Both modes require an organization
+# application Flow. External mode requires the typed Supabase native MFA adapter.
 auth:
   provider: keycloak
   external: {}

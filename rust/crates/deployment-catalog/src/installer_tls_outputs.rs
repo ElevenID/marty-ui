@@ -141,6 +141,14 @@ fn read_file(file: &File, maximum: u64, owner: u32, mode: u32) -> Result<Vec<u8>
     Ok(bytes)
 }
 pub(crate) fn bundle_text(bundle: &Path, name: &str, maximum: u64) -> Result<String> {
+    bundle_text_with_mode(bundle, name, maximum, 0o644)
+}
+
+pub(crate) fn bundle_executable_text(bundle: &Path, name: &str, maximum: u64) -> Result<String> {
+    bundle_text_with_mode(bundle, name, maximum, 0o755)
+}
+
+fn bundle_text_with_mode(bundle: &Path, name: &str, maximum: u64, mode: u32) -> Result<String> {
     let path = bundle.join(name);
     require(path.is_absolute() && path.canonicalize().map_err(|_| REFUSED)? == path)?;
     let file = OpenOptions::new()
@@ -148,7 +156,7 @@ pub(crate) fn bundle_text(bundle: &Path, name: &str, maximum: u64) -> Result<Str
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(path)
         .map_err(|_| REFUSED)?;
-    let bytes = read_file(&file, maximum, unsafe { libc::geteuid() }, 0o644)?;
+    let bytes = read_file(&file, maximum, unsafe { libc::geteuid() }, mode)?;
     require(bytes.is_ascii())?;
     String::from_utf8(bytes).map_err(|_| REFUSED.into())
 }
@@ -193,14 +201,50 @@ fn render_text(example: &str, compose: &str) -> Result<String> {
     }
     require(values == expected)?;
     let mut references = BTreeSet::new();
+    let mut managed_authority = BTreeSet::new();
     for variable in variables
         .find_iter(compose)
         .filter(|v| v.as_str().contains("_TLS_KMS_KEY_"))
     {
         let capture = required.captures(variable.as_str()).ok_or(REFUSED)?;
-        require(references.insert(capture[1].to_owned()))?;
+        let name = &capture[1];
+        let prefix = compose[..variable.start()]
+            .rsplit('\n')
+            .next()
+            .ok_or(REFUSED)?;
+        // Only the reviewed Flow HTTPS authority may reuse the Flow server
+        // identity. Keep its two references separate from the exact ordinary
+        // workload inventory; every other duplicate is still refused.
+        let alias = match prefix {
+            "      MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: " => Some("FLOW_SERVER_TLS_KMS_KEY_NAME"),
+            "      MANAGED_AUTHORITY_TLS_KMS_KEY_VERSION: " => {
+                Some("FLOW_SERVER_TLS_KMS_KEY_VERSION")
+            }
+            _ => None,
+        };
+        if let Some(source) = alias {
+            let service = compose[..variable.start()]
+                .lines()
+                .rev()
+                .find(|line| line.starts_with("  ") && !line.starts_with("   "));
+            require(
+                name == source
+                    && service == Some("  flow:")
+                    && compose[variable.end()..].starts_with('\n')
+                    && managed_authority.insert(name.to_owned()),
+            )?;
+        } else {
+            require(references.insert(name.to_owned()))?;
+        }
     }
     require(references == expected.keys().cloned().collect())?;
+    require(
+        managed_authority
+            == BTreeSet::from([
+                "FLOW_SERVER_TLS_KMS_KEY_NAME".to_owned(),
+                "FLOW_SERVER_TLS_KMS_KEY_VERSION".to_owned(),
+            ]),
+    )?;
     Ok(expected
         .into_iter()
         .map(|(key, value)| format!("{key}={value}\n"))
@@ -552,6 +596,33 @@ mod tests {
         }
     }
     #[test]
+    fn bundle_readers_require_the_expected_data_or_executable_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = root();
+        let script = root.path().join("registry-start.sh");
+        let text = "#!/bin/sh\nexit 0\n";
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            bundle_executable_text(root.path(), "registry-start.sh", 1024).unwrap(),
+            text
+        );
+        assert!(bundle_text(root.path(), "registry-start.sh", 1024).is_err());
+
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            bundle_text(root.path(), "registry-start.sh", 1024).unwrap(),
+            text
+        );
+        assert!(bundle_executable_text(root.path(), "registry-start.sh", 1024).is_err());
+
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(bundle_executable_text(root.path(), "registry-start.sh", 1024).is_err());
+    }
+
+    #[test]
     fn shipped_wiring_accepts_actual_files_and_refuses_swaps_and_weak_references() {
         let example = include_str!("../../../../.env.selfhost.production.example");
         // Source of the rendered bundle's docker-compose.yml; its explicit
@@ -597,6 +668,22 @@ mod tests {
             compose
         )
         .is_err());
+        for mutation in [
+            compose.replace(
+                "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}",
+                "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${AUTH_SERVER_TLS_KMS_KEY_NAME:-}",
+            ),
+            compose.replace(
+                "      MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}\n",
+                "",
+            ),
+            compose.replace(
+                "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}",
+                "MANAGED_AUTHORITY_TLS_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}\n      OTHER_TLS_KMS_KEY_NAME: ${FLOW_SERVER_TLS_KMS_KEY_NAME:-}",
+            ),
+        ] {
+            assert!(render_text(example, &mutation).is_err());
+        }
     }
     #[test]
     fn output_acceptance_decodes_certificates_and_refuses_private_or_root_material() {

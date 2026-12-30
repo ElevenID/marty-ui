@@ -224,13 +224,6 @@ auth:
       configMapKeyRef:
         name: marty-config
         key: OIDC_ISSUER_URL_EXTERNAL
-  - name: MARTY_API_CLIENT_ID
-    value: marty-api
-  - name: MARTY_API_CLIENT_SECRET
-    valueFrom:
-      secretKeyRef:
-        name: marty-secrets
-        key: MARTY_API_CLIENT_SECRET
   volumeMounts:
   - name: auth-server-tls
     mountPath: /var/run/secrets/marty/auth-server-tls
@@ -952,6 +945,8 @@ flow:
   ports:
   - containerPort: 8011
   - containerPort: 9011
+  - name: managed-https
+    containerPort: 8443
   env:
   - name: GRPC_INSECURE_ALLOWED
     value: 'false'
@@ -1004,6 +999,36 @@ flow:
         key: FLOW_SERVER_TLS_KMS_KEY_VERSION
   - name: GRPC_WORKLOAD_TLS_CA_CERT
     value: /var/run/secrets/marty/workload/ca.crt
+  - name: KEYCLOAK_FLOW_SERVICE_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: marty-secrets
+        key: KEYCLOAK_FLOW_SERVICE_TOKEN
+  - name: MANAGED_AUTHORITY_HTTPS_ADDR
+    value: 0.0.0.0:8443
+  - name: MANAGED_AUTHORITY_TLS_CERT_FILE
+    value: /var/run/secrets/marty/flow-server-workload/tls.crt
+  - name: MANAGED_AUTHORITY_TLS_KMS_PROVIDER
+    value: openbao-transit
+  - name: MANAGED_AUTHORITY_TLS_KMS_ADDR
+    valueFrom:
+      configMapKeyRef:
+        name: marty-config
+        key: FLOW_SERVER_TLS_KMS_ADDR
+  - name: MANAGED_AUTHORITY_TLS_KMS_CA_CERT_FILE
+    value: /var/run/secrets/marty/flow-server-tls-kms/ca.crt
+  - name: MANAGED_AUTHORITY_TLS_KMS_TOKEN_FILE
+    value: /var/run/secrets/marty/flow-server-tls-kms/token
+  - name: MANAGED_AUTHORITY_TLS_KMS_KEY_NAME
+    valueFrom:
+      configMapKeyRef:
+        name: marty-config
+        key: FLOW_SERVER_TLS_KMS_KEY_NAME
+  - name: MANAGED_AUTHORITY_TLS_KMS_KEY_VERSION
+    valueFrom:
+      configMapKeyRef:
+        name: marty-config
+        key: FLOW_SERVER_TLS_KMS_KEY_VERSION
   - name: FLOW_WEBHOOK_SECRET
     valueFrom:
       secretKeyRef:

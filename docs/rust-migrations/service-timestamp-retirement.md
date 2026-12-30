@@ -1,5 +1,12 @@
 # Service timestamp migration
 
+> Branch scope: the initial sections record the main-based dependency PR #2270.
+> The final section records its integration into the organization-managed
+> authentication PR #2253, including that branch's additional OAuth2 dependency.
+> PR #2270 has since merged as `aef2b17f`; the current authentication integration
+> retains the historical receipts below and is tracked in the
+> [production integration record](../managed-authentication-integration.md).
+
 This continues the clock migration in #2139 and the first managed-evidence
 parser change in #2270. It is independent of the managed authentication work
 in #2253.
@@ -140,3 +147,57 @@ authentication integration. Each suite retained its existing 26 ignored tests
 requiring separate fixtures. All 25 Trust Profile HTTP tests passed on each
 branch, with no failures, ignored tests, or filters. Both corrected regression
 assertions ran as part of these complete target suites.
+
+## Organization-managed authentication integration — December 9, 2026
+
+The authentication draft now includes the dependency migration and its installer
+JSON expectation correction. Ten merge conflicts were resolved while retaining
+organization-managed authentication and the removal of retired provisioning
+paths. New authentication revocation markers and Flow admission/database clocks
+also use the shared timestamp types. The retained OIDC admission record preserves
+UTC strings, null values, and the omitted-field default for `consumed_at`.
+
+The combined all-features graph still has zero direct workspace Chrono consumers.
+It has fifteen active transitive parents: the fourteen recorded above plus
+`oauth2 5.0.0`, introduced by the authentication SDK. That owner dependency does
+not change the existing maintenance policy. The full pinned dependency gate
+passed without the Chrono exception.
+
+| Combined-branch check | Result |
+| --- | --- |
+| Formatting and workspace/all-target Clippy | Passed with Rust 1.95.0 and warnings denied. |
+| Auth and installer runtime suites | 76 passed, zero failed or ignored, covering application, cache, gRPC, transport, startup, frozen CLI, and installer CLI behavior. |
+| OIDC admission completion | Existing Flow test passed with added checks for string/null/omitted timestamps and refusal exactly at expiry. |
+| Installer JSON boundary | Five tests passed with `installer-development`, including the corrected expectation for the patched JSON dependency. |
+| Existing policy tests | 31 passed. |
+| Combined frozen probe | 123 observations over 41 cases, including 28 Auth HTTP-session cases. Locked fetch, frozen/offline Clippy-driver build, both runs, byte comparison, and existing Python assertions all passed. |
+| Combined probe storage budget | 1,792,977,108 bytes used against the unchanged 2,013,265,920-byte limit. |
+
+Both combined-probe outputs have SHA-256
+`88c81a2e7960b7bc439debb26b8860011a1d9fff7d50eebe780e01a658dab1f1`.
+The integration preserves the previously reviewed installer and catalog
+corrections, and updates four obsolete installer diagnostic expectations while
+retaining argument validation and all refusal checks.
+
+These local checks preceded the hosted baseline recorded below. Earlier CI
+runs were allowed to finish before publishing corrections.
+
+The integrated OIDC admission completion/consumption PostgreSQL test subsequently
+passed against the isolated PostgreSQL 16.10 instance with the real database
+configured. This exercises atomic admission, completion, and single-consumer
+transactions, including the retained expiry and binding checks. The test ran
+successfully rather than taking its unconfigured-database early return. The
+disposable database server was stopped after both database suites completed.
+
+The combined baseline
+[`d7fbbb27`](https://github.com/ElevenID/marty-ui/commit/d7fbbb273f82c3f7a6a268b9c80e2476ac5060f1)
+subsequently passed all six workflows, including
+[CI 48389038750](https://github.com/ElevenID/marty-ui/actions/runs/48389038750)
+and [Contracts 148607716822](https://github.com/ElevenID/marty-ui/actions/runs/48389038750/job/148607716822).
+This evidence is scoped to that baseline. The later
+[packaged Organization checkpoint](../managed-authentication-provider-portability.md#packaged-organization-process-checkpoint)
+was rejected by pinned repository-policy checks in
+[CI 48449411945](https://github.com/ElevenID/marty-ui/actions/runs/48449411945)
+before image runtime. Its revised host-build path awaits hosted qualification;
+successful Auth process startup remains a separate M1 gate. Neither draft is
+qualified for merge by earlier-commit results alone.
