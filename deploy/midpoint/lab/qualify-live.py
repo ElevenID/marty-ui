@@ -62,21 +62,22 @@ if __name__ == "__main__":
     probe["qualify"](REVIEWER, OBSERVER)
     native = runpy.run_path(str(LAB / "check-native-approval.py"))
     enrollment = runpy.run_path(str(LAB / "enroll.py"))
-    enrollment["configure"](ADMIN, native)
     gate = ("marty-lab-fence-approver", os.environ["MIDPOINT_LAB_GATE_PASSWORD"])
     requester = ("marty-lab-org-removal-requester", os.environ["MIDPOINT_LAB_REQUESTER_PASSWORD"])
-    applicant = ("marty-lab-governed-member", "Aa1!" + secrets.token_hex(24))
     invitee = ("marty-lab-invitee", "Aa1!" + secrets.token_hex(24))
-    import_fixtures("approval-fixtures", 9, dict([gate, requester, invitee]))
-    enrollment["activate"](ADMIN, native, applicant)
+    import_fixtures("approval-fixtures", 8, dict([gate, requester, invitee]))
+    member, applicant = enrollment["register"](ADMIN, native)
+    membership = native["AssignmentChange"](member, native["ORG"], native["OTHER"], "OrgType",
+                                            applicant[0], "marty-lab-governed-org")
+    admission = membership._replace(operation="add", requester=member)
     # Prepare the original cross-tenant case only after identity activation.
     for target, kind in [(native["APPLICANT"], "RoleType"), (native["OTHER"], "OrgType")]:
-        status, _ = probe["request"](*ADMIN, "users/" + native["MEMBER"],
+        status, _ = probe["request"](*ADMIN, "users/" + member,
                                     native["assignment_change"](target, kind))
         probe["check"](status == 204, f"independent fixture assignment HTTP {status}")
     native["configure_default"](ADMIN, OBSERVER)
-    native["qualify"](ADMIN, REVIEWER, gate, applicant, native["ADMISSION"], OBSERVER)
-    native["qualify"](ADMIN, REVIEWER, gate, requester, native["MEMBERSHIP"], OBSERVER)
+    native["qualify"](ADMIN, REVIEWER, gate, applicant, admission, OBSERVER)
+    native["qualify"](ADMIN, REVIEWER, gate, requester, membership, OBSERVER)
     native["invitation_notifications"](ADMIN)
     native["qualify"](ADMIN, gate, invitee, requester, native["INVITATION"], OBSERVER)
     native["replace_default"](ADMIN, OBSERVER)
