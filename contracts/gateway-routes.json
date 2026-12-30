@@ -21,7 +21,7 @@
       "MIPVersionMiddleware"
     ]
   },
-  "route_count": 400,
+  "route_count": 390,
   "routes": [
     {
       "include_in_schema": true,
@@ -1393,50 +1393,14 @@
     },
     {
       "include_in_schema": true,
-      "method": "POST",
-      "path": "/v1/organizations/{org_id}/members",
-      "status_code": 201
-    },
-    {
-      "include_in_schema": true,
       "method": "GET",
       "path": "/v1/organizations/{org_id}/members/me/permissions",
       "status_code": 200
     },
     {
       "include_in_schema": true,
-      "method": "DELETE",
-      "path": "/v1/organizations/{org_id}/members/{member_id}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "PATCH",
-      "path": "/v1/organizations/{org_id}/members/{member_id}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
       "method": "POST",
       "path": "/v1/organizations/{org_id}/members/{member_id}/approve",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "PUT",
-      "path": "/v1/organizations/{org_id}/members/{member_id}/roles",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "DELETE",
-      "path": "/v1/organizations/{org_id}/members/{member_id}/roles/{role_id}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "POST",
-      "path": "/v1/organizations/{org_id}/members/{member_id}/roles/{role_id}",
       "status_code": 200
     },
     {
@@ -1453,25 +1417,7 @@
     },
     {
       "include_in_schema": true,
-      "method": "POST",
-      "path": "/v1/organizations/{org_id}/roles",
-      "status_code": 201
-    },
-    {
-      "include_in_schema": true,
-      "method": "DELETE",
-      "path": "/v1/organizations/{org_id}/roles/{role_id}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
       "method": "GET",
-      "path": "/v1/organizations/{org_id}/roles/{role_id}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "PATCH",
       "path": "/v1/organizations/{org_id}/roles/{role_id}",
       "status_code": 200
     },
@@ -1509,12 +1455,6 @@
       "include_in_schema": true,
       "method": "PUT",
       "path": "/v1/organizations/{org_id}/scim/v2/{scim_path:path}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "GET",
-      "path": "/v1/organizations/{org_id}/team/snapshot",
       "status_code": 200
     },
     {

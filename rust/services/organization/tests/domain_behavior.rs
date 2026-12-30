@@ -268,7 +268,7 @@ fn frozen_surface_is_unique_and_complete() {
         .iter()
         .map(|route| route.as_str().expect("route must be a string"))
         .collect();
-    assert_eq!(routes.len(), 66);
+    assert_eq!(routes.len(), 56);
     assert_eq!(unique_routes.len(), routes.len());
     assert!(unique_routes.contains("GET /v1/organizations/{org_id}/defaults"));
     assert!(unique_routes.contains("PATCH /v1/organizations/{org_id}/defaults"));
@@ -330,16 +330,7 @@ fn approval_activates_only_pending_members_and_preserves_identity_and_roles() {
         MemberStatus::Invited,
         MemberStatus::Deactivated,
     ] {
-        let mut member = if status == MemberStatus::Invited {
-            Member::create_invitation(
-                original.organization_id,
-                "invitee@example.test",
-                "reviewer",
-                created_at,
-            )
-        } else {
-            original.clone()
-        };
+        let mut member = original.clone();
         member.status = status;
         let before = member.clone();
         assert_eq!(

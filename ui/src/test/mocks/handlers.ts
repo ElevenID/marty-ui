@@ -608,20 +608,6 @@ export const handlers = [
     })
   }),
 
-  http.get(`${API_BASE}/v1/organizations/:id/team/snapshot`, () => {
-    return HttpResponse.json({
-      members: [
-        { id: 'user_1', name: 'Admin User', role: 'admin', status: 'online' },
-        { id: 'user_2', name: 'Dev User', role: 'developer', status: 'online' },
-        { id: 'user_3', name: 'Dev User 2', role: 'developer', status: 'offline' },
-        { id: 'user_4', name: 'Operator', role: 'operator', status: 'online' },
-        { id: 'user_5', name: 'Operator 2', role: 'operator', status: 'offline' },
-      ],
-      pending_invites: [],
-      role_distribution: { admin: 1, developer: 2, operator: 2 },
-    })
-  }),
-
   http.get(`${API_BASE}/v1/organizations/:id/runtime/status`, () => {
     return HttpResponse.json({
       can_issue: true,
@@ -975,13 +961,6 @@ export const emptyOrgHandlers = [
       issuer_active: false,
       deployment_active: false,
       policy_reachable: false,
-    })
-  }),
-  http.get(`${API_BASE}/v1/organizations/:id/team/snapshot`, () => {
-    return HttpResponse.json({
-      members: [],
-      pending_invites: [],
-      role_distribution: { admin: 0, developer: 0, operator: 0 },
     })
   }),
 ]

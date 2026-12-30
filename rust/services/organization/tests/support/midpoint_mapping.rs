@@ -289,12 +289,32 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         Arc::new(MemoryCache::default()),
     );
     let local = OrganizationApplication::new(store.clone(), cache).unwrap();
-    let pilot = |org| {
+    let pilot = |orgs| {
         local
             .clone()
-            .with_midpoint_directory(OrganizationEnvironment::Test, org, observer())
-            .unwrap()
+            .with_midpoint_directory(OrganizationEnvironment::Test, orgs, observer())
     };
+    for invalid in [vec![], vec![a, a], vec![a, Uuid::nil()]] {
+        assert!(pilot(invalid).is_err());
+    }
+    let directory = pilot(vec![a, b]).unwrap();
+    // Exercise repeated startup and missing configuration without committing
+    // these synthetic tenant bindings into the shared test database.
+    let mut startup = store.begin_transaction().await.unwrap();
+    let one = pilot(vec![a]).unwrap();
+    one.pin_midpoint_directory(&mut startup).await.unwrap();
+    directory
+        .pin_midpoint_directory(&mut startup)
+        .await
+        .unwrap();
+    directory
+        .pin_midpoint_directory(&mut startup)
+        .await
+        .unwrap();
+    assert!(one.pin_midpoint_directory(&mut startup).await.is_err());
+    assert!(local.pin_midpoint_directory(&mut startup).await.is_err());
+    startup.rollback().await.unwrap();
+
     let client = observer();
     let compare = |org, member| store.compare_midpoint_permissions(&client, org, member, principal);
     let first = compare(a, member_a).await.unwrap();
@@ -304,9 +324,12 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     assert!(store.roles_for_member(member_a).await.unwrap().is_empty());
     // An upstream assignment alone cannot expand the local ceiling.
     let user_id = principal.to_string();
-    let a_view = pilot(a).get_membership(&user_id, a).await.unwrap().unwrap();
+    let a_view = directory
+        .get_membership(&user_id, a)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(a_view.roles.is_empty());
-    let directory = pilot(b);
     let code = JoinCode::generate_code();
     store
         .save_join_code(&JoinCode {
@@ -323,7 +346,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         })
         .await
         .unwrap();
-    let visible = pilot(a).validate_join_code(&code, now).await.unwrap();
+    let visible = one.validate_join_code(&code, now).await.unwrap();
     assert!(visible.is_valid);
     let hidden = directory.validate_join_code(&code, now).await.unwrap();
     assert!(!hidden.is_valid && hidden.organization.is_none());
@@ -393,7 +416,16 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     assert!(directory.get_membership(&user_id, b).await.is_err());
     assert!(directory.get_member(b, member_b).await.unwrap().is_none());
     assert!(directory.list_members(b).await.unwrap().is_empty());
-    let visible = directory.get_user_organizations(&user_id).await.unwrap();
+    assert!(directory
+        .get_user_organizations(&user_id)
+        .await
+        .unwrap()
+        .is_empty());
+    let visible = pilot(vec![b])
+        .unwrap()
+        .get_user_organizations(&user_id)
+        .await
+        .unwrap();
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].id, a);
     server.abort();

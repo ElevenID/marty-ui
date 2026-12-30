@@ -24,47 +24,12 @@ pub struct CreateRoleCommand {
     pub now: OffsetDateTime,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct UpdateRolePatch {
-    pub display_name: Option<String>,
-    pub description: Option<Option<String>>,
-    pub permission_ids: Option<Vec<Uuid>>,
-    pub is_default_for_new_members: Option<bool>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UpdateRoleCommand {
-    pub role_id: Uuid,
-    pub organization_id: Uuid,
-    pub updated_by: String,
-    pub patch: UpdateRolePatch,
-    pub now: OffsetDateTime,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeleteRoleCommand {
     pub role_id: Uuid,
     pub organization_id: Uuid,
     pub deleted_by: String,
     pub replacement_role_id: Option<Uuid>,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AddMemberRoleCommand {
-    pub member_id: Uuid,
-    pub organization_id: Uuid,
-    pub role_id: Uuid,
-    pub updated_by: String,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RemoveMemberRoleCommand {
-    pub member_id: Uuid,
-    pub organization_id: Uuid,
-    pub role_id: Uuid,
-    pub updated_by: String,
     pub now: OffsetDateTime,
 }
 
@@ -172,12 +137,10 @@ impl OrganizationApplication {
         }
         let event = role_event(
             OrganizationEventKind::RoleUpdated,
-            role.organization_id,
             &role,
             "updated_by",
             &command.updated_by,
             command.now,
-            None,
         )?;
         self.persist_event_in_transaction(&mut transaction, &event)
             .await?;
@@ -293,12 +256,10 @@ impl OrganizationApplication {
         }
         let event = role_event(
             OrganizationEventKind::RoleCreated,
-            role.organization_id,
             &role,
             "created_by",
             &command.created_by,
             command.now,
-            None,
         )?;
         self.persist_event_in_transaction(&mut transaction, &event)
             .await?;
@@ -307,67 +268,6 @@ impl OrganizationApplication {
         Ok(MutationResult {
             value: (role, members),
             warnings,
-        })
-    }
-
-    pub async fn update_role(
-        &self,
-        command: UpdateRoleCommand,
-    ) -> Result<MutationResult<Role>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_text(&command.updated_by, "updated_by is required")?;
-        let mut transaction = self.store.begin_transaction().await?;
-        let mut role = self
-            .store
-            .role_by_id_for_update_in_transaction(&mut transaction, command.role_id)
-            .await?
-            .filter(|role| role.organization_id == command.organization_id)
-            .ok_or(OrganizationApplicationError::RoleNotFound(command.role_id))?;
-        if let Some(display_name) = command.patch.display_name {
-            require_text(&display_name, "display_name must not be empty")?;
-            role.display_name = Some(display_name);
-        }
-        if let Some(description) = command.patch.description {
-            role.description = description;
-        }
-        if let Some(permission_ids) = command.patch.permission_ids {
-            role.permissions = self
-                .permissions_in_transaction(&mut transaction, &permission_ids)
-                .await?;
-        }
-        if let Some(is_default) = command.patch.is_default_for_new_members {
-            if is_default {
-                self.clear_default_roles_in_transaction(
-                    &mut transaction,
-                    command.organization_id,
-                    Some(role.id),
-                    command.now,
-                )
-                .await?;
-            } else if role.is_default_for_new_members {
-                return Err(OrganizationApplicationError::ReplacementRoleRequired);
-            }
-            role.is_default_for_new_members = is_default;
-        }
-        role.updated_at = command.now;
-        self.store
-            .save_role_in_transaction(&mut transaction, &role)
-            .await?;
-        let event = role_event(
-            OrganizationEventKind::RoleUpdated,
-            role.organization_id,
-            &role,
-            "updated_by",
-            &command.updated_by,
-            command.now,
-            None,
-        )?;
-        self.persist_event_in_transaction(&mut transaction, &event)
-            .await?;
-        transaction.commit().await.map_err(RepositoryError::from)?;
-        Ok(MutationResult {
-            value: role,
-            warnings: Vec::new(),
         })
     }
 
@@ -451,12 +351,10 @@ impl OrganizationApplication {
         }
         let event = role_event(
             OrganizationEventKind::RoleDeleted,
-            role.organization_id,
             &role,
             "deleted_by",
             &command.deleted_by,
             command.now,
-            None,
         )?;
         self.persist_event_in_transaction(&mut transaction, &event)
             .await?;
@@ -464,100 +362,6 @@ impl OrganizationApplication {
         let warnings = self
             .invalidate_members_after_commit(&affected_members)
             .await;
-        Ok(MutationResult {
-            value: (),
-            warnings,
-        })
-    }
-
-    pub async fn add_member_role(
-        &self,
-        command: AddMemberRoleCommand,
-    ) -> Result<MutationResult<()>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_text(&command.updated_by, "updated_by is required")?;
-        let mut transaction = self.store.begin_transaction().await?;
-        let member = self
-            .scoped_member_for_update(&mut transaction, command.organization_id, command.member_id)
-            .await?;
-        let role = self
-            .store
-            .role_by_id_for_update_in_transaction(&mut transaction, command.role_id)
-            .await?
-            .filter(|role| role.organization_id == command.organization_id)
-            .ok_or(OrganizationApplicationError::RoleNotFound(command.role_id))?;
-        self.store
-            .add_member_role_in_transaction(&mut transaction, member.id, role.id)
-            .await?;
-        let event = role_event(
-            OrganizationEventKind::RoleAssigned,
-            role.organization_id,
-            &role,
-            "assigned_by",
-            &command.updated_by,
-            command.now,
-            Some(member.id),
-        )?;
-        let warnings = self
-            .commit_member_event(transaction, &member, &event)
-            .await?;
-        Ok(MutationResult {
-            value: (),
-            warnings,
-        })
-    }
-
-    pub async fn remove_member_role(
-        &self,
-        command: RemoveMemberRoleCommand,
-    ) -> Result<MutationResult<()>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_text(&command.updated_by, "updated_by is required")?;
-        let mut transaction = self.store.begin_transaction().await?;
-        let member = self
-            .scoped_member_for_update(&mut transaction, command.organization_id, command.member_id)
-            .await?;
-        let current_roles = self
-            .store
-            .roles_for_member_in_transaction(&mut transaction, member.id)
-            .await?;
-        let role = current_roles
-            .iter()
-            .find(|role| role.id == command.role_id)
-            .cloned()
-            .ok_or(OrganizationApplicationError::RoleNotAssigned)?;
-        if current_roles.len() <= 1 {
-            return Err(OrganizationApplicationError::LastMemberRoleRemovalForbidden);
-        }
-        let organization = self
-            .store
-            .organization_by_id_for_update_in_transaction(&mut transaction, command.organization_id)
-            .await?
-            .ok_or(OrganizationApplicationError::NotFound(
-                command.organization_id,
-            ))?;
-        if member.user_id == organization.owner_id && role.name == "owner" {
-            return Err(OrganizationApplicationError::OwnerRoleRequired);
-        }
-        if !self
-            .store
-            .remove_member_role_in_transaction(&mut transaction, member.id, role.id)
-            .await?
-        {
-            return Err(OrganizationApplicationError::RoleNotAssigned);
-        }
-        let event = role_event(
-            OrganizationEventKind::RoleRemovedFromMember,
-            role.organization_id,
-            &role,
-            "removed_by",
-            &command.updated_by,
-            command.now,
-            Some(member.id),
-        )?;
-        let warnings = self
-            .commit_member_event(transaction, &member, &event)
-            .await?;
         Ok(MutationResult {
             value: (),
             warnings,
@@ -715,21 +519,16 @@ pub fn resolve_replacement_role(
 
 fn role_event(
     kind: OrganizationEventKind,
-    organization_id: Uuid,
     role: &Role,
     actor_field: &'static str,
     actor_id: &str,
     now: OffsetDateTime,
-    member_id: Option<Uuid>,
 ) -> Result<OrganizationEvent, OrganizationEventError> {
     let mut data = Map::new();
     data.insert("role_id".into(), Value::String(role.id.to_string()));
     data.insert("role_name".into(), Value::String(role.name.clone()));
     data.insert(actor_field.into(), Value::String(actor_id.into()));
-    if let Some(member_id) = member_id {
-        data.insert("member_id".into(), Value::String(member_id.to_string()));
-    }
-    OrganizationEvent::new(kind, organization_id, data, now)
+    OrganizationEvent::new(kind, role.organization_id, data, now)
 }
 
 fn deduplicate_ids(ids: &[Uuid]) -> Vec<Uuid> {

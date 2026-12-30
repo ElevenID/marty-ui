@@ -1,8 +1,13 @@
-# Native organization membership review
+# Organization membership review
 
-The console's Membership Requests page uses persisted organization members. A
-join request is a member whose status is `pending`; an invitation is a distinct
-member whose status is `invited`.
+The console opens midPoint for membership and invitation decisions. For
+[enrolled organizations](architecture/midpoint-integration.md), discovery
+and the Join page direct users to midPoint. The local approval endpoint
+rejects changes to those memberships.
+
+The following API still serves local join requests outside the enrolled
+directory. A pending application and an older invited membership have
+different statuses. Neither is active.
 
 ## List pending requests
 
@@ -49,11 +54,6 @@ request creates no second approval event. Requests without the required
 organization access or grant return 403. A body containing role assignments or
 other content returns 400. Storage, audit, or outbox failure also returns 503
 without committing activation.
-
-Approval is the only added review transition. No rejection or role-request API
-is introduced. Team snapshots include active members and invited members in
-their respective existing fields; pending join requests do not count as pending
-invitations.
 
 ## Validation
 

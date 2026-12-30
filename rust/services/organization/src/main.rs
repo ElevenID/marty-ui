@@ -29,7 +29,11 @@ use tracing_subscriber::EnvFilter;
 #[serde(deny_unknown_fields)]
 struct DirectoryPilot {
     instance_id: uuid::Uuid,
-    organization_id: uuid::Uuid,
+    #[serde(
+        alias = "organization_id",
+        deserialize_with = "marty_organization::midpoint::one_or_many"
+    )]
+    organization_ids: Vec<uuid::Uuid>,
     rest_url: String,
     username: String,
     password: String,
@@ -118,7 +122,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )?;
         application = application.with_midpoint_directory(
             config.environment,
-            pilot.organization_id,
+            pilot.organization_ids,
             client,
         )?;
     }
@@ -168,7 +172,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         application: Arc::clone(&application),
         service_authenticator,
         organization_creation_enabled: config.organization_creation_enabled,
-        marty_organization_id: Some(config.marty_organization_id),
     };
     let agent_admin = if config.agent_admin_enabled {
         let mut directory = marty_organization::agent_directory::AgentDirectoryService::new(
