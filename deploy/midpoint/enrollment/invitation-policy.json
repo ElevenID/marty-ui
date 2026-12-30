@@ -1,0 +1,55 @@
+{
+  "objectModification": {
+    "itemDelta": [
+      {
+        "modificationType": "add",
+        "path": "authentication/modules/mailNonce",
+        "value": {
+          "identifier": "martyEnrollmentMail",
+          "credentialName": "martyEnrollmentCode"
+        }
+      },
+      {
+        "modificationType": "add",
+        "path": "authentication/sequence",
+        "value": [
+          {
+            "identifier": "martyInvitation",
+            "channel": {
+              "channelId": "http://midpoint.evolveum.com/xml/ns/public/common/channels-3#invitation",
+              "urlSuffix": "invitation"
+            },
+            "module": { "identifier": "martyEnrollmentMail", "order": 10, "necessity": "sufficient" }
+          },
+          {
+            "identifier": "martyRegistrationConfirmation",
+            "channel": {
+              "channelId": "http://midpoint.evolveum.com/xml/ns/public/common/channels-3#selfRegistration",
+              "urlSuffix": "registration"
+            },
+            "module": { "identifier": "martyEnrollmentMail", "order": 10, "necessity": "sufficient" }
+          }
+        ]
+      },
+      {
+        "modificationType": "add",
+        "path": "credentials/nonce",
+        "value": {
+          "name": "martyEnrollmentCode",
+          "maxAge": "PT10M",
+          "valuePolicyRef": { "oid": "49199649-c612-47b7-a9c2-856c72116108", "type": "c:ValuePolicyType" }
+        }
+      },
+      {
+        "modificationType": "add",
+        "path": "flow/selfRegistration",
+        "value": {
+          "name": "Marty invitation",
+          "requiredLifecycleState": "draft",
+          "initialLifecycleState": "proposed",
+          "additionalAuthenticationSequence": "martyRegistrationConfirmation"
+        }
+      }
+    ]
+  }
+}

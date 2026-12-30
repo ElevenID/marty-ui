@@ -1,0 +1,32 @@
+{
+  "objectModification": {
+    "itemDelta": {
+      "modificationType": "add",
+      "path": "notificationConfiguration/handler",
+      "value": {
+        "simpleUserNotifier": {
+          "name": "Marty draft account invitation",
+          "operation": "add",
+          "status": "success",
+          "expressionFilter": {
+            "script": { "code": "requestee?.lifecycleState == 'draft' && requestee?.subtype?.contains('marty-enrollment') && requestee?.emailAddress != null" }
+          },
+          "recipientExpression": { "script": { "code": "requestee.emailAddress" } },
+          "bodyExpression": {
+            "script": { "code": "return 'Complete your account registration within ten minutes.\\n' + midpoint.createInvitationLink(requestee)" }
+          },
+          "transport": "mail"
+        },
+        "userRegistrationNotifier": {
+          "name": "Marty registration confirmation",
+          "expressionFilter": {
+            "script": { "code": "requestee?.subtype?.contains('marty-enrollment') && requestee?.lifecycleState == 'proposed'" }
+          },
+          "recipientExpression": { "script": { "code": "requestee.emailAddress" } },
+          "confirmationMethod": "link",
+          "transport": "mail"
+        }
+      }
+    }
+  }
+}
