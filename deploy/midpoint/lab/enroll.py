@@ -65,8 +65,7 @@ def register(admin, native):
             page.goto(console["ROOT"] + "registration", wait_until="networkidle")
 
             def enter(field, value):
-                # Wicket replaces the field after validation. Wait for the
-                # response before continuing to the next input.
+                # Wicket replaces each text field after validation.
                 with page.expect_response(lambda r: r.request.resource_type == "xhr") as validation:
                     field.fill(value)
                     field.press("Tab")
@@ -75,11 +74,8 @@ def register(admin, native):
                 check(field.input_value() == value, "field value did not survive validation")
 
             names = page.locator('input[type="text"][aria-label]:visible')
-            stage = "given name"
             enter(names.first, "River")
-            stage = "family name"
             enter(names.nth(1), "Example")
-            stage = "email"
             enter(page.locator('input[type="email"]:visible'), ADDRESS)
             stage = "password"
             fields = page.locator('input[type="password"]:visible')
@@ -89,19 +85,9 @@ def register(admin, native):
                 field.press("Tab")
                 page.wait_for_load_state("networkidle")
                 check(field.input_value() == password, "incomplete password field")
-            stage = "registration action"
-            page.locator('form .btn-primary.login-panel-control:visible').click()
             stage = "submission"
-            try:
-                fields.first.wait_for(state="hidden")
-            except Exception:
-                body = page.locator("body").inner_text().lower()
-                print("Registration status", page.locator('[aria-invalid=true]').count(),
-                      [label for label in ("invalid", "required", "error", "blocked", "try again",
-                       "failed", "already", "too", "policy", "match", "characters", "please", "spam",
-                       "required", "example.org", "wrong", "missing", "configuration", "wait", "later",
-                       "success", "check", "incorrect", "contact", "unique", "security", "forbidden") if label in body])
-                raise
+            page.locator('form .btn-primary.login-panel-control:visible').click()
+            fields.first.wait_for(state="hidden")
             name, link = delivery()
 
         stage = "account lookup"
