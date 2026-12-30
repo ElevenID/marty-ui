@@ -52,7 +52,8 @@ def delivery():
             check(mail.stdout.count(base) == 1 and ADDRESS in mail.stdout, "unexpected confirmation delivery")
             return match[1], match[0]
         time.sleep(1)
-    raise SystemExit("FAIL: missing native registration confirmation")
+    raise SystemExit(f"FAIL: missing native confirmation (recipient present={ADDRESS in mail.stdout}, "
+                     f"expected path present={base in mail.stdout})")
 
 
 def register(admin, native):
@@ -62,20 +63,28 @@ def register(admin, native):
     try:
         with console["local_page"]() as page:
             page.goto(console["ROOT"] + "registration", wait_until="networkidle")
-            names = page.locator('input[type="text"][aria-label]:visible')
-            for field, value in [(names.first, "River"), (names.nth(1), "Example"),
-                                 (page.locator('input[type="email"]:visible'), ADDRESS)]:
-                field.fill(value)
-                field.press("Tab")
+
+            def enter(field, value):
+                # Wicket replaces the field after validation. Wait for the
+                # response before continuing to the next input.
+                with page.expect_response(lambda r: r.request.resource_type == "xhr") as update:
+                    field.fill(value)
+                    field.press("Tab")
+                check(update.value.ok and not update.value.finished(), "field validation failed")
                 page.wait_for_load_state("networkidle")
+
+            names = page.locator('input[type="text"][aria-label]:visible')
+            enter(names.first, "River")
+            enter(names.nth(1), "Example")
+            enter(page.locator('input[type="email"]:visible'), ADDRESS)
             stage = "password"
             fields = page.locator('input[type="password"]:visible')
             fields.first.wait_for()
             for field in fields.all():
-                field.press_sequentially(password, delay=45)
-                field.press("Tab")
+                enter(field, password)
             stage = "submission"
             page.locator('form .btn-primary.login-panel-control:visible').click()
+            fields.first.wait_for(state="hidden")
             name, link = delivery()
 
         stage = "account lookup"
