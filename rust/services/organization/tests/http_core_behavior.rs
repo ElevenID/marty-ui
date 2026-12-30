@@ -132,7 +132,6 @@ fn router_with_auth(configured: bool) -> axum::Router {
             ServiceTokenAuthenticator::new(configured.then(|| TOKEN.into()), configured).unwrap(),
         ),
         organization_creation_enabled: true,
-        marty_organization_id: None,
     })
 }
 
@@ -432,7 +431,6 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
             ServiceTokenAuthenticator::new(Some(TOKEN.into()), true).unwrap(),
         ),
         organization_creation_enabled: true,
-        marty_organization_id: None,
     });
     let suffix = Uuid::new_v4().simple().to_string();
     let user_id = format!("http-owner-{}", &suffix[..8]);
@@ -963,17 +961,6 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
     .await;
     assert_eq!(revoked.0, StatusCode::OK);
     assert_eq!(revoked.1["success"], true);
-
-    let removed = request_json(
-        &router,
-        "DELETE",
-        &format!("/v1/organizations/{organization_id}/members/{joined_member_id}"),
-        Some(&user_id),
-        None,
-    )
-    .await;
-    assert_eq!(removed.0, StatusCode::OK);
-    assert_eq!(removed.1["success"], true);
 
     let preferences = request_json(
         &router,

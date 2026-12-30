@@ -91,6 +91,8 @@ pub struct OrganizationResponse {
     description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     join_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    midpoint_managed: Option<bool>,
     visibility: Visibility,
     owner_id: String,
     status: OrganizationStatus,

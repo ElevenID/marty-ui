@@ -367,12 +367,12 @@ function DiscoveryContent({ joinPath, onSignIn, returnTo }) {
                     {/* Join Mechanism */}
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                       <Chip
-                        icon={getJoinMechanismIcon(org.join_mechanism)}
-                        label={getJoinMechanismLabel(org.join_mechanism)}
-                        color={getJoinMechanismColor(org.join_mechanism)}
+                        icon={org.midpoint_managed ? undefined : getJoinMechanismIcon(org.join_mechanism)}
+                        label={org.midpoint_managed ? 'midPoint' : getJoinMechanismLabel(org.join_mechanism)}
+                        color={org.midpoint_managed ? 'default' : getJoinMechanismColor(org.join_mechanism)}
                         size="small"
                       />
-                      {org.requires_approval && (
+                      {!org.midpoint_managed && org.requires_approval && (
                         <Chip
                           label="Requires Approval"
                           size="small"

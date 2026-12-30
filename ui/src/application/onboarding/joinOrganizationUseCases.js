@@ -124,6 +124,7 @@ export async function submitJoinOrganizationByCode({ joinCode, joinByCode, refre
 }
 
 export async function submitJoinSelectedOrganization({ selectedOrg, joinOrganization, refreshMemberships, setActiveOrgId }) {
+  if (selectedOrg?.midpoint_managed) throw new Error('Request membership in midPoint.');
   if (selectedOrg?.join_mechanism !== 'open') {
     throw new Error('This organization is not open for direct join. Use a join code or invitation link.');
   }

@@ -492,12 +492,7 @@ static SPECIAL_RULES: LazyLock<Vec<RouteRule>> = LazyLock::new(|| {
         ),
         rule(
             r"^/v1/organizations/[a-f0-9\-]{36}/members$",
-            &[("GET", "team:view"), ("POST", "team:invite")],
-            "team",
-        ),
-        rule(
-            r"^/v1/organizations/[a-f0-9\-]{36}/members/[^/]+$",
-            &[("DELETE", "team:manage")],
+            &[("GET", "team:view")],
             "team",
         ),
         rule(

@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use marty_organization::postgres::PostgresOrganizationStore;
 use marty_organization::{
-    AcceptInvitationCommand, AddMemberDirectCommand, ApiKeyScopeType, AuditQueryInput,
-    CedarPolicyDocument, CreateApiKeyCommand, CreateOrganizationCommand, CreatePolicySetCommand,
-    CreateRoleCommand, DeleteRoleCommand, InviteMemberCommand, JoinByCodeCommand, JoinCode,
-    JoinMechanism, JoinOrganizationCommand, OrganizationApplication, OrganizationApplicationError,
-    OrganizationCache, OrganizationType, PolicySetStatus, PolicySetType, RemoveMemberCommand,
-    RevokeApiKeyCommand, SetMemberRolesCommand, UpdateConsolePreferenceCommand,
-    UpdateConsolePreferencePatch, UpdateOrganizationCommand, UpdateOrganizationPatch,
-    UpdatePolicySetCommand, UpdatePolicySetPatch, ViewMode,
+    AddMemberDirectCommand, ApiKeyScopeType, AuditQueryInput, CedarPolicyDocument,
+    CreateApiKeyCommand, CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand,
+    DeleteRoleCommand, JoinByCodeCommand, JoinCode, JoinMechanism, JoinOrganizationCommand,
+    OrganizationApplication, OrganizationApplicationError, OrganizationCache, OrganizationType,
+    PolicySetStatus, PolicySetType, RemoveMemberCommand, RevokeApiKeyCommand,
+    SetMemberRolesCommand, UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch,
+    UpdateOrganizationCommand, UpdateOrganizationPatch, UpdatePolicySetCommand,
+    UpdatePolicySetPatch, ViewMode,
 };
 use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator};
@@ -190,27 +190,19 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         OrganizationApplicationError::OwnerRoleRequired
     ));
 
-    let invitation = application
-        .invite_member(InviteMemberCommand {
+    let added = application
+        .add_member_direct(AddMemberDirectCommand {
             organization_id,
-            email: "invited@example.com".into(),
-            role_ids: vec![applicant_role.id],
-            invited_by: "application-owner".into(),
+            user_id: "assigned-user".into(),
+            email: None,
+            role_ids: Some(vec![applicant_role.id]),
             now: OffsetDateTime::now_utc(),
         })
         .await
-        .expect("invitation must commit");
-    let accepted = application
-        .accept_invitation(AcceptInvitationCommand {
-            member_id: invitation.value.id,
-            user_id: "invited-user".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("invitation acceptance must commit");
+        .expect("member provisioning must commit");
     let assigned = application
         .set_member_roles(SetMemberRolesCommand {
-            member_id: accepted.value.id,
+            member_id: added.value.id,
             organization_id,
             role_ids: vec![reviewer_role.id],
             updated_by: "application-owner".into(),
@@ -222,7 +214,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
     let cross_tenant = application
         .remove_member(RemoveMemberCommand {
             organization_id: uuid::Uuid::new_v4(),
-            member_id: accepted.value.id,
+            member_id: added.value.id,
             removed_by: "application-owner".into(),
             now: OffsetDateTime::now_utc(),
         })
@@ -230,19 +222,19 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .expect_err("cross-tenant member removal must fail closed");
     assert!(matches!(
         cross_tenant,
-        OrganizationApplicationError::MemberNotFound(id) if id == accepted.value.id
+        OrganizationApplicationError::MemberNotFound(id) if id == added.value.id
     ));
     application
         .remove_member(RemoveMemberCommand {
             organization_id,
-            member_id: accepted.value.id,
+            member_id: added.value.id,
             removed_by: "application-owner".into(),
             now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("member removal must commit");
     assert!(application
-        .get_membership("invited-user", organization_id)
+        .get_membership("assigned-user", organization_id)
         .await
         .expect("membership lookup must pass")
         .is_none());
@@ -586,6 +578,8 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .expect("cross-tenant audit detail lookup must pass")
         .is_none());
 
+    // Two organization events, five membership events, two API key events
+    // and two role events. Each operation must persist both records.
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM organization_service.audit_events WHERE organization_id=$1",
@@ -594,7 +588,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .fetch_one(&pool)
         .await
         .expect("final audit count must pass"),
-        15
+        11
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -605,7 +599,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .fetch_one(&pool)
         .await
         .expect("final outbox count must pass"),
-        15
+        11
     );
 
     application

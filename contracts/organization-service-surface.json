@@ -29,8 +29,6 @@
     "POST /v1/organizations/{org_id}/join",
     "GET /v1/organizations/{org_id}/lifecycle",
     "GET /v1/organizations/{org_id}/members",
-    "POST /v1/organizations/{org_id}/members",
-    "DELETE /v1/organizations/{org_id}/members/{member_id}",
     "POST /v1/organizations/{org_id}/members/{member_id}/approve",
     "GET /v1/organizations/{organization_id}/members/me/permissions",
     "GET /v1/organizations/{organization_id}/permissions",

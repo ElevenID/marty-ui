@@ -62,6 +62,7 @@ import {
 } from '../../application/onboarding';
 import { redirectBrowser } from '../../application/routing/appHandoff';
 import { useConsole } from '../../contexts/ConsoleContext';
+import { getMidpointConsoleUrl } from '../../utils/runtimeConfig';
 import { useAuth } from '../../hooks/useAuth';
 import { useAsyncActionScope } from '../../hooks/useAsyncActionScope';
 
@@ -70,6 +71,23 @@ const CAPABILITY_HINTS = [
   'View and manage your organization applications',
   'Use organization-specific settings and defaults',
 ];
+
+function MidpointEnrollment() {
+  const url = getMidpointConsoleUrl();
+  if (!url) {
+    return <Alert severity="warning">Contact your organization administrator for access to midPoint.</Alert>;
+  }
+  return (
+    <>
+      <Typography sx={{ mb: 2 }}>
+        Sign in to midPoint to request membership or review an invitation for this organization.
+      </Typography>
+      <Button variant="contained" href={url} target="_blank" rel="noopener noreferrer">
+        Open midPoint
+      </Button>
+    </>
+  );
+}
 
 export default function JoinOrganizationPage(props) {
   const { user, isAuthenticated, isLoading } = useAuth();
@@ -259,7 +277,7 @@ function JoinOrganizationContent({
   };
 
   const handleJoinSelectedOrg = async () => {
-    if (!selectedOrg) return;
+    if (!selectedOrg || selectedOrg.midpoint_managed) return;
 
     if (!ensureAuthenticated()) {
       return;
@@ -564,8 +582,8 @@ function JoinOrganizationContent({
                             </Typography>
                           )}
                           <Stack direction="row" spacing={1} sx={{ mt: 1.5, flexWrap: 'wrap' }}>
-                            <Chip size="small" label={getJoinOrganizationMethodLabel(org.join_mechanism)} icon={<LockOpenIcon fontSize="small" />} />
-                            {org.requires_approval && (
+                            <Chip size="small" label={org.midpoint_managed ? 'midPoint' : getJoinOrganizationMethodLabel(org.join_mechanism)} icon={<LockOpenIcon fontSize="small" />} />
+                            {!org.midpoint_managed && org.requires_approval && (
                               <Chip size="small" label="Approval Required" color="warning" variant="outlined" />
                             )}
                           </Stack>
@@ -610,56 +628,60 @@ function JoinOrganizationContent({
                     </Typography>
                   )}
 
-                  <Stack direction="row" spacing={1} sx={{ mb: 2, flexWrap: 'wrap' }}>
-                    {selectedOrg.org_type && (
-                      <Chip size="small" label={selectedOrg.org_type} variant="outlined" sx={{ textTransform: 'capitalize' }} />
-                    )}
-                    <Chip
-                      size="small"
-                      label={getJoinOrganizationMethodLabel(selectedOrg.join_mechanism)}
-                      color={selectedOrg.join_mechanism === 'open' ? 'success' : 'default'}
-                    />
-                    {selectedOrg.requires_approval && (
-                      <Chip size="small" label="Approval Required" color="warning" variant="outlined" />
-                    )}
-                  </Stack>
+                  {selectedOrg.midpoint_managed ? <MidpointEnrollment /> : (
+                    <>
+                      <Stack direction="row" spacing={1} sx={{ mb: 2, flexWrap: 'wrap' }}>
+                        {selectedOrg.org_type && (
+                          <Chip size="small" label={selectedOrg.org_type} variant="outlined" sx={{ textTransform: 'capitalize' }} />
+                        )}
+                        <Chip
+                          size="small"
+                          label={getJoinOrganizationMethodLabel(selectedOrg.join_mechanism)}
+                          color={selectedOrg.join_mechanism === 'open' ? 'success' : 'default'}
+                        />
+                        {selectedOrg.requires_approval && (
+                          <Chip size="small" label="Approval Required" color="warning" variant="outlined" />
+                        )}
+                      </Stack>
 
-                  <Divider sx={{ my: 2 }} />
+                      <Divider sx={{ my: 2 }} />
 
-                  <Typography variant="subtitle2" gutterBottom>
-                    You will be able to:
-                  </Typography>
-                  <Stack spacing={1} sx={{ mb: 3 }}>
-                    {CAPABILITY_HINTS.map((item) => (
-                      <Typography key={item} variant="body2" color="text.secondary">
-                        • {item}
+                      <Typography variant="subtitle2" gutterBottom>
+                        You will be able to:
                       </Typography>
-                    ))}
-                  </Stack>
+                      <Stack spacing={1} sx={{ mb: 3 }}>
+                        {CAPABILITY_HINTS.map((item) => (
+                          <Typography key={item} variant="body2" color="text.secondary">
+                            • {item}
+                          </Typography>
+                        ))}
+                      </Stack>
 
-                  <Alert severity="info" sx={{ mb: 2 }}>
-                    You will join as a member. Additional permissions depend on organization role assignments.
-                  </Alert>
+                      <Alert severity="info" sx={{ mb: 2 }}>
+                        You will join as a member. Additional permissions depend on organization role assignments.
+                      </Alert>
 
-                  <Button
-                    variant="contained"
-                    fullWidth
-                    onClick={handleJoinSelectedOrg}
-                    disabled={authLoading || joining || selectedOrg.join_mechanism !== 'open'}
-                  >
-                    {authLoading
-                      ? 'Loading...'
-                      : joining
-                        ? <CircularProgress size={20} color="inherit" />
-                        : selectedOrg.requires_approval
-                          ? 'Request to Join'
-                          : 'Join Organization'}
-                  </Button>
+                      <Button
+                        variant="contained"
+                        fullWidth
+                        onClick={handleJoinSelectedOrg}
+                        disabled={authLoading || joining || selectedOrg.join_mechanism !== 'open'}
+                      >
+                        {authLoading
+                          ? 'Loading...'
+                          : joining
+                            ? <CircularProgress size={20} color="inherit" />
+                            : selectedOrg.requires_approval
+                              ? 'Request to Join'
+                              : 'Join Organization'}
+                      </Button>
 
-                  {selectedOrg.join_mechanism !== 'open' && (
-                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5 }}>
-                      This organization is not open for direct join. Use a join code or invitation link.
-                    </Typography>
+                      {selectedOrg.join_mechanism !== 'open' && (
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5 }}>
+                          This organization is not open for direct join. Use a join code or invitation link.
+                        </Typography>
+                      )}
+                    </>
                   )}
                 </>
               )}

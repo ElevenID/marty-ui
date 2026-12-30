@@ -83,22 +83,6 @@ pub struct UpdateOrganizationCommand {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InviteMemberCommand {
-    pub organization_id: Uuid,
-    pub email: String,
-    pub role_ids: Vec<Uuid>,
-    pub invited_by: String,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AcceptInvitationCommand {
-    pub member_id: Uuid,
-    pub user_id: String,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetMemberRolesCommand {
     pub member_id: Uuid,
     pub organization_id: Uuid,
@@ -586,91 +570,6 @@ impl OrganizationApplication {
             .collect())
     }
 
-    pub async fn invite_member(
-        &self,
-        command: InviteMemberCommand,
-    ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_non_empty(&command.email, "email is required")?;
-        require_non_empty(&command.invited_by, "invited_by is required")?;
-        if command.role_ids.is_empty() {
-            return Err(OrganizationApplicationError::InvalidCommand(
-                "invites must include at least one role",
-            ));
-        }
-        let mut transaction = self.store.begin_transaction().await?;
-        self.store
-            .organization_by_id_for_update_in_transaction(&mut transaction, command.organization_id)
-            .await?
-            .ok_or(OrganizationApplicationError::NotFound(
-                command.organization_id,
-            ))?;
-        if self
-            .store
-            .member_by_email_and_organization_for_update_in_transaction(
-                &mut transaction,
-                &command.email,
-                command.organization_id,
-            )
-            .await?
-            .is_some()
-        {
-            return Err(OrganizationApplicationError::MemberConflict(format!(
-                "{} is already invited or is a member",
-                command.email
-            )));
-        }
-        let roles = self
-            .validated_roles_in_transaction(
-                &mut transaction,
-                command.organization_id,
-                &command.role_ids,
-            )
-            .await?;
-        let mut member = Member::create_invitation(
-            command.organization_id,
-            command.email.clone(),
-            command.invited_by.clone(),
-            command.now,
-        );
-        member.roles = roles;
-        self.save_member_with_roles(&mut transaction, &member)
-            .await?;
-        let event = member_invited_event(&command, member.id)?;
-        self.persist_event_in_transaction(&mut transaction, &event)
-            .await?;
-        transaction.commit().await.map_err(RepositoryError::from)?;
-        Ok(MutationResult::without_warnings(member))
-    }
-
-    pub async fn accept_invitation(
-        &self,
-        command: AcceptInvitationCommand,
-    ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
-        require_non_empty(&command.user_id, "user_id is required")?;
-        let mut transaction = self.store.begin_transaction().await?;
-        let mut member = self
-            .store
-            .member_by_id_for_update_in_transaction(&mut transaction, command.member_id)
-            .await?
-            .ok_or(OrganizationApplicationError::MemberNotFound(
-                command.member_id,
-            ))?;
-        self.require_local_directory(member.organization_id)?;
-        member.accept_invitation(command.user_id.clone(), command.now)?;
-        self.store
-            .save_member_in_transaction(&mut transaction, &member)
-            .await?;
-        let event = member_added_event(&member, command.now)?;
-        let warnings = self
-            .commit_member_event(transaction, &member, &event)
-            .await?;
-        Ok(MutationResult {
-            value: member,
-            warnings,
-        })
-    }
-
     pub async fn approve_member(
         &self,
         command: ApproveMemberCommand,
@@ -1100,7 +999,7 @@ impl OrganizationApplication {
         }
 
         if let Some(email) = command.email.as_deref() {
-            if let Some(mut member) = self
+            if self
                 .store
                 .member_by_email_and_organization_for_update_in_transaction(
                     &mut transaction,
@@ -1108,41 +1007,11 @@ impl OrganizationApplication {
                     command.organization_id,
                 )
                 .await?
+                .is_some()
             {
-                if !member.user_id.is_empty() {
-                    return Err(OrganizationApplicationError::MemberConflict(format!(
-                        "{email} is already linked to another member"
-                    )));
-                }
-                let roles = self
-                    .resolve_direct_roles_in_transaction(
-                        &mut transaction,
-                        command.organization_id,
-                        command.email.as_deref(),
-                        command.role_ids.as_deref(),
-                        &member.roles,
-                    )
-                    .await?;
-                validate_owner_roles(&organization, &command.user_id, &roles)?;
-                member.user_id.clone_from(&command.user_id);
-                member.joined_at = Some(command.now);
-                member.updated_at = command.now;
-                self.store
-                    .save_member_in_transaction(&mut transaction, &member)
-                    .await?;
-                let ids = roles.iter().map(|role| role.id).collect::<Vec<_>>();
-                self.store
-                    .set_member_roles_in_transaction(&mut transaction, member.id, &ids)
-                    .await?;
-                member.roles = roles;
-                transaction.commit().await.map_err(RepositoryError::from)?;
-                let warnings = self
-                    .invalidate_member_after_commit(&member.user_id, member.organization_id)
-                    .await;
-                return Ok(MutationResult {
-                    value: member,
-                    warnings,
-                });
+                return Err(OrganizationApplicationError::MemberConflict(
+                    "email already belongs to a membership".into(),
+                ));
             }
         }
 
@@ -1701,25 +1570,6 @@ fn validate_owner_roles(
     } else {
         Ok(())
     }
-}
-
-fn member_invited_event(
-    command: &InviteMemberCommand,
-    member_id: Uuid,
-) -> Result<OrganizationEvent, OrganizationEventError> {
-    let mut data = Map::new();
-    data.insert("member_id".into(), Value::String(member_id.to_string()));
-    data.insert("email".into(), Value::String(command.email.clone()));
-    data.insert(
-        "invited_by".into(),
-        Value::String(command.invited_by.clone()),
-    );
-    OrganizationEvent::new(
-        OrganizationEventKind::MemberInvited,
-        command.organization_id,
-        data,
-        command.now,
-    )
 }
 
 fn member_added_event(

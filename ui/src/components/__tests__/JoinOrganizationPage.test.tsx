@@ -398,6 +398,24 @@ describe('JoinOrganizationPage', () => {
     expect(mockJoinByCode).not.toHaveBeenCalled();
   });
 
+  it('routes managed enrollment to the configured origin even when local join used to be open', async () => {
+    const org = { id: 'org-1', name: 'Acme', join_mechanism: 'open', midpoint_managed: true };
+    mockDiscoverOrganizations.mockResolvedValue([org]);
+    mockGetOrganization.mockResolvedValue(org);
+    configureFlow('open');
+    vi.stubGlobal('__MARTY_RUNTIME_CONFIG__', { midpointConsoleOrigin: 'https://directory.example' });
+    try {
+      render(<JoinOrganizationPage />);
+      const link = await screen.findByRole('link', { name: 'Open midPoint' });
+      expect(link).toHaveAttribute('href', 'https://directory.example/midpoint/');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+      expect(screen.queryByRole('button', { name: 'Join Organization' })).not.toBeInTheDocument();
+      expect(mockJoinOrganization).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('joins an open organization from the preview pane', async () => {
     const refreshMemberships = vi.fn().mockResolvedValue(undefined);
     const setActiveOrgId = vi.fn().mockResolvedValue(undefined);

@@ -172,7 +172,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         application: Arc::clone(&application),
         service_authenticator,
         organization_creation_enabled: config.organization_creation_enabled,
-        marty_organization_id: Some(config.marty_organization_id),
     };
     let agent_admin = if config.agent_admin_enabled {
         let mut directory = marty_organization::agent_directory::AgentDirectoryService::new(

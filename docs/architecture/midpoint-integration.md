@@ -51,14 +51,19 @@ before applying any change. Never forward these parameters to midPoint.
 
 ## Organization service pilot
 
-The eight legacy console endpoints have been retired across all tenants.
-Use midPoint for role creation, editing, deletion and assignment. The
-gateway and Organization service no longer serve the team snapshot,
-member PATCH or any role writes under the roles and member roles paths.
-Role, permission and member reads are retained. SCIM provisioning,
-gRPC, membership approval, invitations, removal and the service-key
-operator still have independent consumers. Local lifecycle writes are
-blocked for tenants enrolled in the directory pilot.
+Ten legacy console endpoints have been retired across all tenants.
+Use midPoint to invite or remove members and to manage roles and role
+assignments. The gateway and Organization service no longer serve the
+team snapshot, direct member writes or role writes. Local pending joins
+outside the pilot still use the [review API](../organization-membership-review.md).
+SCIM, gRPC and service-key provisioning retain their own contracts.
+The service blocks local lifecycle writes for enrolled tenants.
+
+An enrolled organization's HTTP representation includes `midpoint_managed`
+and omits the old join code. The Join page uses the same fixed native URL
+as the console, even when the original local join policy was open. No
+identity, token or organization ID is sent with the link. A native decision
+alone cannot create a Marty login or provision its local authorization.
 
 In development or test, one trusted observer can cover multiple explicitly
 selected organizations in the same midPoint repository. The platform

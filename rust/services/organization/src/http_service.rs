@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, patch, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use marty_service_contracts::organization_defaults;
@@ -21,11 +21,11 @@ use uuid::Uuid;
 use crate::{
     authenticate_forwarded_http_request, authenticate_http_service, ApiKey, ApiKeyScopeType,
     ApproveMemberCommand, CreateApiKeyCommand, CreateOrganizationCommand, DomainError,
-    ForwardedPrincipal, HttpTrustError, InviteMemberCommand, JoinByCodeCommand, JoinMechanism,
-    JoinOrganizationCommand, Member, MemberStatus, Organization, OrganizationApplication,
-    OrganizationApplicationError, OrganizationAuthorizationContext, OrganizationType,
-    RemoveMemberCommand, RevokeApiKeyCommand, UpdateConsolePreferenceCommand,
-    UpdateConsolePreferencePatch, UpdateOrganizationCommand, UpdateOrganizationPatch, ViewMode,
+    ForwardedPrincipal, HttpTrustError, JoinByCodeCommand, JoinMechanism, JoinOrganizationCommand,
+    Member, MemberStatus, Organization, OrganizationApplication, OrganizationApplicationError,
+    OrganizationAuthorizationContext, OrganizationType, RevokeApiKeyCommand,
+    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdateOrganizationCommand,
+    UpdateOrganizationPatch, ViewMode,
 };
 
 pub const CORE_ORGANIZATION_HTTP_ROUTES: &[&str] = &[
@@ -52,8 +52,6 @@ pub const MEMBERSHIP_API_HTTP_ROUTES: &[&str] = &[
     "GET /v1/organizations/join/code/validate",
     "POST /v1/organizations/{org_id}/join",
     "GET /v1/organizations/{org_id}/members",
-    "POST /v1/organizations/{org_id}/members",
-    "DELETE /v1/organizations/{org_id}/members/{member_id}",
     "POST /v1/organizations/{org_id}/members/{member_id}/approve",
     "GET /v1/organizations/{org_id}/api-keys",
     "POST /v1/organizations/{org_id}/api-keys",
@@ -65,7 +63,6 @@ pub struct OrganizationHttpState {
     pub application: Arc<OrganizationApplication>,
     pub service_authenticator: Arc<ServiceTokenAuthenticator>,
     pub organization_creation_enabled: bool,
-    pub marty_organization_id: Option<Uuid>,
 }
 
 pub fn organization_core_router(state: OrganizationHttpState) -> Router {
@@ -116,11 +113,7 @@ pub fn organization_core_router(state: OrganizationHttpState) -> Router {
         )
         .route(
             "/v1/organizations/{organization_id}/members",
-            get(list_members).post(invite_member),
-        )
-        .route(
-            "/v1/organizations/{organization_id}/members/{member_id}",
-            delete(remove_member),
+            get(list_members),
         )
         .route(
             "/v1/organizations/{organization_id}/members/{member_id}/approve",
@@ -214,6 +207,8 @@ struct OrganizationResponse {
     description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     join_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    midpoint_managed: Option<bool>,
     visibility: String,
     owner_id: String,
     status: String,
@@ -327,13 +322,6 @@ struct ValidateJoinCodeResponse {
     message: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InviteMemberRequest {
-    email: String,
-    role_ids: Vec<Uuid>,
-}
-
 #[derive(Serialize)]
 struct MemberResponse {
     organization_id: String,
@@ -431,7 +419,7 @@ async fn create_organization(
         .map_err(application_error)?;
     Ok((
         StatusCode::OK,
-        Json(organization_response(&result.value, membership.as_ref())),
+        Json(state.organization_response(&result.value, membership.as_ref())),
     ))
 }
 
@@ -449,7 +437,7 @@ async fn list_organizations(
     Ok(Json(
         organizations
             .iter()
-            .map(|organization| organization_response(organization, None))
+            .map(|organization| state.organization_response(organization, None))
             .collect(),
     ))
 }
@@ -486,7 +474,7 @@ async fn discover_organizations(
     Ok(Json(
         organizations
             .iter()
-            .map(|organization| organization_response(organization, None))
+            .map(|organization| state.organization_response(organization, None))
             .collect(),
     ))
 }
@@ -504,7 +492,9 @@ async fn my_organizations(
     Ok(Json(
         organizations
             .iter()
-            .map(|(organization, membership)| organization_response(organization, Some(membership)))
+            .map(|(organization, membership)| {
+                state.organization_response(organization, Some(membership))
+            })
             .collect(),
     ))
 }
@@ -516,7 +506,7 @@ async fn get_organization(
 ) -> Result<Json<OrganizationResponse>, OrganizationHttpError> {
     authorize_membership(&state, &headers, organization_id).await?;
     let organization = load_organization(&state, organization_id).await?;
-    Ok(Json(organization_response(&organization, None)))
+    Ok(Json(state.organization_response(&organization, None)))
 }
 
 async fn update_organization(
@@ -536,7 +526,7 @@ async fn update_organization(
         })
         .await
         .map_err(application_error)?;
-    Ok(Json(organization_response(&result.value, None)))
+    Ok(Json(state.organization_response(&result.value, None)))
 }
 
 async fn get_organization_lifecycle(
@@ -786,7 +776,7 @@ async fn join_by_code(
     Ok((
         StatusCode::CREATED,
         Json(JoinResponse {
-            organization: organization_response(&result.value.0, None),
+            organization: state.organization_response(&result.value.0, None),
             membership: member_response(&result.value.1),
         }),
     ))
@@ -838,7 +828,7 @@ async fn join_organization(
     Ok((
         StatusCode::CREATED,
         Json(JoinResponse {
-            organization: organization_response(&result.value.0, None),
+            organization: state.organization_response(&result.value.0, None),
             membership: member_response(&result.value.1),
         }),
     ))
@@ -868,30 +858,6 @@ async fn list_members(
     ))
 }
 
-async fn invite_member(
-    State(state): State<OrganizationHttpState>,
-    Path(organization_id): Path<Uuid>,
-    headers: HeaderMap,
-    Json(input): Json<InviteMemberRequest>,
-) -> Result<Json<MemberResponse>, OrganizationHttpError> {
-    let context = authorize_action(&state, &headers, organization_id, "team:invite").await?;
-    if !valid_email(&input.email) || input.role_ids.is_empty() {
-        return Err(invalid_request());
-    }
-    let result = state
-        .application
-        .invite_member(InviteMemberCommand {
-            organization_id,
-            email: input.email,
-            role_ids: input.role_ids,
-            invited_by: context.principal_id,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok(Json(member_response(&result.value)))
-}
-
 async fn approve_member(
     State(state): State<OrganizationHttpState>,
     Path((organization_id, member_id)): Path<(Uuid, Uuid)>,
@@ -914,28 +880,6 @@ async fn approve_member(
         .await
         .map_err(application_error)?;
     Ok(Json(member_response(&result.value)))
-}
-
-async fn remove_member(
-    State(state): State<OrganizationHttpState>,
-    Path((organization_id, member_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, OrganizationHttpError> {
-    let context = authorize_action(&state, &headers, organization_id, "team:manage").await?;
-    if state.marty_organization_id == Some(organization_id) {
-        return Err(forbidden("ORGANIZATION.DEFAULT_MEMBERSHIP_IMMUTABLE"));
-    }
-    state
-        .application
-        .remove_member(RemoveMemberCommand {
-            organization_id,
-            member_id,
-            removed_by: context.principal_id,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok(Json(json!({"success": true})))
 }
 
 async fn list_api_keys(
@@ -1274,9 +1218,24 @@ fn strict_object(
     Ok(object.clone())
 }
 
+impl OrganizationHttpState {
+    fn organization_response(
+        &self,
+        organization: &Organization,
+        membership: Option<&Member>,
+    ) -> OrganizationResponse {
+        organization_response(
+            organization,
+            membership,
+            self.application.native_directory(organization.id).is_some(),
+        )
+    }
+}
+
 fn organization_response(
     organization: &Organization,
     membership: Option<&Member>,
+    midpoint_managed: bool,
 ) -> OrganizationResponse {
     OrganizationResponse {
         id: organization.id.to_string(),
@@ -1286,7 +1245,12 @@ fn organization_response(
             .clone()
             .unwrap_or_else(|| organization.name.clone()),
         description: organization.description.clone(),
-        join_code: organization.join_code.clone(),
+        join_code: if midpoint_managed {
+            None
+        } else {
+            organization.join_code.clone()
+        },
+        midpoint_managed: midpoint_managed.then_some(true),
         visibility: if organization.is_discoverable {
             "PUBLIC".into()
         } else {
@@ -1637,7 +1601,13 @@ mod tests {
             role.display_name = None;
         }
         let response =
-            serde_json::to_value(organization_response(&organization, Some(&owner))).unwrap();
+            serde_json::to_value(organization_response(&organization, Some(&owner), false))
+                .unwrap();
+        let mut managed = organization.clone();
+        managed.join_code = Some("OBSOLETE".into());
+        let preview = serde_json::to_value(organization_response(&managed, None, true)).unwrap();
+        assert_eq!(preview["midpoint_managed"], true);
+        assert!(preview.get("join_code").is_none());
         let membership = &response["membership"];
         assert!(membership.get("joined_at").is_none());
         for role in membership["roles"].as_array().unwrap() {
