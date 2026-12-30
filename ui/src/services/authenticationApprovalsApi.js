@@ -18,6 +18,31 @@ function assertCurrent(options) {
   }
 }
 
+// Fetch candidates only when the operator enables an approval step.
+export async function listAuthenticationApprovers(organizationId, options = {}) {
+  const org = requireOrganizationId(organizationId, 'selecting sign-in approvers');
+  const path = `/v1/organizations/${encodeURIComponent(org)}/members`;
+  const limit = 500;
+  const seen = new Set();
+  const candidates = new Map();
+  for (let offset = 0; ; offset += limit) {
+    assertCurrent(options);
+    const url = withQuery(path, buildDefinedQueryString({ status: 'active', limit, offset }));
+    const page = await withApiErrorHandling(() => get(url));
+    assertCurrent(options);
+    if (!Array.isArray(page) || page.length > limit) throw new Error('Invalid sign-in approver response.');
+    for (const member of page) {
+      if (member?.organization_id !== org || !UUID.test(member.id) || member.status !== 'active'
+        || seen.has(member.id) || candidates.has(member.user_id)) {
+        throw new Error('Approver membership changed or is ambiguous. Reload before selecting approvers.');
+      }
+      seen.add(member.id);
+      if (isAuthenticationApproverPrincipal(member.user_id)) candidates.set(member.user_id, member);
+    }
+    if (page.length < limit) return [...candidates.values()];
+  }
+}
+
 function approvalPath(instanceId, organizationId, suffix = '') {
   if (!UUID.test(instanceId)) throw new Error('Select a valid sign-in Flow instance.');
   const organization = requireOrganizationId(organizationId, 'reviewing a sign-in approval');

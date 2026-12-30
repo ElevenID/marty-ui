@@ -4,10 +4,10 @@ import { useAsyncActionScope } from '../../../hooks/useAsyncActionScope';
 import { useAsyncData } from '../../../hooks/useAsyncData';
 import { useIsCurrentBrowserEntry } from '../../../hooks/useBrowserEntry';
 import { usePermissions } from '../../../hooks/usePermissions';
-import { listMembers } from '../../../services/teamApi';
+import { listAuthenticationApprovers } from '../../../services/authenticationApprovalsApi';
 import {
   CREDENTIAL_LOGIN_APPLICATION, getApplicationFlowBinding, isApplicationBindingFlow, isApplicationId,
-  isAuthenticationApprovalConfiguration, isAuthenticationApproverPrincipal,
+  isAuthenticationApprovalConfiguration,
   oidcAuthenticationCompositionDefinition,
 } from '../../../services/applicationFlowBindingsApi';
 
@@ -31,16 +31,10 @@ export default function AuthenticationCompositionDraft({ organizationId, definit
   const { data, loading, error, reload } = useAsyncData(async () => {
     const action = startRead();
     const options = { isCurrent: () => action.isCurrent() && isCurrentBrowserEntry() };
-    const [credentialBinding, members] = await action.run(() => Promise.all([
+    const [credentialBinding, approvers] = await action.run(() => Promise.all([
       credentialEnabled ? getApplicationFlowBinding(credentialApplication, organizationId, options) : null,
-      approvalEnabled && canViewMembers ? listMembers(organizationId, { status: 'active' }, options) : [],
+      approvalEnabled && canViewMembers ? listAuthenticationApprovers(organizationId, options) : [],
     ]));
-    const seen = new Set();
-    const approvers = members.filter((member) => member.status === 'active' && isAuthenticationApproverPrincipal(member.user_id));
-    for (const member of approvers) {
-      if (seen.has(member.user_id)) throw new Error('The member inventory contains an ambiguous principal. Reload before selecting approvers.');
-      seen.add(member.user_id);
-    }
     return { credentialBinding, approvers };
   }, [organizationId, credentialApplication, credentialEnabled, approvalEnabled, canViewMembers, isCurrentBrowserEntry]);
 
