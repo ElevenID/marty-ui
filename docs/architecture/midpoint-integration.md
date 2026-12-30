@@ -88,6 +88,12 @@ outside the pilot still use the [review API](../organization-membership-review.m
 SCIM, gRPC and service-key provisioning retain their own contracts.
 The service blocks local lifecycle writes for enrolled tenants.
 
+For an enrolled organization, configure SCIM clients as readers. Discovery
+reports PATCH as unsupported and marks the user and group attributes as
+read-only. Authorized callers get a SCIM 403 response for POST, PUT, PATCH
+and DELETE. Send changes through native midPoint administration. Unenrolled
+tenants retain the existing write contract.
+
 An enrolled organization's HTTP representation includes `midpoint_managed`
 and omits the old join code. The Join page uses the same fixed native URL
 as the console, even when the original local join policy was open. No

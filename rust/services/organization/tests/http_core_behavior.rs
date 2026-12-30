@@ -425,13 +425,14 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
             .with_policy_validator(policy_validator),
     );
     application.initialize().await.expect("native migrations");
-    let router = organization_core_router(OrganizationHttpState {
+    let state = OrganizationHttpState {
         application: application.clone(),
         service_authenticator: Arc::new(
             ServiceTokenAuthenticator::new(Some(TOKEN.into()), true).unwrap(),
         ),
         organization_creation_enabled: true,
-    });
+    };
+    let router = organization_core_router(state.clone());
     let suffix = Uuid::new_v4().simple().to_string();
     let user_id = format!("http-owner-{}", &suffix[..8]);
     let create = request_json(
@@ -451,6 +452,7 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
     assert_eq!(create.0, StatusCode::OK);
     let organization_id = create.1["id"].as_str().unwrap().to_owned();
     assert_eq!(create.1["membership"]["is_owner"], true);
+    check_native_scim(state, &organization_id, &user_id).await;
 
     let mine = request_json(
         &router,
@@ -1006,6 +1008,50 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
         .delete_organization(organization_id.parse().unwrap())
         .await
         .expect("cleanup Organization HTTP fixture");
+}
+
+async fn check_native_scim(mut state: OrganizationHttpState, org: &str, owner: &str) {
+    use marty_organization::{midpoint::MidpointClient, OrganizationEnvironment};
+
+    marty_service_runtime::install_tls_crypto_provider();
+    let client = MidpointClient::new(
+        Uuid::new_v4(),
+        "http://127.0.0.1:1/midpoint/ws/rest/".parse().unwrap(),
+        "observer".into(),
+        "synthetic".into(),
+    )
+    .unwrap();
+    let pilot = (*state.application)
+        .clone()
+        .with_midpoint_directory(
+            OrganizationEnvironment::Test,
+            vec![org.parse().unwrap()],
+            client,
+        )
+        .unwrap();
+    state.application = Arc::new(pilot);
+    let router = organization_core_router(state);
+    let path = format!("/v1/organizations/{org}/scim/v2");
+    let config = format!("{path}/ServiceProviderConfig");
+    let (_, body) = request_json(&router, "GET", &config, None, None).await;
+    assert_eq!(body["patch"]["supported"], false);
+    let schemas = format!("{path}/Schemas");
+    let (_, body) = request_json(&router, "GET", &schemas, None, None).await;
+    let attribute = &body["Resources"][0]["attributes"][0];
+    assert_eq!(attribute["mutability"], "readOnly");
+    for resource in ["Users", "Groups"] {
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            let uri = if method == "POST" {
+                format!("{path}/{resource}")
+            } else {
+                format!("{path}/{resource}/{}", Uuid::new_v4())
+            };
+            let payload = Some(serde_json::json!({}));
+            let (status, error) = request_json(&router, method, &uri, Some(owner), payload).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(error["status"], "403");
+        }
+    }
 }
 
 async fn request_json(
