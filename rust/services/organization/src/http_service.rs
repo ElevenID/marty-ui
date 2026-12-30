@@ -1,12 +1,12 @@
 use marty_service_contracts::utc_timestamp;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use marty_service_contracts::organization_defaults;
@@ -24,9 +24,8 @@ use crate::{
     ForwardedPrincipal, HttpTrustError, InviteMemberCommand, JoinByCodeCommand, JoinMechanism,
     JoinOrganizationCommand, Member, MemberStatus, Organization, OrganizationApplication,
     OrganizationApplicationError, OrganizationAuthorizationContext, OrganizationType,
-    RemoveMemberCommand, RevokeApiKeyCommand, SetMemberRolesCommand,
-    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdateOrganizationCommand,
-    UpdateOrganizationPatch, ViewMode,
+    RemoveMemberCommand, RevokeApiKeyCommand, UpdateConsolePreferenceCommand,
+    UpdateConsolePreferencePatch, UpdateOrganizationCommand, UpdateOrganizationPatch, ViewMode,
 };
 
 pub const CORE_ORGANIZATION_HTTP_ROUTES: &[&str] = &[
@@ -52,10 +51,8 @@ pub const MEMBERSHIP_API_HTTP_ROUTES: &[&str] = &[
     "POST /v1/organizations/join/code",
     "GET /v1/organizations/join/code/validate",
     "POST /v1/organizations/{org_id}/join",
-    "GET /v1/organizations/{org_id}/team/snapshot",
     "GET /v1/organizations/{org_id}/members",
     "POST /v1/organizations/{org_id}/members",
-    "PATCH /v1/organizations/{org_id}/members/{member_id}",
     "DELETE /v1/organizations/{org_id}/members/{member_id}",
     "POST /v1/organizations/{org_id}/members/{member_id}/approve",
     "GET /v1/organizations/{org_id}/api-keys",
@@ -118,16 +115,12 @@ pub fn organization_core_router(state: OrganizationHttpState) -> Router {
             post(join_organization),
         )
         .route(
-            "/v1/organizations/{organization_id}/team/snapshot",
-            get(get_team_snapshot),
-        )
-        .route(
             "/v1/organizations/{organization_id}/members",
             get(list_members).post(invite_member),
         )
         .route(
             "/v1/organizations/{organization_id}/members/{member_id}",
-            patch(update_member).delete(remove_member),
+            delete(remove_member),
         )
         .route(
             "/v1/organizations/{organization_id}/members/{member_id}/approve",
@@ -341,12 +334,6 @@ struct InviteMemberRequest {
     role_ids: Vec<Uuid>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateMemberRequest {
-    role_ids: Vec<Uuid>,
-}
-
 #[derive(Serialize)]
 struct MemberResponse {
     organization_id: String,
@@ -370,13 +357,6 @@ struct TeamMemberResponse {
     joined_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     invited_at: Option<String>,
-}
-
-#[derive(Serialize)]
-struct TeamSnapshotResponse {
-    members: Vec<TeamMemberResponse>,
-    pending_invites: Vec<TeamMemberResponse>,
-    role_distribution: BTreeMap<String, usize>,
 }
 
 #[derive(Deserialize)]
@@ -864,36 +844,6 @@ async fn join_organization(
     ))
 }
 
-async fn get_team_snapshot(
-    State(state): State<OrganizationHttpState>,
-    Path(organization_id): Path<Uuid>,
-    headers: HeaderMap,
-) -> Result<Json<TeamSnapshotResponse>, OrganizationHttpError> {
-    authorize_action(&state, &headers, organization_id, "team:view").await?;
-    let members = state
-        .application
-        .list_members(organization_id)
-        .await
-        .map_err(application_error)?;
-    Ok(Json(team_snapshot_response(&members)))
-}
-
-fn team_snapshot_response(members: &[Member]) -> TeamSnapshotResponse {
-    let active = members
-        .iter()
-        .filter(|member| member.status == MemberStatus::Active)
-        .collect::<Vec<_>>();
-    let pending = members
-        .iter()
-        .filter(|member| member.status == MemberStatus::Invited)
-        .collect::<Vec<_>>();
-    TeamSnapshotResponse {
-        role_distribution: role_distribution(&active),
-        members: active.into_iter().map(team_member_response).collect(),
-        pending_invites: pending.into_iter().map(team_member_response).collect(),
-    }
-}
-
 async fn list_members(
     State(state): State<OrganizationHttpState>,
     Path(organization_id): Path<Uuid>,
@@ -935,30 +885,6 @@ async fn invite_member(
             email: input.email,
             role_ids: input.role_ids,
             invited_by: context.principal_id,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok(Json(member_response(&result.value)))
-}
-
-async fn update_member(
-    State(state): State<OrganizationHttpState>,
-    Path((organization_id, member_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
-    Json(input): Json<UpdateMemberRequest>,
-) -> Result<Json<MemberResponse>, OrganizationHttpError> {
-    let context = authorize_action(&state, &headers, organization_id, "team:manage").await?;
-    if input.role_ids.is_empty() {
-        return Err(invalid_request());
-    }
-    let result = state
-        .application
-        .set_member_roles(SetMemberRolesCommand {
-            member_id,
-            organization_id,
-            role_ids: input.role_ids,
-            updated_by: context.principal_id,
             now: OffsetDateTime::now_utc(),
         })
         .await
@@ -1426,30 +1352,6 @@ pub(crate) fn role_summaries(member: &Member) -> Vec<RoleSummaryResponse> {
         .collect()
 }
 
-fn role_distribution(members: &[&Member]) -> BTreeMap<String, usize> {
-    let mut counts = BTreeMap::from([
-        ("admin".to_owned(), 0),
-        ("developer".to_owned(), 0),
-        ("operator".to_owned(), 0),
-    ]);
-    for member in members {
-        let mut seen = std::collections::BTreeSet::new();
-        for role in &member.roles {
-            let role_name = role.name.trim().to_ascii_lowercase();
-            let bucket = match role_name.as_str() {
-                "owner" | "admin" | "access_admin" => "admin",
-                "developer" | "access_developer" => "developer",
-                "operator" | "access_operator" => "operator",
-                value => value,
-            };
-            if !bucket.is_empty() && seen.insert(bucket.to_owned()) {
-                *counts.entry(bucket.to_owned()).or_default() += 1;
-            }
-        }
-    }
-    counts
-}
-
 fn api_key_response(api_key: &ApiKey, key: Option<String>) -> ApiKeyResponse {
     ApiKeyResponse {
         id: api_key.id.to_string(),
@@ -1705,31 +1607,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn team_snapshot_separates_invited_members_from_pending_requests_and_deactivated_members() {
-        let organization_id = Uuid::new_v4();
-        let now = OffsetDateTime::now_utc();
-        let active = Member::create(organization_id, "active", None, MemberStatus::Active, now);
-        let pending = Member::create(organization_id, "pending", None, MemberStatus::Pending, now);
-        let deactivated = Member::create(
-            organization_id,
-            "deactivated",
-            None,
-            MemberStatus::Deactivated,
-            now,
-        );
-        let invited =
-            Member::create_invitation(organization_id, "invitee@example.test", "reviewer", now);
-        let active_id = active.id.to_string();
-        let invited_id = invited.id.to_string();
-        let snapshot = team_snapshot_response(&[active, pending, deactivated, invited]);
-        assert_eq!(snapshot.members.len(), 1);
-        assert_eq!(snapshot.members[0].id, active_id);
-        assert_eq!(snapshot.pending_invites.len(), 1);
-        assert_eq!(snapshot.pending_invites[0].id, invited_id);
-        assert_eq!(snapshot.pending_invites[0].status, "invited");
-    }
-
-    #[test]
     fn organization_readback_omits_absent_optional_membership_metadata() {
         let (organization, mut owner) = Organization::create(crate::OrganizationCreate {
             name: "readback-contract".into(),
@@ -1925,51 +1802,6 @@ mod tests {
         assert_eq!(pilot.data_retention_mode, "hosted_pilot_rolling_purge");
         assert_eq!(pilot.audit_retention_days, 45);
         assert_eq!(pilot.pilot_retention.unwrap().window_days, 45);
-    }
-
-    #[test]
-    fn team_snapshot_projection_preserves_buckets_aliases_and_pending_members() {
-        let now = OffsetDateTime::now_utc();
-        let organization_id = Uuid::new_v4();
-        let role = |name: &str| crate::Role {
-            id: Uuid::new_v4(),
-            organization_id,
-            name: name.into(),
-            display_name: None,
-            description: None,
-            is_system: false,
-            is_default_for_new_members: false,
-            permissions: vec![crate::Permission::new("team", "view")],
-            created_at: now,
-            updated_at: now,
-        };
-        let mut owner = Member::create(
-            organization_id,
-            "owner",
-            Some("owner@example.com".into()),
-            MemberStatus::Active,
-            now,
-        );
-        owner.roles = vec![role("owner"), role("access_admin")];
-        let mut developer = Member::create(
-            organization_id,
-            "developer",
-            Some("developer@example.com".into()),
-            MemberStatus::Active,
-            now,
-        );
-        developer.roles = vec![role("developer")];
-        let mut invited =
-            Member::create_invitation(organization_id, "invited@example.com", "owner", now);
-        invited.roles = vec![role("operator")];
-
-        let active = vec![&owner, &developer];
-        let counts = role_distribution(&active);
-        assert_eq!(counts["admin"], 1);
-        assert_eq!(counts["developer"], 1);
-        assert_eq!(counts["operator"], 0);
-        assert_eq!(team_member_response(&invited).status, "invited");
-        assert!(team_member_response(&invited).user_id.is_none());
     }
 
     #[test]

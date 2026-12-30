@@ -579,17 +579,6 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
     .await;
     assert_eq!(private_defaults.0, StatusCode::BAD_REQUEST);
 
-    let team = request_json(
-        &router,
-        "GET",
-        &format!("/v1/organizations/{organization_id}/team/snapshot"),
-        Some(&user_id),
-        None,
-    )
-    .await;
-    assert_eq!(team.0, StatusCode::OK);
-    assert_eq!(team.1["members"].as_array().unwrap().len(), 2);
-
     let scim_users = request_json(
         &router,
         "GET",
@@ -629,21 +618,24 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
         .iter()
         .any(|group| group["resource"] == "role"));
 
-    let created_role = request_json(
+    let roles = request_json(
         &router,
-        "POST",
+        "GET",
         &format!("/v1/organizations/{organization_id}/roles"),
         Some(&user_id),
-        Some(serde_json::json!({
-            "name": format!("http-reviewer-{}", &suffix[..8]),
-            "display_name": "HTTP Reviewer",
-            "permission_keys": ["organization:view"]
-        })),
+        None,
     )
     .await;
-    assert_eq!(created_role.0, StatusCode::CREATED);
-    assert_eq!(created_role.1["member_count"], 0);
-    let role_id = created_role.1["id"].as_str().unwrap().to_owned();
+    assert_eq!(roles.0, StatusCode::OK);
+    let role_id = roles
+        .1
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["name"] == "reviewer")
+        .expect("seeded reviewer role")["id"]
+        .as_str()
+        .unwrap();
 
     let scim_created = request_json(
         &router,
@@ -762,17 +754,6 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
     )
     .await;
     assert_eq!(scim_group_delete.0, StatusCode::NO_CONTENT);
-
-    let updated_role = request_json(
-        &router,
-        "PATCH",
-        &format!("/v1/organizations/{organization_id}/roles/{role_id}"),
-        Some(&user_id),
-        Some(serde_json::json!({"display_name": "Updated Reviewer"})),
-    )
-    .await;
-    assert_eq!(updated_role.0, StatusCode::OK);
-    assert_eq!(updated_role.1["display_name"], "Updated Reviewer");
 
     let my_permissions = request_json(
         &router,
@@ -993,17 +974,6 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
     .await;
     assert_eq!(removed.0, StatusCode::OK);
     assert_eq!(removed.1["success"], true);
-
-    let deleted_role = request_json(
-        &router,
-        "DELETE",
-        &format!("/v1/organizations/{organization_id}/roles/{role_id}"),
-        Some(&user_id),
-        None,
-    )
-    .await;
-    assert_eq!(deleted_role.0, StatusCode::NO_CONTENT);
-    assert_eq!(deleted_role.1, Value::Null);
 
     let preferences = request_json(
         &router,

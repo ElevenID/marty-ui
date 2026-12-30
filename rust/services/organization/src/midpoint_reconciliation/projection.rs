@@ -8,9 +8,12 @@ use uuid::Uuid;
 
 use super::{Activation, Reference, User, UserResponse};
 use crate::{
-    locked_membership, midpoint::MidpointClient, midpoint_mapping::MidpointMappingError as Error,
-    postgres::PostgresOrganizationStore, Member, MemberStatus, OrganizationApplication,
-    OrganizationApplicationError as AppError, OrganizationEnvironment, OrganizationStatus,
+    locked_membership,
+    midpoint::MidpointClient,
+    midpoint_mapping::MidpointMappingError as Error,
+    postgres::{PostgresOrganizationStore, RepositoryError},
+    Member, MemberStatus, OrganizationApplication, OrganizationApplicationError as AppError,
+    OrganizationEnvironment, OrganizationStatus,
 };
 
 /// A difference report, deliberately unusable as an authorized Member.
@@ -111,29 +114,81 @@ impl User {
 }
 
 impl OrganizationApplication {
-    /// Pilot on an isolated tenant. No directory writes, background sync or
-    /// new grants. The local role set is the ceiling for native assignments.
+    /// One trusted observer, scoped to explicitly selected tenants. Local
+    /// permissions remain the ceiling for each tenant independently.
     pub fn with_midpoint_directory(
         mut self,
         environment: OrganizationEnvironment,
-        organization_id: Uuid,
+        organization_ids: Vec<Uuid>,
         client: MidpointClient,
     ) -> Result<Self, AppError> {
+        let count = organization_ids.len();
+        let ids: BTreeSet<_> = organization_ids.into_iter().collect();
         if environment.is_deployed()
-            || organization_id.is_nil()
-            || self.membership_policy.marty_organization_id == Some(organization_id)
+            || count == 0
+            || ids.len() != count
+            || ids.contains(&Uuid::nil())
+            || self
+                .membership_policy
+                .marty_organization_id
+                .is_some_and(|id| ids.contains(&id))
             || self.midpoint_directory.is_some()
         {
-            return Err(AppError::InvalidCommand("invalid midPoint pilot scope"));
+            return Err(AppError::InvalidCommand("invalid midPoint directory scope"));
         }
-        self.midpoint_directory = Some((organization_id, Arc::new(client)));
+        self.midpoint_directory = Some((ids, Arc::new(client)));
         Ok(self)
+    }
+
+    /// Serialize cold starts. Once a tenant is enrolled, a missing or narrowed
+    /// configuration must never restore the stale local role assignments.
+    pub async fn pin_midpoint_directory(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<(), AppError> {
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(crate::migration::ADVISORY_LOCK_ID)
+            .execute(&mut **transaction)
+            .await
+            .map_err(RepositoryError::from)?;
+        let pinned = sqlx::query_as::<_, (Uuid, Uuid)>(
+            "SELECT organization_id, instance_id FROM organization_service.midpoint_directory_bindings",
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .map_err(RepositoryError::from)?;
+        for (org, instance) in pinned {
+            if self.native_directory(org).map(MidpointClient::instance_id) != Some(instance) {
+                return Err(AppError::InvalidCommand(
+                    "midPoint directory binding required",
+                ));
+            }
+        }
+        if let Some((ids, client)) = &self.midpoint_directory {
+            if self
+                .membership_policy
+                .marty_organization_id
+                .is_some_and(|id| ids.contains(&id))
+            {
+                return Err(AppError::InvalidCommand("invalid midPoint directory scope"));
+            }
+            sqlx::query(
+                "INSERT INTO organization_service.midpoint_directory_bindings(instance_id, organization_id)
+                 SELECT $1, unnest($2::uuid[]) ON CONFLICT (organization_id) DO NOTHING",
+            )
+            .bind(client.instance_id())
+            .bind(ids.iter().copied().collect::<Vec<_>>())
+            .execute(&mut **transaction)
+            .await
+            .map_err(RepositoryError::from)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn native_directory(&self, organization_id: Uuid) -> Option<&MidpointClient> {
         self.midpoint_directory
             .as_ref()
-            .and_then(|(id, client)| (*id == organization_id).then_some(client.as_ref()))
+            .and_then(|(ids, client)| ids.contains(&organization_id).then_some(client.as_ref()))
     }
 
     pub(crate) fn require_local_directory(&self, organization_id: Uuid) -> Result<(), AppError> {

@@ -33,8 +33,8 @@ pub struct MidpointClient {
     password: String,
 }
 
-// Prism JSON collapses a single multi-valued item to an object.
-pub(crate) fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+/// Accept a single item or its array form in Prism JSON and directory configuration.
+pub fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

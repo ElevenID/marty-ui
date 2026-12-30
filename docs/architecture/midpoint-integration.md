@@ -51,10 +51,20 @@ before applying any change. Never forward these parameters to midPoint.
 
 ## Organization service pilot
 
-The default service uses the existing directory. A development or test
-instance can restrict membership and roles for **one** organization using
-midPoint. The platform organization, beta and production are excluded.
-Use only a disposable database with known local assignments.
+The eight legacy console endpoints have been retired across all tenants.
+Use midPoint for role creation, editing, deletion and assignment. The
+gateway and Organization service no longer serve the team snapshot,
+member PATCH or any role writes under the roles and member roles paths.
+Role, permission and member reads are retained. SCIM provisioning,
+gRPC, membership approval, invitations, removal and the service-key
+operator still have independent consumers. Local lifecycle writes are
+blocked for tenants enrolled in the directory pilot.
+
+In development or test, one trusted observer can cover multiple explicitly
+selected organizations in the same midPoint repository. The platform
+organization, beta and production are excluded. Stop all service replicas
+before enrolling tenants. Use a disposable database with known local
+assignments. Live changes and mixed configurations are unsupported.
 
 1. Run the Organization migrations. Assign a stable instance UUID to the
    midPoint repository and keep it across URL changes. Use a new instance
@@ -65,8 +75,10 @@ Use only a disposable database with known local assignments.
    No public registration endpoint, claim matching or automatic import exists.
 3. Mount a private JSON file readable by the service. Set
    `MARTY_MIDPOINT_DIRECTORY_FILE` to its path and restart. The file must
-   contain `instance_id`, `organization_id`, `rest_url`, `username` and
-   `password`. Use a dedicated read-only technical observer and an HTTPS URL
+   contain `instance_id`, `organization_ids`, `rest_url`, `username` and
+   `password`. Use a nonempty list of distinct organization UUIDs. The
+   original single `organization_id` is also accepted. Use a dedicated
+   read-only technical observer and an HTTPS URL
    ending in `/midpoint/ws/rest/` at the root. HTTP is allowed only on numeric
    loopback. Keep the file out of source control, logs and public UI config.
 
@@ -89,16 +101,19 @@ These reads feed the organization picker, team roster, SCIM membership,
 role counts, HTTP membership checks and gRPC membership and permission
 responses. An unverified active member is excluded from directory results
 and denied membership authorization. Unavailable dependencies return errors.
-The application refuses local team, invitation, role and SCIM mutations for
-the selected organization. Its old join codes validate as unknown and
-cannot enroll members. Other tenants retain the existing service.
-Published API contracts and local role permission definitions are retained.
+Join codes for enrolled organizations validate as unknown and cannot
+enroll members. Other tenants retain their existing membership directory.
+
+Migration 0017 records the selected organization and instance pairs at
+service startup, under the schema migration lock. Each must reference a
+reviewed organization mapping. Shadow mappings alone never enroll anyone.
+Restarting with the same scope or adding mapped tenants is supported.
+A missing file, omitted tenant or changed instance after enrollment stops
+startup before requests are served. Restore the original configuration
+to recover. To reset the pilot, discard the disposable database. Do not
+reuse a local role set as a rollback source after native revocation.
 
 There is no production write dispatcher or automatic synchronization.
-The pilot leaves local bindings intact. Removing the file setting would
-restore local access, including locally retained roles removed in midPoint.
-Discard the isolated database after testing. Never use a configuration
-change as a production rollback without reconciling local privileges.
 
 ## Retained mapping checkpoint
 

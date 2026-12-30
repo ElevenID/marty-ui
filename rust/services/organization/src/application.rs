@@ -285,10 +285,6 @@ pub enum OrganizationApplicationError {
     SystemRoleDeleteForbidden,
     #[error("ORGANIZATION.APPLICATION_REPLACEMENT_ROLE_REQUIRED")]
     ReplacementRoleRequired,
-    #[error("ORGANIZATION.APPLICATION_LAST_MEMBER_ROLE_REMOVAL_FORBIDDEN")]
-    LastMemberRoleRemovalForbidden,
-    #[error("ORGANIZATION.APPLICATION_ROLE_NOT_ASSIGNED")]
-    RoleNotAssigned,
     #[error("ORGANIZATION.APPLICATION_POLICY_SET_NOT_FOUND: {0}")]
     PolicySetNotFound(Uuid),
     #[error("ORGANIZATION.APPLICATION_POLICY_VALIDATOR_UNAVAILABLE")]
@@ -354,7 +350,7 @@ pub struct OrganizationApplication {
     pub(crate) cache: OrganizationCache,
     pub(crate) membership_policy: MembershipPolicy,
     pub(crate) policy_validator: Option<Arc<CedarPolicyValidator>>,
-    pub(crate) midpoint_directory: Option<(Uuid, Arc<crate::midpoint::MidpointClient>)>,
+    pub(crate) midpoint_directory: Option<(BTreeSet<Uuid>, Arc<crate::midpoint::MidpointClient>)>,
 }
 
 impl OrganizationApplication {
@@ -399,6 +395,9 @@ impl OrganizationApplication {
     pub async fn initialize(&self) -> Result<(), OrganizationApplicationError> {
         migrate_organization_schema(self.store.pool()).await?;
         self.outbox.migrate().await?;
+        let mut transaction = self.store.begin_transaction().await?;
+        self.pin_midpoint_directory(&mut transaction).await?;
+        transaction.commit().await.map_err(RepositoryError::from)?;
         Ok(())
     }
 

@@ -402,20 +402,6 @@ async fn pending_approval_is_tenant_scoped_atomic_and_single_winner_when_configu
             assert!(rows.is_empty());
         }
     }
-    let (status, snapshot) = call(
-        &router,
-        "GET",
-        &format!("/v1/organizations/{organization_id}/team/snapshot"),
-        REVIEWER,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(snapshot["pending_invites"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        snapshot["pending_invites"][0]["id"],
-        invitation.id.to_string()
-    );
-
     let mut wrong_tenant = approval(&pending_a);
     wrong_tenant.organization_id = Uuid::new_v4();
     assert!(matches!(

@@ -2,7 +2,7 @@ use sqlx::{PgConnection, PgPool, Row};
 use thiserror::Error;
 
 const MIGRATION_VERSION: &str = "rust_organization_0001";
-const ADVISORY_LOCK_ID: i64 = 718_431_212;
+pub(crate) const ADVISORY_LOCK_ID: i64 = 718_431_212;
 
 #[derive(Debug, Error)]
 pub enum OrganizationMigrationError {
@@ -58,6 +58,7 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
         include_str!("../migrations/0014_midpoint_revocation_plans.sql"),
         include_str!("../migrations/0015_midpoint_native_case_binding.sql"),
         include_str!("../migrations/0016_midpoint_role_mapping.sql"),
+        include_str!("../migrations/0017_midpoint_directory_bindings.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&mut *transaction).await?;
     }
@@ -235,6 +236,7 @@ async fn validate_midpoint_schema(
         "midpoint_revocation_plans",
         "midpoint_revocation_readbacks",
         "midpoint_native_case_bindings",
+        "midpoint_directory_bindings",
     ];
     let expected_columns = [
         ("midpoint_object_mappings", "instance_id"),
@@ -249,6 +251,8 @@ async fn validate_midpoint_schema(
         ("midpoint_native_case_bindings", "case_oid"),
         ("midpoint_native_case_bindings", "work_item_id"),
         ("midpoint_native_case_bindings", "case_version"),
+        ("midpoint_directory_bindings", "organization_id"),
+        ("midpoint_directory_bindings", "instance_id"),
     ];
     validate_inventory(connection, &expected_tables, &expected_columns).await?;
     let mapping_guards: bool = sqlx::query_scalar(
@@ -260,6 +264,16 @@ async fn validate_midpoint_schema(
           AND EXISTS (SELECT 1 FROM pg_trigger
             WHERE tgrelid='organization_service.midpoint_object_mappings'::regclass
               AND tgname='midpoint_mapping_immutable' AND tgtype=58 AND tgenabled='O'
+              AND tgfoid=to_regprocedure('organization_service.reject_midpoint_mapping_mutation()'))
+          AND EXISTS (SELECT 1 FROM pg_constraint
+            WHERE conrelid='organization_service.midpoint_directory_bindings'::regclass
+              AND confrelid='organization_service.midpoint_object_mappings'::regclass
+              AND conname='midpoint_directory_scope' AND contype='f'
+              AND convalidated AND NOT condeferrable)
+          AND EXISTS (SELECT 1 FROM pg_trigger
+            WHERE tgrelid='organization_service.midpoint_directory_bindings'::regclass
+              AND tgname='midpoint_directory_immutable' AND tgtype=58 AND tgenabled='O'
+              AND tgqual IS NULL AND tgnargs=0
               AND tgfoid=to_regprocedure('organization_service.reject_midpoint_mapping_mutation()'))",
     )
     .fetch_one(&mut *connection)

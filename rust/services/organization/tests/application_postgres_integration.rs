@@ -2,15 +2,14 @@ use std::sync::Arc;
 
 use marty_organization::postgres::PostgresOrganizationStore;
 use marty_organization::{
-    AcceptInvitationCommand, AddMemberDirectCommand, AddMemberRoleCommand, ApiKeyScopeType,
-    AuditQueryInput, CedarPolicyDocument, CreateApiKeyCommand, CreateOrganizationCommand,
-    CreatePolicySetCommand, CreateRoleCommand, DeleteRoleCommand, InviteMemberCommand,
-    JoinByCodeCommand, JoinCode, JoinMechanism, JoinOrganizationCommand, OrganizationApplication,
-    OrganizationApplicationError, OrganizationCache, OrganizationType, PolicySetStatus,
-    PolicySetType, RemoveMemberCommand, RemoveMemberRoleCommand, RevokeApiKeyCommand,
-    SetMemberRolesCommand, UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch,
-    UpdateOrganizationCommand, UpdateOrganizationPatch, UpdatePolicySetCommand,
-    UpdatePolicySetPatch, UpdateRoleCommand, UpdateRolePatch, ViewMode,
+    AcceptInvitationCommand, AddMemberDirectCommand, ApiKeyScopeType, AuditQueryInput,
+    CedarPolicyDocument, CreateApiKeyCommand, CreateOrganizationCommand, CreatePolicySetCommand,
+    CreateRoleCommand, DeleteRoleCommand, InviteMemberCommand, JoinByCodeCommand, JoinCode,
+    JoinMechanism, JoinOrganizationCommand, OrganizationApplication, OrganizationApplicationError,
+    OrganizationCache, OrganizationType, PolicySetStatus, PolicySetType, RemoveMemberCommand,
+    RevokeApiKeyCommand, SetMemberRolesCommand, UpdateConsolePreferenceCommand,
+    UpdateConsolePreferencePatch, UpdateOrganizationCommand, UpdateOrganizationPatch,
+    UpdatePolicySetCommand, UpdatePolicySetPatch, ViewMode,
 };
 use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator};
@@ -416,47 +415,13 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             display_name: Some("Application Contract Custom".into()),
             description: Some("native RBAC contract".into()),
             permission_ids: vec![permission.id],
-            is_default_for_new_members: false,
+            is_default_for_new_members: true,
             now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("role creation must commit");
     assert_eq!(custom_role.value.permissions, vec![permission]);
-    let custom_role = application
-        .update_role(UpdateRoleCommand {
-            role_id: custom_role.value.id,
-            organization_id,
-            updated_by: "application-owner".into(),
-            patch: UpdateRolePatch {
-                display_name: Some("Updated Contract Custom".into()),
-                is_default_for_new_members: Some(true),
-                ..UpdateRolePatch::default()
-            },
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("role update must commit");
     assert!(custom_role.value.is_default_for_new_members);
-    application
-        .add_member_role(AddMemberRoleCommand {
-            member_id: provisioned.value.id,
-            organization_id,
-            role_id: custom_role.value.id,
-            updated_by: "application-owner".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("role assignment must commit");
-    application
-        .remove_member_role(RemoveMemberRoleCommand {
-            member_id: provisioned.value.id,
-            organization_id,
-            role_id: custom_role.value.id,
-            updated_by: "application-owner".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("role removal must commit");
     application
         .delete_role(DeleteRoleCommand {
             role_id: custom_role.value.id,

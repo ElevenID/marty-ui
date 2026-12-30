@@ -98,8 +98,7 @@ pub use preferences::{
 };
 pub use rbac_http::*;
 pub use roles::{
-    resolve_replacement_role, AddMemberRoleCommand, CreateRoleCommand, CreateScimGroupCommand,
-    DeleteRoleCommand, RemoveMemberRoleCommand, UpdateRoleCommand, UpdateRolePatch,
+    resolve_replacement_role, CreateRoleCommand, CreateScimGroupCommand, DeleteRoleCommand,
     UpdateScimGroupCommand,
 };
 pub use runtime::*;
