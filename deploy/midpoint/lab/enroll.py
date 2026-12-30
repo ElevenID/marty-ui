@@ -67,11 +67,11 @@ def register(admin, native):
             def enter(field, value):
                 # Wicket replaces the field after validation. Wait for the
                 # response before continuing to the next input.
-                with page.expect_response(lambda r: r.request.resource_type == "xhr") as update:
-                    field.fill(value)
+                with page.expect_event("requestfinished", predicate=lambda r: r.resource_type == "xhr"):
+                    field.press_sequentially(value, delay=55)
                     field.press("Tab")
-                check(update.value.ok and not update.value.finished(), "field validation failed")
                 page.wait_for_load_state("networkidle")
+                check(field.input_value() == value, "field value did not survive validation")
 
             names = page.locator('input[type="text"][aria-label]:visible')
             enter(names.first, "River")
@@ -82,9 +82,20 @@ def register(admin, native):
             fields.first.wait_for()
             for field in fields.all():
                 enter(field, password)
+            stage = "registration action"
+            with page.expect_event("requestfinished", predicate=lambda r: r.resource_type == "xhr"):
+                page.locator('form .btn-primary.login-panel-control:visible').click()
             stage = "submission"
-            page.locator('form .btn-primary.login-panel-control:visible').click()
-            fields.first.wait_for(state="hidden")
+            try:
+                fields.first.wait_for(state="hidden")
+            except Exception:
+                body = page.locator("body").inner_text().lower()
+                print("Registration status", page.locator('[aria-invalid=true]').count(),
+                      [label for label in ("invalid", "required", "error", "blocked", "try again",
+                       "failed", "already", "too", "policy", "match", "characters", "please", "spam",
+                       "required", "example.org", "wrong", "missing", "configuration", "wait", "later",
+                       "success", "check", "incorrect", "contact", "unique", "security", "forbidden") if label in body])
+                raise
             name, link = delivery()
 
         stage = "account lookup"
