@@ -1728,13 +1728,6 @@
       ]
     },
     {
-      "source": "ui/src/components/console/dashboard/TeamSnapshotPanel.jsx",
-      "path": "ui/src/components/console/dashboard/TeamSnapshotPanel.jsx",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
       "source": "ui/src/components/console/dashboard/index.js",
       "path": "ui/src/components/console/dashboard/index.js",
       "roles": [
@@ -2073,6 +2066,13 @@
     {
       "source": "ui/src/components/console/org/MembershipRequestsPage.jsx",
       "path": "ui/src/components/console/org/MembershipRequestsPage.jsx",
+      "roles": [
+        "application-or-shared-source"
+      ]
+    },
+    {
+      "source": "ui/src/components/console/org/NativeLifecycleConsole.jsx",
+      "path": "ui/src/components/console/org/NativeLifecycleConsole.jsx",
       "roles": [
         "application-or-shared-source"
       ]
@@ -3821,13 +3821,6 @@
       ]
     },
     {
-      "source": "ui/src/services/membershipApi.js",
-      "path": "ui/src/services/membershipApi.js",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
       "source": "ui/src/services/notificationEvents.js",
       "path": "ui/src/services/notificationEvents.js",
       "roles": [
@@ -3949,13 +3942,6 @@
     {
       "source": "ui/src/services/subscriptionsApi.jsx",
       "path": "ui/src/services/subscriptionsApi.jsx",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
-      "source": "ui/src/services/teamApi.js",
-      "path": "ui/src/services/teamApi.js",
       "roles": [
         "application-or-shared-source"
       ]
@@ -4937,10 +4923,6 @@
       "role": "unselected-test"
     },
     {
-      "source": "ui/src/components/console/org/MembershipRequestsPage.test.tsx",
-      "role": "unselected-test"
-    },
-    {
       "source": "ui/src/components/console/org/NotificationsPage.test.tsx",
       "role": "unselected-test"
     },
@@ -4958,18 +4940,6 @@
     },
     {
       "source": "ui/src/components/console/org/OrganizationSettingsPage.test.tsx",
-      "role": "unselected-test"
-    },
-    {
-      "source": "ui/src/components/console/org/RequestReviewPages.test.tsx",
-      "role": "unselected-test"
-    },
-    {
-      "source": "ui/src/components/console/org/RoleEscalationRequestsPage.test.tsx",
-      "role": "unselected-test"
-    },
-    {
-      "source": "ui/src/components/console/org/RolesPage.test.tsx",
       "role": "unselected-test"
     },
     {
@@ -5445,10 +5415,6 @@
       "role": "unselected-test"
     },
     {
-      "source": "ui/src/services/__tests__/membershipApi.test.ts",
-      "role": "unselected-test"
-    },
-    {
       "source": "ui/src/services/__tests__/notificationsApi.test.ts",
       "role": "unselected-test"
     },
@@ -5506,10 +5472,6 @@
     },
     {
       "source": "ui/src/services/__tests__/subscriptionsApi.test.ts",
-      "role": "unselected-test"
-    },
-    {
-      "source": "ui/src/services/__tests__/teamApi.test.ts",
       "role": "unselected-test"
     },
     {
@@ -5613,7 +5575,7 @@
     "shared_contracts": [
       "contracts/organization-domain-behavior.json"
     ],
-    "assertions": 434
+    "assertions": 433
   },
   "public_files": [
     ".well-known/ai-plugin.json",

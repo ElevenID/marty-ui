@@ -1,7 +1,7 @@
-import { getMidpointConsoleUrl, isMidpointOrganization, isWebSectionEnabled } from '../../utils/runtimeConfig';
+import { isWebSectionEnabled } from '../../utils/runtimeConfig';
 import WebSectionUnavailable from '../../components/WebSectionUnavailable';
 import { Navigate, Route, Routes, useLocation } from 'react-router';
-import { Alert, Box, Button, CircularProgress, Typography } from '@mui/material';
+import { Alert, Box, CircularProgress, Typography } from '@mui/material';
 
 import { get } from '../../services/api';
 import ProtectedRoute, { ApplicantConsoleRoute, OrgConsoleRoute } from '../../components/ProtectedRoute';
@@ -117,33 +117,6 @@ function OperatorRoute({ action = 'view', children }) {
     return <Alert severity="error">You do not have permission to {action === 'create' ? 'configure' : 'view'} key management for this organization.</Alert>;
   }
   return children;
-}
-
-// Only the selected organization bypasses local editors and their data loaders.
-function DirectoryRoute({ resource, children }) {
-  const { activeOrgId } = useConsole();
-  return isMidpointOrganization(activeOrgId) ? <MidpointHandoff resource={resource} /> : children;
-}
-
-function MidpointHandoff({ resource }) {
-  const { isAuthenticated } = useAuth();
-  const { can, isLoading, error, refresh } = usePermissions();
-  if (!isAuthenticated) return <Alert severity="warning">Sign in to continue.</Alert>;
-  if (isLoading) return <GuardLoadingState message="Checking organization permissions..." />;
-  if (error) return <ErrorState error={error} onRetry={refresh} variant="compact" />;
-  if (!can(resource, 'view')) return <Alert severity="error">Access denied for this organization.</Alert>;
-
-  const url = getMidpointConsoleUrl();
-  if (!url) return <Alert severity="warning">The midPoint console is unavailable for this organization.</Alert>;
-  return (
-    <Box>
-      <Typography variant="h5" component="h1" gutterBottom>Organization management</Typography>
-      <Typography sx={{ mb: 2 }}>
-        Sign in to midPoint and select your organization to manage members, roles and requests.
-      </Typography>
-      <Button href={url} target="_blank" rel="noopener noreferrer" variant="contained">Open midPoint</Button>
-    </Box>
-  );
 }
 
 function resolveConsoleHomePath({ mode, activeOrgId, memberships, isOrgBootstrapRequired }) {
@@ -286,11 +259,11 @@ function ConsoleRoutes() {
         <Route path="settings" element={<OrganizationSettingsPage />} />
         <Route path="api-keys" element={<ApiKeysPage />} />
         <Route path="webhooks" element={<WebhooksPage />} />
-        <Route path="team" element={<DirectoryRoute resource="team"><TeamPage /></DirectoryRoute>} />
-        <Route path="roles" element={<DirectoryRoute resource="role"><RolesPage /></DirectoryRoute>} />
+        <Route path="team" element={<TeamPage />} />
+        <Route path="roles" element={<RolesPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
-        <Route path="membership-requests" element={<DirectoryRoute resource="team"><MembershipRequestsPage /></DirectoryRoute>} />
-        <Route path="role-requests" element={<DirectoryRoute resource="role"><RoleEscalationRequestsPage /></DirectoryRoute>} />
+        <Route path="membership-requests" element={<MembershipRequestsPage />} />
+        <Route path="role-requests" element={<RoleEscalationRequestsPage />} />
         <Route path="audit" element={<AuditPage />} />
         {renderCommerceConsoleRoutes({ get })}
       </Route>

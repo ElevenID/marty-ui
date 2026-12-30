@@ -1,10 +1,9 @@
 # midPoint organization lifecycle migration
 
-The [pilot](https://github.com/ElevenID/marty-ui/pull/2443) is opt-in.
-Use a disposable installation only. The separate
-[console retirement](https://github.com/ElevenID/marty-ui/pull/2444)
-removes the local editors once all organizations can use native governance.
-Leave beta and production on the local directory and existing login.
+This is the [final console replacement](https://github.com/ElevenID/marty-ui/pull/2444).
+Use only in a disposable installation. It removes the fallback editors
+retained in the [merged pilot](https://github.com/ElevenID/marty-ui/pull/2443).
+Production rollout requires the remaining checks below.
 
 ## Ownership
 
@@ -29,19 +28,17 @@ controlled break-glass recovery distinct from user login.
 
 ## Team and role management
 
-For a disposable UI, set `midpointOrganizationId` to the exact organization
-UUID configured in the service and `midpointConsoleOrigin` to a dedicated
-HTTPS origin in `window.__MARTY_RUNTIME_CONFIG__`. The Team, Roles,
-Membership Requests and Role Requests routes select the native handoff
-before mounting local editors. Organizations outside this scope keep the
-existing screens. An origin by itself does not change any routes.
+Team, Roles, the dashboard shortcuts and both request review bookmarks
+share one native console handoff. The former editors, roster polling and
+management clients are removed. The Marty routes still require the
+corresponding organization-scoped `team:view` or `role:view` permission.
+Native model and work-item authorization apply independently.
 
-The handoff requires the corresponding `team:view` or `role:view`
-permission. Missing, invalid and same-origin destinations leave the pilot
-without a link. The fixed `/midpoint/` URL carries no query, fragment,
-tenant selection or credentials. MidPoint checks its own permissions.
-These two public settings select the UI only. The Organization service
-enforces the directory scope independently.
+For a disposable UI, set `midpointConsoleOrigin` to a dedicated HTTPS origin.
+The handoff opens the fixed `/midpoint/` path. It never forwards a token,
+tenant identifier or query string. Missing, invalid and same-origin
+configuration disable the link. This setting is independent of the server
+pilot. Leave deployed runtime configuration unchanged until rollout.
 
 Before integrating [managed login](https://github.com/ElevenID/marty-ui/pull/2253),
 keep the provider return to `/console/org/team` separate from the handoff.

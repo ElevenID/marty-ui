@@ -86,7 +86,6 @@ const emptyDashboardData = {
   flows: [],
   apiKeys: [],
   systemHealth: { gateway: 'healthy', issuer: 'healthy', verifier: 'healthy' },
-  teamData: { members: [], pendingInvites: [], roleDistribution: { admin: 0, developer: 0, operator: 0 } },
   runtimeStatus: { canIssue: false, canVerify: false, issuerKeysValid: false, issuerActive: false, deploymentActive: false, policyReachable: false },
   criticalEvents: [],
   environment: 'development',
@@ -120,7 +119,6 @@ const partialDashboardData = {
   flows: [],
   apiKeys: [],
   systemHealth: { gateway: 'healthy', issuer: 'healthy', verifier: 'healthy' },
-  teamData: { members: [{ id: 'u1', name: 'Admin', role: 'admin' }], pendingInvites: [], roleDistribution: { admin: 1, developer: 0, operator: 0 } },
   runtimeStatus: { canIssue: false, canVerify: false, issuerKeysValid: false, issuerActive: false, deploymentActive: false, policyReachable: false },
   criticalEvents: [],
   environment: 'development',
@@ -154,17 +152,6 @@ const fullDashboardData = {
   flows: [{ id: 1, name: 'Verify Flow', status: 'active', trust_profile_id: 1, presentation_policy_id: 1 }],
   apiKeys: [{ id: 'key_1', name: 'Prod Key', status: 'active' }],
   systemHealth: { gateway: 'healthy', issuer: 'healthy', verifier: 'healthy' },
-  teamData: {
-    members: [
-      { id: 'u1', name: 'Admin User', role: 'admin', status: 'online' },
-      { id: 'u2', name: 'Dev User', role: 'developer', status: 'online' },
-      { id: 'u3', name: 'Dev User 2', role: 'developer', status: 'offline' },
-      { id: 'u4', name: 'Operator', role: 'operator', status: 'online' },
-      { id: 'u5', name: 'Operator 2', role: 'operator', status: 'offline' },
-    ],
-    pendingInvites: [],
-    roleDistribution: { admin: 1, developer: 2, operator: 2 },
-  },
   runtimeStatus: { canIssue: true, canVerify: true, issuerKeysValid: true, issuerActive: true, deploymentActive: true, policyReachable: true, lastIssuance: new Date().toISOString(), lastVerification: new Date().toISOString() },
   criticalEvents: [],
   environment: 'development',
@@ -378,11 +365,6 @@ describe('ConsoleDashboard', () => {
       expect(screen.getByText(/Next Step/i)).toBeInTheDocument()
     })
 
-    it('should show team panel with no members', () => {
-      render(<ConsoleDashboard />)
-      expect(screen.getByText(/No team members yet/i)).toBeInTheDocument()
-    })
-
     it('should show system status', () => {
       render(<ConsoleDashboard />)
       expect(screen.getByRole('heading', { name: /System Status/i })).toBeInTheDocument()
@@ -413,11 +395,6 @@ describe('ConsoleDashboard', () => {
     it('does not treat legacy artifact metadata as a public template blocker', () => {
       render(<ConsoleDashboard />)
       expect(screen.queryByText(/Blocking Issues/i)).not.toBeInTheDocument()
-    })
-
-    it('should show team with one member', () => {
-      render(<ConsoleDashboard />)
-      expect(screen.getByText(/1 member\b/)).toBeInTheDocument()
     })
   })
 
@@ -726,17 +703,16 @@ describe('ConsoleDashboard', () => {
     })
   })
 
-  describe('Team Snapshot', () => {
-    it('should display team member count', () => {
+  describe('native organization administration links', () => {
+    it.each([
+      ['team', 'Team', '/console/org/team', 'Roles'],
+      ['role', 'Roles', '/console/org/roles', 'Team'],
+    ])('only shows the link allowed by %s:view', (resource, name, path, denied) => {
+      mockGrants = new Set([resource + ':view'])
       render(<ConsoleDashboard />)
-      expect(screen.getByText(/5 members/i)).toBeInTheDocument()
-    })
-
-    it('should show role distribution', () => {
-      render(<ConsoleDashboard />)
-      // Role labels appear in team panel alongside welcome message
-      expect(screen.getAllByText(/Admin/i).length).toBeGreaterThanOrEqual(1)
-      expect(screen.getAllByText(/Developer/i).length).toBeGreaterThanOrEqual(1)
+      expect(screen.getByRole('link', { name })).toHaveAttribute('href', path)
+      expect(screen.queryByRole('link', { name: denied })).not.toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: /invite/i })).not.toBeInTheDocument()
     })
   })
 

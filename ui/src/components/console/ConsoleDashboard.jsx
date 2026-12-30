@@ -40,7 +40,6 @@ import { RecentActivityPanel } from './dashboard/RecentActivityPanel';
 import { OrganizationHealthPanel } from './dashboard/OrganizationHealthPanel';
 import { RuntimeReadinessPanel } from './dashboard/RuntimeReadinessPanel';
 import { CriticalEventsPanel } from './dashboard/CriticalEventsPanel';
-import { TeamSnapshotPanel } from './dashboard/TeamSnapshotPanel';
 import { ApplicantStatsCard } from './dashboard/ApplicantStatsCard';
 import { DeveloperQuickStartPanel } from './dashboard/DeveloperQuickStartPanel';
 import { EnvironmentWarningBanner, EnvironmentContext } from './dashboard/EnvironmentBadge';
@@ -412,7 +411,7 @@ function ConsoleDashboardContent() {
     .filter(Boolean).join(', ');
   const welcomeName = user?.name?.trim()
     || [user?.given_name, user?.family_name].filter(Boolean).join(' ');
-  const limitedAccess = !access.setupOverview || !access.applicantStats || !access.criticalEvents || !access.teamData;
+  const limitedAccess = !access.setupOverview || !access.applicantStats || !access.criticalEvents;
 
   return (
     <Box data-testid="console.dashboard.page">
@@ -433,6 +432,13 @@ function ConsoleDashboardContent() {
           />
         </Box>
       </Box>
+
+      {(access.teamConsole || access.roleConsole) && (
+        <Box sx={{ display: 'flex', gap: 1, mb: 3 }}>
+          {access.teamConsole && <Button component={Link} to="/console/org/team">Team</Button>}
+          {access.roleConsole && <Button component={Link} to="/console/org/roles">Roles</Button>}
+        </Box>
+      )}
 
       {limitedAccess && (
         <Alert severity="info" sx={{ mb: 3 }}>
@@ -521,13 +527,6 @@ function ConsoleDashboardContent() {
           <IssuanceDashboardWidget compact={false} />
         </Box>
       )}
-
-      {/* Team Snapshot */}
-      {access.teamData && <TeamSnapshotPanel
-        teamData={data.teamData}
-        error={dashboardErrors.teamData}
-        onRetry={refetch}
-      />}
 
       {/* Blocking Issues */}
       {access.setupOverview && <BlockingIssuesPanel blockers={blockers} />}

@@ -246,10 +246,6 @@ export const dashboardScenarios = {
       redis: 'healthy',
     },
     criticalEvents: [],
-    teamData: {
-      totalMembers: 1,
-      onlineMembers: 1,
-    },
     environment: 'development',
   },
   partiallyConfigured: {
@@ -276,10 +272,6 @@ export const dashboardScenarios = {
       redis: 'healthy',
     },
     criticalEvents: [],
-    teamData: {
-      totalMembers: 3,
-      onlineMembers: 2,
-    },
     environment: 'development',
   },
   fullyReady: {
@@ -314,10 +306,6 @@ export const dashboardScenarios = {
         timestamp: new Date().toISOString(),
       },
     ],
-    teamData: {
-      totalMembers: 5,
-      onlineMembers: 3,
-    },
     environment: 'production',
   },
 }

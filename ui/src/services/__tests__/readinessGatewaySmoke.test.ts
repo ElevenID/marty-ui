@@ -6,7 +6,6 @@ import {
   getOrganizationIntegrationInfo,
   getOrganizationEnvironment,
   getRuntimeStatus,
-  getTeamSnapshot,
   updateOrganizationEnvironment,
 } from '../dashboardApi'
 import {
@@ -33,14 +32,6 @@ describe('readiness gateway smoke', () => {
     const requestedOrgIds: string[] = []
 
     server.use(
-      http.get('*/v1/organizations/:orgId/team/snapshot', ({ params }) => {
-        requestedOrgIds.push(params.orgId as string)
-        return HttpResponse.json({
-          members: [{ id: 'member_1', role: 'admin' }],
-          pending_invites: [{ id: 'invite_1' }],
-          role_distribution: { admin: 1, developer: 2, operator: 1 },
-        })
-      }),
       http.get('*/v1/organizations/:orgId/runtime/status', ({ params }) => {
         requestedOrgIds.push(params.orgId as string)
         return HttpResponse.json({
@@ -60,18 +51,12 @@ describe('readiness gateway smoke', () => {
       })
     )
 
-    const [teamSnapshot, runtimeStatus, environment] = await Promise.all([
-      getTeamSnapshot('org_live'),
+    const [runtimeStatus, environment] = await Promise.all([
       getRuntimeStatus('org_live'),
       getOrganizationEnvironment('org_live'),
     ])
 
-    expect(requestedOrgIds).toEqual(['org_live', 'org_live', 'org_live'])
-    expect(teamSnapshot).toEqual({
-      members: [{ id: 'member_1', role: 'admin' }],
-      pendingInvites: [{ id: 'invite_1' }],
-      roleDistribution: { admin: 1, developer: 2, operator: 1 },
-    })
+    expect(requestedOrgIds).toEqual(['org_live', 'org_live'])
     expect(runtimeStatus).toEqual({
       canIssue: true,
       canVerify: true,
@@ -141,15 +126,11 @@ describe('readiness gateway smoke', () => {
 
   it('rejects incomplete dashboard gateway responses instead of inventing successful zero states', async () => {
     server.use(
-      http.get('*/v1/organizations/:orgId/team/snapshot', () => HttpResponse.json({})),
       http.get('*/v1/organizations/:orgId/runtime/status', () => HttpResponse.json({})),
       http.get('*/v1/organizations/:orgId/environment', () => HttpResponse.json({})),
       http.get('*/v1/organizations/:orgId/dashboard/applicant-stats', () => HttpResponse.json({}))
     )
 
-    await expect(getTeamSnapshot('org_live')).rejects.toMatchObject({
-      code: 'DASHBOARD_PAYLOAD_INCOMPLETE',
-    })
     await expect(getRuntimeStatus('org_live')).rejects.toMatchObject({
       code: 'DASHBOARD_PAYLOAD_INCOMPLETE',
     })

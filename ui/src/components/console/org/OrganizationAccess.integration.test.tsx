@@ -9,14 +9,12 @@ import SidebarNavigation from '../../navigation/SidebarNavigation';
 import TeamPage from './TeamPage';
 import RolesPage from './RolesPage';
 import MembershipRequestsPage from './MembershipRequestsPage';
+import RoleEscalationRequestsPage from './RoleEscalationRequestsPage';
 import OrganizationSettingsPage from './OrganizationSettingsPage';
 
 const api = vi.hoisted(() => ({
   getPreferences: vi.fn(), updatePreferences: vi.fn(), getMyOrganizations: vi.fn(),
-  getMyPermissions: vi.fn(), listRoles: vi.fn(), listPermissions: vi.fn(), setMemberRoles: vi.fn(),
-  createRole: vi.fn(), updateRole: vi.fn(), deleteRole: vi.fn(),
-  listMembers: vi.fn(), inviteMember: vi.fn(), removeMember: vi.fn(),
-  getPendingRequests: vi.fn(), approveMembershipRequest: vi.fn(),
+  getMyPermissions: vi.fn(),
   loadOrgSettings: vi.fn(), saveOrgSettings: vi.fn(), showNotification: vi.fn(),
 }));
 const layout = vi.hoisted(() => ({ mobile: false }));
@@ -28,16 +26,7 @@ vi.mock('../../../services/preferencesApi', () => ({
   getPreferences: api.getPreferences, updatePreferences: api.updatePreferences,
 }));
 vi.mock('../../../services/organizationsApi', () => ({ getMyOrganizations: api.getMyOrganizations }));
-vi.mock('../../../services/rbacApi', () => ({
-  getMyPermissions: api.getMyPermissions, listRoles: api.listRoles, listPermissions: api.listPermissions,
-  setMemberRoles: api.setMemberRoles, createRole: api.createRole, updateRole: api.updateRole, deleteRole: api.deleteRole,
-}));
-vi.mock('../../../services/teamApi', () => ({ default: {
-  listMembers: api.listMembers, inviteMember: api.inviteMember, removeMember: api.removeMember,
-} }));
-vi.mock('../../../services/membershipApi', () => ({
-  getPendingRequests: api.getPendingRequests, approveMembershipRequest: api.approveMembershipRequest,
-}));
+vi.mock('../../../services/rbacApi', () => ({ getMyPermissions: api.getMyPermissions }));
 vi.mock('../../../application/orgSettings', () => ({
   loadOrgSettings: api.loadOrgSettings, saveOrgSettings: api.saveOrgSettings,
 }));
@@ -53,16 +42,13 @@ const organization = {
   membership: { status: 'active', roles: [{ id: 'role-admin', name: 'admin' }], has_org_console_access: true },
 };
 const otherOrganization = { ...organization, id: 'org-b', name: 'other-name', display_name: 'Other organization' };
-const currentMember = {
-  id: 'member-a', organization_id: 'org-a', user_id: 'user-a', email: 'current@example.invalid',
-  status: 'active', roles: organization.membership.roles, is_owner: false,
-};
+const currentEmail = 'current@example.invalid';
 const profile = {
   name: organization.name, displayName: organization.display_name, description: '',
   website: '', contactEmail: '', contactPhone: '', visibility: 'PRIVATE', joinMechanism: 'invite', requiresApproval: true,
 };
 const auth = {
-  user: { user_id: 'user-a', email: currentMember.email, roles: ['admin'], organizations: [organization, otherOrganization] },
+  user: { user_id: 'user-a', email: currentEmail, roles: ['admin'], organizations: [organization, otherOrganization] },
   isAuthenticated: true, isLoading: false, isVendor: true, isApplicant: false,
   isAdministrator: false, organizationId: organization.id, organizationName: organization.display_name,
   hasCapability: () => true,
@@ -75,7 +61,7 @@ function ContextProbe({ controls = false }: { controls?: boolean }) {
     <output data-testid="selected-org">{context.activeOrgId || ''}</output>
     <output data-testid="memberships">{JSON.stringify(context.memberships)}</output>
     <output data-testid="location">{location.pathname}</output>
-    {controls && <button onClick={() => context.setActiveOrgId(otherOrganization.id, null, { navigate: false })}>Switch organization</button>}
+    {controls && <><button onClick={() => context.setActiveOrgId(otherOrganization.id, null, { navigate: false })}>Switch organization</button><button onClick={() => context.reconcileMembershipRemoval(organization.id)}>Observe membership removal</button></>}
   </>;
 }
 
@@ -94,6 +80,7 @@ function App({ shell = false, navigation = false, controls = false, authState = 
         <Route path="/console/org/team" element={<TeamPage />} />
         <Route path="/console/org/roles" element={<RolesPage />} />
         <Route path="/console/org/membership-requests" element={<MembershipRequestsPage />} />
+        <Route path="/console/org/role-requests" element={<RoleEscalationRequestsPage />} />
         <Route path="/console/org/settings" element={<OrganizationSettingsPage />} />
         <Route path="/console/org/setup" element={<h1>Choose an organization</h1>} />
         <Route path="/console/organizations" element={<h1>Organizations</h1>} />
@@ -107,8 +94,9 @@ describe('organization mutations and permission recovery with real console state
     vi.clearAllMocks();
     Object.values(api).forEach(mock => mock.mockReset());
     window.localStorage.clear();
+    (window as any).__MARTY_RUNTIME_CONFIG__ = { midpointConsoleOrigin: 'https://identity.example.test' };
     layout.mobile = false;
-    vi.stubGlobal('confirm', vi.fn(() => true));
+    vi.stubGlobal('fetch', vi.fn());
     api.getPreferences.mockResolvedValue({ last_view_mode: 'org', last_active_org_id: organization.id });
     api.updatePreferences.mockResolvedValue({});
     api.getMyOrganizations.mockResolvedValue([organization, otherOrganization]);
@@ -116,85 +104,35 @@ describe('organization mutations and permission recovery with real console state
       permissions: ['team:view', 'team:manage', 'role:view', 'role:assign', 'organization:view', 'organization:edit'],
       roles: organization.membership.roles,
     });
-    api.listRoles.mockResolvedValue({ roles: [] });
-    api.listPermissions.mockResolvedValue([]);
-    api.listMembers.mockResolvedValue([currentMember]);
-    api.removeMember.mockResolvedValue({ success: true });
-    api.getPendingRequests.mockResolvedValue({ requests: [{ ...currentMember, status: 'pending' }] });
     api.loadOrgSettings.mockResolvedValue({ org: profile, error: null });
     api.saveOrgSettings.mockResolvedValue({ org: { ...profile, name: 'updated-name', displayName: 'Updated organization' }, error: null });
   });
-  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); delete (window as any).__MARTY_RUNTIME_CONFIG__; });
 
-  it.each(['team', 'membership-requests', 'roles'])('offers retry after a %s permission transport failure without fetching protected inventory', async route => {
+  it('retries a permission failure without fetching protected inventory', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     api.getMyPermissions.mockRejectedValue(new Error('Permissions temporarily unavailable'));
-    if (route === 'roles') api.listRoles.mockResolvedValue({ roles: [{
-      id: 'role-recovery', organization_id: organization.id, name: 'recovery', display_name: 'Recovery role', permissions: [],
-    }] });
-    const { user } = renderWithRouter(<App />, { initialEntries: [`/console/org/${route}`] });
-    expect((await screen.findAllByText('Permissions temporarily unavailable')).length).toBeGreaterThan(0);
-    expect(screen.queryByText(/You do not have permission to view/)).not.toBeInTheDocument();
-    expect(api.listMembers).not.toHaveBeenCalled();
-    expect(api.getPendingRequests).not.toHaveBeenCalled();
-    expect(api.listRoles).not.toHaveBeenCalled();
-    expect(api.listPermissions).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    const { user } = renderWithRouter(<App />, { initialEntries: ['/console/org/team'] });
+    await screen.findByText('Permissions temporarily unavailable');
     let finishRetry!: (value: { permissions: string[]; roles: any[] }) => void;
     api.getMyPermissions.mockReturnValue(new Promise(resolve => { finishRetry = resolve; }));
     const permissionReads = api.getMyPermissions.mock.calls.length;
     await user.click(screen.getByRole('button', { name: /Retry/i }));
     expect(api.getMyPermissions).toHaveBeenCalledTimes(permissionReads + 1);
-    expect(api.listMembers).not.toHaveBeenCalled();
-    expect(api.getPendingRequests).not.toHaveBeenCalled();
-    expect(api.listRoles).not.toHaveBeenCalled();
-    expect(api.listPermissions).not.toHaveBeenCalled();
-    expect(screen.queryByText(currentMember.email)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Retry/i })).not.toBeInTheDocument();
-    await act(async () => finishRetry({ permissions: [route === 'roles' ? 'role:view' : 'team:view'], roles: [] }));
-    expect((await screen.findAllByText(route === 'roles' ? 'Recovery role' : currentMember.email)).length).toBeGreaterThan(0);
-    expect(screen.queryByText('Permissions temporarily unavailable')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Open midPoint' })).not.toBeInTheDocument();
+    await act(async () => finishRetry({ permissions: ['team:view'], roles: [] }));
+    expect(await screen.findByRole('link', { name: 'Open midPoint' })).toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { route: 'team', denial: '403' },
-    { route: 'team', denial: 'empty grants' },
-    { route: 'membership-requests', denial: '403' },
-    { route: 'membership-requests', denial: 'empty grants' },
-    { route: 'roles', denial: '403' },
-    { route: 'roles', denial: 'empty grants' },
-  ])('keeps a confirmed $route permission denial ($denial) distinct from a load failure', async ({ route, denial }) => {
+  it.each(['403', 'wrong grant'])('refuses role access on %s without offering retry', async denial => {
     if (denial === '403') api.getMyPermissions.mockRejectedValue({ status: 403 });
-    else api.getMyPermissions.mockResolvedValue({ permissions: [], roles: [] });
-    renderWithRouter(<App />, { initialEntries: [`/console/org/${route}`] });
+    else api.getMyPermissions.mockResolvedValue({ permissions: ['team:view'], roles: [] });
+    renderWithRouter(<App />, { initialEntries: ['/console/org/roles'] });
     expect(await screen.findByText(/You do not have permission to view/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Retry/i })).not.toBeInTheDocument();
-    expect(api.listMembers).not.toHaveBeenCalled();
-    expect(api.getPendingRequests).not.toHaveBeenCalled();
-    expect(api.listRoles).not.toHaveBeenCalled();
-    expect(api.listPermissions).not.toHaveBeenCalled();
-  });
-
-  it('restores Invite from the page permission retry without leaving a separately failed gate behind', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    api.getMyPermissions.mockRejectedValue(new Error('Permissions temporarily unavailable'));
-    const { user } = renderWithRouter(<App />, { initialEntries: ['/console/org/team'] });
-    await screen.findByText('Permissions temporarily unavailable');
-    expect(screen.queryByRole('button', { name: 'Invite Member' })).not.toBeInTheDocument();
-    let finishRetry!: (value: { permissions: string[]; roles: any[] }) => void;
-    api.getMyPermissions.mockReturnValue(new Promise(resolve => { finishRetry = resolve; }));
-    await user.click(screen.getByRole('button', { name: /Retry/i }));
-    expect(screen.queryByRole('button', { name: 'Invite Member' })).not.toBeInTheDocument();
-    expect(api.listMembers).not.toHaveBeenCalled();
-    expect(api.listRoles).not.toHaveBeenCalled();
-    await act(async () => finishRetry({ permissions: ['team:view', 'team:invite', 'role:view'], roles: [] }));
-    const invite = await screen.findByRole('button', { name: 'Invite Member' });
-    await waitFor(() => expect(invite).toBeEnabled());
-    await user.click(invite);
-    expect(await screen.findByRole('dialog', { name: 'Invite Team Member' })).toBeInTheDocument();
-    expect(api.inviteMember).not.toHaveBeenCalled();
+    expect(screen.queryByRole('link', { name: 'Open midPoint' })).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each(['expanded', 'collapsed', 'mobile'])('recovers navigation permissions by keyboard in the %s layout without exposing unresolved links', async variant => {
@@ -249,21 +187,18 @@ describe('organization mutations and permission recovery with real console state
   });
 
   it('leaves the removed current membership immediately even if a subsequent inventory or preference request would fail', async () => {
-    const { user } = renderWithRouter(<App />, { initialEntries: ['/console/org/team'] });
-    const row = (await screen.findAllByText(currentMember.email))[0].closest('tr') as HTMLElement;
+    const { user } = renderWithRouter(<App controls />, { initialEntries: ['/console/org/team'] });
+    await screen.findByRole('link', { name: 'Open midPoint' });
     api.getMyOrganizations.mockRejectedValue(new Error('Inventory temporarily unavailable'));
     api.updatePreferences.mockRejectedValue(new Error('Preferences temporarily unavailable'));
-    api.listMembers.mockRejectedValue(Object.assign(new Error('Membership removed'), { status: 403 }));
-    await user.click(within(row).getByRole('button'));
-    await user.click(screen.getByRole('menuitem', { name: 'Remove Member' }));
+    await user.click(screen.getByRole('button', { name: 'Observe membership removal' }));
     expect(await screen.findByRole('heading', { name: 'Choose an organization' })).toBeInTheDocument();
     expect(screen.getByTestId('selected-org')).toBeEmptyDOMElement();
     expect(JSON.parse(screen.getByTestId('memberships').textContent!)).toEqual([otherOrganization]);
     expect(window.localStorage.getItem('activeOrgId')).toBeNull();
-    expect(api.removeMember).toHaveBeenCalledExactlyOnceWith(organization.id, currentMember.id);
-    expect(api.listMembers).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
     expect(api.getMyOrganizations).toHaveBeenCalledOnce();
-    expect(api.showNotification).toHaveBeenCalledExactlyOnceWith('Member removed from team', 'success');
+    // Native projection must ultimately invoke this same local reconciliation path.
   });
 
   it('reconciles saved names in the header and switcher while retaining the selected ID and membership roles', async () => {

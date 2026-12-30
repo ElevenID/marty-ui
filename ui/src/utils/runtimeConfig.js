@@ -117,11 +117,6 @@ export function isAdminImpersonationEnabled() {
   return import.meta.env.PROD !== true;
 }
 
-export function isMidpointOrganization(organizationId) {
-  const id = getWindowRuntimeConfig().midpointOrganizationId;
-  return typeof id === 'string' && id.trim() !== '' && id === organizationId;
-}
-
 /** Public deployment-owned origin; never take a destination from a route or query. */
 export function getMidpointConsoleUrl() {
   const value = getWindowRuntimeConfig().midpointConsoleOrigin;
