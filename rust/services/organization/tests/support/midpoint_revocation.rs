@@ -4,7 +4,7 @@ use marty_organization::{
     midpoint_mapping::MidpointMembershipMapping,
     midpoint_revocation::{MidpointRevocationError, StageMidpointRevocation},
     postgres::PostgresOrganizationStore,
-    AddMemberDirectCommand, CreateOrganizationCommand, ForwardedPrincipal, JoinMechanism,
+    CreateOrganizationCommand, CreateScimMemberCommand, ForwardedPrincipal, JoinMechanism,
     MemberStatus, OrganizationApplication, OrganizationCache, OrganizationType,
 };
 use mmf_data::MemoryCache;
@@ -60,10 +60,11 @@ async fn staged_revocation_is_atomic_idempotent_and_tenant_bound_when_configured
     let mut members = Vec::new();
     for organization_id in [a, b] {
         let member = application
-            .add_member_direct(AddMemberDirectCommand {
+            .create_scim_member(CreateScimMemberCommand {
                 organization_id,
                 user_id: principal.to_string(),
-                email: None,
+                email: format!("{principal}@example.invalid"),
+                active: true,
                 role_ids: None,
                 now: OffsetDateTime::now_utc(),
             })

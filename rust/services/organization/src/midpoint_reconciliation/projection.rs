@@ -145,7 +145,6 @@ impl OrganizationApplication {
             || ids.len() != count
             || ids.contains(&Uuid::nil())
             || self
-                .membership_policy
                 .marty_organization_id
                 .is_some_and(|id| ids.contains(&id))
             || self.midpoint_directory.is_some()
@@ -209,7 +208,6 @@ impl OrganizationApplication {
         }
         if let Some((ids, client)) = &self.midpoint_directory {
             if self
-                .membership_policy
                 .marty_organization_id
                 .is_some_and(|id| ids.contains(&id))
             {

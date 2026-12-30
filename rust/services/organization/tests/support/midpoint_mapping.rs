@@ -161,11 +161,12 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     use marty_organization::{
         midpoint_mapping::{MidpointBindings, MidpointRoleMapping},
         JoinCode, OrganizationApplication, OrganizationCache, OrganizationEnvironment, Permission,
-        Role, SetMemberRolesCommand,
+        RemoveMemberCommand, Role,
     };
     use mmf_data::MemoryCache;
     use serde_json::json;
-    use sqlx::{postgres::PgTransactionManager, TransactionManager};
+    use sqlx::postgres::PgTransactionManager;
+    use sqlx_core::transaction::TransactionManager;
     use std::{collections::BTreeSet, sync::Arc};
     use tokio::sync::RwLock;
 
@@ -424,11 +425,10 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let before = directory.get_member(b, member_b).await.unwrap().unwrap();
     assert_eq!(before.roles[0].id, role_b);
     assert!(directory
-        .set_member_roles(SetMemberRolesCommand {
+        .remove_member(RemoveMemberCommand {
             member_id: member_b,
             organization_id: b,
-            role_ids: vec![role_b],
-            updated_by: user_id.clone(),
+            removed_by: user_id.clone(),
             now,
         })
         .await
@@ -520,7 +520,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         .with_midpoint_directory(OrganizationEnvironment::Test, vec![a], observer())
         .unwrap();
     writer.outbox().migrate().await.unwrap();
-    PgTransactionManager::begin(&mut *pool.acquire().await.unwrap(), None)
+    PgTransactionManager::begin(&mut pool.acquire().await.unwrap(), None)
         .await
         .unwrap();
     bindings.memberships[0].remote_person = person;
@@ -591,7 +591,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     .unwrap();
     // Addition, role loss, role restoration, role loss and deactivation.
     assert_eq!(counts, (5, 5));
-    PgTransactionManager::rollback(&mut *pool.acquire().await.unwrap())
+    PgTransactionManager::rollback(&mut pool.acquire().await.unwrap())
         .await
         .unwrap();
     user.write().await["user"]["activation"]["effectiveStatus"] = json!("disabled");

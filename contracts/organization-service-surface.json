@@ -68,9 +68,6 @@
     "GetMember",
     "ResolveExternalOidcPrincipal",
     "RecordExternalOidcOwnershipEvidence",
-    "AddMember",
-    "UpdateMember",
-    "RemoveMember",
     "ListMembers",
     "ValidateApiKey",
     "GetMemberPermissions",
@@ -79,8 +76,7 @@
   "legacy_python_grpc_gap": [
     "CreateOrganization",
     "UpdateOrganization",
-    "ListOrganizations",
-    "RemoveMember"
+    "ListOrganizations"
   ],
   "required_domain_events": [
     "organization.created",

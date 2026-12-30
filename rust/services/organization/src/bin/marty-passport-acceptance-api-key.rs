@@ -15,7 +15,7 @@ use std::{
 use std::os::unix::fs::OpenOptionsExt;
 
 use marty_organization::{
-    postgres::PostgresOrganizationStore, AddMemberDirectCommand, ApiKey, ApiKeyScopeType,
+    postgres::PostgresOrganizationStore, ApiKey, ApiKeyScopeType,
     ApiKeyStatus, CreateApiKeyCommand, CreateOrganizationCommand, CreateRoleCommand,
     DeleteRoleCommand, JoinMechanism, MemberStatus, OrganizationApplication, OrganizationCache,
     OrganizationType, Permission, RemoveMemberCommand, RevokeApiKeyCommand, Role,
@@ -442,13 +442,7 @@ async fn issue_operator(
             return Err(Box::new(invalid("operator principal already exists")) as Box<dyn Error>);
         }
         let member = application
-            .add_member_direct(AddMemberDirectCommand {
-                organization_id: context.organization_id,
-                user_id: principal,
-                email: None,
-                role_ids: Some(vec![role.id]),
-                now,
-            })
+            .create_api_key_membership(context.organization_id, key.id, role.id, now)
             .await?
             .value;
         if member.status != MemberStatus::Active

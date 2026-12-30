@@ -85,15 +85,6 @@ pub struct UpdateOrganizationCommand {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SetMemberRolesCommand {
-    pub member_id: Uuid,
-    pub organization_id: Uuid,
-    pub role_ids: Vec<Uuid>,
-    pub updated_by: String,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApproveMemberCommand {
     pub organization_id: Uuid,
     pub member_id: Uuid,
@@ -107,15 +98,6 @@ pub struct RemoveMemberCommand {
     pub organization_id: Uuid,
     pub member_id: Uuid,
     pub removed_by: String,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AddMemberDirectCommand {
-    pub organization_id: Uuid,
-    pub user_id: String,
-    pub email: Option<String>,
-    pub role_ids: Option<Vec<Uuid>>,
     pub now: OffsetDateTime,
 }
 
@@ -179,37 +161,6 @@ pub struct JoinCodeEvaluation {
     pub state: JoinCodeState,
     pub message: &'static str,
     pub expired: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MembershipPolicy {
-    pub marty_organization_id: Option<Uuid>,
-    pub marty_admin_emails: BTreeSet<String>,
-}
-
-impl MembershipPolicy {
-    #[must_use]
-    pub fn new(
-        marty_organization_id: Option<Uuid>,
-        marty_admin_emails: impl IntoIterator<Item = String>,
-    ) -> Self {
-        Self {
-            marty_organization_id,
-            marty_admin_emails: marty_admin_emails
-                .into_iter()
-                .map(|email| email.trim().to_lowercase())
-                .filter(|email| !email.is_empty())
-                .collect(),
-        }
-    }
-
-    fn grants_marty_admin(&self, organization_id: Uuid, email: Option<&str>) -> bool {
-        self.marty_organization_id == Some(organization_id)
-            && email.is_some_and(|email| {
-                self.marty_admin_emails
-                    .contains(email.trim().to_lowercase().as_str())
-            })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -291,8 +242,6 @@ pub enum OrganizationApplicationError {
     MemberConflict(String),
     #[error("ORGANIZATION.APPLICATION_DEFAULT_ROLE_MISSING")]
     DefaultRoleMissing,
-    #[error("ORGANIZATION.APPLICATION_ADMIN_ROLE_MISSING")]
-    AdminRoleMissing,
     #[error("ORGANIZATION.APPLICATION_OWNER_ROLE_REQUIRED")]
     OwnerRoleRequired,
     #[error("ORGANIZATION.APPLICATION_OWNER_CANNOT_BE_REMOVED")]
@@ -334,7 +283,7 @@ pub struct OrganizationApplication {
     pub(crate) store: PostgresOrganizationStore,
     pub(crate) outbox: PostgresOutboxStore,
     pub(crate) cache: OrganizationCache,
-    pub(crate) membership_policy: MembershipPolicy,
+    pub(crate) marty_organization_id: Option<Uuid>,
     pub(crate) policy_validator: Option<Arc<CedarPolicyValidator>>,
     pub(crate) midpoint_directory: Option<(BTreeSet<Uuid>, Arc<crate::midpoint::MidpointClient>)>,
 }
@@ -350,15 +299,15 @@ impl OrganizationApplication {
             store,
             outbox,
             cache,
-            membership_policy: MembershipPolicy::default(),
+            marty_organization_id: None,
             policy_validator: None,
             midpoint_directory: None,
         })
     }
 
     #[must_use]
-    pub fn with_membership_policy(mut self, membership_policy: MembershipPolicy) -> Self {
-        self.membership_policy = membership_policy;
+    pub fn with_marty_organization(mut self, organization_id: Uuid) -> Self {
+        self.marty_organization_id = Some(organization_id);
         self
     }
 
@@ -634,61 +583,6 @@ impl OrganizationApplication {
         })
     }
 
-    pub async fn set_member_roles(
-        &self,
-        command: SetMemberRolesCommand,
-    ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_non_empty(&command.updated_by, "updated_by is required")?;
-        if command.role_ids.is_empty() {
-            return Err(OrganizationApplicationError::InvalidCommand(
-                "a member must have at least one role",
-            ));
-        }
-        let mut transaction = self.store.begin_transaction().await?;
-        let mut member = self
-            .scoped_member_for_update(&mut transaction, command.organization_id, command.member_id)
-            .await?;
-        let organization = self
-            .store
-            .organization_by_id_for_update_in_transaction(&mut transaction, command.organization_id)
-            .await?
-            .ok_or(OrganizationApplicationError::NotFound(
-                command.organization_id,
-            ))?;
-        let roles = self
-            .validated_roles_in_transaction(
-                &mut transaction,
-                command.organization_id,
-                &command.role_ids,
-            )
-            .await?;
-        if member.user_id == organization.owner_id && !roles.iter().any(|role| role.name == "owner")
-        {
-            return Err(OrganizationApplicationError::OwnerRoleRequired);
-        }
-        self.store
-            .set_member_roles_in_transaction(
-                &mut transaction,
-                member.id,
-                &roles.iter().map(|role| role.id).collect::<Vec<_>>(),
-            )
-            .await?;
-        member.roles = roles;
-        member.updated_at = command.now;
-        self.store
-            .save_member_in_transaction(&mut transaction, &member)
-            .await?;
-        transaction.commit().await.map_err(RepositoryError::from)?;
-        let warnings = self
-            .invalidate_member_after_commit(&member.user_id, member.organization_id)
-            .await;
-        Ok(MutationResult {
-            value: member,
-            warnings,
-        })
-    }
-
     pub async fn remove_member(
         &self,
         command: RemoveMemberCommand,
@@ -847,7 +741,9 @@ impl OrganizationApplication {
                 "userName already exists in this organization".into(),
             ));
         }
-        if !command.active && member.user_id == organization.owner_id {
+        if member.user_id == organization.owner_id
+            && (!command.active || command.user_id != member.user_id)
+        {
             return Err(OrganizationApplicationError::OwnerCannotBeRemoved);
         }
         let was_active = member.status == MemberStatus::Active;
@@ -860,6 +756,7 @@ impl OrganizationApplication {
                 command.role_ids.as_deref(),
             )
             .await?;
+        validate_owner_roles(&organization, &member.user_id, &roles)?;
         member.user_id = command.user_id;
         member.email = Some(command.email);
         member.status = if command.active {
@@ -943,112 +840,43 @@ impl OrganizationApplication {
         Ok(member)
     }
 
-    pub async fn add_member_direct(
+    /// The disposable passport operator is a service principal. Its ID and
+    /// single custom role must refer to existing objects in the same tenant.
+    pub async fn create_api_key_membership(
         &self,
-        command: AddMemberDirectCommand,
+        organization_id: Uuid,
+        key_id: Uuid,
+        role_id: Uuid,
+        now: OffsetDateTime,
     ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_non_empty(&command.user_id, "user_id is required")?;
-        if command
-            .email
-            .as_deref()
-            .is_some_and(|email| email.trim().is_empty())
-        {
-            return Err(OrganizationApplicationError::InvalidCommand(
-                "email must not be empty",
-            ));
-        }
+        self.require_local_directory(organization_id)?;
         let mut transaction = self.store.begin_transaction().await?;
-        let organization = self
-            .store
-            .organization_by_id_for_update_in_transaction(&mut transaction, command.organization_id)
+        self.store
+            .api_key_by_id_for_update_in_transaction(&mut transaction, key_id)
             .await?
-            .ok_or(OrganizationApplicationError::NotFound(
-                command.organization_id,
-            ))?;
-
-        if let Some(mut member) = self
+            .filter(|key| key.organization_id == organization_id && key.is_valid_at(now))
+            .ok_or(OrganizationApplicationError::ApiKeyNotFound(key_id))?;
+        let role = self
             .store
-            .member_by_user_and_organization_for_update_in_transaction(
-                &mut transaction,
-                &command.user_id,
-                command.organization_id,
-            )
+            .role_by_id_for_update_in_transaction(&mut transaction, role_id)
             .await?
-        {
-            let roles = self
-                .resolve_direct_roles_in_transaction(
-                    &mut transaction,
-                    command.organization_id,
-                    command.email.as_deref(),
-                    command.role_ids.as_deref(),
-                    &member.roles,
-                )
-                .await?;
-            validate_owner_roles(&organization, &member.user_id, &roles)?;
-            let changed = role_id_set(&roles) != role_id_set(&member.roles);
-            if changed {
-                let ids = roles.iter().map(|role| role.id).collect::<Vec<_>>();
-                self.store
-                    .set_member_roles_in_transaction(&mut transaction, member.id, &ids)
-                    .await?;
-                member.roles = roles;
-                member.updated_at = command.now;
-                self.store
-                    .save_member_in_transaction(&mut transaction, &member)
-                    .await?;
-            }
-            transaction.commit().await.map_err(RepositoryError::from)?;
-            let warnings = if changed {
-                self.invalidate_member_after_commit(&member.user_id, member.organization_id)
-                    .await
-            } else {
-                Vec::new()
-            };
-            return Ok(MutationResult {
-                value: member,
-                warnings,
-            });
-        }
-
-        if let Some(email) = command.email.as_deref() {
-            if self
-                .store
-                .member_by_email_and_organization_for_update_in_transaction(
-                    &mut transaction,
-                    email,
-                    command.organization_id,
-                )
-                .await?
-                .is_some()
-            {
-                return Err(OrganizationApplicationError::MemberConflict(
-                    "email already belongs to a membership".into(),
-                ));
-            }
-        }
-
+            .filter(|role| {
+                role.organization_id == organization_id
+                    && !role.is_system
+                    && !role.name.trim().eq_ignore_ascii_case("owner")
+            })
+            .ok_or(OrganizationApplicationError::RoleNotFound(role_id))?;
         let mut member = Member::create(
-            command.organization_id,
-            command.user_id,
-            command.email.clone(),
+            organization_id,
+            format!("api_key:{key_id}"),
+            None,
             MemberStatus::Active,
-            command.now,
+            now,
         );
-        let roles = self
-            .resolve_direct_roles_in_transaction(
-                &mut transaction,
-                command.organization_id,
-                command.email.as_deref(),
-                command.role_ids.as_deref(),
-                &[],
-            )
-            .await?;
-        validate_owner_roles(&organization, &member.user_id, &roles)?;
-        member.roles = roles;
+        member.roles.push(role);
         self.save_member_with_roles(&mut transaction, &member)
             .await?;
-        let event = member_added_event(&member, command.now)?;
+        let event = member_added_event(&member, now)?;
         let warnings = self
             .commit_member_event(transaction, &member, &event)
             .await?;
@@ -1297,47 +1125,6 @@ impl OrganizationApplication {
         }
     }
 
-    async fn resolve_direct_roles_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-        email: Option<&str>,
-        requested_role_ids: Option<&[Uuid]>,
-        current_roles: &[Role],
-    ) -> Result<Vec<Role>, OrganizationApplicationError> {
-        let requested_roles = match requested_role_ids.filter(|role_ids| !role_ids.is_empty()) {
-            Some(role_ids) => Some(
-                self.validated_roles_in_transaction(transaction, organization_id, role_ids)
-                    .await?,
-            ),
-            None => None,
-        };
-        let grants_marty_admin = self
-            .membership_policy
-            .grants_marty_admin(organization_id, email);
-        let admin_role = if grants_marty_admin {
-            Some(
-                self.store
-                    .role_by_name_in_transaction(transaction, organization_id, "admin")
-                    .await?
-                    .ok_or(OrganizationApplicationError::AdminRoleMissing)?,
-            )
-        } else {
-            None
-        };
-        let default_roles = self
-            .store
-            .default_roles_for_organization_in_transaction(transaction, organization_id)
-            .await?;
-        plan_direct_member_roles(
-            grants_marty_admin,
-            requested_roles.as_deref(),
-            current_roles,
-            admin_role.as_ref(),
-            &default_roles,
-        )
-    }
-
     pub(crate) async fn invalidate_member_after_commit(
         &self,
         user_id: &str,
@@ -1373,47 +1160,6 @@ impl OrganizationApplication {
             .await?;
         Ok(())
     }
-}
-
-pub fn plan_direct_member_roles(
-    grants_marty_admin: bool,
-    requested_roles: Option<&[Role]>,
-    current_roles: &[Role],
-    admin_role: Option<&Role>,
-    default_roles: &[Role],
-) -> Result<Vec<Role>, OrganizationApplicationError> {
-    let explicitly_requested = requested_roles.is_some_and(|roles| !roles.is_empty());
-    let mut resolved = requested_roles
-        .filter(|roles| !roles.is_empty())
-        .unwrap_or(current_roles)
-        .to_vec();
-    if grants_marty_admin {
-        let admin = admin_role.ok_or(OrganizationApplicationError::AdminRoleMissing)?;
-        let current_names = current_roles
-            .iter()
-            .map(|role| role.name.as_str())
-            .collect::<BTreeSet<_>>();
-        if explicitly_requested {
-            if !resolved.iter().any(|role| role.id == admin.id) {
-                resolved.push(admin.clone());
-            }
-        } else if resolved.is_empty() || current_names == BTreeSet::from(["applicant"]) {
-            resolved = vec![admin.clone()];
-        } else if !current_names.contains("admin")
-            && !resolved.iter().any(|role| role.id == admin.id)
-        {
-            resolved.push(admin.clone());
-        }
-    }
-    if resolved.is_empty() {
-        if default_roles.is_empty() {
-            return Err(OrganizationApplicationError::DefaultRoleMissing);
-        }
-        resolved = default_roles.to_vec();
-    }
-    let mut seen = BTreeSet::new();
-    resolved.retain(|role| seen.insert(role.id));
-    Ok(resolved)
 }
 
 pub fn plan_organization_creation(

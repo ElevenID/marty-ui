@@ -55,29 +55,6 @@ service OrganizationService {
   // authorized administrator and existing member. Not an HTTP enrollment route.
   rpc RecordExternalOidcOwnershipEvidence(RecordExternalOidcOwnershipEvidenceRequest) returns (RecordExternalOidcOwnershipEvidenceResponse);
 
-  // Add a member to an organization.
-  rpc AddMember(AddMemberRequest) returns (MemberResponse) {
-    option (google.api.http) = {
-      post: "/v1/organizations/{organization_id}/members"
-      body: "*"
-    };
-  }
-
-  // Update a member's role.
-  rpc UpdateMember(UpdateMemberRequest) returns (MemberResponse) {
-    option (google.api.http) = {
-      patch: "/v1/organizations/{organization_id}/members/{member_id}"
-      body: "*"
-    };
-  }
-
-  // Remove a member from an organization.
-  rpc RemoveMember(RemoveMemberRequest) returns (RemoveMemberResponse) {
-    option (google.api.http) = {
-      delete: "/v1/organizations/{organization_id}/members/{member_id}"
-    };
-  }
-
   // List members of an organization.
   rpc ListMembers(ListMembersRequest) returns (ListMembersResponse) {
     option (google.api.http) = {
@@ -206,28 +183,6 @@ message RecordExternalOidcOwnershipEvidenceResponse {
   string evidence_id = 1;
   int64 expires_at_unix_ms = 2;
   string identity_digest = 3;
-}
-
-message AddMemberRequest {
-  string organization_id = 1;
-  string user_id = 2;
-  string email = 3;
-  repeated string role_ids = 4;
-}
-
-message UpdateMemberRequest {
-  string organization_id = 1;
-  string member_id = 2;
-  repeated string role_ids = 3;
-}
-
-message RemoveMemberRequest {
-  string organization_id = 1;
-  string member_id = 2;
-}
-
-message RemoveMemberResponse {
-  bool success = 1;
 }
 
 message ListMembersRequest {

@@ -9,7 +9,7 @@ use marty_organization::{
     organization_core_router,
     organization_proto::organization_service_server::OrganizationServiceServer,
     postgres::PostgresOrganizationStore,
-    reconcile_organization_startup, EventStreamTransport, MembershipPolicy,
+    reconcile_organization_startup, EventStreamTransport,
     OrganizationApplication, OrganizationCache, OrganizationDependency, OrganizationGrpcService,
     OrganizationHttpState, OrganizationRuntime, OrganizationServiceConfig,
     ORGANIZATION_CEDAR_SCHEMA,
@@ -155,13 +155,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         CedarConfig::default(),
     )?);
     runtime.mark_healthy(OrganizationDependency::PolicyValidation)?;
-    let membership_policy = MembershipPolicy::new(
-        Some(config.marty_organization_id),
-        config.marty_admin_email.clone(),
-    );
     let mut application =
         OrganizationApplication::new(PostgresOrganizationStore::new(pool), cache)?
-            .with_membership_policy(membership_policy)
+            .with_marty_organization(config.marty_organization_id)
             .with_policy_validator(validator);
     let mut bindings = MidpointBindings::default();
     if let Some(file) = std::env::var_os("MARTY_MIDPOINT_DIRECTORY_FILE") {

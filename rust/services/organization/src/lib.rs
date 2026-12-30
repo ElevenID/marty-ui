@@ -61,12 +61,12 @@ pub use api_keys::{
     RevokeApiKeyCommand, MIP_API_KEY_SCOPES,
 };
 pub use application::{
-    evaluate_join_code, plan_direct_member_roles, plan_organization_creation,
-    plan_organization_update, AddMemberDirectCommand, ApplicationWarning, ApplicationWarningCode,
+    evaluate_join_code, plan_organization_creation,
+    plan_organization_update, ApplicationWarning, ApplicationWarningCode,
     ApproveMemberCommand, CreateOrganizationCommand, CreateScimMemberCommand, JoinByCodeCommand,
     JoinCodeEvaluation, JoinCodeState, JoinCodeValidation, JoinOrganizationCommand,
-    MembershipPolicy, MutationResult, OrganizationApplication, OrganizationApplicationError,
-    OrganizationCreationPlan, RemoveMemberCommand, SetMemberRolesCommand,
+    MutationResult, OrganizationApplication, OrganizationApplicationError,
+    OrganizationCreationPlan, RemoveMemberCommand,
     UpdateOrganizationCommand, UpdateOrganizationPatch, UpdateScimMemberCommand,
 };
 pub use audit::{

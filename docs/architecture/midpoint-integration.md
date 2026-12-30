@@ -92,8 +92,18 @@ Use midPoint to invite or remove members and to manage roles and role
 assignments. The gateway and Organization service no longer serve the
 team snapshot, direct member writes or role writes. Local pending joins
 outside the pilot still use the [review API](../organization-membership-review.md).
-SCIM, gRPC and service-key provisioning retain their own contracts.
-The service blocks local lifecycle writes for enrolled tenants.
+
+The Organization gRPC service has retired `AddMember`, `UpdateMember` and
+`RemoveMember` and their HTTP annotations. Regenerate clients against the
+current proto. Use midPoint for enrolled tenants and SCIM for provisioning
+outside the pilot. Member lookup, permissions and sign-in identity review
+remain available. Auth resolves an existing linked membership. It cannot
+assign admin access from an email supplied during login.
+
+The platform's configured bootstrap still runs separately at startup.
+The disposable passport operator uses a local service principal derived
+from an active API key and a single custom role in the same organization.
+The service blocks these local provisioning calls for enrolled tenants.
 
 For an enrolled organization, configure SCIM clients as readers. Discovery
 reports PATCH as unsupported and marks the user and group attributes as
@@ -309,10 +319,10 @@ for the synthetic invitee across the initial decisions and replays. No mail
 leaves the lab. The scoped native recomputation task replaces an existing
 member's effective default while preserving every direct assignment.
 
-The service does not automatically grant a replacement. A reviewed binding,
-matching local default and existing local entitlement are still required.
-Reconcile those before relying on a new default. Neither this scenario nor
-a midPoint user record establishes a verified Marty login.
+For a provisioned pair, the replacement must have a reviewed role mapping
+and be marked as a local default. An observation-only pair also requires an
+existing local entitlement. Verify the effective permissions before relying
+on a new default. Neither path establishes a verified Marty login.
 
 ## License and packaging
 
@@ -335,9 +345,8 @@ original configuration rather than copying vendor documentation.
 2. Qualify provisioning under concurrent native changes and service restarts.
    Exercise every protected write, cache invalidation failure and revocation
    race. Review recovery of disabled memberships and ambiguous decisions.
-3. Migrate existing API and SCIM consumers or preserve their contracts
-   through the Organization service. Retire remaining local writers only
-   after equivalent behavior is available with one lifecycle authority.
+3. Move remaining local join and SCIM provisioning clients to native
+   governance before retiring those contracts for unenrolled tenants.
 4. Exercise migration, reconciliation and rollback in a disposable full
    installation. Review resource use, image digests, secret custody, notices
    and SBOM before packaging. Keep the candidate out of production until
