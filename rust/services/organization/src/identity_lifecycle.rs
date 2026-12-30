@@ -513,8 +513,14 @@ impl OrganizationApplication {
                 .await
                 .map_err(directory_error)?
                 .ok_or(IdentityLifecycleError::Denied)?;
-            authorize_forwarded_principal(organization_id, actor, permission, false, Some(&current))
-                .map_err(|_| IdentityLifecycleError::Denied)?;
+            authorize_forwarded_principal(
+                organization_id,
+                actor,
+                permission,
+                false,
+                Some(&current),
+            )
+            .map_err(|_| IdentityLifecycleError::Denied)?;
             if active_target {
                 verified_target = Some(if member_id == current.id {
                     current.user_id.clone()
