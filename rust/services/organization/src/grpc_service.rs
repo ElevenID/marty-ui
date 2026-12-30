@@ -8,19 +8,18 @@ use uuid::Uuid;
 
 use crate::{
     organization_proto::{
-        organization_service_server::OrganizationService, AddMemberRequest,
-        CreateOrganizationRequest, GetMemberPermissionsRequest, GetMemberPermissionsResponse,
-        GetMemberRequest, GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse,
-        ListMembersRequest, ListMembersResponse, ListOrganizationsRequest,
-        ListOrganizationsResponse, MemberResponse, OrganizationResponse,
-        RecordExternalOidcOwnershipEvidenceRequest, RecordExternalOidcOwnershipEvidenceResponse,
-        RemoveMemberRequest, RemoveMemberResponse, ResolveExternalOidcPrincipalRequest,
-        ResolveExternalOidcPrincipalResponse, RoleSummary, UpdateMemberRequest,
-        UpdateOrganizationRequest, ValidateApiKeyRequest, ValidateApiKeyResponse,
+        organization_service_server::OrganizationService, CreateOrganizationRequest,
+        GetMemberPermissionsRequest, GetMemberPermissionsResponse, GetMemberRequest,
+        GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse, ListMembersRequest,
+        ListMembersResponse, ListOrganizationsRequest, ListOrganizationsResponse, MemberResponse,
+        OrganizationResponse, RecordExternalOidcOwnershipEvidenceRequest,
+        RecordExternalOidcOwnershipEvidenceResponse, ResolveExternalOidcPrincipalRequest,
+        ResolveExternalOidcPrincipalResponse, RoleSummary, UpdateOrganizationRequest,
+        ValidateApiKeyRequest, ValidateApiKeyResponse,
     },
-    AddMemberDirectCommand, CreateOrganizationCommand, JoinMechanism, Member, Organization,
-    OrganizationApplication, OrganizationApplicationError, OrganizationType, RemoveMemberCommand,
-    SetMemberRolesCommand, UpdateOrganizationCommand, UpdateOrganizationPatch,
+    CreateOrganizationCommand, JoinMechanism, Member, Organization, OrganizationApplication,
+    OrganizationApplicationError, OrganizationType, UpdateOrganizationCommand,
+    UpdateOrganizationPatch,
 };
 
 pub const ORGANIZATION_GRPC_METHODS: &[&str] = &[
@@ -31,9 +30,6 @@ pub const ORGANIZATION_GRPC_METHODS: &[&str] = &[
     "GetMember",
     "ResolveExternalOidcPrincipal",
     "RecordExternalOidcOwnershipEvidence",
-    "AddMember",
-    "UpdateMember",
-    "RemoveMember",
     "ListMembers",
     "ValidateApiKey",
     "GetMemberPermissions",
@@ -372,64 +368,6 @@ impl OrganizationService for OrganizationGrpcService {
         }))
     }
 
-    async fn add_member(
-        &self,
-        request: Request<AddMemberRequest>,
-    ) -> Result<Response<MemberResponse>, Status> {
-        self.authenticate(&request)?;
-        let input = request.into_inner();
-        let result = self
-            .application
-            .add_member_direct(AddMemberDirectCommand {
-                organization_id: parse_uuid(&input.organization_id, "organization_id")?,
-                user_id: input.user_id,
-                email: optional_text(input.email),
-                role_ids: parse_optional_uuids(&input.role_ids, "role_ids")?,
-                now: OffsetDateTime::now_utc(),
-            })
-            .await
-            .map_err(application_status)?;
-        Ok(Response::new(member_response(&result.value)))
-    }
-
-    async fn update_member(
-        &self,
-        request: Request<UpdateMemberRequest>,
-    ) -> Result<Response<MemberResponse>, Status> {
-        self.authenticate(&request)?;
-        let input = request.into_inner();
-        let result = self
-            .application
-            .set_member_roles(SetMemberRolesCommand {
-                member_id: parse_uuid(&input.member_id, "member_id")?,
-                organization_id: parse_uuid(&input.organization_id, "organization_id")?,
-                role_ids: parse_uuids(&input.role_ids, "role_ids")?,
-                updated_by: "grpc".into(),
-                now: OffsetDateTime::now_utc(),
-            })
-            .await
-            .map_err(application_status)?;
-        Ok(Response::new(member_response(&result.value)))
-    }
-
-    async fn remove_member(
-        &self,
-        request: Request<RemoveMemberRequest>,
-    ) -> Result<Response<RemoveMemberResponse>, Status> {
-        self.authenticate(&request)?;
-        let input = request.into_inner();
-        self.application
-            .remove_member(RemoveMemberCommand {
-                organization_id: parse_uuid(&input.organization_id, "organization_id")?,
-                member_id: parse_uuid(&input.member_id, "member_id")?,
-                removed_by: "grpc".into(),
-                now: OffsetDateTime::now_utc(),
-            })
-            .await
-            .map_err(application_status)?;
-        Ok(Response::new(RemoveMemberResponse { success: true }))
-    }
-
     async fn list_members(
         &self,
         request: Request<ListMembersRequest>,
@@ -555,24 +493,6 @@ fn parse_uuid(value: &str, field: &'static str) -> Result<Uuid, Status> {
     value
         .parse()
         .map_err(|_| Status::invalid_argument(format!("ORGANIZATION.INVALID_{field}")))
-}
-
-fn parse_uuids(values: &[String], field: &'static str) -> Result<Vec<Uuid>, Status> {
-    values
-        .iter()
-        .map(|value| parse_uuid(value, field))
-        .collect()
-}
-
-fn parse_optional_uuids(
-    values: &[String],
-    field: &'static str,
-) -> Result<Option<Vec<Uuid>>, Status> {
-    if values.is_empty() {
-        Ok(None)
-    } else {
-        parse_uuids(values, field).map(Some)
-    }
 }
 
 fn parse_organization_type(value: &str) -> Result<OrganizationType, Status> {

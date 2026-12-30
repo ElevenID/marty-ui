@@ -277,7 +277,18 @@ impl OrganizationEvent {
     }
 
     pub fn to_audit_event(&self) -> Result<AuditEvent, OrganizationEventError> {
-        let descriptor = self.audit_descriptor()?;
+        let mut descriptor = self.audit_descriptor()?;
+        if matches!(
+            self.kind,
+            OrganizationEventKind::MemberAdded
+                | OrganizationEventKind::MemberRemoved
+                | OrganizationEventKind::RoleAssigned
+                | OrganizationEventKind::RoleRemovedFromMember
+        ) && self.data.contains_key("midpoint_instance_id")
+        {
+            descriptor.actor_id = Some(format!("midpoint:{}", self.text("midpoint_instance_id")?));
+            descriptor.actor_type = "system";
+        }
         Ok(AuditEvent {
             id: Uuid::new_v4(),
             organization_id: self.organization_id,

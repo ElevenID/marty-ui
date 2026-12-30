@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use marty_organization::postgres::PostgresOrganizationStore;
 use marty_organization::{
-    AddMemberDirectCommand, ApiKeyScopeType, AuditQueryInput, CedarPolicyDocument,
-    CreateApiKeyCommand, CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand,
+    ApiKeyScopeType, AuditQueryInput, CedarPolicyDocument, CreateApiKeyCommand,
+    CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand, CreateScimMemberCommand,
     DeleteRoleCommand, JoinByCodeCommand, JoinCode, JoinMechanism, JoinOrganizationCommand,
     OrganizationApplication, OrganizationApplicationError, OrganizationCache, OrganizationType,
     PolicySetStatus, PolicySetType, RemoveMemberCommand, RevokeApiKeyCommand,
-    SetMemberRolesCommand, UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch,
-    UpdateOrganizationCommand, UpdateOrganizationPatch, UpdatePolicySetCommand,
-    UpdatePolicySetPatch, ViewMode,
+    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdateOrganizationCommand,
+    UpdateOrganizationPatch, UpdatePolicySetCommand, UpdatePolicySetPatch, UpdateScimMemberCommand,
+    ViewMode,
 };
 use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator};
@@ -176,11 +176,13 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .clone();
 
     let owner_role_error = application
-        .set_member_roles(SetMemberRolesCommand {
+        .update_scim_member(UpdateScimMemberCommand {
             member_id: owner.id,
             organization_id,
-            role_ids: vec![applicant_role.id],
-            updated_by: "application-owner".into(),
+            user_id: owner.user_id.clone(),
+            email: "owner@example.com".into(),
+            role_ids: Some(vec![applicant_role.id]),
+            active: true,
             now: OffsetDateTime::now_utc(),
         })
         .await
@@ -189,55 +191,6 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         owner_role_error,
         OrganizationApplicationError::OwnerRoleRequired
     ));
-
-    let added = application
-        .add_member_direct(AddMemberDirectCommand {
-            organization_id,
-            user_id: "assigned-user".into(),
-            email: None,
-            role_ids: Some(vec![applicant_role.id]),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("member provisioning must commit");
-    let assigned = application
-        .set_member_roles(SetMemberRolesCommand {
-            member_id: added.value.id,
-            organization_id,
-            role_ids: vec![reviewer_role.id],
-            updated_by: "application-owner".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("member role replacement must commit");
-    assert_eq!(assigned.value.roles[0].name, "reviewer");
-    let cross_tenant = application
-        .remove_member(RemoveMemberCommand {
-            organization_id: uuid::Uuid::new_v4(),
-            member_id: added.value.id,
-            removed_by: "application-owner".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect_err("cross-tenant member removal must fail closed");
-    assert!(matches!(
-        cross_tenant,
-        OrganizationApplicationError::MemberNotFound(id) if id == added.value.id
-    ));
-    application
-        .remove_member(RemoveMemberCommand {
-            organization_id,
-            member_id: added.value.id,
-            removed_by: "application-owner".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("member removal must commit");
-    assert!(application
-        .get_membership("assigned-user", organization_id)
-        .await
-        .expect("membership lookup must pass")
-        .is_none());
 
     let join_code = JoinCode {
         id: uuid::Uuid::new_v4(),
@@ -288,15 +241,16 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .expect("open join must commit");
     assert!(joined_directly.value.1.has_role(&["applicant"]));
     let provisioned = application
-        .add_member_direct(AddMemberDirectCommand {
+        .create_scim_member(CreateScimMemberCommand {
             organization_id,
             user_id: "provisioned-user".into(),
-            email: Some("provisioned@example.com".into()),
+            email: "provisioned@example.com".into(),
+            active: true,
             role_ids: Some(vec![reviewer_role.id]),
             now: OffsetDateTime::now_utc(),
         })
         .await
-        .expect("direct provisioning must commit");
+        .expect("SCIM provisioning must commit");
     assert!(provisioned.value.has_role(&["reviewer"]));
 
     let created_key = application
@@ -316,6 +270,66 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .await
         .expect("API-key creation must commit");
     let used_at = OffsetDateTime::now_utc();
+    let permission = application
+        .list_permissions()
+        .await
+        .expect("permission catalog lookup must pass")
+        .into_iter()
+        .next()
+        .expect("permission catalog must not be empty");
+    let custom_role = application
+        .create_role(CreateRoleCommand {
+            organization_id,
+            name: "application-contract-custom".into(),
+            created_by: "application-owner".into(),
+            display_name: Some("Application Contract Custom".into()),
+            description: Some("native RBAC contract".into()),
+            permission_ids: vec![permission.id],
+            is_default_for_new_members: true,
+            now: OffsetDateTime::now_utc(),
+        })
+        .await
+        .expect("role creation must commit");
+    assert_eq!(custom_role.value.permissions, vec![permission]);
+    assert!(custom_role.value.is_default_for_new_members);
+    let key_id = created_key.value.api_key.id;
+    assert!(application
+        .create_api_key_membership(organization_id, key_id, reviewer_role.id, used_at)
+        .await
+        .is_err());
+    let added = application
+        .create_api_key_membership(organization_id, key_id, custom_role.value.id, used_at)
+        .await
+        .expect("an active service key may receive its custom role");
+    assert_eq!(added.value.user_id, format!("api_key:{key_id}"));
+    assert_eq!(added.value.roles[0].id, custom_role.value.id);
+    let cross_tenant = application
+        .remove_member(RemoveMemberCommand {
+            organization_id: uuid::Uuid::new_v4(),
+            member_id: added.value.id,
+            removed_by: "application-owner".into(),
+            now: OffsetDateTime::now_utc(),
+        })
+        .await
+        .expect_err("cross-tenant member removal must fail closed");
+    assert!(matches!(
+        cross_tenant,
+        OrganizationApplicationError::MemberNotFound(id) if id == added.value.id
+    ));
+    application
+        .remove_member(RemoveMemberCommand {
+            organization_id,
+            member_id: added.value.id,
+            removed_by: "application-owner".into(),
+            now: OffsetDateTime::now_utc(),
+        })
+        .await
+        .expect("member removal must commit");
+    assert!(application
+        .get_membership(&added.value.user_id, organization_id)
+        .await
+        .expect("membership lookup must pass")
+        .is_none());
     assert!(application
         .validate_api_key(&created_key.value.raw_key, used_at)
         .await
@@ -392,28 +406,6 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .expect("explicit preference clear must pass");
     assert_eq!(cleared.last_active_org_id, None);
 
-    let permission = application
-        .list_permissions()
-        .await
-        .expect("permission catalog lookup must pass")
-        .into_iter()
-        .next()
-        .expect("permission catalog must not be empty");
-    let custom_role = application
-        .create_role(CreateRoleCommand {
-            organization_id,
-            name: "application-contract-custom".into(),
-            created_by: "application-owner".into(),
-            display_name: Some("Application Contract Custom".into()),
-            description: Some("native RBAC contract".into()),
-            permission_ids: vec![permission.id],
-            is_default_for_new_members: true,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("role creation must commit");
-    assert_eq!(custom_role.value.permissions, vec![permission]);
-    assert!(custom_role.value.is_default_for_new_members);
     application
         .delete_role(DeleteRoleCommand {
             role_id: custom_role.value.id,

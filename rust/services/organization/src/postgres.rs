@@ -802,26 +802,6 @@ impl PostgresOrganizationStore {
         hydrate_roles_in_transaction(transaction, rows).await
     }
 
-    pub async fn role_by_name_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-        name: &str,
-    ) -> Result<Option<Role>, RepositoryError> {
-        let row = sqlx::query(
-            "SELECT * FROM organization_service.roles
-             WHERE organization_id=$1 AND name=$2",
-        )
-        .bind(organization_id)
-        .bind(name)
-        .fetch_optional(&mut **transaction)
-        .await?;
-        match row {
-            Some(row) => Ok(Some(hydrate_role_in_transaction(transaction, &row).await?)),
-            None => Ok(None),
-        }
-    }
-
     pub async fn role_by_name_for_update_in_transaction(
         &self,
         transaction: &mut Transaction<'_, Postgres>,

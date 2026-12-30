@@ -1,6 +1,6 @@
 # Managed authentication protocol ownership and maintenance
 
-**Status: production integration; runtime qualification pending.**
+**Merged to main. Installed provider qualification remains open.**
 [The integration record](managed-authentication-integration.md) tracks the
 subsequent generation/build results and main integration. This M7 continuation follows
 `e62e3ecdf5f8f2b9a681c031959cbd02c5e8ce4c`. It compares the responsibilities of
@@ -95,4 +95,5 @@ Generated artifacts and exact-head build, protocol behavior, registration,
 key-rotation and browser regression qualification remain deferred. No dependency
 resolution, installed acceptance, performance result or runtime compatibility
 claim follows from the source changes. Signed installer activation remains
-gated, and the PR remains a draft pending its separate acceptance work.
+gated. Follow the [qualification record](managed-authentication-qualification.md)
+for the merged revision and remaining acceptance work.

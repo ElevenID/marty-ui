@@ -17,6 +17,9 @@ use crate::{
 pub struct MidpointBindings {
     pub memberships: Vec<MidpointMembershipMapping>,
     pub roles: Vec<MidpointRoleMapping>,
+    /// Explicit opt-in to reconcile these exact pairs after enrollment.
+    #[serde(default)]
+    pub provision: Vec<MidpointMembershipMapping>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -89,6 +92,14 @@ impl PostgresOrganizationStore {
         if local.as_deref() != Some(principal.as_str()) {
             return Err(MidpointMappingError::NotMapped);
         }
+        Self::reserve_midpoint_pair(tx, mapping).await
+    }
+
+    pub(crate) async fn reserve_midpoint_pair(
+        tx: &mut Transaction<'_, Postgres>,
+        mapping: MidpointMembershipMapping,
+    ) -> Result<(), MidpointMappingError> {
+        validate_mapping(mapping)?;
         reserve_object(
             tx,
             mapping.instance_id,

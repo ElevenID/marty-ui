@@ -1,5 +1,19 @@
 # Managed authentication qualification
 
+## December 30 integration checkpoint
+
+[PR #2253](https://github.com/ElevenID/marty-ui/pull/2253) merged into
+[main](https://github.com/ElevenID/marty-ui/commit/33e6089c60bd7fc5e577bdc98a566d78b7413d49).
+The Auth client resolves existing memberships. Native lifecycle decisions
+use the [midPoint pilot](architecture/midpoint-integration.md). An identity
+link, an approved Flow binding and an active membership are separate checks.
+
+The 87 tests of the [managed login runner](../tests/scripts/run-managed-oidc-login.test.cjs)
+passed on this revision. They exercise the runner with fixtures. Installed
+Keycloak and direct Supabase acceptance still require a new staged target,
+independent release authorization and the [browser journeys](external-oidc-browser-acceptance.md).
+Earlier evidence applies only to the revisions identified below.
+
 ## December 19 qualification checkpoint
 
 The protected preview qualified packaged startup for draft source
@@ -97,9 +111,7 @@ installed Keycloak and direct Supabase journeys through Gateway and the active
 organization-managed Flow. Verify membership and identity ownership, assurance,
 credentials, approval, consent, recovery, logout, cancellation, expiry and
 replay refusal, current binding enforcement, and Keycloak issuance and refresh.
-Keep the draft through acceptance, then resolve review feedback and complete the
-protected checks and merge queue for the final candidate. Verify the accepted
-changes on `main` and close out the qualification resources.
+Record the exact installed revision and close out the qualification resources.
 
 ## December 13 checkpoint
 

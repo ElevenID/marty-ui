@@ -9,10 +9,9 @@ use marty_organization::{
     organization_core_router,
     organization_proto::organization_service_server::OrganizationServiceServer,
     postgres::PostgresOrganizationStore,
-    reconcile_organization_startup, EventStreamTransport, MembershipPolicy,
-    OrganizationApplication, OrganizationCache, OrganizationDependency, OrganizationGrpcService,
-    OrganizationHttpState, OrganizationRuntime, OrganizationServiceConfig,
-    ORGANIZATION_CEDAR_SCHEMA,
+    reconcile_organization_startup, EventStreamTransport, OrganizationApplication,
+    OrganizationCache, OrganizationDependency, OrganizationGrpcService, OrganizationHttpState,
+    OrganizationRuntime, OrganizationServiceConfig, ORGANIZATION_CEDAR_SCHEMA,
 };
 use mmf_data::{CacheBackend, CacheConfig, RedisCache};
 use mmf_messaging::{run_outbox_dispatcher, MessageTransport};
@@ -155,13 +154,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         CedarConfig::default(),
     )?);
     runtime.mark_healthy(OrganizationDependency::PolicyValidation)?;
-    let membership_policy = MembershipPolicy::new(
-        Some(config.marty_organization_id),
-        config.marty_admin_email.clone(),
-    );
     let mut application =
         OrganizationApplication::new(PostgresOrganizationStore::new(pool), cache)?
-            .with_membership_policy(membership_policy)
+            .with_marty_organization(config.marty_organization_id)
             .with_policy_validator(validator);
     let mut bindings = MidpointBindings::default();
     if let Some(file) = std::env::var_os("MARTY_MIDPOINT_DIRECTORY_FILE") {
@@ -189,7 +184,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let application = Arc::new(application);
-    application
+    let targets = application
         .initialize_with_midpoint_bindings(&bindings)
         .await?;
     drop(bindings);
@@ -377,9 +372,26 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
         .map(|_| ())
     };
+    // Poll only explicit, reviewed pairs. Dropping this future on shutdown
+    // cancels the observer and rolls back any unfinished transaction.
+    let reconcile = async {
+        loop {
+            for (index, target) in targets.iter().enumerate() {
+                match target.reconcile().await {
+                    Ok(result) if !result.warnings.is_empty() => {
+                        warn!(index, "midPoint membership cache invalidation failed");
+                    }
+                    Ok(_) => {}
+                    Err(_) => warn!(index, "midPoint membership reconciliation deferred"),
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    };
     tokio::pin!(servers);
     let result = tokio::select! {
         result = &mut servers => result,
+        () = reconcile, if !targets.is_empty() => unreachable!(),
         () = shutdown_signal() => {
             info!("Organization shutdown requested");
             runtime.drain()?;

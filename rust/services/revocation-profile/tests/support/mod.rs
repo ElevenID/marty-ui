@@ -1,10 +1,9 @@
 use marty_revocation_profile::organization_proto::{
     organization_service_server::{OrganizationService, OrganizationServiceServer},
-    AddMemberRequest, CreateOrganizationRequest, GetMemberPermissionsRequest,
-    GetMemberPermissionsResponse, GetMemberRequest, GetOrganizationRequest, HealthCheckRequest,
-    HealthCheckResponse, ListMembersRequest, ListMembersResponse, ListOrganizationsRequest,
-    ListOrganizationsResponse, MemberResponse, OrganizationResponse, RemoveMemberRequest,
-    RemoveMemberResponse, UpdateMemberRequest, UpdateOrganizationRequest, ValidateApiKeyRequest,
+    CreateOrganizationRequest, GetMemberPermissionsRequest, GetMemberPermissionsResponse,
+    GetMemberRequest, GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse,
+    ListMembersRequest, ListMembersResponse, ListOrganizationsRequest, ListOrganizationsResponse,
+    MemberResponse, OrganizationResponse, UpdateOrganizationRequest, ValidateApiKeyRequest,
     ValidateApiKeyResponse,
 };
 use tokio::{net::TcpListener, sync::oneshot};
@@ -107,27 +106,6 @@ impl OrganizationService for FakeOrganizationService {
         Err(Status::unimplemented(
             "record_external_oidc_ownership_evidence",
         ))
-    }
-
-    async fn add_member(
-        &self,
-        _request: Request<AddMemberRequest>,
-    ) -> Result<Response<MemberResponse>, Status> {
-        Err(Status::unimplemented("add_member"))
-    }
-
-    async fn update_member(
-        &self,
-        _request: Request<UpdateMemberRequest>,
-    ) -> Result<Response<MemberResponse>, Status> {
-        Err(Status::unimplemented("update_member"))
-    }
-
-    async fn remove_member(
-        &self,
-        _request: Request<RemoveMemberRequest>,
-    ) -> Result<Response<RemoveMemberResponse>, Status> {
-        Err(Status::unimplemented("remove_member"))
     }
 
     async fn list_members(

@@ -2,6 +2,7 @@
 //! observation only. No direct assignment mutation or case completion.
 
 pub mod projection;
+pub mod provisioning;
 
 use serde::Deserialize;
 use serde_json::Value;
