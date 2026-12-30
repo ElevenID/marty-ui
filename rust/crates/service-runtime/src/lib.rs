@@ -13,6 +13,8 @@ pub mod grpc_request;
 pub mod https;
 mod secret_kms;
 pub mod startup;
+#[cfg(feature = "tenant-membership")]
+pub mod tenant_membership;
 mod tls;
 pub use crypto_provider::install_tls_crypto_provider;
 pub use secret_kms::{SecretKmsNames, SecretKmsSelection};

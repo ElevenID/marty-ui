@@ -26,6 +26,11 @@ const REFUSED: &str =
     "application settings are invalid, incomplete or changed; preserve installation evidence";
 pub(crate) const SOURCE: &str = "application-settings-input.json";
 pub(crate) const RECORD: &str = "application-settings-selection.json";
+const REVOCATION: &str = "policy_certificate_revocation";
+pub(crate) const REVOCATION_LAYER: &str =
+    "deploy-config/compose/selfhost-installer/compose.policy-revocation.yml";
+const FILE_ENV: &str = "PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE";
+const DIGEST_ENV: &str = "PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256";
 const SCHEMA: &str = "elevenid.installer-application-settings/v1";
 const LEGACY_SELECTION_SCHEMA: &str = "elevenid.installer-application-settings-selection/v1";
 const SELECTION_SCHEMA: &str = "elevenid.installer-application-settings-selection/v2";
@@ -441,10 +446,9 @@ impl Configuration {
         require(
             self.schema == SCHEMA
                 && self.values.len() <= 128
-                && self
-                    .secret_files
-                    .keys()
-                    .all(|name| OPTIONAL_INTEGRATION_SECRETS.contains(&name.as_str()))
+                && self.secret_files.keys().all(|name| {
+                    OPTIONAL_INTEGRATION_SECRETS.contains(&name.as_str()) || name == REVOCATION
+                })
                 && self.secret_files.values().all(|path| safe_path(path)),
         )?;
         let mut result = defaults();
@@ -562,6 +566,12 @@ impl Configuration {
 
 fn imported_secret(name: &str, path: &Path) -> Result<Vec<u8>> {
     let bytes = private_bytes(path)?;
+    if name == REVOCATION {
+        require(bytes.len() <= 65_536)?;
+        marty_certificate_evidence::parse(&bytes)
+            .map_err(|_| "invalid Policy certificate revocation evidence".to_owned())?;
+        return Ok(bytes);
+    }
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| REFUSED)?
         .trim_end_matches(['\r', '\n']);
@@ -619,6 +629,12 @@ pub(crate) fn prepare(path: Option<&Path>, managed_keycloak: bool) -> Result<Pre
             .unwrap_or_default();
         secrets.insert(name.into(), fingerprint(&bytes));
     }
+    // Absence must leave the legacy inventory intact. An empty snapshot
+    // would cause Policy to refuse startup.
+    if let Some(path) = configuration.secret_files.get(REVOCATION) {
+        let bytes = imported_secret(REVOCATION, path)?;
+        secrets.insert(REVOCATION.into(), fingerprint(&bytes));
+    }
     Ok(Prepared {
         raw,
         configuration,
@@ -655,12 +671,16 @@ fn decoded(raw: &[u8], source: &[u8], journal: &Journal) -> Result<Selection> {
     require(Some(digest(raw).as_str()) == journal.application_settings_sha256())?;
     let selected: Selection = decode(raw)?;
     let configuration: Configuration = decode(source)?;
-    let names: BTreeSet<_> = OPTIONAL_INTEGRATION_SECRETS
+    let mut names: BTreeSet<_> = OPTIONAL_INTEGRATION_SECRETS
         .into_iter()
         .filter(|name| {
             selected.schema != LEGACY_SELECTION_SCHEMA || *name != "notification_resend_api_key"
         })
         .collect();
+    if configuration.secret_files.contains_key(REVOCATION) {
+        require(selected.schema == SELECTION_SCHEMA)?;
+        names.insert(REVOCATION);
+    }
     require(
         matches!(
             selected.schema.as_str(),
@@ -774,6 +794,9 @@ impl Selection {
 
     pub(crate) fn apply_environment(&self, values: &mut BTreeMap<String, String>) -> Result<()> {
         values.extend(self.configuration.environment(self.managed_keycloak)?);
+        if let Some(file) = self.secrets.get(REVOCATION) {
+            values.insert("MARTY_POLICY_REVOCATION_SHA256".into(), file.sha256.clone());
+        }
         Ok(())
     }
 
@@ -849,11 +872,50 @@ impl Selection {
         Ok(())
     }
 
+    pub(crate) fn has_revocation(&self) -> bool {
+        self.secrets.contains_key(REVOCATION)
+    }
+
+    fn verify_revocation(&self, installation: &Path, model: &Value) -> Result<()> {
+        let Some(services) = model["services"].as_object() else {
+            return Ok(());
+        };
+        let target = format!("/run/secrets/{REVOCATION}");
+        for (name, service) in services {
+            let env = &service["environment"];
+            let mut mounts = service["secrets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| m["source"] == REVOCATION || m["target"] == target);
+            if name == "presentation-policy" && self.has_revocation() {
+                let mount = mounts.next().ok_or(REFUSED)?;
+                require(
+                    mount["source"] == REVOCATION
+                        && mount["target"] == target
+                        && env[FILE_ENV] == target
+                        && env[DIGEST_ENV] == self.secrets[REVOCATION].sha256,
+                )?;
+                let path =
+                    crate::installer_compose::config_path(&model["secrets"][REVOCATION]["file"])?;
+                require(
+                    path == installation.join("secrets").join(REVOCATION)
+                        || path == installation.join("application-generation").join(REVOCATION),
+                )?;
+            } else {
+                require(env.get(FILE_ENV).is_none() && env.get(DIGEST_ENV).is_none())?;
+            }
+            require(mounts.next().is_none())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn verify_model_secrets(&self, installation: &Path, model: &Value) -> Result<()> {
+        self.verify_revocation(installation, model)?;
         if model["secrets"].as_object().is_some_and(|secrets| {
             secrets
                 .keys()
-                .any(|k| OPTIONAL_INTEGRATION_SECRETS.contains(&k.as_str()))
+                .any(|k| OPTIONAL_INTEGRATION_SECRETS.contains(&k.as_str()) || k == REVOCATION)
         }) {
             let root = fs::directory(installation, REFUSED)?;
             self.verify_secrets(&root)?;
@@ -887,7 +949,8 @@ pub(crate) fn verify_generation(
     if let Some(selection) = at(installation)? {
         let root = fs::directory(installation, REFUSED)?;
         selection.verify_secrets(&root)?;
-        for name in OPTIONAL_INTEGRATION_SECRETS {
+        require(files.contains_key(REVOCATION) == selection.has_revocation())?;
+        for name in OPTIONAL_INTEGRATION_SECRETS.into_iter().chain([REVOCATION]) {
             if let Some(file) = files.get(name) {
                 let expected = selection.secrets.get(name).ok_or(REFUSED)?;
                 require(

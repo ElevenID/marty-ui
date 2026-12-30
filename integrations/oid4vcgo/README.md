@@ -274,13 +274,12 @@ No production traffic or key material is used.
 
 The pilot requires the exact published key ID before opening a response.
 It checks absent and different IDs with independently encrypted wallet
-messages. Keep wallets that omit the ID on the existing implementation
-until independently qualified. Never retry an unsuccessful Go parse
-through another verifier. Redirect accepts outer-only state and requires
+messages. Wallets that omit the ID are outside this profile. A failed
+Go parse ends the operation. There is no fallback to a second verifier. Redirect accepts outer-only state and requires
 equal values when both layers provide state.
 
-The draft registers the existing Flow browser submission as a POST-only
-Gateway route for a UUID instance. It requires a single configured Origin,
+Gateway registers the Flow browser submission as a POST-only
+route for a UUID instance. It requires a single configured Origin,
 uses explicit preflight headers and keeps identity headers out of the
 upstream request. Flow rejects conflicting browser and payload origins
 before opening the response. The gateway limits the entire HTTP body
@@ -338,9 +337,67 @@ selected query. Only a CA path can satisfy a query's CA restriction. Invalid
 trust material rejects the request even if another source could match.
 Core retains the governed certificate, revocation and freshness decisions.
 
-The singleton and aggregate operations have distinct replies and input
-limits. An aggregate can contain just one presentation when the saved query
-has credential sets. For a group requiring k alternatives, Flow offers every
-minimal k-member combination. The combined option limit is 64. Policy checks
+Single mdocs and aggregates use one private worker command and item schema.
+The worker enforces distinct replies and size limits. A saved credential set
+keeps the aggregate limits even when the wallet selects one presentation.
+For a group requiring k alternatives, Flow offers every minimal k-member
+combination. The combined option limit is 64. Policy checks
 the selected credentials against the saved requirements and rejects discarded
 presentations.
+
+### Provisioning mdoc certificate revocation evidence
+
+Mount a read-only JSON file in the Presentation Policy service and set
+`PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE` to its path. Each entry
+belongs to one organization and one TrustProfile. The arrays contain
+standard base64 encodings of DER CRLs and OCSP responses. Replace the
+example IDs and placeholders before use.
+
+```json
+[
+  {
+    "organization_id": "00000000-0000-0000-0000-000000000001",
+    "trust_profile_id": "00000000-0000-0000-0000-000000000002",
+    "crls": ["<base64 DER CRL>"],
+    "ocsp_responses": ["<base64 DER OCSP response>"]
+  }
+]
+```
+
+Omit unused arrays. An entry needs at least one object. The service rejects
+malformed or duplicate scopes on startup. The limits are 8 MiB per file,
+1,024 scopes, 32 objects per method per scope and 2 MiB per decoded object.
+
+Only methods enabled by the TrustProfile participate. HARD_FAIL requires
+evidence for every enabled certificate method. Core checks issuer signatures,
+certificate identity and freshness at verification time. SOFT_FAIL allows
+unavailable observations with a warning. Authenticated revocation still
+denies the presentation. SKIP ignores this file for that profile. Credential
+status from the MSO and managed issuer follows its own policy.
+
+Provision refreshed evidence before expiry and restart all Policy replicas
+with the same file. Changes to applicable evidence change the frozen material
+digest, so start a new Flow session if the binding changed. The service does
+not fetch certificate evidence from wallet-provided endpoints.
+
+For an operator-managed Compose stack, append
+`-f deploy-config/compose/policy-revocation.yml` to the existing Compose file
+list. Set both variables in the invoking shell before rendering the stack.
+
+```sh
+export MARTY_POLICY_REVOCATION_SOURCE="$PWD/evidence.json"
+export MARTY_POLICY_REVOCATION_SHA256="$(sha256sum "$MARTY_POLICY_REVOCATION_SOURCE" | cut -d ' ' -f 1)"
+```
+
+Keep the file readable by the Policy container user. Recreate
+`presentation-policy` with the updated pair on rotation. The overlay is
+for direct Compose use. For a fresh managed installation, use the
+[installer settings](../../docs/compose-installer.md#policy-certificate-revocation-evidence)
+to import an immutable snapshot of up to 64 KiB.
+For Kubernetes use the [Helm instructions](../../deploy/helm/marty/README.md#optional-certificate-revocation-evidence).
+
+All three deployment paths set `PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256`
+to the lowercase hex digest of the exact mounted bytes. Direct file-only
+configurations remain supported. A digest without a file, a changed byte
+or malformed evidence fails startup. Core still verifies signatures,
+freshness and issuer scope before applying any revocation decision.

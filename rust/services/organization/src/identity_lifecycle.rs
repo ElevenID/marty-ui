@@ -158,13 +158,11 @@ impl OrganizationApplication {
         if input.verified_at_unix_ms <= 0 || !(1..=MAX_EVIDENCE_LIFETIME_MS).contains(&lifetime) {
             return Err(IdentityLifecycleError::Invalid);
         }
-        let mut tx = self.store.pool().begin().await?;
         let actor = ForwardedPrincipal::User {
             user_id: input.actor_principal_id.clone(),
         };
-        let member = self
+        let (mut tx, member) = self
             .lock_identity_scope(
-                &mut tx,
                 input.organization_id,
                 input.member_id,
                 &actor,
@@ -265,16 +263,8 @@ impl OrganizationApplication {
         if !(1..=100).contains(&limit) || cursor.is_some_and(|value| !valid_digest(value)) {
             return Err(IdentityLifecycleError::Invalid);
         }
-        let mut tx = self.store.pool().begin().await?;
-        let member = self
-            .lock_identity_scope(
-                &mut tx,
-                organization_id,
-                member_id,
-                actor,
-                "team:view",
-                false,
-            )
+        let (mut tx, member) = self
+            .lock_identity_scope(organization_id, member_id, actor, "team:view", false)
             .await?;
         let rows = sqlx::query(
             "SELECT * FROM organization_service.oidc_identity_links
@@ -310,16 +300,8 @@ impl OrganizationApplication {
         if !valid_digest(digest) {
             return Err(IdentityLifecycleError::Invalid);
         }
-        let mut tx = self.store.pool().begin().await?;
-        let member = self
-            .lock_identity_scope(
-                &mut tx,
-                organization_id,
-                member_id,
-                actor,
-                "team:view",
-                false,
-            )
+        let (mut tx, member) = self
+            .lock_identity_scope(organization_id, member_id, actor, "team:view", false)
             .await?;
         let link = scoped_link(&mut tx, &member, digest).await?;
         tx.commit().await?;
@@ -350,16 +332,8 @@ impl OrganizationApplication {
         {
             return Err(IdentityLifecycleError::Invalid);
         }
-        let mut tx = self.store.pool().begin().await?;
-        let member = self
-            .lock_identity_scope(
-                &mut tx,
-                organization_id,
-                member_id,
-                actor,
-                "team:manage",
-                true,
-            )
+        let (mut tx, member) = self
+            .lock_identity_scope(organization_id, member_id, actor, "team:manage", true)
             .await?;
         let actor_id = session_principal(actor)?;
         let now = database_now(&mut tx).await?;
@@ -482,16 +456,8 @@ impl OrganizationApplication {
         if !valid_digest(digest) || !valid_reason(reason) {
             return Err(IdentityLifecycleError::Invalid);
         }
-        let mut tx = self.store.pool().begin().await?;
-        let member = self
-            .lock_identity_scope(
-                &mut tx,
-                organization_id,
-                member_id,
-                actor,
-                "team:manage",
-                false,
-            )
+        let (mut tx, member) = self
+            .lock_identity_scope(organization_id, member_id, actor, "team:manage", false)
             .await?;
         let mut link = scoped_link(&mut tx, &member, digest).await?;
         if link.revoked_at.is_none() {
@@ -528,32 +494,69 @@ impl OrganizationApplication {
 
     async fn lock_identity_scope(
         &self,
-        tx: &mut Transaction<'_, Postgres>,
         organization_id: Uuid,
         member_id: Uuid,
         actor: &ForwardedPrincipal,
         permission: &str,
         active_target: bool,
-    ) -> Result<Member, IdentityLifecycleError> {
+    ) -> Result<(Transaction<'static, Postgres>, Member), IdentityLifecycleError> {
         let actor_id = session_principal(actor)?;
         if organization_id.is_nil() || member_id.is_nil() {
             return Err(IdentityLifecycleError::Invalid);
         }
+        // Consult midPoint before taking a connection or holding row locks.
+        // The database can further restrict this decision, never expand it.
+        let mut verified_target = None;
+        let projected = if self.native_directory(organization_id).is_some() {
+            let current = self
+                .get_membership(actor_id, organization_id)
+                .await
+                .map_err(directory_error)?
+                .ok_or(IdentityLifecycleError::Denied)?;
+            authorize_forwarded_principal(organization_id, actor, permission, false, Some(&current))
+                .map_err(|_| IdentityLifecycleError::Denied)?;
+            if active_target {
+                verified_target = Some(if member_id == current.id {
+                    current.user_id.clone()
+                } else {
+                    self.get_member(organization_id, member_id)
+                        .await
+                        .map_err(directory_error)?
+                        .filter(|member| member.status == MemberStatus::Active)
+                        .ok_or(IdentityLifecycleError::Denied)?
+                        .user_id
+                });
+            }
+            Some(current)
+        } else {
+            None
+        };
+        let mut tx = self.store.pool().begin().await?;
         // Parent first, then the live actor's member/role/permission rows. This
         // order matches Organization membership writes and audit FK locking.
         let organization = self
             .store
-            .organization_by_id_for_update_in_transaction(tx, organization_id)
+            .organization_by_id_for_update_in_transaction(&mut tx, organization_id)
             .await
             .map_err(|_| IdentityLifecycleError::BackendUnavailable)?
             .ok_or(IdentityLifecycleError::NotFound)?;
         if organization.status != OrganizationStatus::Active {
             return Err(IdentityLifecycleError::Denied);
         }
-        let actor_member =
-            crate::locked_membership::load(&self.store, tx, actor_id, organization_id)
+        let mut actor_member =
+            crate::locked_membership::load(&self.store, &mut tx, actor_id, organization_id)
                 .await
                 .map_err(|_| IdentityLifecycleError::BackendUnavailable)?;
+        if let Some(current) = projected {
+            let locked = actor_member
+                .as_mut()
+                .filter(|member| member.id == current.id)
+                .ok_or(IdentityLifecycleError::Denied)?;
+            if current.is_owner() && organization.owner_id != actor_id {
+                return Err(IdentityLifecycleError::Denied);
+            }
+            locked.roles.retain(|role| current.roles.contains(role));
+        }
         let authorization = authorize_forwarded_principal(
             organization_id,
             actor,
@@ -564,7 +567,7 @@ impl OrganizationApplication {
         .map_err(|_| IdentityLifecycleError::Denied)?;
         let target = self
             .store
-            .member_by_id_for_update_in_transaction(tx, member_id)
+            .member_by_id_for_update_in_transaction(&mut tx, member_id)
             .await
             .map_err(|_| IdentityLifecycleError::BackendUnavailable)?
             .filter(|member| {
@@ -572,11 +575,12 @@ impl OrganizationApplication {
             })
             .ok_or(IdentityLifecycleError::NotFound)?;
         if (active_target && target.status != MemberStatus::Active)
+            || verified_target.is_some_and(|principal| principal != target.user_id)
             || (permission == "team:manage" && target.is_owner() && !authorization.is_owner)
         {
             return Err(IdentityLifecycleError::Denied);
         }
-        Ok(target)
+        Ok((tx, target))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -615,6 +619,13 @@ impl OrganizationApplication {
         .map_err(OrganizationApplicationError::from)?;
         self.persist_event_in_transaction(tx, &event).await?;
         Ok(())
+    }
+}
+
+fn directory_error(error: OrganizationApplicationError) -> IdentityLifecycleError {
+    match error {
+        OrganizationApplicationError::ActionNotAuthorized => IdentityLifecycleError::Denied,
+        _ => IdentityLifecycleError::BackendUnavailable,
     }
 }
 

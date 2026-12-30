@@ -1,0 +1,26 @@
+{
+  "objectModification": {
+    "itemDelta": [
+      {
+        "modificationType": "add",
+        "path": "defaultObjectPolicyConfiguration",
+        "value": {
+          "type": "c:UserType",
+          "objectTemplateRef": { "oid": "cdf999e6-8c88-4337-9880-6c4162ee48c1", "type": "c:ObjectTemplateType" }
+        }
+      },
+      {
+        "modificationType": "add",
+        "path": "notificationConfiguration/handler",
+        "value": {
+          "userRegistrationNotifier": {
+            "name": "Marty registration confirmation",
+            "operation": "add",
+            "confirmationMethod": "link",
+            "transport": "mail"
+          }
+        }
+      }
+    ]
+  }
+}

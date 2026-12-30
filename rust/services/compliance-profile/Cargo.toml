@@ -14,13 +14,12 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-marty-service-runtime = { path = "../../crates/service-runtime", features = ["forwarded-principal"] }
+marty-service-runtime = { path = "../../crates/service-runtime", features = ["forwarded-principal", "tenant-membership"] }
 async-trait.workspace = true
 axum.workspace = true
 marty-service-contracts = { path = "../../crates/service-contracts" }
 marty-api-key-policy = { path = "../../crates/api-key-policy" }
 marty-credential-template = { path = "../credential-template" }
-marty-flow = { path = "../flow" }
 marty-key-material-policy = { path = "../../crates/key-material-policy" }
 mmf-core.workspace = true
 mmf-platform.workspace = true

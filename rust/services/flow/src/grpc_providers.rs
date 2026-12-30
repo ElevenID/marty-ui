@@ -1,13 +1,13 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
 use async_trait::async_trait;
+pub use marty_service_runtime::tenant_membership::GrpcTenantMembershipProvider;
 #[cfg(test)]
 use mmf_platform::OpenBaoTlsIdentityFiles;
 use mmf_platform::{
     GrpcChannelConfig, GrpcChannelFactory, GrpcTlsMaterial, GrpcTransportSecurity, GrpcTrustMode,
     KeylessGrpcTransportOptions, PlatformError,
 };
-use mmf_security::{SecurityError, TenantMembership, TenantMembershipProvider};
 use serde::de::DeserializeOwned;
 use tonic::{metadata::AsciiMetadataValue, transport::Channel, Code, Request, Status};
 
@@ -19,9 +19,7 @@ use crate::{
     issuance_proto::{
         issuance_service_client::IssuanceServiceClient, InitiateIssuanceRequest as ProtoIssuance,
     },
-    organization_proto::{
-        organization_service_client::OrganizationServiceClient, GetMemberRequest,
-    },
+    organization_proto::organization_service_client::OrganizationServiceClient,
     presentation_policy_proto::{
         presentation_policy_service_client::PresentationPolicyServiceClient,
         EvaluatePresentationRequest, GetPolicyRequest,
@@ -398,7 +396,11 @@ impl FlowGrpcClients {
             GrpcPresentationPolicyProvider::new(self.presentation_policy, service_token)?;
         presentation_policy.workload_mtls = self.presentation_policy_mtls;
         Ok(FlowGrpcProviders {
-            tenant_membership: GrpcTenantMembershipProvider::new(self.organization, service_token)?,
+            tenant_membership: GrpcTenantMembershipProvider::new(self.organization, service_token)
+                .map_err(|_| FlowProviderError::InvalidResponse {
+                    provider: "grpc",
+                    message: "service token is not valid ASCII metadata".into(),
+                })?,
             credential_template: GrpcCredentialTemplateProvider::new(
                 self.credential_template,
                 service_token,
@@ -650,61 +652,6 @@ impl GrpcAuthentication {
         let mut request = self.request(message);
         request.metadata_mut().insert(USER_ID_HEADER, principal);
         Ok(request)
-    }
-}
-
-#[derive(Clone)]
-pub struct GrpcTenantMembershipProvider {
-    client: OrganizationServiceClient<Channel>,
-    auth: GrpcAuthentication,
-}
-
-impl GrpcTenantMembershipProvider {
-    pub fn new(
-        client: OrganizationServiceClient<Channel>,
-        token: Option<&str>,
-    ) -> Result<Self, FlowProviderError> {
-        Ok(Self {
-            client,
-            auth: GrpcAuthentication::new(token)?,
-        })
-    }
-}
-
-#[async_trait]
-impl TenantMembershipProvider for GrpcTenantMembershipProvider {
-    async fn membership(
-        &self,
-        principal_id: &str,
-        tenant_id: &str,
-    ) -> Result<Option<TenantMembership>, SecurityError> {
-        let mut client = self.client.clone();
-        let response = match client
-            .get_member(self.auth.request(GetMemberRequest {
-                organization_id: tenant_id.into(),
-                user_id: principal_id.into(),
-            }))
-            .await
-        {
-            Ok(response) => response.into_inner(),
-            Err(status) if status.code() == Code::NotFound => return Ok(None),
-            Err(_) => {
-                return Err(SecurityError::ProviderUnavailable(
-                    "organization membership provider".into(),
-                ))
-            }
-        };
-        if response.user_id.is_empty() || response.organization_id.is_empty() {
-            return Err(SecurityError::InvalidAuthenticationResult);
-        }
-        Ok(Some(TenantMembership {
-            principal_id: response.user_id,
-            tenant_id: response.organization_id,
-            status: response.status,
-            role_names: response.roles.into_iter().map(|role| role.name).collect(),
-            permissions: response.permissions.into_iter().collect::<BTreeSet<_>>(),
-            is_owner: response.is_owner,
-        }))
     }
 }
 

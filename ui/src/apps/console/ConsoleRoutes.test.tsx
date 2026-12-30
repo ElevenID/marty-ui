@@ -6,7 +6,6 @@ import type { ReactNode } from 'react';
 import ConsoleRoutes from './ConsoleRoutes';
 import { get } from '../../services/api';
 import { NotificationProvider } from '../../contexts/NotificationContext';
-import { TeamSnapshotPanel } from '../../components/console/dashboard/TeamSnapshotPanel';
 import { SetupReadinessPanel } from '../../components/console/dashboard/SetupReadinessPanel';
 
 const { mockLogin, mockUseAuth, mockUseConsole, mockUsePermissions, mockCredentialTemplates } = vi.hoisted(() => ({
@@ -139,10 +138,10 @@ vi.mock('../../components/console', async () => ({
   VerificationSessionsPage: () => <div data-testid="verification-sessions-page" />,
   OrganizationSettingsPage: () => <div data-testid="organization-settings-page" />,
   OrgSetupPage: () => <div data-testid="org-setup-page" />,
-  TeamPage: () => <div data-testid="team-page" />,
-  RolesPage: () => <div data-testid="roles-page" />,
+  TeamPage: (await import('../../components/console/org/TeamPage')).default,
+  RolesPage: (await import('../../components/console/org/RolesPage')).default,
   NotificationsPage: () => <div data-testid="notifications-page" />,
-  MembershipRequestsPage: () => <div data-testid="membership-requests-page" />,
+  MembershipRequestsPage: (await import('../../components/console/org/MembershipRequestsPage')).default,
   RoleEscalationRequestsPage: (await import('../../components/console/org/RoleEscalationRequestsPage')).default,
   SigningKeysPage: () => <div data-testid="signing-keys-page" />,
   WebhooksPage: () => <div data-testid="webhooks-page" />,
@@ -182,6 +181,7 @@ describe('resource navigation through the console route table', () => {
     mockUseAuth.mockReturnValue({ isAuthenticated: true, isLoading: false });
     mockUseConsole.mockReturnValue({ mode: 'org', activeOrgId: 'org-1', memberships: [{ id: 'org-1' }], isLoading: false });
     mockUsePermissions.mockReturnValue({ can: () => true, isLoading: false });
+    (window as any).__MARTY_RUNTIME_CONFIG__ = { midpointConsoleOrigin: 'https://identity.example.test' };
   });
 
   it.each(['draft', 'active', 'deprecated', 'archived'])('opens the registered editor from the %s credential-template row action', async (status) => {
@@ -194,16 +194,19 @@ describe('resource navigation through the console route table', () => {
     expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
   });
 
-  it('keeps the retired Role Requests deep link useful without requiring Team access', async () => {
-    mockUsePermissions.mockReturnValue({ can: (resource: string, action: string) => resource === 'role' && action === 'view', isLoading: false });
-    const { user } = renderConsoleRoutes('/console/org/role-requests?source=bookmark');
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('Role change requests are not available in this console.');
-    expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/role-requests?source=bookmark');
-    expect(screen.queryByRole('link', { name: 'View team' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('link', { name: 'View roles' }));
-    expect(await screen.findByTestId('roles-page')).toBeInTheDocument();
-    expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/roles');
+  it('opens permission-scoped native administration from all four old bookmarks', async () => {
+    for (const [path, resource] of [['team', 'team'], ['roles', 'role'], ['role-requests', 'role'], ['membership-requests', 'team']]) {
+      mockUsePermissions.mockReturnValue({ can: (candidate: string, action: string) => candidate === resource && action === 'view', isLoading: false });
+      const bookmark = '/console/org/' + path + '?invite=1&returnTo=https://evil.example';
+      const view = renderConsoleRoutes(bookmark);
+      const link = await screen.findByRole('link', { name: 'Open midPoint' });
+      expect(link).toHaveAttribute('href', 'https://identity.example.test/midpoint/');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+      expect(screen.getByTestId('current-path')).toHaveTextContent(bookmark);
+      expect(screen.queryByRole('button', { name: /approve|reject/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      view.unmount();
+    }
   });
 
   it('opens the operational instances page from the Flow Definitions tab', async () => {
@@ -242,19 +245,6 @@ describe('resource navigation through the console route table', () => {
     expect(await screen.findByTestId('verification-sessions-page')).toBeInTheDocument();
     expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/operate/verify');
     expect(screen.queryByTestId('flow-definition-wizard')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
-  });
-
-  it('preserves invitation intent when the dashboard Team action opens Team', async () => {
-    const { user } = renderConsoleRoutes('/console/org', <TeamSnapshotPanel teamData={{
-      members: [{ id: 'member-1', email: 'operator@example.test' }],
-      roleDistribution: { admin: 1 },
-    }} />);
-
-    await user.click(screen.getByRole('link', { name: 'Invite' }));
-
-    expect(await screen.findByTestId('team-page')).toBeInTheDocument();
-    expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/team?invite=1');
     expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
   });
 

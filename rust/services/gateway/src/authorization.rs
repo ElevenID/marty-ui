@@ -496,23 +496,8 @@ static SPECIAL_RULES: LazyLock<Vec<RouteRule>> = LazyLock::new(|| {
             "organization",
         ),
         rule(
-            r"^/v1/organizations/[a-f0-9\-]{36}/members/[^/]+/roles(?:/[^/]+)?$",
-            &[
-                ("PUT", "role:assign"),
-                ("POST", "role:assign"),
-                ("DELETE", "role:assign"),
-            ],
-            "role",
-        ),
-        rule(
             r"^/v1/organizations/[a-f0-9\-]{36}/roles(?:/[^/]+)?$",
-            &[
-                ("GET", "role:view"),
-                ("POST", "role:create"),
-                ("PUT", "role:edit"),
-                ("PATCH", "role:edit"),
-                ("DELETE", "role:delete"),
-            ],
+            &[("GET", "role:view")],
             "role",
         ),
         rule(
@@ -526,14 +511,8 @@ static SPECIAL_RULES: LazyLock<Vec<RouteRule>> = LazyLock::new(|| {
             "team",
         ),
         rule(
-            r"^/v1/organizations/[a-f0-9\-]{36}/members(?:/[^/]+)?$",
-            &[
-                ("GET", "team:view"),
-                ("POST", "team:invite"),
-                ("PUT", "team:manage"),
-                ("PATCH", "team:manage"),
-                ("DELETE", "team:manage"),
-            ],
+            r"^/v1/organizations/[a-f0-9\-]{36}/members$",
+            &[("GET", "team:view")],
             "team",
         ),
         rule(

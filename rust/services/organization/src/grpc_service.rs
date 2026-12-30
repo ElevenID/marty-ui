@@ -317,6 +317,14 @@ impl OrganizationService for OrganizationGrpcService {
                 }
             })?
             .ok_or_else(|| Status::not_found("ORGANIZATION.OIDC_IDENTITY_LINK_NOT_FOUND"))?;
+        if self.application.native_directory(organization_id).is_some() {
+            let member = self
+                .principal_membership(&principal_id, organization_id)
+                .await?;
+            if member.status != "active" {
+                return Err(Status::not_found("ORGANIZATION.MEMBERSHIP_NOT_FOUND"));
+            }
+        }
         Ok(Response::new(ResolveExternalOidcPrincipalResponse {
             organization_id: organization_id.to_string(),
             principal_id,
@@ -645,7 +653,8 @@ fn application_status(error: OrganizationApplicationError) -> Status {
         | OrganizationApplicationError::SystemRoleDeleteForbidden => {
             Status::permission_denied("ORGANIZATION.ACTION_NOT_AUTHORIZED")
         }
-        OrganizationApplicationError::Repository(_)
+        OrganizationApplicationError::DirectoryUnavailable
+        | OrganizationApplicationError::Repository(_)
         | OrganizationApplicationError::Messaging(_)
         | OrganizationApplicationError::Event(_)
         | OrganizationApplicationError::Migration(_) => {

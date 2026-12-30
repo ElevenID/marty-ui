@@ -5,7 +5,6 @@
  * - Setup resources (Trust Profiles, Templates, Policies, Deployments, Flows)
  * - API Keys
  * - System Health
- * - Team snapshot
  * - Runtime status
  * - Critical events
  * - Environment setting
@@ -25,7 +24,6 @@ import { getPhysicalDocumentCapabilities } from '../services/physicalDocumentsAp
 import { listPublicIssuerIdentities } from '../services/issuerIdentitiesApi';
 import { getSystemHealth } from '../services/healthApi';
 import { 
-  getTeamSnapshot, 
   getRuntimeStatus, 
   getCriticalEvents,
   getOrganizationEnvironment,
@@ -59,7 +57,6 @@ function createEmptyDashboardData() {
     flows: [],
     apiKeys: [],
     systemHealth: null,
-    teamData: null,
     runtimeStatus: null,
     criticalEvents: [],
     environment: null,
@@ -140,7 +137,6 @@ export function useDashboardData(access = {}, permissionsLoading = false) {
           issuerIdentitiesRes,
           apiKeysRes,
           healthRes,
-          teamRes,
           runtimeRes,
           eventsRes,
           environmentRes,
@@ -160,7 +156,6 @@ export function useDashboardData(access = {}, permissionsLoading = false) {
           resource('issuerIdentities', () => listPublicIssuerIdentities({ organization_id: organizationId }), { identities: [] }),
           resource('apiKeys', () => listApiKeys(organizationId), []),
           getSystemHealth({ signal: controller.signal }),
-          permitted('teamData', () => getTeamSnapshot(organizationId)),
           permitted('runtimeStatus', () => getRuntimeStatus(organizationId)),
           permitted('criticalEvents', () => getCriticalEvents(organizationId), []),
           permitted('environment', () => getOrganizationEnvironment(organizationId)),
@@ -174,7 +169,6 @@ export function useDashboardData(access = {}, permissionsLoading = false) {
           : { identities: [] };
         const rejectedReason = (result) => (result.status === 'rejected' ? result.reason : null);
         const dashboardErrors = {
-          teamData: rejectedReason(teamRes),
           runtimeStatus: rejectedReason(runtimeRes),
           criticalEvents: rejectedReason(eventsRes),
           environment: rejectedReason(environmentRes),
@@ -213,7 +207,6 @@ export function useDashboardData(access = {}, permissionsLoading = false) {
           flows: flowsRes.status === 'fulfilled' ? flowsRes.value : [],
           apiKeys: apiKeysRes.status === 'fulfilled' ? apiKeysRes.value : [],
           systemHealth: healthRes.status === 'fulfilled' ? healthRes.value : null,
-          teamData: teamRes.status === 'fulfilled' ? teamRes.value : null,
           runtimeStatus: runtimeRes.status === 'fulfilled' ? runtimeRes.value : null,
           criticalEvents: eventsRes.status === 'fulfilled' ? eventsRes.value : [],
           environment: environmentRes.status === 'fulfilled' ? environmentRes.value : null,

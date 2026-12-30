@@ -1,0 +1,17 @@
+{
+  "objectTemplate": {
+    "oid": "cdf999e6-8c88-4337-9880-6c4162ee48c1",
+    "name": "Marty registration account name",
+    "mapping": {
+      "name": "Generate an independent account name only at registration",
+      "channel": "http://midpoint.evolveum.com/xml/ns/public/common/channels-3#selfRegistration",
+      "strength": "weak",
+      "expression": {
+        "generate": {
+          "valuePolicyRef": { "oid": "49199649-c612-47b7-a9c2-856c72116108", "type": "c:ValuePolicyType" }
+        }
+      },
+      "target": { "path": "name" }
+    }
+  }
+}

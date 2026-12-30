@@ -67,6 +67,83 @@ fn provision(state: &mut InstallerState) {
 }
 
 #[test]
+fn policy_revocation_is_pinned_through_import_and_generation() {
+    use crate::installer_generation_binding::{GenerationFile, GenerationSource};
+
+    let root = private_root();
+    let path = root.path().join("evidence.json");
+    let config = configuration(json!({}), json!({(REVOCATION): path}));
+    let input = source(root.path(), &config);
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../services/presentation-policy/tests/fixtures/certificate_revocation_public.json"
+    ))
+    .unwrap();
+    let mut entry = json!({
+        "organization_id": uuid::Uuid::from_u128(1),
+        "trust_profile_id": uuid::Uuid::from_u128(2),
+        "crls": [vectors["crl"]["crl"]],
+        "ocsp_responses": [vectors["ocsp"]["good_response"]]
+    });
+    let bytes = serde_json::to_vec_pretty(&[&entry]).unwrap();
+    entry["crls"] = json!(["MAA="]);
+    write(&path, &serde_json::to_vec(&[entry]).unwrap(), 0o600);
+    assert!(prepare(Some(&input), true).is_err());
+    write(&path, &bytes, 0o600);
+    let prepared = prepare(Some(&input), true).unwrap();
+    let (installation, mut state) = state(root.path());
+    select(prepared, &mut state).unwrap();
+    let selected = state.with_inspection(load).unwrap().unwrap();
+    let mut env = BTreeMap::new();
+    selected.apply_environment(&mut env).unwrap();
+    assert_eq!(env["MARTY_POLICY_REVOCATION_SHA256"], digest(&bytes));
+
+    let mut changed = bytes.clone();
+    changed.push(b'\n');
+    write(&path, &changed, 0o600);
+    assert!(selected.initial_secrets().is_err());
+    write(&path, &bytes, 0o600);
+    provision(&mut state);
+    std::fs::remove_file(&path).unwrap();
+    let imported = installation.join("secrets").join(REVOCATION);
+    assert_eq!(std::fs::read(&imported).unwrap(), bytes);
+    let target = format!("/run/secrets/{REVOCATION}");
+    let model = json!({
+        "services": {"presentation-policy": {
+            "environment": {(FILE_ENV): target, (DIGEST_ENV): digest(&bytes)},
+            "secrets": [{"source": REVOCATION, "target": target}]
+        }},
+        "secrets": {(REVOCATION): {"file": imported}}
+    });
+    let verify = |model| selected.verify_model_secrets(&installation, model);
+    verify(&model).unwrap();
+    let mut bad = model.clone();
+    bad["services"]["presentation-policy"]["environment"][DIGEST_ENV] = json!(digest(&changed));
+    assert!(verify(&bad).is_err());
+    let mut bad = model.clone();
+    bad["services"]["other"] = model["services"]["presentation-policy"].clone();
+    assert!(verify(&bad).is_err());
+    let mut bad = model.clone();
+    bad["services"]["presentation-policy"]["secrets"] = json!([]);
+    assert!(verify(&bad).is_err());
+
+    assert!(verify_generation(&installation, &BTreeMap::new()).is_err());
+    let files = BTreeMap::from([(
+        REVOCATION.into(),
+        GenerationFile {
+            source: GenerationSource::Original,
+            sha256: digest(&bytes),
+            size: bytes.len() as u64,
+            source_mode: 0o444,
+            mode: 0o444,
+        },
+    )]);
+    verify_generation(&installation, &files).unwrap();
+    write(&imported, &changed, 0o444);
+    assert!(verify_generation(&installation, &files).is_err());
+    assert!(verify(&model).is_err());
+}
+
+#[test]
 fn defaults_require_managed_membership_without_advertising_registration_or_mail() {
     let prepared = prepare(None, true).unwrap();
     let env = prepared.configuration.environment(true).unwrap();

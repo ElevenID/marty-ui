@@ -1,5 +1,5 @@
 use marty_service_contracts::utc_timestamp;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     body::Bytes,
@@ -21,10 +21,9 @@ use uuid::Uuid;
 use crate::{
     authenticate_forwarded_http_request, authenticate_http_service, ApiKey, ApiKeyScopeType,
     ApproveMemberCommand, CreateApiKeyCommand, CreateOrganizationCommand, DomainError,
-    ForwardedPrincipal, HttpTrustError, InviteMemberCommand, JoinByCodeCommand, JoinMechanism,
-    JoinOrganizationCommand, Member, MemberStatus, Organization, OrganizationApplication,
-    OrganizationApplicationError, OrganizationAuthorizationContext, OrganizationType,
-    RemoveMemberCommand, RevokeApiKeyCommand, SetMemberRolesCommand,
+    ForwardedPrincipal, HttpTrustError, JoinByCodeCommand, JoinMechanism, JoinOrganizationCommand,
+    Member, MemberStatus, Organization, OrganizationApplication, OrganizationApplicationError,
+    OrganizationAuthorizationContext, OrganizationType, RevokeApiKeyCommand,
     UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdateOrganizationCommand,
     UpdateOrganizationPatch, ViewMode,
 };
@@ -52,11 +51,7 @@ pub const MEMBERSHIP_API_HTTP_ROUTES: &[&str] = &[
     "POST /v1/organizations/join/code",
     "GET /v1/organizations/join/code/validate",
     "POST /v1/organizations/{org_id}/join",
-    "GET /v1/organizations/{org_id}/team/snapshot",
     "GET /v1/organizations/{org_id}/members",
-    "POST /v1/organizations/{org_id}/members",
-    "PATCH /v1/organizations/{org_id}/members/{member_id}",
-    "DELETE /v1/organizations/{org_id}/members/{member_id}",
     "POST /v1/organizations/{org_id}/members/{member_id}/approve",
     "GET /v1/organizations/{org_id}/api-keys",
     "POST /v1/organizations/{org_id}/api-keys",
@@ -68,7 +63,6 @@ pub struct OrganizationHttpState {
     pub application: Arc<OrganizationApplication>,
     pub service_authenticator: Arc<ServiceTokenAuthenticator>,
     pub organization_creation_enabled: bool,
-    pub marty_organization_id: Option<Uuid>,
 }
 
 pub fn organization_core_router(state: OrganizationHttpState) -> Router {
@@ -118,16 +112,8 @@ pub fn organization_core_router(state: OrganizationHttpState) -> Router {
             post(join_organization),
         )
         .route(
-            "/v1/organizations/{organization_id}/team/snapshot",
-            get(get_team_snapshot),
-        )
-        .route(
             "/v1/organizations/{organization_id}/members",
-            get(list_members).post(invite_member),
-        )
-        .route(
-            "/v1/organizations/{organization_id}/members/{member_id}",
-            patch(update_member).delete(remove_member),
+            get(list_members),
         )
         .route(
             "/v1/organizations/{organization_id}/members/{member_id}/approve",
@@ -189,13 +175,14 @@ struct PaginationQuery {
 
 #[derive(Deserialize)]
 struct MemberPaginationQuery {
+    member_id: Option<Uuid>,
     limit: Option<u32>,
     offset: Option<u32>,
     status: Option<MemberStatus>,
 }
 
 #[derive(Serialize)]
-struct RoleSummaryResponse {
+pub(crate) struct RoleSummaryResponse {
     id: String,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -222,6 +209,8 @@ struct OrganizationResponse {
     description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     join_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    midpoint_managed: Option<bool>,
     visibility: String,
     owner_id: String,
     status: String,
@@ -335,36 +324,12 @@ struct ValidateJoinCodeResponse {
     message: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InviteMemberRequest {
-    email: String,
-    role_ids: Vec<Uuid>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateMemberRequest {
-    role_ids: Vec<Uuid>,
-}
-
 #[derive(Serialize)]
 struct MemberResponse {
-    id: String,
     organization_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    user_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    email: Option<String>,
-    roles: Vec<RoleSummaryResponse>,
-    status: String,
     permissions: Vec<String>,
-    has_org_console_access: bool,
-    is_owner: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    invited_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    joined_at: Option<String>,
+    #[serde(flatten)]
+    member: TeamMemberResponse,
 }
 
 #[derive(Serialize)]
@@ -382,13 +347,6 @@ struct TeamMemberResponse {
     joined_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     invited_at: Option<String>,
-}
-
-#[derive(Serialize)]
-struct TeamSnapshotResponse {
-    members: Vec<TeamMemberResponse>,
-    pending_invites: Vec<TeamMemberResponse>,
-    role_distribution: BTreeMap<String, usize>,
 }
 
 #[derive(Deserialize)]
@@ -463,7 +421,7 @@ async fn create_organization(
         .map_err(application_error)?;
     Ok((
         StatusCode::OK,
-        Json(organization_response(&result.value, membership.as_ref())),
+        Json(state.organization_response(&result.value, membership.as_ref())),
     ))
 }
 
@@ -481,7 +439,7 @@ async fn list_organizations(
     Ok(Json(
         organizations
             .iter()
-            .map(|organization| organization_response(organization, None))
+            .map(|organization| state.organization_response(organization, None))
             .collect(),
     ))
 }
@@ -518,7 +476,7 @@ async fn discover_organizations(
     Ok(Json(
         organizations
             .iter()
-            .map(|organization| organization_response(organization, None))
+            .map(|organization| state.organization_response(organization, None))
             .collect(),
     ))
 }
@@ -536,7 +494,9 @@ async fn my_organizations(
     Ok(Json(
         organizations
             .iter()
-            .map(|(organization, membership)| organization_response(organization, Some(membership)))
+            .map(|(organization, membership)| {
+                state.organization_response(organization, Some(membership))
+            })
             .collect(),
     ))
 }
@@ -548,7 +508,7 @@ async fn get_organization(
 ) -> Result<Json<OrganizationResponse>, OrganizationHttpError> {
     authorize_membership(&state, &headers, organization_id).await?;
     let organization = load_organization(&state, organization_id).await?;
-    Ok(Json(organization_response(&organization, None)))
+    Ok(Json(state.organization_response(&organization, None)))
 }
 
 async fn update_organization(
@@ -568,7 +528,7 @@ async fn update_organization(
         })
         .await
         .map_err(application_error)?;
-    Ok(Json(organization_response(&result.value, None)))
+    Ok(Json(state.organization_response(&result.value, None)))
 }
 
 async fn get_organization_lifecycle(
@@ -818,7 +778,7 @@ async fn join_by_code(
     Ok((
         StatusCode::CREATED,
         Json(JoinResponse {
-            organization: organization_response(&result.value.0, None),
+            organization: state.organization_response(&result.value.0, None),
             membership: member_response(&result.value.1),
         }),
     ))
@@ -870,40 +830,10 @@ async fn join_organization(
     Ok((
         StatusCode::CREATED,
         Json(JoinResponse {
-            organization: organization_response(&result.value.0, None),
+            organization: state.organization_response(&result.value.0, None),
             membership: member_response(&result.value.1),
         }),
     ))
-}
-
-async fn get_team_snapshot(
-    State(state): State<OrganizationHttpState>,
-    Path(organization_id): Path<Uuid>,
-    headers: HeaderMap,
-) -> Result<Json<TeamSnapshotResponse>, OrganizationHttpError> {
-    authorize_action(&state, &headers, organization_id, "team:view").await?;
-    let members = state
-        .application
-        .list_members(organization_id)
-        .await
-        .map_err(application_error)?;
-    Ok(Json(team_snapshot_response(&members)))
-}
-
-fn team_snapshot_response(members: &[Member]) -> TeamSnapshotResponse {
-    let active = members
-        .iter()
-        .filter(|member| member.status == MemberStatus::Active)
-        .collect::<Vec<_>>();
-    let pending = members
-        .iter()
-        .filter(|member| member.status == MemberStatus::Invited)
-        .collect::<Vec<_>>();
-    TeamSnapshotResponse {
-        role_distribution: role_distribution(&active),
-        members: active.into_iter().map(team_member_response).collect(),
-        pending_invites: pending.into_iter().map(team_member_response).collect(),
-    }
 }
 
 async fn list_members(
@@ -914,11 +844,22 @@ async fn list_members(
 ) -> Result<Json<Vec<MemberResponse>>, OrganizationHttpError> {
     authorize_action(&state, &headers, organization_id, "team:view").await?;
     let (offset, limit) = bounded_page(query.limit, query.offset, 500)?;
-    let members = state
-        .application
-        .list_members(organization_id)
-        .await
-        .map_err(application_error)?;
+    // A sign-in review needs one exact member. Avoid scanning every
+    // midPoint principal in the organization to resolve a callback.
+    let members = match query.member_id {
+        Some(id) => state
+            .application
+            .get_member(organization_id, id)
+            .await
+            .map_err(application_error)?
+            .into_iter()
+            .collect(),
+        None => state
+            .application
+            .list_members(organization_id)
+            .await
+            .map_err(application_error)?,
+    };
     Ok(Json(
         members
             .iter()
@@ -928,54 +869,6 @@ async fn list_members(
             .map(member_response)
             .collect(),
     ))
-}
-
-async fn invite_member(
-    State(state): State<OrganizationHttpState>,
-    Path(organization_id): Path<Uuid>,
-    headers: HeaderMap,
-    Json(input): Json<InviteMemberRequest>,
-) -> Result<Json<MemberResponse>, OrganizationHttpError> {
-    let context = authorize_action(&state, &headers, organization_id, "team:invite").await?;
-    if !valid_email(&input.email) || input.role_ids.is_empty() {
-        return Err(invalid_request());
-    }
-    let result = state
-        .application
-        .invite_member(InviteMemberCommand {
-            organization_id,
-            email: input.email,
-            role_ids: input.role_ids,
-            invited_by: context.principal_id,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok(Json(member_response(&result.value)))
-}
-
-async fn update_member(
-    State(state): State<OrganizationHttpState>,
-    Path((organization_id, member_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
-    Json(input): Json<UpdateMemberRequest>,
-) -> Result<Json<MemberResponse>, OrganizationHttpError> {
-    let context = authorize_action(&state, &headers, organization_id, "team:manage").await?;
-    if input.role_ids.is_empty() {
-        return Err(invalid_request());
-    }
-    let result = state
-        .application
-        .set_member_roles(SetMemberRolesCommand {
-            member_id,
-            organization_id,
-            role_ids: input.role_ids,
-            updated_by: context.principal_id,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok(Json(member_response(&result.value)))
 }
 
 async fn approve_member(
@@ -1000,28 +893,6 @@ async fn approve_member(
         .await
         .map_err(application_error)?;
     Ok(Json(member_response(&result.value)))
-}
-
-async fn remove_member(
-    State(state): State<OrganizationHttpState>,
-    Path((organization_id, member_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, OrganizationHttpError> {
-    let context = authorize_action(&state, &headers, organization_id, "team:manage").await?;
-    if state.marty_organization_id == Some(organization_id) {
-        return Err(forbidden("ORGANIZATION.DEFAULT_MEMBERSHIP_IMMUTABLE"));
-    }
-    state
-        .application
-        .remove_member(RemoveMemberCommand {
-            organization_id,
-            member_id,
-            removed_by: context.principal_id,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok(Json(json!({"success": true})))
 }
 
 async fn list_api_keys(
@@ -1130,11 +1001,21 @@ pub(crate) async fn authorize_membership(
     headers: &HeaderMap,
     organization_id: Uuid,
 ) -> Result<OrganizationAuthorizationContext, OrganizationHttpError> {
+    authorized_membership(state, headers, organization_id)
+        .await
+        .map(|(context, _)| context)
+}
+
+pub(crate) async fn authorized_membership(
+    state: &OrganizationHttpState,
+    headers: &HeaderMap,
+    organization_id: Uuid,
+) -> Result<(OrganizationAuthorizationContext, Option<Member>), OrganizationHttpError> {
     let principal = authenticate_forwarded_http_request(headers, &state.service_authenticator)
         .map_err(trust_error)?;
     state
         .application
-        .authorize_organization_membership(organization_id, principal)
+        .authorized_membership(organization_id, principal)
         .await
         .map_err(application_error)
 }
@@ -1350,9 +1231,24 @@ fn strict_object(
     Ok(object.clone())
 }
 
+impl OrganizationHttpState {
+    fn organization_response(
+        &self,
+        organization: &Organization,
+        membership: Option<&Member>,
+    ) -> OrganizationResponse {
+        organization_response(
+            organization,
+            membership,
+            self.application.native_directory(organization.id).is_some(),
+        )
+    }
+}
+
 fn organization_response(
     organization: &Organization,
     membership: Option<&Member>,
+    midpoint_managed: bool,
 ) -> OrganizationResponse {
     OrganizationResponse {
         id: organization.id.to_string(),
@@ -1362,7 +1258,12 @@ fn organization_response(
             .clone()
             .unwrap_or_else(|| organization.name.clone()),
         description: organization.description.clone(),
-        join_code: organization.join_code.clone(),
+        join_code: if midpoint_managed {
+            None
+        } else {
+            organization.join_code.clone()
+        },
+        midpoint_managed: midpoint_managed.then_some(true),
         visibility: if organization.is_discoverable {
             "PUBLIC".into()
         } else {
@@ -1385,15 +1286,7 @@ fn organization_response(
 
 fn membership_summary(member: &Member) -> MembershipSummaryResponse {
     MembershipSummaryResponse {
-        roles: member
-            .roles
-            .iter()
-            .map(|role| RoleSummaryResponse {
-                id: role.id.to_string(),
-                name: role.name.clone(),
-                display_name: role.display_name.clone(),
-            })
-            .collect(),
+        roles: role_summaries(member),
         status: member.status.as_str().into(),
         permissions: member.effective_permissions().into_iter().collect(),
         has_org_console_access: member.has_org_console_access(),
@@ -1404,17 +1297,9 @@ fn membership_summary(member: &Member) -> MembershipSummaryResponse {
 
 fn member_response(member: &Member) -> MemberResponse {
     MemberResponse {
-        id: member.id.to_string(),
         organization_id: member.organization_id.to_string(),
-        user_id: (!member.user_id.is_empty()).then(|| member.user_id.clone()),
-        email: member.email.clone(),
-        roles: role_summaries(member),
-        status: member.status.as_str().into(),
         permissions: member.effective_permissions().into_iter().collect(),
-        has_org_console_access: member.has_org_console_access(),
-        is_owner: member.is_owner(),
-        invited_at: member.invited_at.map(utc_timestamp::format_with_offset),
-        joined_at: member.joined_at.map(utc_timestamp::format_with_offset),
+        member: team_member_response(member),
     }
 }
 
@@ -1432,7 +1317,7 @@ fn team_member_response(member: &Member) -> TeamMemberResponse {
     }
 }
 
-fn role_summaries(member: &Member) -> Vec<RoleSummaryResponse> {
+pub(crate) fn role_summaries(member: &Member) -> Vec<RoleSummaryResponse> {
     member
         .roles
         .iter()
@@ -1442,30 +1327,6 @@ fn role_summaries(member: &Member) -> Vec<RoleSummaryResponse> {
             display_name: role.display_name.clone(),
         })
         .collect()
-}
-
-fn role_distribution(members: &[&Member]) -> BTreeMap<String, usize> {
-    let mut counts = BTreeMap::from([
-        ("admin".to_owned(), 0),
-        ("developer".to_owned(), 0),
-        ("operator".to_owned(), 0),
-    ]);
-    for member in members {
-        let mut seen = std::collections::BTreeSet::new();
-        for role in &member.roles {
-            let role_name = role.name.trim().to_ascii_lowercase();
-            let bucket = match role_name.as_str() {
-                "owner" | "admin" | "access_admin" => "admin",
-                "developer" | "access_developer" => "developer",
-                "operator" | "access_operator" => "operator",
-                value => value,
-            };
-            if !bucket.is_empty() && seen.insert(bucket.to_owned()) {
-                *counts.entry(bucket.to_owned()).or_default() += 1;
-            }
-        }
-    }
-    counts
 }
 
 fn api_key_response(api_key: &ApiKey, key: Option<String>) -> ApiKeyResponse {
@@ -1685,7 +1546,8 @@ pub(crate) fn application_error(error: OrganizationApplicationError) -> Organiza
         | OrganizationApplicationError::SystemRoleDeleteForbidden => {
             forbidden("ORGANIZATION.ACTION_NOT_AUTHORIZED")
         }
-        OrganizationApplicationError::Repository(_)
+        OrganizationApplicationError::DirectoryUnavailable
+        | OrganizationApplicationError::Repository(_)
         | OrganizationApplicationError::Messaging(_)
         | OrganizationApplicationError::Event(_)
         | OrganizationApplicationError::Migration(_) => OrganizationHttpError {
@@ -1722,31 +1584,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn team_snapshot_separates_invited_members_from_pending_requests_and_deactivated_members() {
-        let organization_id = Uuid::new_v4();
-        let now = OffsetDateTime::now_utc();
-        let active = Member::create(organization_id, "active", None, MemberStatus::Active, now);
-        let pending = Member::create(organization_id, "pending", None, MemberStatus::Pending, now);
-        let deactivated = Member::create(
-            organization_id,
-            "deactivated",
-            None,
-            MemberStatus::Deactivated,
-            now,
-        );
-        let invited =
-            Member::create_invitation(organization_id, "invitee@example.test", "reviewer", now);
-        let active_id = active.id.to_string();
-        let invited_id = invited.id.to_string();
-        let snapshot = team_snapshot_response(&[active, pending, deactivated, invited]);
-        assert_eq!(snapshot.members.len(), 1);
-        assert_eq!(snapshot.members[0].id, active_id);
-        assert_eq!(snapshot.pending_invites.len(), 1);
-        assert_eq!(snapshot.pending_invites[0].id, invited_id);
-        assert_eq!(snapshot.pending_invites[0].status, "invited");
-    }
-
-    #[test]
     fn organization_readback_omits_absent_optional_membership_metadata() {
         let (organization, mut owner) = Organization::create(crate::OrganizationCreate {
             name: "readback-contract".into(),
@@ -1777,7 +1614,13 @@ mod tests {
             role.display_name = None;
         }
         let response =
-            serde_json::to_value(organization_response(&organization, Some(&owner))).unwrap();
+            serde_json::to_value(organization_response(&organization, Some(&owner), false))
+                .unwrap();
+        let mut managed = organization.clone();
+        managed.join_code = Some("OBSOLETE".into());
+        let preview = serde_json::to_value(organization_response(&managed, None, true)).unwrap();
+        assert_eq!(preview["midpoint_managed"], true);
+        assert!(preview.get("join_code").is_none());
         let membership = &response["membership"];
         assert!(membership.get("joined_at").is_none());
         for role in membership["roles"].as_array().unwrap() {
@@ -1942,51 +1785,6 @@ mod tests {
         assert_eq!(pilot.data_retention_mode, "hosted_pilot_rolling_purge");
         assert_eq!(pilot.audit_retention_days, 45);
         assert_eq!(pilot.pilot_retention.unwrap().window_days, 45);
-    }
-
-    #[test]
-    fn team_snapshot_projection_preserves_buckets_aliases_and_pending_members() {
-        let now = OffsetDateTime::now_utc();
-        let organization_id = Uuid::new_v4();
-        let role = |name: &str| crate::Role {
-            id: Uuid::new_v4(),
-            organization_id,
-            name: name.into(),
-            display_name: None,
-            description: None,
-            is_system: false,
-            is_default_for_new_members: false,
-            permissions: vec![crate::Permission::new("team", "view")],
-            created_at: now,
-            updated_at: now,
-        };
-        let mut owner = Member::create(
-            organization_id,
-            "owner",
-            Some("owner@example.com".into()),
-            MemberStatus::Active,
-            now,
-        );
-        owner.roles = vec![role("owner"), role("access_admin")];
-        let mut developer = Member::create(
-            organization_id,
-            "developer",
-            Some("developer@example.com".into()),
-            MemberStatus::Active,
-            now,
-        );
-        developer.roles = vec![role("developer")];
-        let mut invited =
-            Member::create_invitation(organization_id, "invited@example.com", "owner", now);
-        invited.roles = vec![role("operator")];
-
-        let active = vec![&owner, &developer];
-        let counts = role_distribution(&active);
-        assert_eq!(counts["admin"], 1);
-        assert_eq!(counts["developer"], 1);
-        assert_eq!(counts["operator"], 0);
-        assert_eq!(team_member_response(&invited).status, "invited");
-        assert!(team_member_response(&invited).user_id.is_none());
     }
 
     #[test]

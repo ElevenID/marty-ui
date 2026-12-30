@@ -96,6 +96,27 @@ describe('OrgSetupPage', () => {
     expect(setActiveOrgId).not.toHaveBeenCalled();
   });
 
+  it('applies eligibility and explicit active-status checks to cached setup memberships', async () => {
+    const setActiveOrgId = vi.fn().mockResolvedValue(undefined);
+    mockGetMyOrganizations.mockResolvedValue([]);
+    mockUseConsole.mockReturnValue({
+      activeOrgId: null,
+      membershipsLoaded: true,
+      setActiveOrgId,
+      memberships: [
+        { id: 'applicant', display_name: 'Applicant Organization',
+          membership: { status: 'active', has_org_console_access: false, roles: [{ name: 'applicant' }] } },
+        { id: 'unknown-status', display_name: 'Unconfirmed Membership',
+          membership: { has_org_console_access: true, roles: [{ name: 'admin' }] } },
+      ],
+    });
+    render(<OrgSetupPage />);
+    expect(await screen.findByText('Unconfirmed Membership')).toBeInTheDocument();
+    expect(screen.queryByText('Applicant Organization')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open Org Console' })).toBeDisabled();
+    expect(setActiveOrgId).not.toHaveBeenCalled();
+  });
+
   it('restores discover and join entry points in the empty setup state', async () => {
     mockGetMyOrganizations.mockResolvedValue([]);
     mockUseAuth.mockReturnValue({

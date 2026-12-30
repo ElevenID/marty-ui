@@ -5,10 +5,8 @@ import { createComplianceProfile, requireOrganizationId as requireComplianceOrga
 import { getOrganizationIntegrationInfo, getRuntimeStatus } from '../dashboardApi'
 import { createDeliveryDestination, listDeliveryDestinations } from '../deliveryDestinationsApi'
 import { listOrganizationDevices } from '../devicesApi'
-import { getOrganizationMembers } from '../organizationsApi'
 import { requireOrganizationId as requireCredentialSetupOrganizationId } from '../presentationPolicyApi'
-import { listRoles } from '../rbacApi'
-import { listMembers } from '../teamApi'
+import { getMyPermissions } from '../rbacApi'
 import { createWebhook, deleteWebhook, listWebhooks, updateWebhook } from '../webhooksApi'
 
 async function expectOrgRequired(operation: Promise<unknown>) {
@@ -24,10 +22,10 @@ describe('org-scoped service guards', () => {
     await expectOrgRequired(getOrganizationIntegrationInfo('undefined'))
   })
 
-  it('fails locally before org membership and RBAC requests can be constructed', async () => {
-    await expectOrgRequired(listMembers('null'))
-    await expectOrgRequired(getOrganizationMembers(undefined as unknown as string))
-    await expectOrgRequired(listRoles(''))
+  it('fails locally before permission requests can be constructed', async () => {
+    await expectOrgRequired(getMyPermissions('null'))
+    await expectOrgRequired(getMyPermissions(undefined as unknown as string))
+    await expectOrgRequired(getMyPermissions(''))
   })
 
   it('fails locally before credential tooling integration requests can be constructed', async () => {

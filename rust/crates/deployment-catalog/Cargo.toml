@@ -13,6 +13,7 @@ default = []
 installer-development = []
 
 [dependencies]
+marty-certificate-evidence = { path = "../certificate-evidence" }
 async-trait.workspace = true
 marty-acme-client.workspace = true
 marty-canonical-digest.workspace = true

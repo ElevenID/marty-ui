@@ -21,8 +21,6 @@ pub const APPLICANT_PERMISSION_KEYS: &[&str] = &[
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum DomainError {
-    #[error("can only accept pending invitations")]
-    InvitationNotPending,
     #[error("can only approve pending membership requests")]
     MembershipNotPending,
     #[error("organization name does not contain a slug-safe character")]
@@ -533,43 +531,6 @@ impl Member {
             created_at: now,
             updated_at: now,
         }
-    }
-
-    #[must_use]
-    pub fn create_invitation(
-        organization_id: Uuid,
-        email: impl Into<String>,
-        invited_by: impl Into<String>,
-        now: OffsetDateTime,
-    ) -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            organization_id,
-            user_id: String::new(),
-            email: Some(email.into()),
-            status: MemberStatus::Invited,
-            roles: Vec::new(),
-            invited_by: Some(invited_by.into()),
-            invited_at: Some(now),
-            joined_at: None,
-            created_at: now,
-            updated_at: now,
-        }
-    }
-
-    pub fn accept_invitation(
-        &mut self,
-        user_id: impl Into<String>,
-        now: OffsetDateTime,
-    ) -> Result<(), DomainError> {
-        if self.status != MemberStatus::Invited {
-            return Err(DomainError::InvitationNotPending);
-        }
-        self.user_id = user_id.into();
-        self.status = MemberStatus::Active;
-        self.joined_at = Some(now);
-        self.updated_at = now;
-        Ok(())
     }
 
     pub fn deactivate(&mut self, now: OffsetDateTime) {

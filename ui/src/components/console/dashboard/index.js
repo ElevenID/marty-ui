@@ -11,5 +11,4 @@ export { RecentActivityPanel } from './RecentActivityPanel';
 export { OrganizationHealthPanel } from './OrganizationHealthPanel';
 export { RuntimeReadinessPanel } from './RuntimeReadinessPanel';
 export { CriticalEventsPanel } from './CriticalEventsPanel';
-export { TeamSnapshotPanel } from './TeamSnapshotPanel';
 export { EnvironmentBadge, EnvironmentWarningBanner, EnvironmentContext } from './EnvironmentBadge';

@@ -127,22 +127,44 @@ async fn mdoc_is_linked_and_fails_closed_without_complete_verifier_state() {
         "mdoc_session_transcript_b64url".into(),
         json!("g_b2gnFPcGVuSUQ0VlBIYW5kb3Zlclg"),
     );
+    let id = Uuid::from_u128(1);
+    let organization_id = Uuid::from_u128(2);
     configured.trust_profile = Some(ResolvedTrustProfile {
-        id: Uuid::from_u128(1),
-        organization_id: Uuid::from_u128(2),
-        document: json!({
-            "status": "active",
-            "trust_sources": [{
-                "source_type": "ROOT_CA",
-                "certificate_pem": "-----BEGIN CERTIFICATE-----\ncm9vdA==\n-----END CERTIFICATE-----\n"
-            }]
-        }),
+        id,
+        organization_id,
+        document: json!({"status": "ACTIVE"}),
+    });
+    assert!(matches!(
+        RustCredentialKernel.verify(&configured).await,
+        Err(PresentationVerificationError::Failed(reason))
+            if reason.starts_with("PRESENTATION_POLICY.UNSUPPORTED_CERTIFICATE_POLICY")
+    ));
+
+    // With valid governance the malformed presentation itself must be denied.
+    let signed = include_str!("fixtures/mdoc_presentation_signed_public.json");
+    let fixture: Value = serde_json::from_str(signed).unwrap();
+    let defaults = include_str!("fixtures/mdoc_trust_defaults.json");
+    let mut document: Value = serde_json::from_str(defaults).unwrap();
+    document["id"] = json!(id);
+    document["organization_id"] = json!(organization_id);
+    document["trust_sources"] = json!([{
+        "source_type": "PINNED_ISSUER",
+        "certificate_pem": fixture["certificate_pem"]
+    }]);
+    configured.trust_profile = Some(ResolvedTrustProfile {
+        id,
+        organization_id,
+        document,
     });
     let malformed = RustCredentialKernel
         .verify(&configured)
         .await
         .expect("malformed native mdoc is denied without fallback");
     assert!(!malformed.verified);
+    assert_eq!(
+        malformed.failure_reason.as_deref(),
+        Some("mDoc presentation exceeds supported bounds")
+    );
     assert!(malformed.claims.is_empty());
     assert!(malformed.issuer_id.is_none());
 }

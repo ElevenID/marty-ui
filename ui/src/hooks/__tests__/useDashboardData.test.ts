@@ -22,7 +22,6 @@ const {
   mockListPublicIssuerIdentities,
   mockGetKeyManagementConfig,
   mockListApiKeys,
-  mockGetTeamSnapshot,
   mockGetRuntimeStatus,
   mockGetCriticalEvents,
   mockGetOrganizationEnvironment,
@@ -45,7 +44,6 @@ const {
   mockListPublicIssuerIdentities: vi.fn(),
   mockGetKeyManagementConfig: vi.fn(),
   mockListApiKeys: vi.fn(),
-  mockGetTeamSnapshot: vi.fn(),
   mockGetRuntimeStatus: vi.fn(),
   mockGetCriticalEvents: vi.fn(),
   mockGetOrganizationEnvironment: vi.fn(),
@@ -103,7 +101,6 @@ vi.mock('../../services/signingKeysApi', () => ({
 }));
 
 vi.mock('../../services/dashboardApi', () => ({
-  getTeamSnapshot: (...args: unknown[]) => mockGetTeamSnapshot(...args),
   getRuntimeStatus: (...args: unknown[]) => mockGetRuntimeStatus(...args),
   getCriticalEvents: (...args: unknown[]) => mockGetCriticalEvents(...args),
   getOrganizationEnvironment: (...args: unknown[]) => mockGetOrganizationEnvironment(...args),
@@ -153,7 +150,6 @@ describe('useDashboardData', () => {
       services: [{ id: 'managed-openbao-transit', name: 'Managed OpenBao', status: 'configured' }],
     })
     mockListApiKeys.mockResolvedValue([])
-    mockGetTeamSnapshot.mockResolvedValue({ members: [], pendingInvites: [], roleDistribution: { admin: 0, developer: 0, operator: 0 } })
     mockGetRuntimeStatus.mockResolvedValue({
       canIssue: true,
       canVerify: true,
@@ -185,7 +181,6 @@ describe('useDashboardData', () => {
     expect(result.current.loading).toBe(true)
     expect(fetch).not.toHaveBeenCalled()
     expect(mockGetOrganizationEnvironment).not.toHaveBeenCalled()
-    expect(mockGetTeamSnapshot).not.toHaveBeenCalled()
 
     mockAccess = getDashboardAccess((resource, action) => resource === 'organization' && action === 'view')
     mockPermissionsLoading = false
@@ -196,7 +191,7 @@ describe('useDashboardData', () => {
     expect(mockGetOrganizationEnvironment).toHaveBeenCalledWith('org_live')
     expect(mockGetOrganizationLifecycle).toHaveBeenCalledWith('org_live')
     expect(fetch).toHaveBeenCalledWith('/health/ready', expect.any(Object))
-    for (const request of [mockGetTeamSnapshot, mockGetRuntimeStatus, mockGetCriticalEvents,
+    for (const request of [mockGetRuntimeStatus, mockGetCriticalEvents,
       mockListComplianceProfiles, mockListTrustProfiles, mockListCredentialTemplates,
       mockListApplicationTemplates, mockListDeliveryDestinations, mockListPolicySets,
       mockGetPhysicalDocumentCapabilities, mockListPresentationPolicies, mockListRevocationProfiles,
@@ -220,15 +215,15 @@ describe('useDashboardData', () => {
 
   it('preserves real errors from authorized dashboard sections', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ status: 'ready' })))
-    const failure = Object.assign(new Error('Team service unavailable'), { status: 503 })
-    mockAccess = getDashboardAccess((resource) => resource === 'team')
-    mockGetTeamSnapshot.mockRejectedValueOnce(failure)
+    const failure = Object.assign(new Error('Audit service unavailable'), { status: 503 })
+    mockAccess = getDashboardAccess((resource) => resource === 'audit')
+    mockGetCriticalEvents.mockRejectedValueOnce(failure)
     const { result } = renderHook(() => useDashboardData(mockAccess, mockPermissionsLoading))
     await act(async () => { await Promise.resolve() })
 
-    expect(mockGetTeamSnapshot).toHaveBeenCalledWith('org_live')
-    expect(result.current.data.dashboardErrors.teamData).toBe(failure)
-    expect(result.current.data.teamData).toBeNull()
+    expect(mockGetCriticalEvents).toHaveBeenCalledWith('org_live')
+    expect(result.current.data.dashboardErrors.criticalEvents).toBe(failure)
+    expect(result.current.data.criticalEvents).toEqual([])
   })
 
   it('requires the native issuance view grant before loading physical document capabilities', async () => {
@@ -245,31 +240,31 @@ describe('useDashboardData', () => {
 
   it.each(['account', 'permissions'])('clears restricted data and ignores old completions after a same-org %s change', async (change) => {
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => Response.json({ status: 'ready' })))
-    mockGetTeamSnapshot.mockResolvedValueOnce({ members: [{ id: 'private-member-a' }], pendingInvites: [], roleDistribution: {} })
+    mockGetCriticalEvents.mockResolvedValueOnce([{ id: 'private-event-a' }])
     const { result, rerender } = renderHook(() => useDashboardData(mockAccess, mockPermissionsLoading))
     await act(async () => { await Promise.resolve() })
-    expect(result.current.data.teamData?.members).toEqual([{ id: 'private-member-a' }])
+    expect(result.current.data.criticalEvents).toEqual([{ id: 'private-event-a' }])
 
     let resolveOld!: (value: unknown) => void
-    mockGetTeamSnapshot.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve }))
+    mockGetCriticalEvents.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve }))
     act(() => result.current.refetch())
     if (change === 'account') {
       mockUseAuth.mockReturnValue({ user: { user_id: 'account-b' }, organizationId: 'auth_org' })
-      mockGetTeamSnapshot.mockResolvedValueOnce({ members: [{ id: 'member-b' }], pendingInvites: [], roleDistribution: {} })
+      mockGetCriticalEvents.mockResolvedValueOnce([{ id: 'event-b' }])
     } else {
       mockAccess = getDashboardAccess((resource, action) => resource === 'organization' && action === 'view')
     }
     rerender()
 
-    expect(result.current.data.teamData).toBeNull()
+    expect(result.current.data.criticalEvents).toEqual([])
     await act(async () => {
-      resolveOld({ members: [{ id: 'late-private-member-a' }], pendingInvites: [], roleDistribution: {} })
+      resolveOld([{ id: 'late-private-event-a' }])
       await Promise.resolve()
     })
     expect(result.current.loading).toBe(false)
-    expect(result.current.data.teamData?.members ?? null).toEqual(change === 'account' ? [{ id: 'member-b' }] : null)
-    expect(result.current.data.dashboardErrors.teamData).toBeNull()
-    expect(mockGetTeamSnapshot).toHaveBeenCalledTimes(change === 'account' ? 3 : 2)
+    expect(result.current.data.criticalEvents).toEqual(change === 'account' ? [{ id: 'event-b' }] : [])
+    expect(result.current.data.dashboardErrors.criticalEvents).toBeNull()
+    expect(mockGetCriticalEvents).toHaveBeenCalledTimes(change === 'account' ? 3 : 2)
   })
 
   it('replaces stale healthy indicators when polling fails and refreshes them on recovery', async () => {
@@ -408,11 +403,10 @@ describe('useDashboardData', () => {
     expect(result.current.error).toBe('organization_id is required')
     expect(result.current.data.trustProfiles).toEqual([])
     expect(result.current.data).not.toHaveProperty('signingKeys')
-    expect(result.current.data.teamData).toBeNull()
+    expect(result.current.data).not.toHaveProperty('teamData')
     expect(mockListTrustProfiles).not.toHaveBeenCalled()
     expect(mockListComplianceProfiles).not.toHaveBeenCalled()
     expect(mockListApiKeys).not.toHaveBeenCalled()
-    expect(mockGetTeamSnapshot).not.toHaveBeenCalled()
   })
 
   it('clears the previous organization immediately while loading an explicitly unset environment', async () => {

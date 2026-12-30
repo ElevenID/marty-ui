@@ -2,7 +2,7 @@ use sqlx::{PgConnection, PgPool, Row};
 use thiserror::Error;
 
 const MIGRATION_VERSION: &str = "rust_organization_0001";
-const ADVISORY_LOCK_ID: i64 = 718_431_212;
+pub(crate) const ADVISORY_LOCK_ID: i64 = 718_431_212;
 
 #[derive(Debug, Error)]
 pub enum OrganizationMigrationError {
@@ -60,13 +60,28 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
     .execute(&mut *transaction)
     .await?;
     validate_connection(&mut transaction).await?;
+
+    // Keep the directory extension after all core identity migrations,
+    // under the same advisory lock and atomic schema transaction.
+    for migration in [
+        include_str!("../migrations/0012_midpoint_shadow_mapping.sql"),
+        include_str!("../migrations/0013_midpoint_revocation_intent.sql"),
+        include_str!("../migrations/0014_midpoint_revocation_plans.sql"),
+        include_str!("../migrations/0015_midpoint_native_case_binding.sql"),
+        include_str!("../migrations/0016_midpoint_role_mapping.sql"),
+        include_str!("../migrations/0017_midpoint_directory_bindings.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&mut *transaction).await?;
+    }
+    validate_midpoint_schema(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
 }
 
 pub async fn validate_organization_schema(pool: &PgPool) -> Result<(), OrganizationMigrationError> {
     let mut connection = pool.acquire().await?;
-    validate_connection(&mut connection).await
+    validate_connection(&mut connection).await?;
+    validate_midpoint_schema(&mut connection).await
 }
 
 pub(crate) async fn validate_connection(
@@ -103,20 +118,6 @@ pub(crate) async fn validate_connection(
         "agent_enrollment_outcomes",
         "agent_enrollment_invalidations",
     ];
-    let table_rows = sqlx::query(
-        "SELECT table_name FROM information_schema.tables WHERE table_schema='organization_service'",
-    )
-    .fetch_all(&mut *connection)
-    .await?;
-    for table in expected_tables {
-        if !table_rows
-            .iter()
-            .any(|row| row.get::<String, _>("table_name") == table)
-        {
-            return Err(incompatible(&format!("table {table} is missing")));
-        }
-    }
-
     let expected_columns = [
         ("organizations", "owner_id"),
         ("organizations", "join_mechanism"),
@@ -130,20 +131,7 @@ pub(crate) async fn validate_connection(
         ("policy_sets", "cedar_schema_version"),
         ("audit_events", "metadata"),
     ];
-    let column_rows = sqlx::query(
-        "SELECT table_name, column_name FROM information_schema.columns \
-         WHERE table_schema='organization_service'",
-    )
-    .fetch_all(&mut *connection)
-    .await?;
-    for (table, column) in expected_columns {
-        if !column_rows.iter().any(|row| {
-            row.get::<String, _>("table_name") == table
-                && row.get::<String, _>("column_name") == column
-        }) {
-            return Err(incompatible(&format!("{table}.{column} is missing")));
-        }
-    }
+    validate_inventory(connection, &expected_tables, &expected_columns).await?;
     let offline_indexes: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_index i ON i.indexrelid=c.oid WHERE n.nspname='organization_service' AND i.indrelid='organization_service.audit_events'::regclass AND i.indisunique AND i.indisvalid AND i.indnkeyatts=2 AND i.indpred IS NOT NULL",
     ).fetch_all(&mut *connection).await?;
@@ -271,6 +259,132 @@ pub(crate) async fn validate_connection(
         .map_err(|_| {
             incompatible("installer administrator ownership schema or keys are missing")
         })?;
+    Ok(())
+}
+
+async fn validate_midpoint_schema(
+    connection: &mut PgConnection,
+) -> Result<(), OrganizationMigrationError> {
+    let expected_tables = [
+        "midpoint_object_mappings",
+        "midpoint_revocation_intents",
+        "midpoint_revocation_plans",
+        "midpoint_revocation_readbacks",
+        "midpoint_native_case_bindings",
+        "midpoint_directory_bindings",
+    ];
+    let expected_columns = [
+        ("midpoint_object_mappings", "instance_id"),
+        ("midpoint_object_mappings", "remote_oid"),
+        ("midpoint_object_mappings", "organization_id"),
+        ("midpoint_object_mappings", "principal_id"),
+        ("midpoint_object_mappings", "role_id"),
+        ("midpoint_object_mappings", "role_organization_id"),
+        ("midpoint_revocation_intents", "operation_id"),
+        ("midpoint_revocation_intents", "member_id"),
+        ("midpoint_revocation_intents", "local_status"),
+        ("midpoint_native_case_bindings", "case_oid"),
+        ("midpoint_native_case_bindings", "work_item_id"),
+        ("midpoint_native_case_bindings", "case_version"),
+        ("midpoint_directory_bindings", "organization_id"),
+        ("midpoint_directory_bindings", "instance_id"),
+    ];
+    validate_inventory(connection, &expected_tables, &expected_columns).await?;
+    let mapping_guards: bool = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM pg_constraint
+          WHERE conrelid='organization_service.midpoint_object_mappings'::regclass
+            AND convalidated AND NOT condeferrable
+            AND (conname,contype) IN (('midpoint_object_kind','c'),
+                ('midpoint_unique_role','u'),('midpoint_role_scope','f')))=3
+          AND EXISTS (SELECT 1 FROM pg_trigger
+            WHERE tgrelid='organization_service.midpoint_object_mappings'::regclass
+              AND tgname='midpoint_mapping_immutable' AND tgtype=58 AND tgenabled='O'
+              AND tgfoid=to_regprocedure('organization_service.reject_midpoint_mapping_mutation()'))
+          AND EXISTS (SELECT 1 FROM pg_constraint
+            WHERE conrelid='organization_service.midpoint_directory_bindings'::regclass
+              AND confrelid='organization_service.midpoint_object_mappings'::regclass
+              AND conname='midpoint_directory_scope' AND contype='f'
+              AND convalidated AND NOT condeferrable)
+          AND EXISTS (SELECT 1 FROM pg_trigger
+            WHERE tgrelid='organization_service.midpoint_directory_bindings'::regclass
+              AND tgname='midpoint_directory_immutable' AND tgtype=58 AND tgenabled='O'
+              AND tgqual IS NULL AND tgnargs=0
+              AND tgfoid=to_regprocedure('organization_service.reject_midpoint_mapping_mutation()'))",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !mapping_guards {
+        return Err(incompatible("midPoint mapping guards are missing"));
+    }
+    let midpoint_fence: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_constraint
+            WHERE conrelid='organization_service.midpoint_revocation_intents'::regclass
+              AND conname='midpoint_revocation_member_fence' AND contype='f'
+              AND confrelid='organization_service.members'::regclass
+              AND convalidated AND NOT condeferrable)
+          AND (SELECT count(*) FROM pg_trigger
+               WHERE NOT tgisinternal AND tgenabled='O' AND (
+                   (tgrelid='organization_service.member_roles'::regclass
+                     AND tgname='midpoint_fenced_member_role' AND tgtype=23)
+                   OR (tgrelid='organization_service.midpoint_revocation_intents'::regclass
+                     AND ((tgname='midpoint_revocation_intent_guard' AND tgtype=7)
+                       OR (tgname='midpoint_revocation_intent_immutable' AND tgtype=58)))
+               ))=3",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !midpoint_fence {
+        return Err(incompatible("midPoint revocation fence is missing"));
+    }
+    let case_guards: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_trigger
+         WHERE tgrelid='organization_service.midpoint_native_case_bindings'::regclass
+           AND NOT tgisinternal AND tgenabled='O' AND tgqual IS NULL AND tgnargs=0
+           AND ((tgname='midpoint_native_case_binding_guard' AND tgtype=7
+                 AND tgfoid=to_regprocedure('organization_service.guard_midpoint_native_case_binding()'))
+             OR (tgname='midpoint_native_case_binding_immutable' AND tgtype=58
+                 AND tgfoid=to_regprocedure('organization_service.reject_midpoint_mapping_mutation()')))",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if case_guards != 2 {
+        return Err(incompatible("midPoint native case guards are missing"));
+    }
+    Ok(())
+}
+
+async fn validate_inventory(
+    connection: &mut PgConnection,
+    expected_tables: &[&str],
+    expected_columns: &[(&str, &str)],
+) -> Result<(), OrganizationMigrationError> {
+    let table_rows = sqlx::query(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema='organization_service'",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    for &table in expected_tables {
+        if !table_rows
+            .iter()
+            .any(|row| row.get::<String, _>("table_name") == table)
+        {
+            return Err(incompatible(&format!("table {table} is missing")));
+        }
+    }
+    let column_rows = sqlx::query(
+        "SELECT table_name, column_name FROM information_schema.columns \
+         WHERE table_schema='organization_service'",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    for &(table, column) in expected_columns {
+        if !column_rows.iter().any(|row| {
+            row.get::<String, _>("table_name") == table
+                && row.get::<String, _>("column_name") == column
+        }) {
+            return Err(incompatible(&format!("{table}.{column} is missing")));
+        }
+    }
     Ok(())
 }
 

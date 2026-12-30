@@ -8,10 +8,10 @@ use axum::{
 use marty_organization::{
     organization_core_router,
     postgres::{PostgresOrganizationStore, RepositoryError},
-    ApproveMemberCommand, AuditEventQuery, CreateOrganizationCommand, DomainError,
-    InviteMemberCommand, JoinMechanism, JoinOrganizationCommand, Member, MemberStatus,
-    OrganizationApplication, OrganizationApplicationError, OrganizationCache,
-    OrganizationCacheKeys, OrganizationHttpState, OrganizationType, PrincipalSource,
+    ApproveMemberCommand, AuditEventQuery, CreateOrganizationCommand, DomainError, JoinMechanism,
+    JoinOrganizationCommand, Member, MemberStatus, OrganizationApplication,
+    OrganizationApplicationError, OrganizationCache, OrganizationCacheKeys, OrganizationHttpState,
+    OrganizationType, PrincipalSource,
 };
 use mmf_data::{CacheStore, MemoryCache};
 use mmf_security::ServiceTokenAuthenticator;
@@ -363,24 +363,12 @@ async fn pending_approval_is_tenant_scoped_atomic_and_single_winner_when_configu
     assert!(memberships.exists(&contention_key, 0).await.unwrap());
     assert!(permissions.exists(&contention_key, 0).await.unwrap());
     joining.commit().await.unwrap();
-    let invitation = application
-        .invite_member(InviteMemberCommand {
-            organization_id,
-            email: "invited@example.test".into(),
-            role_ids: original.roles.iter().map(|role| role.id).collect(),
-            invited_by: REVIEWER.into(),
-            now: now + time::Duration::seconds(4),
-        })
-        .await
-        .unwrap()
-        .value;
     let router = organization_core_router(OrganizationHttpState {
         application: application.clone(),
         service_authenticator: Arc::new(
             ServiceTokenAuthenticator::new(Some(TOKEN.into()), true).unwrap(),
         ),
         organization_creation_enabled: true,
-        marty_organization_id: None,
     });
     for (offset, expected) in [(0, Some(pending_a.id)), (1, Some(pending_b.id)), (2, None)] {
         let (status, body) = call(
@@ -402,20 +390,6 @@ async fn pending_approval_is_tenant_scoped_atomic_and_single_winner_when_configu
             assert!(rows.is_empty());
         }
     }
-    let (status, snapshot) = call(
-        &router,
-        "GET",
-        &format!("/v1/organizations/{organization_id}/team/snapshot"),
-        REVIEWER,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(snapshot["pending_invites"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        snapshot["pending_invites"][0]["id"],
-        invitation.id.to_string()
-    );
-
     let mut wrong_tenant = approval(&pending_a);
     wrong_tenant.organization_id = Uuid::new_v4();
     assert!(matches!(
@@ -432,7 +406,7 @@ async fn pending_approval_is_tenant_scoped_atomic_and_single_winner_when_configu
         StatusCode::FORBIDDEN,
         "a pending applicant cannot approve itself"
     );
-    for member in [&saved, &invitation, &deactivated] {
+    for member in [&saved, &deactivated] {
         let (status, body) = call(
             &router,
             "POST",

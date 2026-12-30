@@ -12,8 +12,7 @@ const {
   mockGetOrganization,
   mockJoinByCode,
   mockJoinOrganization,
-  mockValidateOrganizationInvitation,
-  mockAcceptOrganizationInvitation,
+  mockValidateJoinCode,
   mockGetErrorMessage,
   mockRedirectBrowser,
 } = vi.hoisted(() => ({
@@ -25,8 +24,7 @@ const {
   mockGetOrganization: vi.fn(),
   mockJoinByCode: vi.fn(),
   mockJoinOrganization: vi.fn(),
-  mockValidateOrganizationInvitation: vi.fn(),
-  mockAcceptOrganizationInvitation: vi.fn(),
+  mockValidateJoinCode: vi.fn(),
   mockGetErrorMessage: vi.fn(),
   mockRedirectBrowser: vi.fn(),
 }));
@@ -54,13 +52,12 @@ vi.mock('../../contexts/ConsoleContext', () => ({
 }));
 
 vi.mock('../../services/organizationsApi', () => ({
-  acceptOrganizationInvitation: (...args: unknown[]) => mockAcceptOrganizationInvitation(...args),
   discoverOrganizations: (...args: unknown[]) => mockDiscoverOrganizations(...args),
   getErrorMessage: (...args: unknown[]) => mockGetErrorMessage(...args),
   getOrganization: (...args: unknown[]) => mockGetOrganization(...args),
   joinByCode: (...args: unknown[]) => mockJoinByCode(...args),
   joinOrganization: (...args: unknown[]) => mockJoinOrganization(...args),
-  validateOrganizationInvitation: (...args: unknown[]) => mockValidateOrganizationInvitation(...args),
+  validateJoinCode: (...args: unknown[]) => mockValidateJoinCode(...args),
 }));
 
 function deferred<T>() {
@@ -74,7 +71,7 @@ type JoinFlow = 'code' | 'open' | 'invitation';
 function configureFlow(flow: JoinFlow) {
   mockSearchParams.mockReturnValue(new URLSearchParams(flow === 'code'
     ? 'mode=code' : flow === 'open' ? 'orgId=org-1' : 'inviteToken=token-1'));
-  return flow === 'code' ? mockJoinByCode : flow === 'open' ? mockJoinOrganization : mockAcceptOrganizationInvitation;
+  return flow === 'open' ? mockJoinOrganization : mockJoinByCode;
 }
 async function startFlow(flow: JoinFlow) {
   const view = render(<JoinOrganizationPage />);
@@ -113,15 +110,11 @@ describe('JoinOrganizationPage', () => {
       membership: { status: 'active' },
     });
     mockJoinOrganization.mockResolvedValue({ membership: { status: 'active' } });
-    mockValidateOrganizationInvitation.mockResolvedValue({
+    mockValidateJoinCode.mockResolvedValue({
       valid: true,
       organization_id: 'org-1',
       organization_name: 'Acme',
       email: 'person@example.com',
-    });
-    mockAcceptOrganizationInvitation.mockResolvedValue({
-      organization_id: 'org-1',
-      organization_name: 'Acme',
     });
     mockGetErrorMessage.mockImplementation((error?: { message?: string }) => error?.message || 'Unknown error');
     Object.defineProperty(window, 'location', {
@@ -198,16 +191,16 @@ describe('JoinOrganizationPage', () => {
   it('revalidates an accepting invitation for a replacement account instead of leaving it busy', async () => {
     configureFlow('invitation');
     const acceptance = deferred<unknown>();
-    mockAcceptOrganizationInvitation.mockReturnValue(acceptance.promise);
+    mockJoinByCode.mockReturnValue(acceptance.promise);
     const refreshMemberships = vi.fn().mockResolvedValue(undefined);
     const setActiveOrgId = vi.fn().mockResolvedValue(undefined);
     mockConsoleContext.mockReturnValue({ refreshMemberships, setActiveOrgId });
     const view = await startFlow('invitation');
-    await waitFor(() => expect(mockAcceptOrganizationInvitation).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mockJoinByCode).toHaveBeenCalledTimes(1));
     mockUseAuth.mockReturnValue({ user: { user_id: 'user-b' }, isAuthenticated: true, isLoading: false, login: vi.fn() });
     view.rerender(<JoinOrganizationPage />);
 
-    await waitFor(() => expect(mockValidateOrganizationInvitation).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mockValidateJoinCode).toHaveBeenCalledTimes(2));
     expect(await screen.findByRole('button', { name: 'Accept invitation' })).toBeEnabled();
     await act(async () => acceptance.resolve({ organization_id: 'org-1', organization_name: 'Acme' }));
     expect(refreshMemberships).not.toHaveBeenCalled();
@@ -224,15 +217,15 @@ describe('JoinOrganizationPage', () => {
   ])('ignores previous invitation validation $outcome after the $change changes', async ({ change, outcome }) => {
     configureFlow('invitation');
     const previous = deferred<unknown>();
-    mockValidateOrganizationInvitation.mockReturnValueOnce(previous.promise);
+    mockValidateJoinCode.mockReturnValueOnce(previous.promise);
     const view = render(<JoinOrganizationPage />);
-    await waitFor(() => expect(mockValidateOrganizationInvitation).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mockValidateJoinCode).toHaveBeenCalledTimes(1));
     if (change === 'account') {
       mockUseAuth.mockReturnValue({ user: { user_id: 'user-b' }, isAuthenticated: true, isLoading: false, login: vi.fn() });
     } else {
       mockSearchParams.mockReturnValue(new URLSearchParams('inviteToken=token-2'));
     }
-    mockValidateOrganizationInvitation.mockResolvedValue({ valid: true, organization_id: 'org-2', organization_name: 'Beta' });
+    mockValidateJoinCode.mockResolvedValue({ valid: true, organization_id: 'org-2', organization_name: 'Beta' });
     view.rerender(<JoinOrganizationPage />);
     expect(await screen.findByRole('button', { name: 'Accept invitation' })).toBeEnabled();
     expect(screen.getByRole('heading', { name: 'Join Beta' })).toBeVisible();
@@ -289,7 +282,7 @@ describe('JoinOrganizationPage', () => {
     await waitFor(() => expect(operation).toHaveBeenCalledTimes(1));
     mockSearchParams.mockReturnValue(new URLSearchParams(flow === 'open' ? 'orgId=org-2' : 'inviteToken=token-2'));
     mockGetOrganization.mockResolvedValue({ id: 'org-2', name: 'Beta', join_mechanism: 'open' });
-    mockValidateOrganizationInvitation.mockResolvedValue({ valid: true, organization_id: 'org-2', organization_name: 'Beta' });
+    mockValidateJoinCode.mockResolvedValue({ valid: true, organization_id: 'org-2', organization_name: 'Beta' });
     view.rerender(<JoinOrganizationPage />);
     await screen.findByRole('button', { name: flow === 'open' ? 'Join Organization' : 'Accept invitation' });
     await act(async () => result.resolve({ membership: { status: 'active' }, organization_id: 'org-1', organization_name: 'Acme' }));
@@ -367,7 +360,7 @@ describe('JoinOrganizationPage', () => {
     await user.click(screen.getByRole('button', { name: 'Accept invitation' }));
 
     await waitFor(() => {
-      expect(mockAcceptOrganizationInvitation).toHaveBeenCalledWith('token-1');
+      expect(mockJoinByCode).toHaveBeenCalledWith('TOKEN-1');
       expect(refreshMemberships).toHaveBeenCalled();
       expect(setActiveOrgId).toHaveBeenCalledWith('org-1', null, { navigate: false });
     });
@@ -378,6 +371,32 @@ describe('JoinOrganizationPage', () => {
     await waitFor(() => {
       expect(mockRedirectBrowser).toHaveBeenCalledWith('/console', { replace: false });
     }, { timeout: 2500 });
+  });
+
+  it('keeps a pending invitation out of the active workspace', async () => {
+    configureFlow('invitation');
+    const refreshMemberships = vi.fn();
+    const setActiveOrgId = vi.fn();
+    mockConsoleContext.mockReturnValue({ refreshMemberships, setActiveOrgId });
+    mockJoinByCode.mockResolvedValue({
+      organization: { id: 'org-1', name: 'Acme' }, membership: { status: 'pending' },
+    });
+    await startFlow('invitation');
+    expect(await screen.findByText('Request submitted to Acme')).toBeVisible();
+    expect(refreshMemberships).not.toHaveBeenCalled();
+    expect(setActiveOrgId).not.toHaveBeenCalled();
+    expect(mockRedirectBrowser).not.toHaveBeenCalled();
+  });
+
+  it('preserves the invitation across login without joining automatically', async () => {
+    const login = vi.fn();
+    mockUseAuth.mockReturnValue({ isAuthenticated: false, isLoading: false, login });
+    configureFlow('invitation');
+    window.location.search = '?inviteToken=token-1';
+    const { user } = render(<JoinOrganizationPage />);
+    await user.click(await screen.findByRole('button', { name: 'Sign in to accept' }));
+    expect(login).toHaveBeenCalledWith('/organizations/join?inviteToken=token-1');
+    expect(mockJoinByCode).not.toHaveBeenCalled();
   });
 
   it('redirects unauthenticated users to login when joining by code', async () => {
@@ -396,6 +415,24 @@ describe('JoinOrganizationPage', () => {
 
     expect(login).toHaveBeenCalledWith('/organizations/join?mode=code');
     expect(mockJoinByCode).not.toHaveBeenCalled();
+  });
+
+  it('routes managed enrollment to the configured origin even when local join used to be open', async () => {
+    const org = { id: 'org-1', name: 'Acme', join_mechanism: 'open', midpoint_managed: true };
+    mockDiscoverOrganizations.mockResolvedValue([org]);
+    mockGetOrganization.mockResolvedValue(org);
+    configureFlow('open');
+    vi.stubGlobal('__MARTY_RUNTIME_CONFIG__', { midpointConsoleOrigin: 'https://directory.example' });
+    try {
+      render(<JoinOrganizationPage />);
+      const link = await screen.findByRole('link', { name: 'Open midPoint' });
+      expect(link).toHaveAttribute('href', 'https://directory.example/midpoint/');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+      expect(screen.queryByRole('button', { name: 'Join Organization' })).not.toBeInTheDocument();
+      expect(mockJoinOrganization).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('joins an open organization from the preview pane', async () => {
@@ -520,7 +557,7 @@ describe('JoinOrganizationPage', () => {
     if (outcome === 'pending membership') {
       mockJoinByCode.mockResolvedValue({ organization: { id: 'org-1', name: 'Acme' }, membership: { status: 'pending' } });
     } else {
-      mockValidateOrganizationInvitation.mockResolvedValue({ valid: false, message: 'Invitation expired' });
+      mockValidateJoinCode.mockResolvedValue({ valid: false, message: 'Invitation expired' });
     }
     const { user } = render(<JoinOrganizationPage discoverPath="/console/organizations/discover" />);
     if (outcome === 'pending membership') {

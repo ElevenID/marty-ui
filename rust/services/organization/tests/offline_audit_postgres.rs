@@ -53,7 +53,6 @@ fn router(pool: PgPool) -> axum::Router {
             ServiceTokenAuthenticator::new(Some(TOKEN.into()), true).unwrap(),
         ),
         organization_creation_enabled: false,
-        marty_organization_id: None,
     })
 }
 

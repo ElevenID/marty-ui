@@ -48,3 +48,6 @@ env -i PATH="$PATH" HOME="$work" MARTY_TEST_GATEWAY="$1" \
     HAIP_PROFILE_REDIS_URL="redis://:$profile_password@$profile_address/0" \
     HAIP_FLOW_POSTGRES_TEST_URL="postgres://postgres:$POSTGRES_PASSWORD@$address/marty_haip_http_test" \
     "$work/test" -test.v -test.run '^TestLiveResponse$' -test.timeout=150s
+
+# The dedicated gateway job also installs Policy's OID4VCgo proof worker.
+bash mdoc-status.sh "$work/test"

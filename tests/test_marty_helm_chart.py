@@ -1175,3 +1175,51 @@ def test_managed_external_chart_cannot_override_provider_or_assurance_in_config(
     values_file.write_text(yaml.safe_dump(values))
     result = subprocess.run(helm_command(values_file), capture_output=True, text=True)
     assert result.returncode != 0 and "OIDC_NATIVE_PROOF_MODE" in result.stderr
+
+
+def test_policy_revocation_is_scoped_and_rotates_only_policy(tmp_path: Path, rendered: list[dict]) -> None:
+    values = installation_values()
+    file_key = "PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE"
+    digest_key = "PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256"
+    default = resources(rendered, "Deployment")
+    assert file_key not in json.dumps(rendered)
+    assert digest_key not in json.dumps(rendered)
+    for digest in ("a" * 64, "b" * 64):
+        values["policyRevocation"] = {"configMapName": "public-evidence", "sha256": digest}
+        docs = render(tmp_path, values)
+        assert resources(docs, "ConfigMap") == resources(rendered, "ConfigMap")
+        deployments = resources(docs, "Deployment")
+        assert "presentation-policy" in deployments
+        for name, deployment in deployments.items():
+            if name != "presentation-policy":
+                assert deployment == default[name]
+                continue
+            pod = deployment["spec"]["template"]["spec"]
+            volume = next(v for v in pod["volumes"] if v["name"] == "policy-revocation")
+            assert volume["configMap"] == {
+                "name": "public-evidence", "optional": False,
+                "items": [{"key": "evidence.json", "path": "evidence.json"}],
+            }
+            assert "policy-revocation" not in json.dumps(pod["initContainers"])
+            container, = pod["containers"]
+            mount = next(m for m in container["volumeMounts"] if m["name"] == volume["name"])
+            assert mount == {"name": volume["name"], "readOnly": True, "mountPath": "/etc/marty/revocation"}
+            env = {e["name"]: e.get("value") for e in container["env"]}
+            assert env[file_key] == mount["mountPath"] + "/evidence.json"
+            assert env[digest_key] == digest
+
+
+@pytest.mark.parametrize("override", [
+    {"policyRevocation": {"configMapName": "public-evidence"}},
+    {"policyRevocation": {"sha256": "a" * 64}},
+    {"policyRevocation": {"configMapName": "../bad", "sha256": "a" * 64}},
+    {"policyRevocation": {"configMapName": "public-evidence", "sha256": "bad"}},
+    {"config": {"PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE": "/other/file"}},
+    {"config": {"PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256": "a" * 64}},
+])
+def test_reject_partial_or_shared_revocation_configuration(tmp_path: Path, override: dict) -> None:
+    values = installation_values()
+    values.update(override)
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        render(tmp_path, values)
+    assert "policyRevocation" in error.value.stderr

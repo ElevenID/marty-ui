@@ -86,3 +86,24 @@ def test_keycloak_tuning_keeps_compose_and_deploy_limits_consistent(files, tmp_p
     assert int(keycloak["mem_limit"]) == 3 * 1024**3
     if "deploy" in keycloak:
         assert int(keycloak["deploy"]["resources"]["limits"]["memory"]) == int(keycloak["mem_limit"])
+
+
+@pytest.mark.parametrize("files", [GRAPHS[0], GRAPHS[3]])
+def test_policy_revocation_overlay_is_read_only_and_service_specific(files, tmp_path):
+    source = tmp_path / "status evidence.json"
+    source.write_text("[]")
+    target = "/etc/marty/revocation/evidence.json"
+    services = render((*files, "deploy-config/compose/policy-revocation.yml"), tmp_path, {
+        "MARTY_POLICY_REVOCATION_SOURCE": str(source),
+        "MARTY_POLICY_REVOCATION_SHA256": "a" * 64,
+    })
+    policy = services.pop("presentation-policy")
+    assert "PRESENTATION_POLICY_CERTIFICATE_REVOCATION_" not in json.dumps(services)
+    assert target not in json.dumps(services)
+    env = policy["environment"]
+    assert env["PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE"] == target
+    assert env["PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256"] == "a" * 64
+    mount, = [v for v in policy["volumes"] if v["target"] == target]
+    assert mount["type"] == "bind" and mount["read_only"] is True
+    assert Path(mount["source"]) == source
+    assert not mount.get("bind", {}).get("create_host_path", False)

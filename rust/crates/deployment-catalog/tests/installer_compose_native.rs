@@ -1437,6 +1437,46 @@ fn assert_actual_installer_layers(
         &["installer-init"],
         &[],
     );
+    let pinned_env = temp.path().join("pinned.env");
+    fs::copy(&env, &pinned_env).unwrap();
+    {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&pinned_env)
+            .unwrap();
+        writeln!(file, "\nMARTY_POLICY_REVOCATION_SHA256={}", "a".repeat(64)).unwrap();
+    }
+    let pinned = config(
+        executable,
+        bundle,
+        &[
+            base.clone(),
+            installer.clone(),
+            layer_root.join("compose.policy-revocation.yml"),
+        ],
+        &pinned_env,
+        &["installer-init"],
+        &[],
+    );
+    for (name, service) in install["services"].as_object().unwrap() {
+        if name != "presentation-policy" {
+            assert_eq!(&pinned["services"][name], service);
+        }
+    }
+    let policy = &pinned["services"]["presentation-policy"];
+    let target = "/run/secrets/policy_certificate_revocation";
+    assert_eq!(
+        policy["environment"]["PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE"],
+        target
+    );
+    assert_eq!(
+        policy["environment"]["PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256"],
+        "a".repeat(64)
+    );
+    assert!(policy["secrets"].as_array().unwrap().iter().any(|mount| {
+        mount["source"] == "policy_certificate_revocation" && mount["target"] == target
+    }));
     let services = install["services"].as_object().unwrap();
     assert_application_binding_login(services);
     let mut installed_owners = BTreeSet::from(CORE_BUNDLE_SERVICES);

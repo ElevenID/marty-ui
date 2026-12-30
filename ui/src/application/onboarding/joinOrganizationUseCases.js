@@ -1,9 +1,6 @@
 import {
-  JOIN_ORGANIZATION_INVITE_STATES,
   getJoinOrganizationErrorText,
-  normalizeJoinOrganizationInvitation,
   resolveJoinByCodeSuccess,
-  resolveJoinInvitationAcceptSuccess,
   resolveJoinOrganizationPreviewSelection,
   resolveJoinSelectedOrganizationSuccess,
 } from './joinOrganizationFlow';
@@ -11,36 +8,6 @@ import {
 function shouldIgnoreJoinOrganizationSelectionError(error) {
   const status = error?.status || error?.response?.status;
   return [400, 401, 403, 404, 422].includes(status);
-}
-
-export async function validateJoinOrganizationInvitation({ inviteToken, validateOrganizationInvitation, getErrorMessage }) {
-  try {
-    const data = await validateOrganizationInvitation(inviteToken);
-    if (!data?.valid) {
-      const inviteMessage =
-        (typeof data?.message === 'string' && data.message) ||
-        data?.error?.user_message ||
-        data?.error?.message ||
-        'Invitation is invalid or expired';
-      throw new Error(inviteMessage);
-    }
-
-    const normalizedInvitation = normalizeJoinOrganizationInvitation(data);
-
-    return {
-      inviteState: JOIN_ORGANIZATION_INVITE_STATES.VALID,
-      invitation: data,
-      selectedOrg: normalizedInvitation.selectedOrg,
-      error: null,
-    };
-  } catch (error) {
-    return {
-      inviteState: JOIN_ORGANIZATION_INVITE_STATES.ERROR,
-      invitation: null,
-      selectedOrg: null,
-      error: getJoinOrganizationErrorText(error, getErrorMessage, 'Failed to validate invitation'),
-    };
-  }
 }
 
 export async function loadJoinOrganizationDiscoverableOrganizations({ orgIdFromQuery, discoverOrganizations, getErrorMessage }) {
@@ -111,9 +78,12 @@ export async function loadJoinOrganizationSelection({ orgIdFromQuery, organizati
   }
 }
 
-export async function submitJoinOrganizationByCode({ joinCode, joinByCode, refreshMemberships, setActiveOrgId }) {
+export async function submitJoinOrganizationByCode({ joinCode, joinByCode, refreshMemberships, setActiveOrgId, expectedOrgId = null }) {
   const result = await joinByCode(joinCode.trim().toUpperCase());
   const resolved = resolveJoinByCodeSuccess(result);
+  if (expectedOrgId && expectedOrgId !== resolved.organization.id) {
+    throw new Error('The invitation no longer matches the organization');
+  }
 
   if (resolved.successState === 'joined') {
     await refreshMemberships();
@@ -124,6 +94,7 @@ export async function submitJoinOrganizationByCode({ joinCode, joinByCode, refre
 }
 
 export async function submitJoinSelectedOrganization({ selectedOrg, joinOrganization, refreshMemberships, setActiveOrgId }) {
+  if (selectedOrg?.midpoint_managed) throw new Error('Request membership in midPoint.');
   if (selectedOrg?.join_mechanism !== 'open') {
     throw new Error('This organization is not open for direct join. Use a join code or invitation link.');
   }
@@ -134,18 +105,6 @@ export async function submitJoinSelectedOrganization({ selectedOrg, joinOrganiza
   if (resolved.successState === 'joined') {
     await refreshMemberships();
     await setActiveOrgId(selectedOrg.id);
-  }
-
-  return resolved;
-}
-
-export async function acceptJoinOrganizationInvitation({ inviteToken, invitation, selectedOrg, acceptOrganizationInvitation, refreshMemberships, setActiveOrgId }) {
-  const data = await acceptOrganizationInvitation(inviteToken);
-  const resolved = resolveJoinInvitationAcceptSuccess({ data, invitation, selectedOrg });
-
-  if (resolved.organizationId) {
-    await refreshMemberships();
-    await setActiveOrgId(resolved.organizationId);
   }
 
   return resolved;

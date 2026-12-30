@@ -57,6 +57,17 @@ export function isIdentityMember(member, organizationId) {
     && principal(member.user_id));
 }
 
+export async function getIdentityMember(organizationId, memberId) {
+  if (!UUID.test(organizationId) || !UUID.test(memberId)) invalid('Enter a valid Marty membership ID.');
+  const members = await withApiErrorHandling(() =>
+    get(`/v1/organizations/${organizationId}/members?member_id=${memberId}`));
+  const member = Array.isArray(members) && members.length === 1 ? members[0] : null;
+  if (!isIdentityMember(member, organizationId) || member.id !== memberId || typeof member.is_owner !== 'boolean') {
+    invalid('This membership is unavailable in the selected organization.');
+  }
+  return member;
+}
+
 export function isIdentityVerificationId(value) {
   return typeof value === 'string' && UUID_V4.test(value);
 }

@@ -4,7 +4,7 @@
  * API client functions for organization management.
  * Uses the centralized api.js service for consistent error handling and retry logic.
  */
-import { get, getWithRetryConfig, post, patch, del, getErrorMessage } from './api';
+import { get, getWithRetryConfig, post, patch, getErrorMessage } from './api';
 import { buildDefinedQueryString, buildTruthyQueryString, requireOrganizationId, withQuery } from './queryUtils';
 
 const BASE_PATH = '/v1/organizations';
@@ -112,61 +112,6 @@ export async function joinOrganization(organizationId) {
 }
 
 /**
- * Validate an invitation token.
- * Public endpoint (no auth required).
- * @param {string} token - Invitation token/code
- * @returns {Promise<Object>} - Validation details
- */
-export async function validateOrganizationInvitation(token) {
-  const encoded = encodeURIComponent(token);
-  try {
-    return await get(`${BASE_PATH}/invitations/validate?token=${encoded}`);
-  } catch (error) {
-    const status = error?.status;
-    // Compatibility fallback for environments still serving legacy invite endpoints
-    if (status === 404 || status === 502 || status === 503 || status === 504) {
-      try {
-        return await validateJoinCode(token);
-      } catch {
-        try {
-          return await get(`/api/invitations/validate?token=${encoded}`);
-        } catch {
-          return get(`/api/onboarding/invitations/validate?token=${encoded}`);
-        }
-      }
-    }
-    throw error;
-  }
-}
-
-/**
- * Accept an invitation token.
- * Requires authenticated session.
- * @param {string} token - Invitation token/code
- * @returns {Promise<Object>} - Acceptance details
- */
-export async function acceptOrganizationInvitation(token) {
-  try {
-    return await post(`${BASE_PATH}/invitations/accept`, { token });
-  } catch (error) {
-    const status = error?.status;
-    // Compatibility fallback for environments still serving legacy invite endpoints
-    if (status === 404 || status === 502 || status === 503 || status === 504) {
-      try {
-        return await joinByCode(token);
-      } catch {
-        try {
-          return await post('/api/invitations/accept', { token });
-        } catch {
-          return post('/api/onboarding/invitations/accept', { token });
-        }
-      }
-    }
-    throw error;
-  }
-}
-
-/**
  * Update organization details
  * @param {string} organizationId - Organization ID
  * @param {Object} updates - Fields to update
@@ -188,97 +133,6 @@ export async function updateOrganization(organizationId, updates) {
   if (updates.joinMechanism !== undefined) body.join_mechanism = updates.joinMechanism;
   if (updates.requiresApproval !== undefined) body.requires_approval = updates.requiresApproval;
   return patch(`${BASE_PATH}/${encodeURIComponent(orgId)}`, body);
-}
-
-/**
- * Get organization members
- * @param {string} organizationId - Organization ID
- * @returns {Promise<Array>} - Array of member objects with roles
- */
-export async function getOrganizationMembers(organizationId) {
-  const orgId = requireOrganizationId(organizationId, 'loading organization members');
-  const response = await get(`${BASE_PATH}/${encodeURIComponent(orgId)}/members`);
-  return response?.members || [];
-}
-
-/**
- * Add a member to an organization
- * @param {string} organizationId - Organization ID
- * @param {Object} memberData - Member data
- * @param {string} memberData.userId - User ID to add
- * @param {string[]} memberData.roleIds - Role IDs to assign
- * @returns {Promise<Object>} - Created member object
- */
-export async function addOrganizationMember(organizationId, { userId, roleIds }) {
-  const orgId = requireOrganizationId(organizationId, 'adding organization members');
-  return post(`${BASE_PATH}/${encodeURIComponent(orgId)}/members`, {
-    user_id: userId,
-    role_ids: roleIds,
-  });
-}
-
-/**
- * Update a member's role
- * @param {string} organizationId - Organization ID
- * @param {string} userId - User ID
- * @param {string[]} roleIds - Role IDs to assign
- * @returns {Promise<Object>} - Updated member object
- */
-export async function updateOrganizationMember(organizationId, userId, roleIds) {
-  const orgId = requireOrganizationId(organizationId, 'updating organization members');
-  return patch(
-    `${BASE_PATH}/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}`,
-    { role_ids: roleIds },
-  );
-}
-
-/**
- * Remove a member from an organization
- * @param {string} organizationId - Organization ID
- * @param {string} userId - User ID to remove
- * @returns {Promise<null>} - Empty response on success
- */
-export async function removeOrganizationMember(organizationId, userId) {
-  const orgId = requireOrganizationId(organizationId, 'removing organization members');
-  return del(`${BASE_PATH}/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}`);
-}
-
-/**
- * Get organization invitations
- * @param {string} organizationId - Organization ID
- * @returns {Promise<Array>} - Array of invitation objects
- */
-export async function getOrganizationInvitations(organizationId) {
-  const orgId = requireOrganizationId(organizationId, 'loading organization invitations');
-  const response = await get(`${BASE_PATH}/${encodeURIComponent(orgId)}/invitations`);
-  return response?.invitations || [];
-}
-
-/**
- * Create an organization invitation
- * @param {string} organizationId - Organization ID
- * @param {Object} invitationData - Invitation data
- * @param {string} invitationData.email - Email to invite
- * @param {string[]} invitationData.roleIds - Role IDs for the invited user
- * @returns {Promise<Object>} - Created invitation with invite code
- */
-export async function createOrganizationInvitation(organizationId, { email, roleIds }) {
-  const orgId = requireOrganizationId(organizationId, 'creating organization invitations');
-  return post(`${BASE_PATH}/${encodeURIComponent(orgId)}/members`, {
-    email,
-    role_ids: roleIds,
-  });
-}
-
-/**
- * Cancel an organization invitation
- * @param {string} organizationId - Organization ID
- * @param {string} invitationId - Invitation ID
- * @returns {Promise<null>} - Empty response on success
- */
-export async function cancelOrganizationInvitation(organizationId, invitationId) {
-  const orgId = requireOrganizationId(organizationId, 'canceling organization invitations');
-  return del(`${BASE_PATH}/${encodeURIComponent(orgId)}/invitations/${encodeURIComponent(invitationId)}`);
 }
 
 /**
@@ -317,16 +171,7 @@ export default {
   validateJoinCode,
   joinByCode,
   joinOrganization,
-  validateOrganizationInvitation,
-  acceptOrganizationInvitation,
   updateOrganization,
-  getOrganizationMembers,
-  addOrganizationMember,
-  updateOrganizationMember,
-  removeOrganizationMember,
-  getOrganizationInvitations,
-  createOrganizationInvitation,
-  cancelOrganizationInvitation,
   getOrganizationDefaults,
   updateOrganizationDefaults,
   getErrorMessage,

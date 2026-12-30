@@ -4,14 +4,17 @@ use async_trait::async_trait;
 use http::uri::PathAndQuery;
 use marty_flow::{
     credential_template_proto::credential_template_service_client::CredentialTemplateServiceClient,
-    organization_proto::organization_service_client::OrganizationServiceClient,
     presentation_policy_proto::{
         presentation_policy_service_client::PresentationPolicyServiceClient,
         EvaluatePresentationRequest, PolicyRevision,
     },
     CredentialTemplateProvider, FlowProviderError, FlowProviderRegistry,
-    GrpcCredentialTemplateProvider, GrpcPresentationPolicyProvider, GrpcTenantMembershipProvider,
-    PresentationEvaluationRequest, PresentationPolicyProvider,
+    GrpcCredentialTemplateProvider, GrpcPresentationPolicyProvider, PresentationEvaluationRequest,
+    PresentationPolicyProvider,
+};
+use marty_service_runtime::tenant_membership::{
+    organization_proto::organization_service_client::OrganizationServiceClient,
+    GrpcTenantMembershipProvider,
 };
 use mmf_platform::{
     read_public_certificates, GrpcChannelConfig, GrpcChannelFactory, GrpcTlsMaterial,
@@ -101,7 +104,12 @@ impl VerificationProviders {
                 OrganizationServiceClient::new(organization),
                 config.service_token.as_deref(),
             )
-            .map_err(provider_error)?,
+            .map_err(|_| {
+                provider_error(FlowProviderError::InvalidResponse {
+                    provider: "grpc",
+                    message: "service token is not valid ASCII metadata".into(),
+                })
+            })?,
         );
         let templates = Arc::new(
             GrpcCredentialTemplateProvider::new(

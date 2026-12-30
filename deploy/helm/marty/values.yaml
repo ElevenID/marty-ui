@@ -67,6 +67,9 @@ podAnnotations: {}
 nodeSelector: {}
 tolerations: []
 affinity: {}
+# Select an external ConfigMap containing evidence.json and pin the file digest.
+# Set both configMapName and sha256 here to mount it in Presentation Policy.
+policyRevocation: {}
 apps:
   replicas: 1
   resources:

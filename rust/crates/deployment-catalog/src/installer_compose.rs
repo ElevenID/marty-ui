@@ -3146,7 +3146,7 @@ impl ComposeSession {
                     .unwrap()
                     .is_match(&inputs.project)
                 && !inputs.files.is_empty()
-                && inputs.files.len() <= MAX_FEATURE_COMPOSE_FILES
+                && inputs.files.len() <= MAX_FEATURE_COMPOSE_FILES + 1
                 && inputs.bound_inputs.len() <= MAX_FEATURE_BOUND_INPUTS
                 && inputs.profiles.len() <= 8
                 && inputs.profiles.iter().all(|v| name(v))
@@ -3171,10 +3171,24 @@ impl ComposeSession {
         let external_oidc = crate::installer_oidc::for_inputs(&inputs)?;
         let external_postgres = crate::installer_postgres::for_inputs(&inputs)?;
         let hosting = crate::installer_hosting::for_inputs(&inputs)?;
-        crate::installer_settings::for_inputs(&inputs)?;
+        let settings = crate::installer_settings::for_inputs(&inputs)?;
+        let revocation_layers = inputs
+            .files
+            .iter()
+            .filter(|f| {
+                f.path
+                    .ends_with(crate::installer_settings::REVOCATION_LAYER)
+            })
+            .count();
+        require(
+            revocation_layers == 0
+                || (revocation_layers == 1
+                    && settings.as_ref().is_some_and(|s| s.has_revocation())),
+        )?;
         let features = crate::installer_features::for_inputs(&inputs)?;
         // The larger closed ceiling is available only after the exact retained
         // feature selection and its input bindings have been authenticated.
+        let files = inputs.files.len() - revocation_layers;
         let managed_auth = crate::installer_managed_auth::validate_inputs(&inputs)?;
         let registry = crate::installer_oidc_registry::selected(&inputs)?;
         let inspected = crate::installer_managed_auth::validate_inspection_inputs(&inputs)?;
@@ -3182,18 +3196,14 @@ impl ComposeSession {
             features.is_none()
                 && registry
                 && inspected
-                && inputs.files.len() <= MAX_COMPOSE_FILES + 3
+                && files <= MAX_COMPOSE_FILES + 3
                 && inputs.bound_inputs.len() <= MAX_BOUND_INPUTS + 13
         } else if registry {
             features.is_none()
-                && inputs.files.len() <= MAX_COMPOSE_FILES + 1 + usize::from(inspected)
+                && files <= MAX_COMPOSE_FILES + 1 + usize::from(inspected)
                 && inputs.bound_inputs.len() <= MAX_BOUND_INPUTS + 4 + if inspected { 2 } else { 0 }
         } else {
-            input_counts_allowed(
-                inputs.files.len(),
-                inputs.bound_inputs.len(),
-                features.is_some(),
-            )
+            input_counts_allowed(files, inputs.bound_inputs.len(), features.is_some())
         })?;
         for root in inputs
             .writable_bind_roots
@@ -3276,7 +3286,7 @@ impl ComposeSession {
             Duration::from_secs(60),
         )?;
         let model: Value = serde_json::from_str(&output).map_err(|_| REFUSED)?;
-        if let Some(settings) = crate::installer_settings::for_inputs(&session.inputs)? {
+        if let Some(settings) = settings {
             settings.verify_model_secrets(&session.inputs.installation, &model)?;
         }
         session.runtime_recovery_roles = admission.admit(&model, &session.inputs)?;

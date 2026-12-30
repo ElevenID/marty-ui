@@ -8,7 +8,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .compile_protos(
             &[
                 "../../../proto/v1/flow_service.proto",
-                "../../../proto/v1/organization_service.proto",
                 "../../../proto/v1/credential_template_service.proto",
                 "../../../proto/v1/presentation_policy_service.proto",
                 "../../../proto/v1/issuance_service.proto",
@@ -18,7 +17,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     for source in [
         "flow_service.proto",
-        "organization_service.proto",
         "credential_template_service.proto",
         "presentation_policy_service.proto",
         "issuance_service.proto",

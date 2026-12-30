@@ -1,0 +1,13 @@
+# Optional overlay for operator-managed Compose deployments.
+services:
+  presentation-policy:
+    environment:
+      PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE: /etc/marty/revocation/evidence.json
+      PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256: ${MARTY_POLICY_REVOCATION_SHA256:?Set the evidence file SHA-256}
+    volumes:
+      - type: bind
+        source: ${MARTY_POLICY_REVOCATION_SOURCE:?Set the absolute evidence file path}
+        target: /etc/marty/revocation/evidence.json
+        read_only: true
+        bind:
+          create_host_path: false

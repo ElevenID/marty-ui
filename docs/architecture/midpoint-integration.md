@@ -1,0 +1,284 @@
+# midPoint organization lifecycle migration
+
+This is the [final console replacement](https://github.com/ElevenID/marty-ui/pull/2444).
+Use only in a disposable installation. It removes the fallback editors
+retained in the [merged pilot](https://github.com/ElevenID/marty-ui/pull/2443).
+Production rollout requires the remaining checks below.
+
+## Ownership
+
+| Owner | Responsibility |
+| --- | --- |
+| midPoint | Organizations, person lifecycle, memberships, roles, identity governance approvals and provisioning |
+| Marty Flow | Approved versioned organization/application authentication bindings, assurance, credential/approval composition and delegated authorization |
+| Marty Auth | Existing registry-selected provider transport, proof, session and ownership evidence |
+| Organization facade | Existing GetOrganization, GetMember, GetMemberPermissions and domain-specific APIs, stable identity mapping, verified provider links, local authorization projection |
+| MMF | Existing TenantMembershipProvider, transport, outbox/inbox and authorization primitives |
+| Marty services | Trust, credential templates, issuance, verification, presentation, machine identities and delegation |
+| Deployment | Provider registrations, OpenBao custody, versioned configuration and release qualification |
+
+[Managed login](https://github.com/ElevenID/marty-ui/pull/2253) uses the
+trusted provider registry and exact issuer/subject ownership flow. midPoint does not issue a Marty session. Treat the console as a
+separately registered relying party. Qualify managed Keycloak issuer behavior
+first, and direct Supabase independently. Do not accept raw browser tokens,
+email matching, JIT linking, or provider roles as Marty authority. Keep
+controlled break-glass recovery distinct from user login.
+
+## Team and role management
+
+Team, Roles, the dashboard shortcuts and both request review bookmarks
+share one native console handoff. The former editors, roster polling and
+management clients are removed. The Marty routes still require the
+corresponding organization-scoped `team:view` or `role:view` permission.
+Native model and work-item authorization apply independently.
+
+For a disposable UI, set `midpointConsoleOrigin` to a dedicated HTTPS origin.
+The handoff opens the fixed `/midpoint/` path. It never forwards a token,
+tenant identifier or query string. Missing, invalid and same-origin
+configuration disable the link. This setting is independent of the server
+pilot. Leave deployed runtime configuration unchanged until rollout.
+
+The Team page also offers Marty sign-in identity review by exact membership
+ID. The provider returns to `/console/org/team`. Marty removes the member
+and verification parameters from the address bar, fetches only the selected
+organization's matching membership and requires an explicit confirmation.
+Changing the principal or organization discards the review. No provider
+parameters go to midPoint.
+
+For enrolled tenants, external principal resolution and identity review use
+the live directory projection. Identity operations check the actor before
+opening a write transaction, then restrict the locked local grants to the
+same verified roles and permissions. Enrollment and proof recording also
+recheck the target's active membership. An authorized operator can revoke
+links on an inactive target. A remote change after the last observation
+still needs reconciliation. Protected installer activation stays closed.
+
+## Native account enrollment
+
+The [enrollment example](../../deploy/midpoint/enrollment/) is opt-in for
+an isolated midPoint 4.11.2 instance. It enables the stock registration
+form for **everyone who can reach that instance**. Keep it off shared or
+public installations. The [lab](../../deploy/midpoint/lab/README.md)
+binds to loopback and captures messages inside its disposable container.
+No deployed runtime configuration loads this example.
+
+Start with the stock user template settings and security policy. The lab
+sets the public URL and a local mail sink first. It then applies these
+changes once, relative to `/midpoint/ws/rest/`.
+
+| Method | Collection or object | Body |
+| --- | --- | --- |
+| POST | `valuePolicies` | `mail-code-policy.json` |
+| POST | `objectTemplates` | `registration-name.json` |
+| PATCH | `systemConfigurations/00000000-0000-0000-0000-000000000001` | `registration-system.json` |
+| PATCH | `securityPolicies/00000000-0000-0000-0000-000000000120` | `registration-policy.json` |
+
+The registration channel generates a separate account name for each new
+applicant. midPoint sends the confirmation link and keeps the account
+disabled until the recipient confirms. The mail code has a ten-minute
+lifetime. Both the native notifier and the name mapping work with the
+stock scripting restrictions.
+
+Registration grants no role, organization membership or Marty session.
+The lab sets up a separate permission to request membership and an
+unrelated organization for the existing cross-tenant case. Only approved
+membership confers the target organization's default role. No address
+or midPoint username is used as a Marty identity binding.
+
+## Organization service pilot
+
+Ten legacy console endpoints have been retired across all tenants.
+Use midPoint to invite or remove members and to manage roles and role
+assignments. The gateway and Organization service no longer serve the
+team snapshot, direct member writes or role writes. Local pending joins
+outside the pilot still use the [review API](../organization-membership-review.md).
+SCIM, gRPC and service-key provisioning retain their own contracts.
+The service blocks local lifecycle writes for enrolled tenants.
+
+An enrolled organization's HTTP representation includes `midpoint_managed`
+and omits the old join code. The Join page uses the same fixed native URL
+as the console, even when the original local join policy was open. No
+identity, token or organization ID is sent with the link. A native decision
+alone cannot create a Marty login or provision its local authorization.
+
+In development or test, one trusted observer can cover multiple explicitly
+selected organizations in the same midPoint repository. The platform
+organization, beta and production are excluded. Stop all service replicas
+before enrolling tenants. Use a disposable database with known local
+assignments. Live changes and mixed configurations are unsupported.
+
+1. Run the Organization migrations. Assign a stable instance UUID to the
+   midPoint repository and keep it across URL changes. Use a new instance
+   UUID if the repository is replaced.
+2. Bind existing members and custom roles with the trusted repository
+   methods `record_midpoint_membership_mapping` and
+   `record_midpoint_role_mapping`. These require reviewed identifiers.
+   No public registration endpoint, claim matching or automatic import exists.
+3. Mount a private JSON file readable by the service. Set
+   `MARTY_MIDPOINT_DIRECTORY_FILE` to its path and restart. The file must
+   contain `instance_id`, `organization_ids`, `rest_url`, `username` and
+   `password`. Use a nonempty list of distinct organization UUIDs. The
+   original single `organization_id` is also accepted. Use a dedicated
+   read-only technical observer and an HTTPS URL
+   ending in `/midpoint/ws/rest/` at the root. HTTP is allowed only on numeric
+   loopback. Keep the file out of source control, logs and public UI config.
+
+The service verifies active people, organizations and custom roles. A role
+must belong to exactly the mapped organization. Organization membership
+must be direct, ordinary and effective. A mapped role requires a matching
+direct assignment and effective membership, with one exception. A single
+first-order user inducement for ordinary members can supply the local
+default role. The observer must see the inducement target, focus type,
+order constraint and effective user role. The service rereads the
+organization when relying on this policy and always rereads the person.
+Changes invalidate the observation.
+
+A final locked local read intersects the observed role IDs with
+the active member's current roles. MidPoint can remove projected access or
+restore an existing entitlement within that limit. It cannot grant new
+local privileges. Ownership stays with the verified local primary owner.
+
+These reads feed the organization picker, identity review, SCIM membership,
+role counts, HTTP membership checks and gRPC membership and permission
+responses. An unverified active member is excluded from directory results
+and denied membership authorization. Unavailable dependencies return errors.
+Join codes for enrolled organizations validate as unknown and cannot
+enroll members. Other tenants retain their existing membership directory.
+
+Migration 0017 records the selected organization and instance pairs at
+service startup, under the schema migration lock. Each must reference a
+reviewed organization mapping. Shadow mappings alone never enroll anyone.
+Restarting with the same scope or adding mapped tenants is supported.
+A missing file, omitted tenant or changed instance after enrollment stops
+startup before requests are served. Restore the original configuration
+to recover. To reset the pilot, discard the disposable database. Do not
+reuse a local role set as a rollback source after native revocation.
+
+There is no production write dispatcher or automatic synchronization.
+
+## Retained mapping checkpoint
+
+Migration 0012 adds an append-only object mapping table in the existing
+Organization database. Migrations 0009–0011 install managed identity support. The
+single typed table reserves each object OID uniquely per midPoint instance.
+A local organization and a canonical principal each map to one object in
+that instance. The instance UUID is assigned by the trusted deployment
+operator and must change when replacing the identity repository, not when
+merely changing its URL. The client is bound to that explicit instance.
+
+The operator-only repository method takes an exact existing member ID,
+organization UUID and canonical v4 principal UUID, locks that local
+membership, and records both mappings in one transaction. It never
+overwrites conflicts, creates members, binds OIDC subjects, or grants
+permissions. A shared canonical principal can map to the same midPoint
+person across multiple organizations. Legacy noncanonical IDs require a
+reviewed migration before mapping. The mapper is not evidence that an
+existing UUID is canonical. No login claim or email is accepted as proof.
+The identity-link ownership and installer flows remain separate. No remote endpoint or startup sync calls the mapper.
+
+Migration 0016 extends the same instance-scoped mapping to custom role IDs
+and their owning organization. System and owner roles are excluded. Keep
+mappings after local deletion to prevent silent OID reassignment. Establish
+a retention and instance replacement procedure before rollout.
+
+From `rust/`, set `ORGANIZATION_POSTGRES_TEST_URL` to a disposable database
+and run `cargo test -p marty-organization --test postgres_integration midpoint_mapping`.
+The fixtures leave synthetic retained identifiers behind.
+
+## Staged revocation checkpoint
+
+Migration 0013 and the internal application method stage a single existing
+mapped membership revocation. The authenticated organization owner is
+re-authorized with the existing locked membership/role permission check.
+API keys and owner self-revocation are rejected. The method locks the target
+member and organization, resolves only the retained OID mappings, and commits
+a deactivated member with no role assignments, an immutable intent, and
+the existing member-removed audit/outbox event in one transaction. Exact
+operation retries do not emit a second event. The actor is retained in the
+intent and the audit event. Cache invalidation follows the existing path.
+
+A composite foreign key from the intent to the exact deactivated member
+prevents status/identity changes or deletion of that row (including cascading
+organization deletion). The existing unique member identity prevents
+replacement by a second row. A role-insert guard locks the same member row,
+and an intent-insert guard refuses outstanding roles or mismatched mappings.
+The member stays deactivated across timeouts and remote observations.
+There is no release, completion or remote mutation path yet. Only synthetic disposable fixtures may invoke
+the method until the native assignment write and reconciliation protocol
+is qualified. Existing authorization contracts are unchanged for unstaged
+members. The new foreign key and role guards require database/concurrency
+qualification.
+
+## Versioned evidence and native approvals
+
+Migration 0014 freezes the first exact assignment ID and person version for
+a staged revocation. Retries cannot silently target a replacement assignment.
+Readbacks remain diagnostic even when the assignment is absent. Migration
+0015 binds an immutable native approval case and work item to the existing
+intent, requester, person, target, version, single change and gate identity.
+No observed decision automatically releases a fence.
+
+The [stock REST observation](https://github.com/ElevenID/marty-ui/actions/runs/52383324412)
+did not return a strong ETag. The direct conditional-write experiment was
+removed. No unconditional assignment writer replaces it. Use midPoint's
+native cases for lifecycle qualification.
+
+The [disposable live lab](../../deploy/midpoint/lab/README.md)
+[verified](https://github.com/ElevenID/marty-ui/actions/runs/52624969612)
+tenant-scoped Users and Roles lists, membership requests,
+membership removal, role removal and role grants. MidPoint supplied the
+default role on admission and retracted it on removal while preserving the
+user's other organization. No second role write was needed. Rejections and
+opposite decisions replayed on closed cases left assignments unchanged.
+This exercises synthetic native cases and read-only GUI access. It does
+not establish end-to-end Marty enforcement or production manager access.
+
+A manager can also nominate a named existing person for membership in
+the synthetic organization. MidPoint assigns the decision to the invitee.
+Rejection leaves their other organization untouched. Acceptance supplies
+the same default role as self-requested admission. This is an in-product
+decision for a known midPoint identity. Work item notices are separate
+from registration mail. No Marty login, account link or local membership
+is created.
+
+The [notification and role replacement run](https://github.com/ElevenID/marty-ui/actions/runs/52626234517)
+uses midPoint's work item notifier with mail redirected to a file inside
+the disposable container. The two invitation work items produce two notices
+for the synthetic invitee across the initial decisions and replays. No mail
+leaves the lab. The scoped native recomputation task replaces an existing
+member's effective default while preserving every direct assignment.
+
+The service does not automatically grant a replacement. A reviewed binding,
+matching local default and existing local entitlement are still required.
+Reconcile those before relying on a new default. Neither this scenario nor
+a midPoint user record establishes a verified Marty login.
+
+## License and packaging
+
+Use upstream midPoint 4.11.2 under EUPL-1.2-or-later. Preserve notices and
+corresponding source for covered distributions/remote use. Keep independently
+licensed Marty services separate via service APIs. Do not incorporate private
+commercial code into a covered work without separately established rights.
+Audit dependencies, copyright ownership and release manifests before
+commercial distribution. Keep licensing enforcement on independent commercial
+features, never on customers' open-source midPoint rights. The lab uses
+original configuration rather than copying vendor documentation.
+
+## Remaining rollout gates
+
+1. Qualify provider-managed enrollment, restricted registration access
+   and real mail delivery with scoped manager and approver actions.
+   Verify account switching, tenant isolation, accessibility and owner
+   protection. The disposable registration test uses a local password
+   and redirected mail.
+2. Provision reviewed identity and role bindings, reconcile effective
+   grants and connect native decisions to durable local authorization.
+   Cover every protected write, cache invalidation, revocation races,
+   restart, retries and audit. Ambiguous outcomes must remain fenced.
+3. Migrate existing API and SCIM consumers or preserve their contracts
+   through the Organization service. Retire remaining local writers only
+   after equivalent behavior is available with one lifecycle authority.
+4. Exercise migration, reconciliation and rollback in a disposable full
+   installation. Review resource use, image digests, secret custody, notices
+   and SBOM before packaging. Keep the candidate out of production until
+   the full path has passed.

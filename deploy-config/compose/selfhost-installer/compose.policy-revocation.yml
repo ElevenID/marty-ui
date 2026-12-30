@@ -1,0 +1,12 @@
+services:
+  presentation-policy:
+    environment:
+      PRESENTATION_POLICY_CERTIFICATE_REVOCATION_FILE: /run/secrets/policy_certificate_revocation
+      PRESENTATION_POLICY_CERTIFICATE_REVOCATION_SHA256: ${MARTY_POLICY_REVOCATION_SHA256:?missing selected evidence digest}
+    secrets:
+      - source: policy_certificate_revocation
+        target: /run/secrets/policy_certificate_revocation
+
+secrets:
+  policy_certificate_revocation:
+    file: ${SELFHOST_SECRET_DIR:?missing installer secret directory}/policy_certificate_revocation

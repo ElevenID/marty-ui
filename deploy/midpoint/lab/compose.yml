@@ -1,0 +1,68 @@
+# Disposable evaluation only. Not included in Marty production deployment.
+name: marty-midpoint-lab
+
+x-midpoint-env: &midpoint-env
+  MP_SET_midpoint_repository_database: postgresql
+  MP_SET_midpoint_repository_jdbcUrl: jdbc:postgresql://repository:5432/midpoint
+  MP_SET_midpoint_repository_jdbcUsername: midpoint
+  MP_SET_midpoint_repository_jdbcPassword: ${MIDPOINT_LAB_DB_PASSWORD:?Set a disposable database password}
+  MP_NO_ENV_COMPAT: "1"
+  MP_UNSET_midpoint_repository_hibernateHbm2ddl: "1"
+
+services:
+  repository:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: midpoint
+      POSTGRES_DB: midpoint
+      POSTGRES_PASSWORD: ${MIDPOINT_LAB_DB_PASSWORD:?Set a disposable database password}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U midpoint -d midpoint"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 2g
+
+  initialize:
+    profiles: ["initialize"]
+    image: evolveum/midpoint:4.11.2-alpine
+    depends_on:
+      repository:
+        condition: service_healthy
+    environment:
+      <<: *midpoint-env
+      MP_INIT_CFG: /opt/midpoint/var
+    volumes:
+      - midpoint-home:/opt/midpoint/var
+    # Explicit one-time setup on fresh disposable volumes; never auto-reset.
+    command:
+      - bash
+      - -ec
+      - |
+        cd /opt/midpoint
+        bin/midpoint.sh init-native
+        bin/ninja.sh run-sql --create --mode REPOSITORY
+        bin/ninja.sh run-sql --create --mode AUDIT
+    mem_limit: 4g
+
+  midpoint:
+    image: evolveum/midpoint:4.11.2-alpine
+    depends_on:
+      repository:
+        condition: service_healthy
+    environment:
+      <<: *midpoint-env
+      MP_MEM_INIT: 512m
+      MP_MEM_MAX: 2g
+    command: ["/opt/midpoint/bin/midpoint.sh", "container"]
+    volumes:
+      - midpoint-home:/opt/midpoint/var
+    ports:
+      - "127.0.0.1:18080:8080"
+    mem_limit: 4g
+
+volumes:
+  database:
+  midpoint-home:

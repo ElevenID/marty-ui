@@ -26,6 +26,10 @@ mod locked_membership;
 pub mod machine_authorization;
 pub mod machine_registry;
 pub mod machine_use_access;
+pub mod midpoint;
+pub mod midpoint_mapping;
+pub mod midpoint_reconciliation;
+pub mod midpoint_revocation;
 pub mod migration;
 pub mod offline_audit;
 mod offline_audit_http;
@@ -58,13 +62,12 @@ pub use api_keys::{
 };
 pub use application::{
     evaluate_join_code, plan_direct_member_roles, plan_organization_creation,
-    plan_organization_update, AcceptInvitationCommand, AddMemberDirectCommand, ApplicationWarning,
-    ApplicationWarningCode, ApproveMemberCommand, CreateOrganizationCommand,
-    CreateScimMemberCommand, InviteMemberCommand, JoinByCodeCommand, JoinCodeEvaluation,
-    JoinCodeState, JoinCodeValidation, JoinOrganizationCommand, MembershipPolicy, MutationResult,
-    OrganizationApplication, OrganizationApplicationError, OrganizationCreationPlan,
-    RemoveMemberCommand, SetMemberRolesCommand, UpdateOrganizationCommand, UpdateOrganizationPatch,
-    UpdateScimMemberCommand,
+    plan_organization_update, AddMemberDirectCommand, ApplicationWarning, ApplicationWarningCode,
+    ApproveMemberCommand, CreateOrganizationCommand, CreateScimMemberCommand, JoinByCodeCommand,
+    JoinCodeEvaluation, JoinCodeState, JoinCodeValidation, JoinOrganizationCommand,
+    MembershipPolicy, MutationResult, OrganizationApplication, OrganizationApplicationError,
+    OrganizationCreationPlan, RemoveMemberCommand, SetMemberRolesCommand,
+    UpdateOrganizationCommand, UpdateOrganizationPatch, UpdateScimMemberCommand,
 };
 pub use audit::{
     normalize_audit_query, normalize_pagination, start_from_time_range, AuditEventPage,
@@ -102,8 +105,7 @@ pub use preferences::{
 };
 pub use rbac_http::*;
 pub use roles::{
-    resolve_replacement_role, AddMemberRoleCommand, CreateRoleCommand, CreateScimGroupCommand,
-    DeleteRoleCommand, RemoveMemberRoleCommand, UpdateRoleCommand, UpdateRolePatch,
+    resolve_replacement_role, CreateRoleCommand, CreateScimGroupCommand, DeleteRoleCommand,
     UpdateScimGroupCommand,
 };
 pub use runtime::*;
