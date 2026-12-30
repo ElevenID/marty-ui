@@ -559,7 +559,11 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
             .pop();
     }
     assert!(target.reconcile().await.unwrap().value);
-    assert!(isolated.roles_for_member(member_a).await.unwrap().is_empty());
+    assert!(isolated
+        .roles_for_member(member_a)
+        .await
+        .unwrap()
+        .is_empty());
     *user.write().await = active.clone();
     assert!(target.reconcile().await.unwrap().value);
     user.write().await["user"]["activation"]["effectiveStatus"] = json!("disabled");
@@ -569,7 +573,10 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     assert!(removed.roles.is_empty());
     *user.write().await = active;
     assert!(!target.reconcile().await.unwrap().value);
-    assert_eq!(isolated.member_by_id(member_a).await.unwrap().unwrap(), removed);
+    assert_eq!(
+        isolated.member_by_id(member_a).await.unwrap().unwrap(),
+        removed
+    );
     let counts: (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM organization_service.audit_events
                  WHERE organization_id=$1 AND actor_type='system' AND actor_id=$2),

@@ -68,7 +68,9 @@ impl OrganizationApplication {
             .await
             .map_err(RepositoryError::from)?;
             if !valid {
-                return Err(Error::InvalidCommand("conflicting midPoint provision target"));
+                return Err(Error::InvalidCommand(
+                    "conflicting midPoint provision target",
+                ));
             }
             PostgresOrganizationStore::reserve_midpoint_pair(tx, m)
                 .await
@@ -201,8 +203,13 @@ impl MidpointProvisioning<'_> {
             .execute(&mut *tx)
             .await
             .map_err(RepositoryError::from)?;
-            let mut member =
-                Member::create(m.organization_id, &principal, None, MemberStatus::Active, now);
+            let mut member = Member::create(
+                m.organization_id,
+                &principal,
+                None,
+                MemberStatus::Active,
+                now,
+            );
             member.id = m.member_id;
             member.roles = roles;
             events.push(member_added_event(&member, now)?);
@@ -211,9 +218,10 @@ impl MidpointProvisioning<'_> {
             .set_member_roles_in_transaction(&mut tx, m.member_id, &observation.projected)
             .await?;
         for mut event in events {
-            event
-                .data
-                .insert("midpoint_instance_id".into(), m.instance_id.to_string().into());
+            event.data.insert(
+                "midpoint_instance_id".into(),
+                m.instance_id.to_string().into(),
+            );
             event.data.insert(
                 "midpoint_person_version".into(),
                 observation.version.clone().into(),

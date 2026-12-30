@@ -391,7 +391,9 @@ impl OrganizationApplication {
         migrate_organization_schema(self.store.pool()).await?;
         self.outbox.migrate().await?;
         let mut transaction = self.store.begin_transaction().await?;
-        let targets = self.pin_midpoint_directory(&mut transaction, bindings).await?;
+        let targets = self
+            .pin_midpoint_directory(&mut transaction, bindings)
+            .await?;
         transaction.commit().await.map_err(RepositoryError::from)?;
         Ok(targets)
     }

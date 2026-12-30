@@ -101,7 +101,11 @@ impl User {
     // Distinguish explicit loss of scope from a partial or ambiguous answer.
     fn in_scope(&self, person: Uuid, org: Uuid) -> Result<bool, Error> {
         self.validate(person).map_err(|_| Error::Unverified)?;
-        match self.activation.as_ref().map(|a| a.effective_status.as_str()) {
+        match self
+            .activation
+            .as_ref()
+            .map(|a| a.effective_status.as_str())
+        {
             Some("disabled") => return Ok(false),
             Some("enabled") => {}
             _ => return Err(Error::Unverified),
@@ -402,7 +406,11 @@ impl PostgresOrganizationStore {
         observation: &Observation,
     ) -> Result<Vec<crate::Role>, Error> {
         let roles = self
-            .roles_by_ids_for_organization_in_transaction(tx, organization_id, &observation.projected)
+            .roles_by_ids_for_organization_in_transaction(
+                tx,
+                organization_id,
+                &observation.projected,
+            )
             .await?;
         if roles.len() != observation.projected.len()
             || roles.iter().any(|r| {
