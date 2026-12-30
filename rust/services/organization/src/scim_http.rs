@@ -207,7 +207,11 @@ async fn schemas(
             ]),
         ),
     ];
-    if state.application.native_directory(organization_id).is_some() {
+    if state
+        .application
+        .native_directory(organization_id)
+        .is_some()
+    {
         for schema in &mut resources {
             if let Some(attributes) = schema["attributes"].as_array_mut() {
                 for attribute in attributes {
