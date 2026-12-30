@@ -15,7 +15,7 @@ console = runpy.run_path(str(LAB / "check-native-console.py"))
 probe = console["probe"]
 check = probe["check"]
 OUTBOX = "/tmp/marty-lab-enrollment.txt"
-ADDRESS = "applicant@example.invalid"
+ADDRESS = "applicant@example.org"
 
 
 def configure(admin, native):
@@ -64,26 +64,35 @@ def register(admin, native):
     stage = "form"
     try:
         with console["local_page"]() as page:
-            page.goto(console["ROOT"] + "registration", wait_until="domcontentloaded")
+            statuses = []
+            page.on("response", lambda res: statuses.append(res.status) if res.request.method == "POST" else None)
+            page.goto(console["ROOT"] + "registration", wait_until="networkidle")
             names = page.locator('input[type="text"][aria-label]:visible')
-            names.first.fill("River")
-            names.nth(1).fill("Example")
-            page.locator('input[type="email"]:visible').fill(ADDRESS)
+            for field, value in [(names.first, "River"), (names.nth(1), "Example"),
+                                 (page.locator('input[type="email"]:visible'), ADDRESS)]:
+                field.fill(value)
+                field.press("Tab")
+                page.wait_for_load_state("networkidle")
             stage = "password"
             fields = page.locator('input[type="password"]:visible')
             fields.first.wait_for()
             for field in fields.all():
-                field.fill(password)
+                field.press_sequentially(password, delay=45)
+                field.press("Tab")
             stage = "submission"
             button = page.locator('form .btn-primary.login-panel-control:visible')
             print("Registration controls", names.count(), fields.count(), button.count(),
                   page.locator('button[type="submit"]:visible').count())
-            fields.last.press("Tab")
+            print("Password fields filled", [field.input_value() == password for field in fields.all()])
             button.click()
             try:
                 name, link = delivery()
             except SystemExit:
                 body = page.locator("body").inner_text().lower()
+                print("Form status", statuses[-12:], names.count(), page.locator('[aria-invalid=true]').count())
+                for label in page.locator('[role="alert"],.alert,.invalid-feedback,.feedbackPanel').all_inner_texts():
+                    if re.fullmatch(r"[A-Za-z ,.!'’-]{1,155}", label.strip()) and password not in label:
+                        print("Registration notice", label.strip())
                 print("Registration feedback", [k for k in ("password", "required", "missing", "error",
                       "invalid", "characters", "unable", "validation", "name", "policy", "email", "success",
                       "technical", "register", "value", "failed", "null", "configuration", "unexpected",
@@ -126,8 +135,10 @@ def register(admin, native):
                    "nonce", "valuePolicy", "object template", "template", "registration", "missing", "No value",
                    "null", "No name", "empty", "Unsupported", "not allowed", "denied", "not found", "unrecognized",
                    "Unable", "failed", "Error", "schema", "password", "Cannot", "registration", "UserType", "generator",
-                   "mapping", "schema", "configured", "not defined", "value policy", "lifecycle", "already exists"]
+                   "mapping", "schema", "configured", "not defined", "value policy", "lifecycle", "already exists",
+                   "security", "blocked", "Wicket", "honeypot", "spam", "invalid", "expired", "too fast", "rejected",
+                   "validator", "session", "Form", "ajax", "page", "Missing", "invalid", "Panel", "Honeypot"]
         for line in (log.stdout + log.stderr).splitlines():
-            if "ERROR" in line or "Caused by:" in line:
+            if "ERROR" in line or "Caused by:" in line or "WARN" in line and "egistr" in line:
                 print("Enrollment diagnostics", [k for k in markers if k in line])
         raise
