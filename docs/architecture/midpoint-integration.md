@@ -46,6 +46,38 @@ Review the member and verification IDs inside Marty, remove them from the
 address bar and require fresh member scope, owner and permission checks
 before applying any change. Never forward these parameters to midPoint.
 
+## Native account enrollment
+
+The [enrollment example](../../deploy/midpoint/enrollment/) is opt-in for
+an isolated midPoint 4.11.2 instance. It enables the stock registration
+form for **everyone who can reach that instance**. Keep it off shared or
+public installations. The [lab](../../deploy/midpoint/lab/README.md)
+binds to loopback and captures messages inside its disposable container.
+No deployed runtime configuration loads this example.
+
+Start with the stock user template settings and security policy. The lab
+sets the public URL and a local mail sink first. It then applies these
+changes once, relative to `/midpoint/ws/rest/`.
+
+| Method | Collection or object | Body |
+| --- | --- | --- |
+| POST | `valuePolicies` | `mail-code-policy.json` |
+| POST | `objectTemplates` | `registration-name.json` |
+| PATCH | `systemConfigurations/00000000-0000-0000-0000-000000000001` | `registration-system.json` |
+| PATCH | `securityPolicies/00000000-0000-0000-0000-000000000120` | `registration-policy.json` |
+
+The registration channel generates a separate account name for each new
+applicant. midPoint sends the confirmation link and keeps the account
+disabled until the recipient confirms. The mail code has a ten-minute
+lifetime. Both the native notifier and the name mapping work with the
+stock scripting restrictions.
+
+Registration grants no role, organization membership or Marty session.
+The lab sets up a separate permission to request membership and an
+unrelated organization for the existing cross-tenant case. Only approved
+membership confers the target organization's default role. No address
+or midPoint username is used as a Marty identity binding.
+
 ## Organization service pilot
 
 Ten legacy console endpoints have been retired across all tenants.
@@ -187,7 +219,7 @@ native cases for lifecycle qualification.
 
 The [disposable live lab](../../deploy/midpoint/lab/README.md)
 [verified](https://github.com/ElevenID/marty-ui/actions/runs/52624969612)
-tenant-scoped Users and Roles lists, membership requests by existing users,
+tenant-scoped Users and Roles lists, membership requests,
 membership removal, role removal and role grants. MidPoint supplied the
 default role on admission and retracted it on removal while preserving the
 user's other organization. No second role write was needed. Rejections and
@@ -199,8 +231,9 @@ A manager can also nominate a named existing person for membership in
 the synthetic organization. MidPoint assigns the decision to the invitee.
 Rejection leaves their other organization untouched. Acceptance supplies
 the same default role as self-requested admission. This is an in-product
-decision for a known midPoint identity. No invitation email is sent and no
-new login, account link or local membership is created.
+decision for a known midPoint identity. Work item notices are separate
+from registration mail. No Marty login, account link or local membership
+is created.
 
 The [notification and role replacement run](https://github.com/ElevenID/marty-ui/actions/runs/52626234517)
 uses midPoint's work item notifier with mail redirected to a file inside
@@ -227,9 +260,11 @@ original configuration rather than copying vendor documentation.
 
 ## Remaining rollout gates
 
-1. Prove new account enrollment, mail delivery and default reconciliation
-   and scoped native manager and approver actions with managed login. Verify
-   account switching, tenant isolation, accessibility and owner protection.
+1. Qualify provider-managed enrollment, restricted registration access
+   and real mail delivery with scoped manager and approver actions.
+   Verify account switching, tenant isolation, accessibility and owner
+   protection. The disposable registration test uses a local password
+   and redirected mail.
 2. Provision reviewed identity and role bindings, reconcile effective
    grants and connect native decisions to durable local authorization.
    Cover every protected write, cache invalidation, revocation races,

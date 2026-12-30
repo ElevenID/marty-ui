@@ -5,7 +5,7 @@ on:
     branches: [main, feat/midpoint-integration]
     paths:
       - '.github/workflows/midpoint-lab.yml'
-      - 'deploy/midpoint/lab/**'
+      - 'deploy/midpoint/**'
       - 'rust/services/organization/src/midpoint*.rs'
       - 'rust/services/organization/src/midpoint_reconciliation/**'
       - 'rust/services/organization/migrations/*midpoint*.sql'

@@ -35,7 +35,8 @@ if ! "${compose[@]}" --profile initialize run --rm initialize >/dev/null 2>&1; t
 fi
 echo "Starting midPoint"
 "${compose[@]}" up -d midpoint
-"${MIDPOINT_LAB_PYTHON:-python3}" -u qualify-live.py
+MIDPOINT_LAB_CONTAINER="$("${compose[@]}" ps -q midpoint)" \
+    "${MIDPOINT_LAB_PYTHON:-python3}" -u qualify-live.py
 
 # Count the two fresh work item deliveries without exporting message bodies.
 deliveries="$("${compose[@]}" exec -T midpoint grep -Fc 'invitee@example.invalid' /tmp/marty-lab-invitations.txt)"

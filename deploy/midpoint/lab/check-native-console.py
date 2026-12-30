@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Qualify the stock GUI with a non-admin, read-only synthetic principal."""
 
+from contextlib import contextmanager
 import re
 from pathlib import Path
 import runpy
@@ -12,6 +13,31 @@ from playwright.sync_api import sync_playwright, expect
 probe = runpy.run_path(str(Path(__file__).with_name("check-governance.py")))
 ROOT = "http://127.0.0.1:18080/midpoint/"
 PREFIX = "b5d89432-0ac7-45a5-9977-1d761ccf100"
+
+
+@contextmanager
+def local_page():
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    probe["check"](chrome, "no local Chromium executable for console test")
+
+    def local_only(route):
+        url = urlsplit(route.request.url)
+        if url.scheme == "http" and url.netloc == "127.0.0.1:18080":
+            route.continue_()
+        else:
+            route.abort()
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chrome, headless=True)
+        context = browser.new_context(service_workers="block", locale="en-US")
+        context.route("**/*", local_only)
+        page = context.new_page()
+        page.set_default_timeout(20000)
+        try:
+            yield page
+        finally:
+            context.close()
+            browser.close()
 
 
 def qualify(credentials, observer):
@@ -55,22 +81,7 @@ def qualify(credentials, observer):
             }}
         })
     print("PASS: console principal scoped REST reads and write denial")
-    chrome = shutil.which("google-chrome") or shutil.which("chromium")
-    probe["check"](chrome, "no local Chromium executable for console test")
-
-    def local_only(route):
-        url = urlsplit(route.request.url)
-        if url.scheme == "http" and url.netloc == "127.0.0.1:18080":
-            route.continue_()
-        else:
-            route.abort()
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=chrome, headless=True)
-        context = browser.new_context(service_workers="block", locale="en-US")
-        context.route("**/*", local_only)
-        page = context.new_page()
-        page.set_default_timeout(20000)
+    with local_page() as page:
         stage = "login"
         try:
             page.goto(ROOT, wait_until="domcontentloaded")
@@ -97,6 +108,3 @@ def qualify(credentials, observer):
         except Exception:
             # Avoid publishing form values, screenshots or browser trace artifacts.
             raise SystemExit("FAIL: native console " + stage) from None
-        finally:
-            context.close()
-            browser.close()

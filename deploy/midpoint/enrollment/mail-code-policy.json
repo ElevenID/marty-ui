@@ -1,0 +1,18 @@
+{
+  "valuePolicy": {
+    "oid": "49199649-c612-47b7-a9c2-856c72116108",
+    "name": "Marty enrollment mail code",
+    "stringPolicy": {
+      "limitations": {
+        "minLength": 40,
+        "maxLength": 40,
+        "limit": {
+          "minOccurs": 1,
+          "characterClass": {
+            "value": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+          }
+        }
+      }
+    }
+  }
+}

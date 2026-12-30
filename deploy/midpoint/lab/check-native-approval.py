@@ -12,7 +12,7 @@ probe = runpy.run_path(str(Path(__file__).with_name("check-governance.py")))
 check = probe["check"]
 one_or_many = probe["one_or_many"]
 PREFIX = "d7c34be9-e75c-4b58-9cea-022276a4bb3"
-CASE_ROLE, GATE, ORG, MEMBER, INVITEE, REQUESTER, APPLICANT, DEFAULT_ROLE = (PREFIX + n for n in "12345789")
+CASE_ROLE, GATE, ORG, INVITEE, REQUESTER, APPLICANT, DEFAULT_ROLE = (PREFIX + n for n in "1235789")
 SUCCESSOR = PREFIX + "a"
 SYSTEM = "systemConfigurations/00000000-0000-0000-0000-000000000001"
 OTHER = probe["WORKFORCE"]
@@ -31,14 +31,11 @@ class AssignmentChange(NamedTuple):
     approver: str = GATE
 
 
-MEMBERSHIP = AssignmentChange(MEMBER, ORG, OTHER, "OrgType", "marty-lab-governed-member",
-                     "marty-lab-governed-org")
 ROLE = AssignmentChange(CONSOLE + "5", CONSOLE + "2", CONSOLE + "3", "RoleType",
                "marty-lab-academy-visible-member", "marty-lab-academy-visible-role")
 
-ADMISSION = MEMBERSHIP._replace(operation="add", requester=MEMBER)
-INVITATION = MEMBERSHIP._replace(operation="add", person=INVITEE, person_name="marty-lab-invitee",
-                                 approver=INVITEE)
+INVITATION = AssignmentChange(INVITEE, ORG, OTHER, "OrgType", "marty-lab-invitee",
+                              "marty-lab-governed-org", operation="add", approver=INVITEE)
 ROLE_GRANT = ROLE._replace(operation="add")
 
 
@@ -204,18 +201,13 @@ def configure_default(admin, observer, target=DEFAULT_ROLE):
 
 
 def invitation_notifications(admin):
-    # Disposable system only. Redirect mail inside the container with no external SMTP host.
-    outbox = {"name": "lab-invitations", "defaultFrom": "lab@example.invalid",
-              "redirectToFile": "/tmp/marty-lab-invitations.txt",
-              "server": {"host": "127.0.0.1", "port": 1}}
+    # Keep the registration handler and its loopback mail sink in place.
     notifier = {"name": "marty-lab-assignee", "category": "workItemAllocationEvent",
-                "operation": "add", "transport": "lab-invitations"}
-    delta = {"objectModification": {"itemDelta": [
-        {"modificationType": "replace", "path": "messageTransportConfiguration",
-         "value": {"mail": outbox}},
-        {"modificationType": "replace", "path": "notificationConfiguration",
-         "value": {"handler": {"simpleWorkflowNotifier": notifier}}}
-    ]}}
+                "operation": "add", "transport": "mail"}
+    delta = {"objectModification": {"itemDelta": {
+        "modificationType": "add", "path": "notificationConfiguration/handler",
+        "value": {"simpleWorkflowNotifier": notifier}
+    }}}
     status, _ = probe["request"](*admin, SYSTEM, delta)
     check(status == 204, f"disposable work item notification configuration HTTP {status}")
 
