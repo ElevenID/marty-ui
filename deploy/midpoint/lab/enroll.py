@@ -67,24 +67,30 @@ def register(admin, native):
             def enter(field, value):
                 # Wicket replaces the field after validation. Wait for the
                 # response before continuing to the next input.
-                with page.expect_event("requestfinished", predicate=lambda r: r.resource_type == "xhr"):
-                    field.press_sequentially(value, delay=55)
+                with page.expect_response(lambda r: r.request.resource_type == "xhr") as validation:
+                    field.fill(value)
                     field.press("Tab")
+                check(validation.value.ok, "form field validation request failed")
                 page.wait_for_load_state("networkidle")
                 check(field.input_value() == value, "field value did not survive validation")
 
             names = page.locator('input[type="text"][aria-label]:visible')
+            stage = "given name"
             enter(names.first, "River")
+            stage = "family name"
             enter(names.nth(1), "Example")
+            stage = "email"
             enter(page.locator('input[type="email"]:visible'), ADDRESS)
             stage = "password"
             fields = page.locator('input[type="password"]:visible')
             fields.first.wait_for()
             for field in fields.all():
-                enter(field, password)
+                field.press_sequentially(password, delay=60)
+                field.press("Tab")
+                page.wait_for_load_state("networkidle")
+                check(field.input_value() == password, "incomplete password field")
             stage = "registration action"
-            with page.expect_event("requestfinished", predicate=lambda r: r.resource_type == "xhr"):
-                page.locator('form .btn-primary.login-panel-control:visible').click()
+            page.locator('form .btn-primary.login-panel-control:visible').click()
             stage = "submission"
             try:
                 fields.first.wait_for(state="hidden")
