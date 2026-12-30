@@ -1,7 +1,10 @@
 //! Compare verified midPoint role assignments with the local read model.
 //! Observations never update a member, grant permission or release a fence.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use serde::Deserialize;
 use uuid::Uuid;
@@ -10,14 +13,14 @@ use super::{Activation, Reference, User, UserResponse};
 use crate::{
     locked_membership,
     midpoint::MidpointClient,
-    midpoint_mapping::MidpointMappingError as Error,
+    midpoint_mapping::{MidpointBindings, MidpointMappingError as Error},
     postgres::{PostgresOrganizationStore, RepositoryError},
     Member, MemberStatus, OrganizationApplication, OrganizationApplicationError as AppError,
     OrganizationEnvironment, OrganizationStatus,
 };
 
 /// A difference report, deliberately unusable as an authorized Member.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct MidpointPermissionComparison {
     pub person_version: String,
     pub projected_roles: BTreeSet<Uuid>,
@@ -113,6 +116,14 @@ impl User {
     }
 }
 
+fn binding_error(error: Error) -> AppError {
+    match error {
+        Error::Repository(error) => AppError::Repository(error),
+        Error::Storage(error) => AppError::Repository(error.into()),
+        _ => AppError::InvalidCommand("unverified or conflicting midPoint binding"),
+    }
+}
+
 impl OrganizationApplication {
     /// One trusted observer, scoped to explicitly selected tenants. Local
     /// permissions remain the ceiling for each tenant independently.
@@ -145,6 +156,7 @@ impl OrganizationApplication {
     pub async fn pin_midpoint_directory(
         &self,
         transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        bindings: &MidpointBindings,
     ) -> Result<(), AppError> {
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(crate::migration::ADVISORY_LOCK_ID)
@@ -163,6 +175,27 @@ impl OrganizationApplication {
                     "midPoint directory binding required",
                 ));
             }
+        }
+        // Import all reviewed pairs under the same lock as the tenant pins.
+        // A mismatched instance, unknown member or role conflict aborts both.
+        let accepts = |org, instance| {
+            self.native_directory(org).map(MidpointClient::instance_id) == Some(instance)
+        };
+        for member in &bindings.memberships {
+            if !accepts(member.organization_id, member.instance_id) {
+                return Err(AppError::InvalidCommand("invalid midPoint membership scope"));
+            }
+            PostgresOrganizationStore::bind_membership(transaction, *member)
+                .await
+                .map_err(binding_error)?;
+        }
+        for role in &bindings.roles {
+            if !accepts(role.organization_id, role.instance_id) {
+                return Err(AppError::InvalidCommand("invalid midPoint role scope"));
+            }
+            PostgresOrganizationStore::bind_role(transaction, *role)
+                .await
+                .map_err(binding_error)?;
         }
         if let Some((ids, client)) = &self.midpoint_directory {
             if self
@@ -183,6 +216,37 @@ impl OrganizationApplication {
             .map_err(RepositoryError::from)?;
         }
         Ok(())
+    }
+
+    /// Operator diagnostic for the exact retained pairs in the input.
+    /// Do not run migrations, import new bindings or return a partial report.
+    pub async fn compare_midpoint_bindings(
+        &self,
+        bindings: &MidpointBindings,
+    ) -> Result<BTreeMap<Uuid, MidpointPermissionComparison>, Error> {
+        if bindings.memberships.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let mut reports = BTreeMap::new();
+        for m in &bindings.memberships {
+            let client = self
+                .native_directory(m.organization_id)
+                .filter(|client| client.instance_id() == m.instance_id)
+                .ok_or(Error::Invalid)?;
+            let (org, person, _) = self
+                .store
+                .midpoint_member(client, m.organization_id, m.member_id, m.principal_id)
+                .await?;
+            if (org, person) != (m.remote_org, m.remote_person) {
+                return Err(Error::Conflict);
+            }
+            let report = self
+                .store
+                .compare_midpoint_permissions(client, m.organization_id, m.member_id, m.principal_id)
+                .await?;
+            reports.insert(m.member_id, report);
+        }
+        Ok(reports)
     }
 
     pub(crate) fn native_directory(&self, organization_id: Uuid) -> Option<&MidpointClient> {

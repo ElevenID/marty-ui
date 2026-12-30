@@ -159,6 +159,7 @@ async fn mappings_are_retained_exact_and_instance_scoped_when_configured() {
 async fn midpoint_roles_project_only_bound_permissions_without_changing_members_when_configured() {
     use axum::{extract::Path, routing::get, Json, Router};
     use marty_organization::{
+        midpoint_mapping::{MidpointBindings, MidpointRoleMapping},
         JoinCode, OrganizationApplication, OrganizationCache, OrganizationEnvironment, Permission,
         Role, SetMemberRolesCommand,
     };
@@ -300,24 +301,88 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let directory = pilot(vec![a, b]).unwrap();
     // Exercise repeated startup and missing configuration without committing
     // these synthetic tenant bindings into the shared test database.
-    let mut startup = store.begin_transaction().await.unwrap();
     let one = pilot(vec![a]).unwrap();
-    one.pin_midpoint_directory(&mut startup).await.unwrap();
-    directory
-        .pin_midpoint_directory(&mut startup)
+    let mut bindings = MidpointBindings {
+        memberships: vec![MidpointMembershipMapping {
+            instance_id: instance,
+            remote_org: org_a,
+            remote_person: person,
+            organization_id: a,
+            member_id: member_a,
+            principal_id: principal,
+        }],
+        roles: vec![MidpointRoleMapping {
+            instance_id: instance,
+            organization_id: a,
+            role_id: role_a,
+            remote_role: remote_a,
+        }],
+    };
+    let mut startup = store.begin_transaction().await.unwrap();
+    one.pin_midpoint_directory(&mut startup, &bindings)
         .await
         .unwrap();
-    directory
-        .pin_midpoint_directory(&mut startup)
+    for _ in 0..2 {
+        directory
+            .pin_midpoint_directory(&mut startup, &bindings)
+            .await
+            .unwrap();
+    }
+    let empty = MidpointBindings::default();
+    assert!(one
+        .pin_midpoint_directory(&mut startup, &empty)
         .await
-        .unwrap();
-    assert!(one.pin_midpoint_directory(&mut startup).await.is_err());
-    assert!(local.pin_midpoint_directory(&mut startup).await.is_err());
+        .is_err());
+    assert!(local
+        .pin_midpoint_directory(&mut startup, &empty)
+        .await
+        .is_err());
     startup.rollback().await.unwrap();
+
+    // A fresh tenant and person must not be partially reserved if a
+    // subsequent role belongs to another tenant.
+    let tenant = Uuid::new_v4();
+    let newcomer = Uuid::new_v4();
+    let pair = MidpointMembershipMapping {
+        instance_id: instance,
+        remote_org: Uuid::new_v4(),
+        remote_person: Uuid::new_v4(),
+        organization_id: tenant,
+        member_id: create_member(&store, tenant, newcomer).await,
+        principal_id: newcomer,
+    };
+    let bad_batch = MidpointBindings {
+        memberships: vec![pair],
+        roles: vec![MidpointRoleMapping {
+            organization_id: tenant,
+            ..bindings.roles[0]
+        }],
+    };
+    let mut failed = store.begin_transaction().await.unwrap();
+    assert!(pilot(vec![tenant])
+        .unwrap()
+        .pin_midpoint_directory(&mut failed, &bad_batch)
+        .await
+        .is_err());
+    failed.rollback().await.unwrap();
+    store
+        .record_midpoint_membership_mapping(MidpointMembershipMapping {
+            remote_org: Uuid::new_v4(),
+            ..pair
+        })
+        .await
+        .unwrap();
 
     let client = observer();
     let compare = |org, member| store.compare_midpoint_permissions(&client, org, member, principal);
     let first = compare(a, member_a).await.unwrap();
+    let reports = directory.compare_midpoint_bindings(&bindings).await.unwrap();
+    assert_eq!(reports[&member_a], first);
+    bindings.memberships[0].remote_person = Uuid::new_v4();
+    assert!(matches!(
+        directory.compare_midpoint_bindings(&bindings).await,
+        Err(MidpointMappingError::Conflict)
+    ));
     assert_eq!(first.projected_roles, BTreeSet::from([role_a]));
     assert_eq!(first.midpoint_only, BTreeSet::from([key_a]));
     assert!(first.local_only.is_empty());

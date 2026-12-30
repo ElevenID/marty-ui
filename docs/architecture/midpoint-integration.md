@@ -110,10 +110,10 @@ assignments. Live changes and mixed configurations are unsupported.
 1. Run the Organization migrations. Assign a stable instance UUID to the
    midPoint repository and keep it across URL changes. Use a new instance
    UUID if the repository is replaced.
-2. Bind existing members and custom roles with the trusted repository
-   methods `record_midpoint_membership_mapping` and
-   `record_midpoint_role_mapping`. These require reviewed identifiers.
-   No public registration endpoint, claim matching or automatic import exists.
+2. Review the existing member, principal and custom role IDs against
+   midPoint OIDs. Include the reviewed pairs under `bindings` in the private
+   file below. Existing installations can keep their stored mappings and
+   omit `bindings`. Each new tenant needs at least one membership pair.
 3. Mount a private JSON file readable by the service. Set
    `MARTY_MIDPOINT_DIRECTORY_FILE` to its path and restart. The file must
    contain `instance_id`, `organization_ids`, `rest_url`, `username` and
@@ -122,6 +122,32 @@ assignments. Live changes and mixed configurations are unsupported.
    read-only technical observer and an HTTPS URL
    ending in `/midpoint/ws/rest/` at the root. HTTP is allowed only on numeric
    loopback. Keep the file out of source control, logs and public UI config.
+
+When supplied, `bindings` has two arrays. Every entry repeats the selected
+instance and organization IDs to prevent applying a review to another tenant.
+
+| Array | Required UUID fields |
+| --- | --- |
+| `memberships` | `instance_id`, `organization_id`, `member_id`, `principal_id`, `remote_org`, `remote_person` |
+| `roles` | `instance_id`, `organization_id`, `role_id`, `remote_role` |
+
+At startup the service imports membership pairs first, then custom roles,
+then pins the selected organizations under the same database lock. A
+conflicting OID, missing local principal, system role or different instance
+aborts the entire transaction. An exact repeat is safe. Removing input rows
+never releases a retained binding. Review remote OIDs before the first run.
+The import only reserves identifiers. It performs no provider link, remote
+write, local membership creation or permission grant.
+
+After enrollment, run `marty-organization midpoint-compare` with the same
+service environment and private file to compare active, non-owner members
+listed in `bindings.memberships`. It uses stored role mappings. The command
+performs no migration or enrollment and emits one JSON object keyed by
+membership ID, with the observed person version, projected role IDs and
+the permission keys found only locally or only in midPoint. Compare before
+relying on the pilot. Any failed observation or mismatched member pair
+fails the command without a partial report. Treat this output as private
+diagnostic data. A difference never grants access.
 
 The service verifies active people, organizations and custom roles. A role
 must belong to exactly the mapped organization. Organization membership
@@ -166,7 +192,7 @@ that instance. The instance UUID is assigned by the trusted deployment
 operator and must change when replacing the identity repository, not when
 merely changing its URL. The client is bound to that explicit instance.
 
-The operator-only repository method takes an exact existing member ID,
+The operator-reviewed membership binding takes an exact existing member ID,
 organization UUID and canonical v4 principal UUID, locks that local
 membership, and records both mappings in one transaction. It never
 overwrites conflicts, creates members, binds OIDC subjects, or grants
@@ -174,7 +200,7 @@ permissions. A shared canonical principal can map to the same midPoint
 person across multiple organizations. Legacy noncanonical IDs require a
 reviewed migration before mapping. The mapper is not evidence that an
 existing UUID is canonical. No login claim or email is accepted as proof.
-The identity-link ownership and installer flows remain separate. No remote endpoint or startup sync calls the mapper.
+The identity-link ownership and installer flows remain separate. Only the private startup file supplies mappings to the service.
 
 Migration 0016 extends the same instance-scoped mapping to custom role IDs
 and their owning organization. System and owner roles are excluded. Keep
@@ -271,7 +297,7 @@ original configuration rather than copying vendor documentation.
    Verify account switching, tenant isolation, accessibility and owner
    protection. The disposable registration test uses a local password
    and redirected mail.
-2. Provision reviewed identity and role bindings, reconcile effective
+2. Provision new memberships from reviewed identities, reconcile effective
    grants and connect native decisions to durable local authorization.
    Cover every protected write, cache invalidation, revocation races,
    restart, retries and audit. Ambiguous outcomes must remain fenced.

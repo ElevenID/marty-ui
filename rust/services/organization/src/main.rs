@@ -4,6 +4,7 @@ use time::OffsetDateTime;
 
 use marty_organization::{
     midpoint::MidpointClient,
+    midpoint_mapping::MidpointBindings,
     migration::{migrate_organization_schema, validate_organization_schema},
     organization_core_router,
     organization_proto::organization_service_server::OrganizationServiceServer,
@@ -34,6 +35,8 @@ struct DirectoryPilot {
         deserialize_with = "marty_organization::midpoint::one_or_many"
     )]
     organization_ids: Vec<uuid::Uuid>,
+    #[serde(default)]
+    bindings: MidpointBindings,
     rest_url: String,
     username: String,
     password: String,
@@ -117,7 +120,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
     }
-    if !arguments.is_empty() {
+    let compare = matches!(arguments.as_slice(), [command] if command == "midpoint-compare");
+    if !arguments.is_empty() && !compare {
         return Err("unsupported Organization command".into());
     }
 
@@ -159,12 +163,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         OrganizationApplication::new(PostgresOrganizationStore::new(pool), cache)?
             .with_membership_policy(membership_policy)
             .with_policy_validator(validator);
+    let mut bindings = MidpointBindings::default();
     if let Some(file) = std::env::var_os("MARTY_MIDPOINT_DIRECTORY_FILE") {
         if config.environment.is_deployed() {
             return Err("midPoint directory pilot requires development or test".into());
         }
         let pilot: DirectoryPilot = serde_json::from_slice(&std::fs::read(file)?)
             .map_err(|_| "invalid midPoint directory configuration")?;
+        bindings = pilot.bindings;
         let client = MidpointClient::new(
             pilot.instance_id,
             url::Url::parse(&pilot.rest_url).map_err(|_| "invalid midPoint REST URL")?,
@@ -177,8 +183,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
             client,
         )?;
     }
+    if compare {
+        let reports = application.compare_midpoint_bindings(&bindings).await?;
+        println!("{}", serde_json::to_string(&reports)?);
+        return Ok(());
+    }
     let application = Arc::new(application);
-    application.initialize().await?;
+    application
+        .initialize_with_midpoint_bindings(&bindings)
+        .await?;
+    drop(bindings);
     application.outbox().health().await?;
     runtime.mark_healthy(OrganizationDependency::TransactionalOutbox)?;
 
