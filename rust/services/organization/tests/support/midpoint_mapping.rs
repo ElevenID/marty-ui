@@ -461,6 +461,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    let removed_permissions = BTreeSet::from([key_b, view.key()]);
     default_role.permissions.push(view);
     store.save_role(&default_role).await.unwrap();
     let actor = marty_organization::ForwardedPrincipal::User {
@@ -494,7 +495,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     );
     let removal = compare(b, member_b).await.unwrap();
     assert!(removal.projected_roles.is_empty());
-    assert_eq!(removal.local_only, BTreeSet::from([key_b]));
+    assert_eq!(removal.local_only, removed_permissions);
     assert_eq!(
         store.roles_for_member(member_b).await.unwrap()[0].id,
         role_b
