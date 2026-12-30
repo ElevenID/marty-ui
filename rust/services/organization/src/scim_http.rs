@@ -2,8 +2,8 @@ use marty_service_contracts::utc_timestamp;
 use std::cmp::Ordering;
 
 use axum::{
-    extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    extract::{FromRequestParts, Path, Query, State},
+    http::{request::Parts, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -102,15 +102,51 @@ struct ScimListQuery {
     sort_order: String,
 }
 
+// Every SCIM mutation authenticates the caller before looking up a target
+// or interpreting a write. Keep the application guards for non-HTTP callers.
+struct ScimWriter(crate::OrganizationAuthorizationContext);
+
+impl FromRequestParts<OrganizationHttpState> for ScimWriter {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &OrganizationHttpState,
+    ) -> Result<Self, Self::Rejection> {
+        #[derive(Deserialize)]
+        struct Scope {
+            organization_id: Uuid,
+        }
+        let Path(scope) = Path::<Scope>::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let context = authorize_membership(state, &parts.headers, scope.organization_id)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        if state
+            .application
+            .native_directory(scope.organization_id)
+            .is_some()
+        {
+            return Err(scim_error(
+                StatusCode::FORBIDDEN,
+                "This directory is read-only. Manage users and groups in midPoint.",
+                "",
+            ));
+        }
+        Ok(Self(context))
+    }
+}
+
 async fn service_provider_config(
     State(state): State<OrganizationHttpState>,
-    Path(_organization_id): Path<Uuid>,
+    Path(organization_id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, OrganizationHttpError> {
     authenticate_service(&state, &headers)?;
     Ok(Json(json!({
         "schemas": [SERVICE_PROVIDER_SCHEMA],
-        "patch": {"supported": true},
+        "patch": {"supported": state.application.native_directory(organization_id).is_none()},
         "bulk": {"supported": false, "maxOperations": 0, "maxPayloadSize": 0},
         "filter": {"supported": true, "maxResults": 200},
         "changePassword": {"supported": false},
@@ -126,11 +162,11 @@ async fn service_provider_config(
 
 async fn schemas(
     State(state): State<OrganizationHttpState>,
-    Path(_organization_id): Path<Uuid>,
+    Path(organization_id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, OrganizationHttpError> {
     authenticate_service(&state, &headers)?;
-    let resources = vec![
+    let mut resources = vec![
         schema_resource(
             USER_SCHEMA,
             "User",
@@ -171,6 +207,19 @@ async fn schemas(
             ]),
         ),
     ];
+    if state
+        .application
+        .native_directory(organization_id)
+        .is_some()
+    {
+        for schema in &mut resources {
+            if let Some(attributes) = schema["attributes"].as_array_mut() {
+                for attribute in attributes {
+                    attribute["mutability"] = json!("readOnly");
+                }
+            }
+        }
+    }
     Ok(Json(list_response(resources, 4, 1)))
 }
 
@@ -249,10 +298,9 @@ async fn get_user(
 async fn create_user(
     State(state): State<OrganizationHttpState>,
     Path(organization_id): Path<Uuid>,
-    headers: HeaderMap,
+    _writer: ScimWriter,
     Json(payload): Json<Value>,
 ) -> Result<Response, OrganizationHttpError> {
-    authorize_membership(&state, &headers, organization_id).await?;
     if extension_is_owner(&payload) {
         return Ok(scim_error(
             StatusCode::BAD_REQUEST,
@@ -315,10 +363,9 @@ async fn create_user(
 async fn replace_user(
     State(state): State<OrganizationHttpState>,
     Path((organization_id, member_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
+    _writer: ScimWriter,
     Json(payload): Json<Value>,
 ) -> Result<Response, OrganizationHttpError> {
-    authorize_membership(&state, &headers, organization_id).await?;
     if extension_is_owner(&payload) {
         return Ok(scim_error(
             StatusCode::BAD_REQUEST,
@@ -369,10 +416,9 @@ async fn replace_user(
 async fn patch_user(
     State(state): State<OrganizationHttpState>,
     Path((organization_id, member_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
+    _writer: ScimWriter,
     Json(payload): Json<Value>,
 ) -> Result<Response, OrganizationHttpError> {
-    authorize_membership(&state, &headers, organization_id).await?;
     let Some(existing) = state
         .application
         .get_member(organization_id, member_id)
@@ -508,9 +554,8 @@ async fn patch_user(
 async fn delete_user(
     State(state): State<OrganizationHttpState>,
     Path((organization_id, member_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
+    _writer: ScimWriter,
 ) -> Result<Response, OrganizationHttpError> {
-    authorize_membership(&state, &headers, organization_id).await?;
     let Some(existing) = state
         .application
         .get_member(organization_id, member_id)
@@ -633,10 +678,9 @@ async fn get_group(
 async fn create_group(
     State(state): State<OrganizationHttpState>,
     Path(organization_id): Path<Uuid>,
-    headers: HeaderMap,
+    ScimWriter(context): ScimWriter,
     Json(payload): Json<Value>,
 ) -> Result<Response, OrganizationHttpError> {
-    let context = authorize_membership(&state, &headers, organization_id).await?;
     let Some(display_name) = payload
         .get("displayName")
         .and_then(Value::as_str)
@@ -697,10 +741,9 @@ async fn create_group(
 async fn replace_group(
     State(state): State<OrganizationHttpState>,
     Path((organization_id, role_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
+    ScimWriter(context): ScimWriter,
     Json(payload): Json<Value>,
 ) -> Result<Response, OrganizationHttpError> {
-    let context = authorize_membership(&state, &headers, organization_id).await?;
     let Some(display_name) = payload
         .get("displayName")
         .and_then(Value::as_str)
@@ -740,10 +783,9 @@ async fn replace_group(
 async fn patch_group(
     State(state): State<OrganizationHttpState>,
     Path((organization_id, role_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
+    ScimWriter(context): ScimWriter,
     Json(payload): Json<Value>,
 ) -> Result<Response, OrganizationHttpError> {
-    let context = authorize_membership(&state, &headers, organization_id).await?;
     let Some(role) = state
         .application
         .get_role(organization_id, role_id)
@@ -912,9 +954,8 @@ async fn patch_group(
 async fn delete_group(
     State(state): State<OrganizationHttpState>,
     Path((organization_id, role_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
+    ScimWriter(context): ScimWriter,
 ) -> Result<Response, OrganizationHttpError> {
-    let context = authorize_membership(&state, &headers, organization_id).await?;
     match state
         .application
         .delete_role(DeleteRoleCommand {

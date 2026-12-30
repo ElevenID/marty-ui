@@ -116,6 +116,10 @@ fn router() -> axum::Router {
 }
 
 fn router_with_auth(configured: bool) -> axum::Router {
+    organization_core_router(http_state(configured))
+}
+
+fn http_state(configured: bool) -> OrganizationHttpState {
     let pool = PgPoolOptions::new()
         .connect_lazy("postgresql://unused:unused@127.0.0.1:1/unused")
         .expect("lazy PostgreSQL URL");
@@ -126,13 +130,13 @@ fn router_with_auth(configured: bool) -> axum::Router {
     );
     let application = OrganizationApplication::new(PostgresOrganizationStore::new(pool), cache)
         .expect("application composition");
-    organization_core_router(OrganizationHttpState {
+    OrganizationHttpState {
         application: Arc::new(application),
         service_authenticator: Arc::new(
             ServiceTokenAuthenticator::new(configured.then(|| TOKEN.into()), configured).unwrap(),
         ),
         organization_creation_enabled: true,
-    })
+    }
 }
 
 #[tokio::test]
@@ -392,6 +396,58 @@ async fn scim_discovery_is_service_authenticated_and_storage_independent() {
     assert_eq!(body["patch"]["supported"], true);
     assert_eq!(body["filter"]["maxResults"], 200);
     assert_eq!(body["bulk"]["supported"], false);
+}
+
+#[tokio::test]
+async fn native_scim_advertises_read_only_and_refuses_writes_before_storage() {
+    use marty_organization::{midpoint::MidpointClient, OrganizationEnvironment};
+
+    let org = Uuid::new_v4();
+    let mut state = http_state(true);
+    marty_service_runtime::install_tls_crypto_provider();
+    let client = MidpointClient::new(
+        Uuid::new_v4(),
+        "http://127.0.0.1:1/midpoint/ws/rest/".parse().unwrap(),
+        "observer".into(),
+        "synthetic".into(),
+    )
+    .unwrap();
+    let pilot = (*state.application)
+        .clone()
+        .with_midpoint_directory(OrganizationEnvironment::Test, vec![org], client)
+        .unwrap();
+    state.application = Arc::new(pilot);
+    let router = organization_core_router(state);
+    let path = format!("/v1/organizations/{org}/scim/v2");
+    let config = format!("{path}/ServiceProviderConfig");
+    let (_, body) = request_json(&router, "GET", &config, None, None).await;
+    assert_eq!(body["patch"]["supported"], false);
+    let schemas = format!("{path}/Schemas");
+    let (_, body) = request_json(&router, "GET", &schemas, None, None).await;
+    let attribute = &body["Resources"][0]["attributes"][0];
+    assert_eq!(attribute["mutability"], "readOnly");
+    for resource in ["Users", "Groups"] {
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            let uri = if method == "POST" {
+                format!("{path}/{resource}")
+            } else {
+                format!("{path}/{resource}/{}", Uuid::new_v4())
+            };
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("x-service-token", TOKEN)
+                .header("x-user-id", "api_key:scim")
+                .header("x-api-key-id", "scim")
+                .header("x-organization-id", org.to_string())
+                .header("x-required-permission", "team:manage")
+                .body(Body::empty())
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(response.headers()["content-type"], "application/scim+json");
+        }
+    }
 }
 
 #[tokio::test]
