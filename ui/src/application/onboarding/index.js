@@ -1,17 +1,5 @@
-export {
-  getInviteAcceptErrorText,
-  getInviteAcceptJoinUrl,
-  getInviteAcceptLoginReturnUrl,
-  INVITE_ACCEPT_STATES,
-  resolveInviteAcceptEntry,
-  resolveInviteAcceptSuccess,
-  resolveInviteAcceptValidation,
-} from './inviteAcceptFlow';
-
-export {
-  loadInviteAcceptInvitation,
-  submitInviteAcceptInvitation,
-} from './inviteAcceptUseCases';
+export { getInviteAcceptJoinUrl, JOIN_ORGANIZATION_INVITE_STATES } from './inviteAcceptFlow';
+export { validateJoinOrganizationInvitation } from './inviteAcceptUseCases';
 
 export {
   STEPS_APPLICANT,
@@ -32,26 +20,21 @@ export {
 } from './onboardingFlow';
 
 export {
-  JOIN_ORGANIZATION_INVITE_STATES,
   filterDiscoverableOrganizations,
   getJoinOrganizationErrorText,
   getJoinOrganizationMethodLabel,
   getJoinOrganizationReturnTo,
-  normalizeJoinOrganizationInvitation,
   resolveJoinByCodeSuccess,
-  resolveJoinInvitationAcceptSuccess,
   resolveJoinOrganizationPreviewSelection,
   resolveJoinSelectedOrganizationSuccess,
   shouldRequireJoinOrganizationLogin,
 } from './joinOrganizationFlow';
 
 export {
-  acceptJoinOrganizationInvitation,
   loadJoinOrganizationDiscoverableOrganizations,
   loadJoinOrganizationSelection,
   submitJoinOrganizationByCode,
   submitJoinSelectedOrganization,
-  validateJoinOrganizationInvitation,
 } from './joinOrganizationUseCases';
 
 export {

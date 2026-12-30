@@ -1,14 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  JOIN_ORGANIZATION_INVITE_STATES,
   filterDiscoverableOrganizations,
   getJoinOrganizationErrorText,
   getJoinOrganizationMethodLabel,
   getJoinOrganizationReturnTo,
-  normalizeJoinOrganizationInvitation,
   resolveJoinByCodeSuccess,
-  resolveJoinInvitationAcceptSuccess,
   resolveJoinOrganizationPreviewSelection,
   resolveJoinSelectedOrganizationSuccess,
   shouldRequireJoinOrganizationLogin,
@@ -34,26 +31,12 @@ describe('joinOrganizationFlow helpers', () => {
     expect(resolveJoinOrganizationPreviewSelection(organizations, 'missing')).toBeNull();
   });
 
-  it('normalizes invitation payloads and extracts resilient errors', () => {
-    expect(normalizeJoinOrganizationInvitation({
-      organization_id: 'org-1',
-      organization_name: 'Acme',
-      organization_description: 'Trusted issuer',
-    })).toMatchObject({
-      selectedOrg: {
-        id: 'org-1',
-        name: 'Acme',
-        display_name: 'Acme',
-        join_mechanism: 'invite',
-        description: 'Trusted issuer',
-      },
-    });
-
+  it('extracts the API error when the client reports an object', () => {
     const error = { response: { errors: [{ user_message: 'Invite expired' }] } };
     expect(getJoinOrganizationErrorText(error, vi.fn().mockReturnValue('[object Object]'), 'Fallback')).toBe('Invite expired');
   });
 
-  it('maps join success outcomes for code, open join, and invitations', () => {
+  it('maps join success outcomes for code and open join', () => {
     expect(resolveJoinByCodeSuccess({
       organization: { id: 'org-1', name: 'Acme' },
       membership: { status: 'pending' },
@@ -71,13 +54,8 @@ describe('joinOrganizationFlow helpers', () => {
       successState: 'joined',
     });
 
-    expect(resolveJoinInvitationAcceptSuccess({
-      data: { organization_id: 'org-1', organization_name: 'Acme' },
-    })).toEqual({
-      organizationId: 'org-1',
-      successOrgName: 'Acme',
-      inviteState: JOIN_ORGANIZATION_INVITE_STATES.ACCEPTED,
-      successState: 'joined',
-    });
+    expect(() => resolveJoinByCodeSuccess({
+      organization: { id: 'org-1' }, membership: { status: 'invited' },
+    })).toThrow('Unable to confirm membership status');
   });
 });

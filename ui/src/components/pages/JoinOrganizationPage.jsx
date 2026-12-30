@@ -38,13 +38,12 @@ import HourglassTopIcon from '@mui/icons-material/HourglassTop';
 import ErrorIcon from '@mui/icons-material/Error';
 
 import {
-  acceptOrganizationInvitation,
   discoverOrganizations,
   getErrorMessage,
   getOrganization,
   joinByCode,
   joinOrganization,
-  validateOrganizationInvitation,
+  validateJoinCode,
 } from '../../services/organizationsApi';
 import {
   JOIN_ORGANIZATION_INVITE_STATES,
@@ -58,7 +57,6 @@ import {
   submitJoinOrganizationByCode,
   submitJoinSelectedOrganization,
   validateJoinOrganizationInvitation,
-  acceptJoinOrganizationInvitation,
 } from '../../application/onboarding';
 import { redirectBrowser } from '../../application/routing/appHandoff';
 import { useConsole } from '../../contexts/ConsoleContext';
@@ -170,13 +168,12 @@ function JoinOrganizationContent({
 
       const result = await validateJoinOrganizationInvitation({
         inviteToken,
-        validateOrganizationInvitation,
+        validateJoinCode,
         getErrorMessage,
       });
 
       if (!current) return;
       setInvitation(result.invitation);
-      setSelectedOrg((prev) => prev || result.selectedOrg);
       setInviteState(result.inviteState);
       setError(result.error);
     }
@@ -186,6 +183,7 @@ function JoinOrganizationContent({
   }, [inviteToken]);
 
   useEffect(() => {
+    if (inviteToken) return;
     let current = true;
     async function loadDiscoverableOrgs() {
       setLoading(true);
@@ -207,7 +205,7 @@ function JoinOrganizationContent({
 
     loadDiscoverableOrgs();
     return () => { current = false; };
-  }, [orgIdFromQuery]);
+  }, [orgIdFromQuery, inviteToken]);
 
   useEffect(() => {
     let current = true;
@@ -238,7 +236,8 @@ function JoinOrganizationContent({
   }, [organizations, searchQuery]);
 
   const handleJoinByCode = async () => {
-    if (!joinCode.trim()) {
+    const code = inviteToken || joinCode;
+    if (!code.trim()) {
       setError('Please enter a join code');
       return;
     }
@@ -253,7 +252,8 @@ function JoinOrganizationContent({
       setJoining(true);
       setError(null);
       const result = await submitJoinOrganizationByCode({
-        joinCode,
+        joinCode: code,
+        expectedOrgId: invitation?.organization_id,
         joinByCode: (code) => action.run(joinByCode, code),
         refreshMemberships: () => action.run(refreshMemberships),
         setActiveOrgId: (id) => action.run(setActiveOrgId, id, null, { navigate: false }),
@@ -269,7 +269,7 @@ function JoinOrganizationContent({
       }
     } catch (err) {
       if (!action.isCurrent() || err?.name === 'AbortError') return;
-      console.error('Failed to join by code:', err);
+      if (inviteToken) setInviteState(JOIN_ORGANIZATION_INVITE_STATES.ERROR);
       setError(getJoinOrganizationErrorText(err, getErrorMessage, 'Failed to join organization using join code'));
     } finally {
       if (action.isCurrent()) setJoining(false);
@@ -318,48 +318,7 @@ function JoinOrganizationContent({
     }
   };
 
-  const handleAcceptInvitation = async () => {
-    if (!inviteToken) return;
-
-    if (!ensureAuthenticated()) {
-      return;
-    }
-
-    const action = beginAction();
-    clearTimeout(redirectTimer.current);
-    try {
-      setInviteState(JOIN_ORGANIZATION_INVITE_STATES.ACCEPTING);
-      setError(null);
-
-      const result = await acceptJoinOrganizationInvitation({
-        inviteToken,
-        invitation,
-        selectedOrg,
-        acceptOrganizationInvitation: (token) => action.run(acceptOrganizationInvitation, token),
-        refreshMemberships: () => action.run(refreshMemberships),
-        setActiveOrgId: (id) => action.run(setActiveOrgId, id, null, { navigate: false }),
-      });
-
-      if (!action.isCurrent()) return;
-
-      setSuccessOrgName(result.successOrgName);
-      setInviteState(result.inviteState);
-      setSuccessState(result.successState);
-      scheduleConsoleRedirect(action);
-    } catch (err) {
-      if (!action.isCurrent() || err?.name === 'AbortError') return;
-      console.error('Failed to accept invitation:', err);
-      setInviteState(JOIN_ORGANIZATION_INVITE_STATES.ERROR);
-      setError(getJoinOrganizationErrorText(err, getErrorMessage, 'Failed to accept invitation'));
-    } finally {
-      if (action.isCurrent()) {
-        setInviteState((state) => state === JOIN_ORGANIZATION_INVITE_STATES.ACCEPTING
-          ? JOIN_ORGANIZATION_INVITE_STATES.VALID : state);
-      }
-    }
-  };
-
-  if (inviteToken && successState !== 'joined') {
+  if (inviteToken && !successState) {
     return (
       <Container maxWidth="md" sx={{ py: 6 }}>
         <Paper sx={{ p: 4 }}>
@@ -373,46 +332,15 @@ function JoinOrganizationContent({
           {inviteState === JOIN_ORGANIZATION_INVITE_STATES.VALID && (
             <>
               <Typography variant="h4" sx={{ fontWeight: 700 }} gutterBottom>
-                Join {invitation?.organization_name || selectedOrg?.name}
+                Join {invitation?.organization_name || 'organization'}
               </Typography>
               <Typography variant="body1" color="text.secondary" sx={{ mb: 3 }}>
-                You were invited to join this organization. Accept the invitation to activate your organization context.
+                Your organization may require approval before you can access the workspace.
               </Typography>
-
-              <Card variant="outlined" sx={{ mb: 3 }}>
-                <CardContent>
-                  <Typography variant="subtitle1" sx={{ fontWeight: 600 }} gutterBottom>
-                    Invitation details
-                  </Typography>
-                  <Stack spacing={1}>
-                    <Typography variant="body2" color="text.secondary">
-                      Organization: {invitation?.organization_name || 'N/A'}
-                    </Typography>
-                    {invitation?.email && (
-                      <Typography variant="body2" color="text.secondary">
-                        Invited email: {invitation.email}
-                      </Typography>
-                    )}
-                    {invitation?.expires_at && (
-                      <Typography variant="body2" color="text.secondary">
-                        Expires: {new Date(invitation.expires_at).toLocaleString()}
-                      </Typography>
-                    )}
-                  </Stack>
-                </CardContent>
-              </Card>
-
-              <Button variant="contained" onClick={handleAcceptInvitation}>
-                Accept invitation
+              <Button variant="contained" disabled={joining || authLoading} onClick={handleJoinByCode}>
+                {joining ? 'Accepting invitation…' : isAuthenticated ? 'Accept invitation' : 'Sign in to accept'}
               </Button>
             </>
-          )}
-
-          {inviteState === JOIN_ORGANIZATION_INVITE_STATES.ACCEPTING && (
-            <Box sx={{ textAlign: 'center', py: 4 }}>
-              <CircularProgress sx={{ mb: 2 }} />
-              <Typography variant="h6">Accepting invitation…</Typography>
-            </Box>
           )}
 
           {inviteState === JOIN_ORGANIZATION_INVITE_STATES.ERROR && (
