@@ -14,7 +14,7 @@ LAB = Path(__file__).resolve().parent
 console = runpy.run_path(str(LAB / "check-native-console.py"))
 probe = console["probe"]
 check = probe["check"]
-OUTBOX = "/tmp/marty-lab-enrollment.txt"
+OUTBOX = "/tmp/marty-lab-invitations.txt"
 ADDRESS = "applicant@example.org"
 
 
@@ -52,10 +52,7 @@ def delivery():
             check(mail.stdout.count(base) == 1 and ADDRESS in mail.stdout, "unexpected confirmation delivery")
             return match[1], match[0]
         time.sleep(1)
-    print("Delivery shape", [tuple(map(len, pair)) for pair in
-          re.findall(re.escape(base) + r"([^&\s]+)&token=([^\s]+)", mail.stdout)])
-    raise SystemExit(f"FAIL: missing registration mail (present={bool(mail.stdout)}, "
-                     f"recipient={ADDRESS in mail.stdout}, expected path={base in mail.stdout})")
+    raise SystemExit("FAIL: missing native registration confirmation")
 
 
 def register(admin, native):
@@ -64,8 +61,6 @@ def register(admin, native):
     stage = "form"
     try:
         with console["local_page"]() as page:
-            statuses = []
-            page.on("response", lambda res: statuses.append(res.status) if res.request.method == "POST" else None)
             page.goto(console["ROOT"] + "registration", wait_until="networkidle")
             names = page.locator('input[type="text"][aria-label]:visible')
             for field, value in [(names.first, "River"), (names.nth(1), "Example"),
@@ -80,24 +75,8 @@ def register(admin, native):
                 field.press_sequentially(password, delay=45)
                 field.press("Tab")
             stage = "submission"
-            button = page.locator('form .btn-primary.login-panel-control:visible')
-            print("Registration controls", names.count(), fields.count(), button.count(),
-                  page.locator('button[type="submit"]:visible').count())
-            print("Password fields filled", [field.input_value() == password for field in fields.all()])
-            button.click()
-            try:
-                name, link = delivery()
-            except SystemExit:
-                body = page.locator("body").inner_text().lower()
-                print("Form status", statuses[-12:], names.count(), page.locator('[aria-invalid=true]').count())
-                for label in page.locator('[role="alert"],.alert,.invalid-feedback,.feedbackPanel').all_inner_texts():
-                    if re.fullmatch(r"[A-Za-z ,.!'’-]{1,155}", label.strip()) and password not in label:
-                        print("Registration notice", label.strip())
-                print("Registration feedback", [k for k in ("password", "required", "missing", "error",
-                      "invalid", "characters", "unable", "validation", "name", "policy", "email", "success",
-                      "technical", "register", "value", "failed", "null", "configuration", "unexpected",
-                      "empty", "allowed", "cannot", "required", "no value", "unsatisfied") if k in body])
-                raise
+            page.locator('form .btn-primary.login-panel-control:visible').click()
+            name, link = delivery()
 
         stage = "account lookup"
         status, body = native["post"](admin, "users/search", {"query": {"filter": {"text": f"name = '{name}'"}}})
@@ -127,18 +106,5 @@ def register(admin, native):
             state("active", "enabled")
         return oid, (name, password)
     except Exception as e:
+        # Never publish native links, form data or browser traces on failure.
         raise SystemExit(f"FAIL: native enrollment {stage} ({type(e).__name__})") from None
-    except SystemExit:
-        log = subprocess.run(["docker", "logs", "--tail", "400", os.environ["MIDPOINT_LAB_CONTAINER"]],
-                             text=True, capture_output=True, timeout=5)
-        markers = ["ExpressionEvaluationException", "ConfigurationException", "Exception", "ERROR", "name", "Name",
-                   "nonce", "valuePolicy", "object template", "template", "registration", "missing", "No value",
-                   "null", "No name", "empty", "Unsupported", "not allowed", "denied", "not found", "unrecognized",
-                   "Unable", "failed", "Error", "schema", "password", "Cannot", "registration", "UserType", "generator",
-                   "mapping", "schema", "configured", "not defined", "value policy", "lifecycle", "already exists",
-                   "security", "blocked", "Wicket", "honeypot", "spam", "invalid", "expired", "too fast", "rejected",
-                   "validator", "session", "Form", "ajax", "page", "Missing", "invalid", "Panel", "Honeypot"]
-        for line in (log.stdout + log.stderr).splitlines():
-            if "ERROR" in line or "Caused by:" in line or "WARN" in line and "egistr" in line:
-                print("Enrollment diagnostics", [k for k in markers if k in line])
-        raise

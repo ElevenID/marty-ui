@@ -15,6 +15,7 @@
         "value": {
           "userRegistrationNotifier": {
             "name": "Marty registration confirmation",
+            "operation": "add",
             "confirmationMethod": "link",
             "transport": "mail"
           }

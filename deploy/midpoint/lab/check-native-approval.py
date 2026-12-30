@@ -201,18 +201,13 @@ def configure_default(admin, observer, target=DEFAULT_ROLE):
 
 
 def invitation_notifications(admin):
-    # Disposable system only. Redirect mail inside the container with no external SMTP host.
-    outbox = {"name": "lab-invitations", "defaultFrom": "lab@example.invalid",
-              "redirectToFile": "/tmp/marty-lab-invitations.txt",
-              "server": {"host": "127.0.0.1", "port": 1}}
+    # Keep the registration handler and its loopback mail sink in place.
     notifier = {"name": "marty-lab-assignee", "category": "workItemAllocationEvent",
-                "operation": "add", "transport": "lab-invitations"}
-    delta = {"objectModification": {"itemDelta": [
-        {"modificationType": "replace", "path": "messageTransportConfiguration",
-         "value": {"mail": outbox}},
-        {"modificationType": "replace", "path": "notificationConfiguration",
-         "value": {"handler": {"simpleWorkflowNotifier": notifier}}}
-    ]}}
+                "operation": "add", "transport": "mail"}
+    delta = {"objectModification": {"itemDelta": {
+        "modificationType": "add", "path": "notificationConfiguration/handler",
+        "value": {"simpleWorkflowNotifier": notifier}
+    }}}
     status, _ = probe["request"](*admin, SYSTEM, delta)
     check(status == 204, f"disposable work item notification configuration HTTP {status}")
 

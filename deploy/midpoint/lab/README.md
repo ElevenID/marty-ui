@@ -70,7 +70,7 @@ bash run-qualification.sh
 ```
 
 The runner creates a unique Compose project with fresh credentials and
-removes its own volumes on exit. It imports nine base, nine approval and
+removes its own volumes on exit. It imports nine base, eight approval and
 five console fixtures in order. Never import the lab policy or grant its
 execution privileges to a deployed account.
 
@@ -79,8 +79,14 @@ execution privileges to a deployed account.
 - A separate Academy manager signs in to the stock GUI. Users and Roles
   must show Academy entries and exclude Workforce-only entries. The manager
   cannot modify them. Playwright traffic stays on the loopback origin.
-- An existing user requests membership for themselves in the governed
-  organization. Its single first-order inducement gives ordinary members
+- A new applicant registers through the stock form. The runner follows
+  one native confirmation link from redirected mail in a fresh browser.
+  The account must be disabled before confirmation and enabled after it.
+  Neither step may grant an organization, assignment or effective role.
+  The runner separately grants the test request permission and a Workforce
+  membership for the original cross-tenant case.
+- That applicant requests membership in the governed organization.
+  Its single first-order inducement gives ordinary members
   a default role. A separate requester submits the removal. The observer
   checks the default becomes effective on admission and disappears on
   removal without adding a direct role assignment. Workforce stays intact.
@@ -95,7 +101,6 @@ execution privileges to a deployed account.
 - The requester also removes and grants a role in Academy. For each change
   the runner verifies the pending case, rejection, approval and a replay
   of the opposite decision on a closed case. The approver is separate from the requester.
-  This covers an existing identity, with no email invitation or registration.
 
 The path-filtered `midPoint Live Lab` workflow also applies the Organization
 schema and midPoint migrations twice to a fresh PostgreSQL cluster. This
