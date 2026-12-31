@@ -302,7 +302,7 @@ def prepare_catalog(admin, manager, reader, outsider, other_id):
     print("PASS: reader disabled by default, only the eligible member can request access")
 
 
-def qualify(admin, reviewer, gate, requester, scope, observer):
+def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console=None):
     if scope != ROLE_GRANT:
         install_policy(admin, scope)
     path = f"users/{scope.person}"
@@ -364,8 +364,11 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
     print("PASS: requester target, subject, field, add, mixed and raw-mode restrictions")
     remaining = {k: v for k, v in original.items() if k != scope.target}
     for outcome, expected in (("reject", original), ("approve", remaining)):
-        status, _ = probe["request"](*requester, path, delta)
-        check(status in (200, 204), f"native {scope.kind} {scope.operation} request HTTP {status}")
+        if submit_in_console and outcome == "approve":
+            submit_in_console()
+        else:
+            status, _ = probe["request"](*requester, path, delta)
+            check(status in (200, 204), f"native {scope.kind} {scope.operation} request HTTP {status}")
         item = wait_pending(admin, original, scope)
         if scope in (BOOTSTRAP, ROLE_GRANT):
             check(links(observer, scope) == original, "pending role was already effective")

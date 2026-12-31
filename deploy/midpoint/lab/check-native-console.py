@@ -66,6 +66,21 @@ def request_catalog(credentials, application=False):
                       r"|marty-lab-workforce-hidden-role|Lab Workforce Hidden Role")
             expect(page.get_by_text(re.compile(hidden, re.I))).to_have_count(0)
             print("PASS: native Request access " + stage)
+            if application:
+                # Only the single allowlisted reader tile may be present.
+                stage = "add reader to cart"
+                add = page.locator("button.btn-info:visible").filter(has_text=re.compile(r"^\s*Add", re.I))
+                expect(add).to_have_count(1)
+                add.click()
+                stage = "review reader cart"
+                page.locator("a:visible:has(i.fa-arrow-right)").filter(has_text=re.compile("next|cart", re.I)).click()
+                stage = "submit reader request"
+                submit = page.locator("a.btn-success:visible").filter(has_text=re.compile("submit", re.I))
+                expect(submit).to_have_count(1)
+                expect(page.get_by_text(re.compile(expected, re.I)).first).to_be_visible()
+                submit.click()
+                expect(submit).to_have_count(0)
+                print("PASS: member submitted the reader request through the native wizard")
         except Exception:
             # Report known categories only. Never print a page, username or error payload.
             body = page.locator("body").inner_text().lower()

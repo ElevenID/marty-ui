@@ -118,8 +118,10 @@ execution privileges to a deployed account.
   stay absent throughout. The Organization HTTP contract exercises the
   matching owner, database transaction and retries with synthetic REST data.
 - A manager requests removal of the Academy reader. The member then
-  requests it for themselves through the native model. The same manager
-  cannot grant it. The stock Request access catalog and the unfiltered
+  requests it for themselves. The approver rejects the first request
+  sent through native REST. The member submits the second through the
+  stock wizard and checkout. The same manager cannot grant it.
+  The stock Request access catalog and the unfiltered
   role search expose the reader to the member. Another organization's
   member cannot request it even with the requester role. The disposable
   transport grant is separate from the reusable role. The packaged
