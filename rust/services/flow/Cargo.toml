@@ -39,7 +39,6 @@ mmf-core.workspace = true
 mmf-platform.workspace = true
 mmf-push.workspace = true
 mmf-security.workspace = true
-mmf-workflow.workspace = true
 mmf-runtime.workspace = true
 prost.workspace = true
 reqwest.workspace = true

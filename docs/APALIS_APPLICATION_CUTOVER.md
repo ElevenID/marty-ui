@@ -74,6 +74,34 @@ against the same database. Qualify new service health, native enqueue and
 publish, queue isolation, retries, and receiver idempotency before resuming
 traffic. A production cutover or rollback was not performed by this branch.
 
-See the MMF workflow adoption decision for the next deletion milestone:
-Flow callback delivery is a single durable job, not a DAG; the unused
-generic MMF state machine should be removed only after consumer audit.
+## Workflow retirement and next callback cutover
+
+The follow-up dependency pins include [MMF #170](https://github.com/ElevenID/marty-microservices-framework/pull/170)
+and [Platform #111](https://github.com/ElevenID/platform/pull/111). Flow no
+longer depends on the custom MMF workflow crate. Its only reference was an
+unused duplicate retry calculation; the active callback retry is unchanged.
+Regenerate both `rust/Cargo.lock` and
+`.github/feature-regression/rust-probe/Cargo.lock` from an authenticated
+checkout; confirm no `mmf-workflow` package remains. Run the Flow behavior
+contract and PostgreSQL callback integration tests in addition to the Auth
+and Organization gates above.
+
+Future callback cutover: use a single fenced Apalis job per event, NOT a
+workflow graph. Keep the domain callback record as the authoritative owner
+of payload, destination, retention and delivery status, with a native job
+carrying only its opaque event ID. Enqueue in the same transaction as the
+terminal Flow state and nonce consumption. The delivery handler must check
+the current claim and expiration before signing/sending; fenced terminal
+acknowledgement and payload/destination scrubbing must be transactional.
+Preserve existing event ID, retry bounds, receiver idempotency, tenant
+authorization, and parent deletion semantics. Qualify crash-after-send,
+stale claim, expiry, retention, duplicate enqueue, and migration of pending,
+failed and delivered records before deleting the bespoke claim/retry SQL
+and worker scheduling. Do not introduce a second generic MMF scheduler.
+
+For genuine multi-step workflows, evaluate the matching claim-fenced
+Apalis core/workflow and PostgreSQL fork branches
+`feat/atomic-workflow-transitions`. They are separate from the current
+production outbox pin, require backend-specific qualification, and do not
+make external handler effects exactly-once. No callback or workflow
+production cutover is performed by this retirement branch.
