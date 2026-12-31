@@ -320,6 +320,7 @@ async fn deliver(
             payload: record.payload,
             created_at_ms: 0,
             expires_at_ms: 0,
+            max_attempts: u32::try_from(record.max_attempts)?,
         };
         let headers = event
             .delivery_headers(&state.secret, &timestamp, attempt_count)
@@ -373,12 +374,12 @@ async fn deliver(
             let terminal = permanent
                 || attempt_count >= state.config.max_attempts
                 || attempt.current() >= usize::try_from(record.max_attempts)?;
-            let delay = mmf_messaging::OutboxDispatcherConfig {
-                retry_base_ms: state.config.retry_base_seconds * 1_000,
-                retry_max_ms: state.config.retry_cap_seconds * 1_000,
-                ..Default::default()
-            }
-            .retry_delay_ms(attempt_count);
+            let delay = state
+                .config
+                .retry_base_seconds
+                .saturating_mul(2_u64.saturating_pow(attempt_count.saturating_sub(1)))
+                .min(state.config.retry_cap_seconds)
+                * 1_000;
             (
                 if terminal {
                     Status::Killed

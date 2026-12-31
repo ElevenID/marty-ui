@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use marty_oid4vp_contract::{digest_query_document, Oid4vpEvaluationTransportV1, QueryKind};
 use marty_verification::flow::FlowInstanceStatus;
-use mmf_messaging::Message;
 use mmf_push::{payload_digest, WebhookDestinationRegistry, MINIMUM_EVENT_SECRET_BYTES};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -42,7 +41,7 @@ pub struct PreparedVerificationFinalization {
     pub expected_instance: FlowInstanceRecord,
     pub nonce_digest: String,
     pub replay_expires_at_ms: u64,
-    pub callback: Option<Message>,
+    pub callback: Option<CallbackEvent>,
     pub submission_digest: String,
     pub(crate) receipt_input: Option<crate::verification_receipt::PreparedVerificationReceipt>,
     pub(crate) managed_evidence: Option<crate::canonical_evidence::PreparedManagedEvidence>,
@@ -1392,7 +1391,7 @@ fn build_callback(
     policy_id: &str,
     options: &VerificationSubmissionOptions,
     now: time::OffsetDateTime,
-) -> Result<Option<Message>, FlowVerificationSubmissionError> {
+) -> Result<Option<CallbackEvent>, FlowVerificationSubmissionError> {
     let Some(destination) = instance
         .context
         .get("callback_url")
@@ -1434,7 +1433,7 @@ fn build_callback(
         &options.callback_destinations,
         options.callback_retention_seconds,
     )
-    .map(|event| event.into_outbox_message_with_max_attempts(options.callback_max_attempts))
+    .and_then(|event| event.with_max_attempts(options.callback_max_attempts))
     .map(Some)
     .map_err(|_| FlowVerificationSubmissionError::CallbackUnavailable)
 }

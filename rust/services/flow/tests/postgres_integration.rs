@@ -1479,8 +1479,7 @@ async fn run_callback_delivery_contract(
         json!({"flow_instance_id": DELIVERED_CALLBACK_INSTANCE_ID, "decision": "allow"}),
         u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))?,
         &destinations,
-    )?
-    .into_outbox_message();
+    )?;
     assert!(
         repository
             .finalize_verification(
@@ -1528,8 +1527,7 @@ async fn run_callback_delivery_contract(
         json!({"flow_instance_id": REJECTED_CALLBACK_INSTANCE_ID, "decision": "allow"}),
         u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))?,
         &destinations,
-    )?
-    .into_outbox_message();
+    )?;
     assert!(
         repository
             .finalize_verification(
@@ -1990,11 +1988,7 @@ fn terminal_instance(id: &str, now: time::OffsetDateTime, decision: &str) -> Flo
     }
 }
 
-fn callback(
-    id: &str,
-    now_ms: u64,
-    decision: &str,
-) -> Result<mmf_messaging::Message, mmf_push::PushError> {
+fn callback(id: &str, now_ms: u64, decision: &str) -> Result<CallbackEvent, mmf_push::PushError> {
     let destinations =
         WebhookDestinationRegistry::parse("org-1|https://callbacks.example/flows/__MARTY_TOKEN__")?;
     Ok(CallbackEvent::new(
@@ -2004,8 +1998,7 @@ fn callback(
         json!({"flow_instance_id": id, "decision": decision}),
         now_ms,
         &destinations,
-    )?
-    .into_outbox_message())
+    )?)
 }
 
 async fn insert_live_instance(

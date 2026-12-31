@@ -2,12 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
 use marty_verification::flow::FlowInstanceStatus;
-use mmf_messaging::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::{FlowDefinition, FlowInstance, FlowRecordError};
+use crate::{CallbackEvent, FlowDefinition, FlowInstance, FlowRecordError};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct FlowArtifact {
@@ -68,7 +67,7 @@ struct RepositoryState {
     issuance_artifacts: BTreeMap<String, String>,
     consumed_nonce_digests: BTreeMap<String, u64>,
     finalized_instance_ids: BTreeSet<String>,
-    callback_outbox: BTreeMap<String, Message>,
+    callback_outbox: BTreeMap<String, CallbackEvent>,
     application_flow_instances: BTreeMap<(String, String), String>,
     application_event_receipts: BTreeMap<String, ApplicationEventReceipt>,
 }
@@ -167,7 +166,7 @@ impl InMemoryFlowRepository {
         nonce_digest: &str,
         replay_expires_at_ms: u64,
         expected: &FlowInstance,
-        callback: Option<Message>,
+        callback: Option<CallbackEvent>,
         now_ms: u64,
     ) -> Result<bool, RepositoryError> {
         crate::issuance_prerequisite::reject_supplied_intent(&instance.context)?;
@@ -219,13 +218,8 @@ impl InMemoryFlowRepository {
         if !accepted {
             return Ok(false);
         }
-        if callback.as_ref().is_some_and(|message| {
-            message.metadata.message_id != instance.id
-                || message.metadata.tenant_id.as_deref() != Some(instance.organization_id.as_str())
-        }) {
-            return Err(RepositoryError::Storage(
-                "callback identity does not match terminal flow".into(),
-            ));
+        if let Some(callback) = &callback {
+            callback.validate_for(&instance.id, &instance.organization_id)?;
         }
 
         state
@@ -235,7 +229,7 @@ impl InMemoryFlowRepository {
         if let Some(callback) = callback {
             state
                 .callback_outbox
-                .insert(callback.metadata.message_id.clone(), callback);
+                .insert(callback.event_id.clone(), callback);
         }
         state.instances.insert(instance.id.clone(), instance);
         Ok(true)
@@ -302,7 +296,7 @@ impl InMemoryFlowRepository {
         if let Some(callback) = callback {
             state
                 .callback_outbox
-                .insert(callback.metadata.message_id.clone(), callback);
+                .insert(callback.event_id.clone(), callback);
         }
         state.instances.insert(instance.id.clone(), stored);
         Ok(Some(
@@ -310,7 +304,7 @@ impl InMemoryFlowRepository {
         ))
     }
 
-    pub fn callback(&self, event_id: &str) -> Result<Option<Message>, RepositoryError> {
+    pub fn callback(&self, event_id: &str) -> Result<Option<CallbackEvent>, RepositoryError> {
         Ok(self.lock()?.callback_outbox.get(event_id).cloned())
     }
 

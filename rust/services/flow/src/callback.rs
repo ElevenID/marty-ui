@@ -1,9 +1,5 @@
 use std::collections::BTreeMap;
 
-use mmf_messaging::{
-    DeliveryGuarantee, EventKind, Message, MessageMetadata, MessagePriority, MessageStatus,
-    MessagingPattern,
-};
 use mmf_push::{sign_event, PushError, WebhookDestinationRegistry};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,6 +19,7 @@ pub struct CallbackEvent {
     pub payload: Value,
     pub created_at_ms: u64,
     pub expires_at_ms: u64,
+    pub max_attempts: u32,
 }
 
 impl CallbackEvent {
@@ -77,52 +74,41 @@ impl CallbackEvent {
             payload,
             created_at_ms,
             expires_at_ms: created_at_ms.saturating_add(retention_seconds.saturating_mul(1_000)),
+            max_attempts: CALLBACK_MAX_ATTEMPTS,
         })
     }
 
-    #[must_use]
-    pub fn into_outbox_message(self) -> Message {
-        self.into_outbox_message_with_max_attempts(CALLBACK_MAX_ATTEMPTS)
+    pub fn with_max_attempts(mut self, max_attempts: u32) -> Result<Self, PushError> {
+        if !(1..=32).contains(&max_attempts) {
+            return Err(PushError::InvalidConfiguration(
+                "invalid callback attempt limit".into(),
+            ));
+        }
+        self.max_attempts = max_attempts;
+        Ok(self)
     }
 
-    #[must_use]
-    pub fn into_outbox_message_with_max_attempts(self, max_attempts: u32) -> Message {
-        Message {
-            metadata: MessageMetadata {
-                message_id: self.event_id.clone(),
-                correlation_id: Some(self.flow_instance_id.clone()),
-                causation_id: None,
-                tenant_id: Some(self.organization_id),
-                source_service: Some("flow".into()),
-                target_service: Some(self.audience.clone()),
-                trace_parent: None,
-                created_at_ms: self.created_at_ms,
-                scheduled_at_ms: Some(self.created_at_ms),
-                expires_at_ms: Some(self.expires_at_ms),
-                schema_version: 1,
-                content_type: "application/json".into(),
-                content_encoding: "utf-8".into(),
-                partition_key: Some(self.flow_instance_id),
-                ordering_key: None,
-                deduplication_key: Some(self.event_id),
-                headers: BTreeMap::from([
-                    ("X-MIP-Audience".into(), self.audience),
-                    ("X-MIP-Event".into(), self.event_type.clone()),
-                ]),
-            },
-            kind: EventKind::Workflow,
-            message_type: self.event_type.clone(),
-            pattern: MessagingPattern::PointToPoint,
-            delivery_guarantee: DeliveryGuarantee::AtLeastOnce,
-            priority: MessagePriority::High,
-            status: MessageStatus::Pending,
-            topic: "marty.flow.callbacks".into(),
-            routing_key: self.event_type,
-            reply_to: Some(self.destination_url),
-            payload: self.payload,
-            retry_count: 0,
-            max_retries: max_attempts.saturating_sub(1),
+    pub(crate) fn validate_for(
+        &self,
+        flow_id: &str,
+        organization_id: &str,
+    ) -> Result<(), crate::RepositoryError> {
+        if self.event_id != flow_id
+            || self.flow_instance_id != flow_id
+            || self.organization_id != organization_id
+            || self.destination_url.trim().is_empty()
+            || self.audience != CALLBACK_AUDIENCE
+            || self.event_type != CALLBACK_EVENT_TYPE
+            || self.expires_at_ms <= self.created_at_ms
+            || !(1..=32).contains(&self.max_attempts)
+            || !self.payload.is_object()
+        {
+            return Err(crate::RepositoryError::Storage(
+                "invalid callback for terminal flow".into(),
+            ));
         }
+        crate::checked_public_record(&self.payload)?;
+        Ok(())
     }
 
     pub fn delivery_headers(
@@ -148,5 +134,37 @@ impl CallbackEvent {
             ("X-MIP-Delivery-Attempt".into(), attempt_count.to_string()),
             ("X-MIP-Signature".into(), signature),
         ]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_callback_event_preserves_authority_and_limits() {
+        let registry =
+            WebhookDestinationRegistry::parse("org|https://example.invalid/callback").unwrap();
+        let event = CallbackEvent::new(
+            "flow",
+            "org",
+            "https://example.invalid/callback",
+            serde_json::json!({}),
+            1_000,
+            &registry,
+        )
+        .unwrap()
+        .with_max_attempts(3)
+        .unwrap();
+        assert!(event.validate_for("flow", "org").is_ok());
+        assert!(event.validate_for("flow", "other").is_err());
+        assert!(event.validate_for("different", "org").is_err());
+        let mut modified = event.clone();
+        modified.audience = "other-audience".into();
+        assert!(modified.validate_for("flow", "org").is_err());
+        modified = event.clone();
+        modified.expires_at_ms = modified.created_at_ms;
+        assert!(modified.validate_for("flow", "org").is_err());
+        assert!(event.with_max_attempts(33).is_err());
     }
 }

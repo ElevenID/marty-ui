@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use marty_flow::*;
 use marty_verification::flow::{evaluate_transition, FlowInstanceStatus, FlowTransitionRequest};
-use mmf_messaging::InMemoryDeliveryStore;
 use mmf_push::{verify_event_signature, WebhookDestinationRegistry};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -227,7 +226,7 @@ fn callback_defaults_and_atomicity_obligations_are_explicit() {
 }
 
 #[test]
-fn callback_delivery_composes_shared_registry_signature_and_fenced_outbox() {
+fn callback_delivery_composes_shared_registry_signature_and_attempt_limit() {
     let destinations =
         WebhookDestinationRegistry::parse("org-1|https://callbacks.example/flows/__MARTY_TOKEN__")
             .unwrap();
@@ -257,18 +256,13 @@ fn callback_delivery_composes_shared_registry_signature_and_fenced_outbox() {
         &event.payload,
     ));
 
-    let mut outbox = InMemoryDeliveryStore::default();
-    outbox
-        .enqueue(event.into_outbox_message(), 1)
-        .expect("enqueue once");
-    let claimed = outbox.claim_due(1_000, 30_000, 1, None).unwrap();
-    assert_eq!(claimed.len(), 1);
-    assert_eq!(claimed[0].attempt_count, 1);
-    assert_eq!(claimed[0].message.max_retries, 9);
+    assert_eq!(event.max_attempts, CALLBACK_MAX_ATTEMPTS);
     assert_eq!(
-        claimed[0].message.reply_to.as_deref(),
-        Some("https://callbacks.example/flows/abcdefghijklmnop")
+        event.destination_url,
+        "https://callbacks.example/flows/abcdefghijklmnop"
     );
+    assert!(event.clone().with_max_attempts(0).is_err());
+    assert_eq!(event.with_max_attempts(3).unwrap().max_attempts, 3);
     assert!(CallbackEvent::new(
         "abcdefghijklmnop",
         "org-2",

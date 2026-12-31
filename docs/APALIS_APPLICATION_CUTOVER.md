@@ -99,9 +99,15 @@ committed together. The native worker's automatic ACK is disabled for this
 handler because a separate ACK would break the transactional boundary.
 HTTP effects remain at-least-once, with the existing stable event ID.
 
+Flow now passes its domain `CallbackEvent` directly through preparation and
+finalization; the redundant MMF Message envelope and direct `mmf-messaging`
+dependency are removed. The private prepared-callback correspondence digest
+uses a new domain version for the changed representation; the public receipt
+and signed HTTP payload formats do not change.
+
 The callback retry limit is persisted when a job is admitted, and a new
-configuration may reduce but not extend that limit. Retry delays use the
-existing bounded outbox policy. The configured batch size now caps in-flight
+configuration may reduce but not extend that limit. Retry delays retain the
+existing bounded exponential timing, with scheduling owned by Apalis. The configured batch size now caps in-flight
 workers, while native fetches use one job at a time to avoid holding unstarted
 claims; request timeouts are capped below short claim leases. Existing
 allowlist, signature, CA and no-redirect requirements remain in force.
