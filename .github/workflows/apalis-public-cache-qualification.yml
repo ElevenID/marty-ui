@@ -1,0 +1,22 @@
+name: Apalis public cache recipe qualification
+on:
+  push:
+    branches: [feat/apalis-public-cache-qualification]
+permissions:
+  contents: read
+jobs:
+  refresh:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Regenerate and validate public-only cache recipes with pinned compiler
+        run: python3 scripts/ci/apalis-refresh-cache-recipe.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: apalis-qualified-public-recipes
+          path: ${{ runner.temp }}/refreshed-recipes/*.json
+          if-no-files-found: error
+          retention-days: 1
