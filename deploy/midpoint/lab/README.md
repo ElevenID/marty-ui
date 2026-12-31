@@ -70,9 +70,10 @@ bash run-qualification.sh
 ```
 
 The runner creates a unique Compose project with fresh credentials and
-removes its own volumes on exit. It imports nine base fixtures, four
+removes its own volumes on exit. It imports nine base fixtures, six
 [reusable governance objects](../governance/), eight approval fixtures
-and five console fixtures. It binds the reader to Academy only in the lab. Never import the lab policy or grant its
+and six console fixtures. It binds the reader and bootstrap roles to Academy
+only in the lab. Never import the lab policy or grant its
 execution privileges to a deployed account.
 
 - The reviewer sees only allowed fields of shared people. The technical
@@ -82,6 +83,12 @@ execution privileges to a deployed account.
   Workforce-only entries. Verify native service ownership and deny writes.
   The collection requires `servicesView`. The data scope is enforced by
   the model independently of menu visibility.
+- A temporary manager grant selects one Academy agent. A separate native
+  service owner rejects and then approves the proposed display name and
+  description. Recheck both fields after each decision. A fresh GUI
+  session checks that both fields are editable. The lab tests
+  same-tenant and other-tenant exclusions, protected fields, membership and
+  loss of edit rights after revocation. No request goes to a Marty instance.
 - A new applicant registers through the stock form. The runner follows
   one native confirmation link from redirected mail in a fresh browser.
   The account must be disabled before confirmation and enabled after it.
@@ -105,6 +112,11 @@ execution privileges to a deployed account.
   the count for the synthetic recipient is checked. No external SMTP server
   receives mail. A scoped native recomputation then replaces the invitee's
   default role without modifying any direct assignment.
+- With Compliance Profile Reader removed, the requester grants and removes
+  the dedicated Academy bootstrap role under native approval. Verify the
+  exact direct grant and read-only observer scope. The reader menu must
+  stay absent throughout. The Organization HTTP contract exercises the
+  matching owner, database transaction and retries with synthetic REST data.
 - The requester removes and grants Compliance Profile Reader in Academy. For each change
   the runner verifies the pending case, rejection, approval and a replay
   of the opposite decision on a closed case. A fresh reader session must

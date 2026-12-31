@@ -6,10 +6,10 @@ import { useAuth } from '../../../hooks/useAuth';
 import { useConsole } from '../../../contexts/ConsoleContext';
 import { usePermissions } from '../../../hooks/usePermissions';
 import { isAgentTrustFeatureEnabled } from '../../../application/agentTrustFeatures';
-import { agentTrustErrorMessage, changeAgentIdentity, isAgentTrustId, listAgentHistory, listAgentIdentities, registerAgentIdentity, updateAgentIdentity, validateAgentPublicKey } from '../../../services/agentTrustApi';
+import { agentTrustErrorMessage, changeAgentIdentity, isAgentTrustId, listAgentHistory, listAgentIdentities, registerAgentIdentity, validateAgentPublicKey } from '../../../services/agentTrustApi';
 
 const emptyForm = { kind: 'EXTERNAL', display_name: '', description: '', logical_application_ref: '', issuer: '', subject: '', runtime_instance_ref: '', public_key_jwk: '' };
-const actionLabels = { register: 'Register identity', update: 'Edit metadata', suspend: 'Suspend access', revoke: 'Revoke identity', retire: 'Retire identity', 'rotate-key': 'Replace public key' };
+const actionLabels = { register: 'Register identity', suspend: 'Suspend access', revoke: 'Revoke identity', retire: 'Retire identity', 'rotate-key': 'Replace public key' };
 function publicKey(text) {
   return validateAgentPublicKey(JSON.parse(text));
 }
@@ -36,7 +36,7 @@ function Directory({ organizationId, can }) {
     if (busy || !stateVerified || uncertainMutation) return;
     setError(null); setFormError(null); setHistory(null);
     setDialog({ action, identity });
-    setForm(identity ? { ...emptyForm, ...identity.metadata } : { ...emptyForm });
+    setForm(emptyForm);
   }
   async function submit(event) {
     event.preventDefault();
@@ -48,9 +48,6 @@ function Directory({ organizationId, can }) {
     pending.current = true; setBusy(true); setError(null); setFormError(null);
     try {
       if (dialog.action === 'register') await registerAgentIdentity(organizationId, { ...form, public_key_jwk: key });
-      else if (dialog.action === 'update') await updateAgentIdentity(organizationId, dialog.identity, {
-        display_name: form.display_name, description: form.description, logical_application_ref: form.logical_application_ref,
-      });
       else await changeAgentIdentity(organizationId, dialog.identity, dialog.action, key);
       if (alive.current) { setDialog(null); setReload(value => value + 1); }
     } catch (failure) { if (alive.current) {
@@ -79,7 +76,7 @@ function Directory({ organizationId, can }) {
       {can('agent-identity', 'create') && <Button variant="contained" disabled={busy || !stateVerified || uncertainMutation} onClick={() => open('register')}>Register identity</Button>}
     </Stack>
     <MidpointAccess>
-      Review the service owner and organization in midPoint. Manage Marty registration, public keys and delegation eligibility here.
+      Edit service display names and descriptions in midPoint. This directory shows registration details and current Marty access.
     </MidpointAccess>
     <Alert severity="info">Enabled directory entries still require current authentication and authority checks. Managed entries await enrollment before they can be used.</Alert>
     {(loading || busy) && <CircularProgress size={24} aria-label="Loading agent identities" />}
@@ -87,7 +84,7 @@ function Directory({ organizationId, can }) {
     {uncertainMutation && !dialog && <Alert severity="warning">The previous change may have been recorded. Reload and inspect the current identities before making another change.</Alert>}
     <Button variant="outlined" disabled={busy || loading} onClick={() => { setHistory(null); setReload(value => value + 1); }}>Reload current state</Button>
     {stateVerified && !loading && <Paper variant="outlined" sx={{ overflowX: 'auto' }}><Table aria-label="Agent identity directory">
-      <TableHead><TableRow><TableCell>Identity</TableCell><TableCell>Access eligibility</TableCell><TableCell>Owner at registration</TableCell><TableCell>Runtime activity</TableCell><TableCell>Actions</TableCell></TableRow></TableHead>
+      <TableHead><TableRow><TableCell>Registered identity</TableCell><TableCell>Access eligibility</TableCell><TableCell>Owner at registration</TableCell><TableCell>Runtime activity</TableCell><TableCell>Actions</TableCell></TableRow></TableHead>
       <TableBody>{page.items.map(identity => <TableRow key={identity.id}>
         <TableCell><Typography fontWeight={600}>{identity.metadata.display_name}</Typography><Typography variant="body2">{identity.kind === 'EXTERNAL' ? 'External principal' : 'Managed inventory'}</Typography><Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>{identity.principal.id}</Typography></TableCell>
         <TableCell>{({ ACTIVE: 'Enabled', PROVISIONED: 'Enrollment pending', SUSPENDED: 'Suspended', REVOKED: 'Revoked', RETIRED: 'Retired' })[identity.status]}<Typography variant="caption" display="block">Authority requires a separate check</Typography></TableCell>
@@ -95,7 +92,7 @@ function Directory({ organizationId, can }) {
         <TableCell>Managed by your application</TableCell>
         <TableCell><Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Button size="small" disabled={busy} onClick={() => inspect(identity)}>Inspect history</Button>
-          {['update', 'rotate-key', 'suspend', 'revoke', 'retire'].filter(action => can('agent-identity', action)
+          {['rotate-key', 'suspend', 'revoke', 'retire'].filter(action => can('agent-identity', action)
             && (action === 'retire' ? identity.status !== 'RETIRED' : !['REVOKED', 'RETIRED'].includes(identity.status))
             && (action !== 'suspend' || identity.status !== 'SUSPENDED')).map(action => <Button size="small" key={action} disabled={busy || uncertainMutation} onClick={() => open(action, identity)}>{actionLabels[action]}</Button>)}
         </Stack></TableCell>
@@ -104,6 +101,7 @@ function Directory({ organizationId, can }) {
     {stateVerified && <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}><Button disabled={loading || busy || uncertainMutation || offset === 0} onClick={() => setOffset(value => Math.max(0, value - 50))}>Previous</Button><Typography>{page.total} identities</Typography><Button disabled={loading || busy || uncertainMutation || offset + page.items.length >= page.total} onClick={() => setOffset(value => value + 50)}>Next</Button></Stack>}
     {history && <Paper variant="outlined" sx={{ p: 2, overflowWrap: 'anywhere' }}>
       <Typography variant="h6" component="h2">{history.identity.metadata.display_name}: administrative history</Typography>
+      <Typography>Marty agent ID {history.identity.id}</Typography>
       <Typography>Source issuer: {history.identity.issuer}</Typography><Typography>Source subject: {history.identity.subject}</Typography>
       <Typography>Runtime reference: {history.identity.runtime_instance_ref}</Typography>
       <Typography>Application reference: {history.identity.metadata.logical_application_ref}</Typography>
@@ -122,7 +120,7 @@ function Directory({ organizationId, can }) {
           {dialog?.action === 'register' && <TextField select label="Identity kind" value={form.kind} onChange={event => setForm(previous => ({ ...previous, kind: event.target.value }))} disabled={busy}>
             <MenuItem value="EXTERNAL">External principal</MenuItem><MenuItem value="MANAGED">Managed inventory awaiting enrollment</MenuItem>
           </TextField>}
-          {['register', 'update'].includes(dialog?.action) && <>{editField('display_name', 'Display name', { required: true })}{editField('description', 'Description', { multiline: true, minRows: 2 })}{editField('logical_application_ref', 'Logical application reference', { required: true })}</>}
+          {dialog?.action === 'register' && <>{editField('display_name', 'Display name', { required: true })}{editField('description', 'Description', { multiline: true, minRows: 2 })}{editField('logical_application_ref', 'Logical application reference', { required: true })}</>}
           {dialog?.action === 'register' && <>{editField('issuer', 'Declared source issuer', { required: true })}{editField('subject', 'Source subject', { required: true })}{editField('runtime_instance_ref', 'Runtime instance reference', { required: true })}<Typography variant="body2">The organization owner and your administrator attribution are assigned by Marty.</Typography></>}
           {['register', 'rotate-key'].includes(dialog?.action) && editField('public_key_jwk', 'Public JWK', { required: true, multiline: true, minRows: 5 })}
           {dialog?.action === 'rotate-key' && <Alert severity="warning">The previous key will no longer match current identity lookup. Existing grant bindings remain unchanged and require new approval for the replacement key.</Alert>}

@@ -6,8 +6,8 @@ use marty_organization::{
     CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand, DeleteRoleCommand,
     JoinMechanism, OrganizationApplication, OrganizationApplicationError, OrganizationCache,
     OrganizationType, PolicySetStatus, PolicySetType, RemoveMemberCommand, RevokeApiKeyCommand,
-    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdateOrganizationCommand,
-    UpdateOrganizationPatch, UpdatePolicySetCommand, UpdatePolicySetPatch, ViewMode,
+    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdatePolicySetCommand,
+    UpdatePolicySetPatch, ViewMode,
 };
 use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator};
@@ -117,21 +117,15 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
     );
 
     let updated = application
-        .update_organization(UpdateOrganizationCommand {
+        .update_organization_settings(
             organization_id,
-            patch: UpdateOrganizationPatch {
-                description: Some(None),
-                visibility: Some("PUBLIC".into()),
-                join_mechanism: Some(JoinMechanism::Open),
-                ..UpdateOrganizationPatch::default()
-            },
-            now: OffsetDateTime::now_utc(),
-        })
+            serde_json::Map::from_iter([("environment".into(), serde_json::json!("staging"))]),
+            OffsetDateTime::now_utc(),
+        )
         .await
-        .expect("transactional update must pass");
-    assert!(updated.warnings.is_empty());
-    assert_eq!(updated.value.description, None);
-    assert!(updated.value.is_discoverable);
+        .expect("transactional settings update");
+    assert_eq!(updated.settings["environment"], "staging");
+    assert_eq!(updated.owner_id, owner.user_id);
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM organization_service.audit_events WHERE organization_id=$1",
@@ -216,24 +210,44 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             display_name: Some("Application Contract Custom".into()),
             description: Some("native RBAC contract".into()),
             permission_ids: vec![permission.id],
-            is_default_for_new_members: true,
             now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("role creation must commit");
-    assert_eq!(custom_role.value.permissions, vec![permission]);
-    assert!(custom_role.value.is_default_for_new_members);
+    assert_eq!(custom_role.permissions, vec![permission]);
+    assert!(!custom_role.is_default_for_new_members);
     let key_id = created_key.value.api_key.id;
     assert!(application
         .create_api_key_membership(organization_id, key_id, reviewer_role.id, used_at)
         .await
         .is_err());
     let added = application
-        .create_api_key_membership(organization_id, key_id, custom_role.value.id, used_at)
+        .create_api_key_membership(organization_id, key_id, custom_role.id, used_at)
         .await
         .expect("an active service key may receive its custom role");
     assert_eq!(added.value.user_id, format!("api_key:{key_id}"));
-    assert_eq!(added.value.roles[0].id, custom_role.value.id);
+    assert_eq!(added.value.roles[0].id, custom_role.id);
+    assert!(matches!(
+        application
+            .delete_role(DeleteRoleCommand {
+                role_id: custom_role.id,
+                organization_id,
+                deleted_by: "application-owner".into(),
+                now: OffsetDateTime::now_utc(),
+            })
+            .await,
+        Err(OrganizationApplicationError::RoleConflict(_))
+    ));
+    assert_eq!(
+        application
+            .get_membership(&added.value.user_id, organization_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .roles[0]
+            .id,
+        custom_role.id
+    );
     let cross_tenant = application
         .remove_member(RemoveMemberCommand {
             organization_id: uuid::Uuid::new_v4(),
@@ -339,16 +353,15 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
 
     application
         .delete_role(DeleteRoleCommand {
-            role_id: custom_role.value.id,
+            role_id: custom_role.id,
             organization_id,
             deleted_by: "application-owner".into(),
-            replacement_role_id: Some(applicant_role.id),
             now: OffsetDateTime::now_utc(),
         })
         .await
-        .expect("role deletion and default transfer must commit");
+        .expect("deletion of an unused operator role must commit");
     assert!(application
-        .get_role(organization_id, custom_role.value.id)
+        .get_role(organization_id, custom_role.id)
         .await
         .expect("deleted role lookup must pass")
         .is_none());
@@ -356,8 +369,8 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         application
             .get_role(organization_id, applicant_role.id)
             .await
-            .expect("replacement role lookup must pass")
-            .expect("replacement role must remain")
+            .expect("applicant role lookup must pass")
+            .expect("applicant default must be unchanged")
             .is_default_for_new_members
     );
     let system_role_error = application
@@ -365,7 +378,6 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             role_id: reviewer_role.id,
             organization_id,
             deleted_by: "application-owner".into(),
-            replacement_role_id: Some(applicant_role.id),
             now: OffsetDateTime::now_utc(),
         })
         .await

@@ -21,7 +21,7 @@
       "MIPVersionMiddleware"
     ]
   },
-  "route_count": 375,
+  "route_count": 374,
   "routes": [
     {
       "include_in_schema": true,
@@ -1250,12 +1250,6 @@
     {
       "include_in_schema": true,
       "method": "GET",
-      "path": "/v1/organizations/{org_id}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "PATCH",
       "path": "/v1/organizations/{org_id}",
       "status_code": 200
     },

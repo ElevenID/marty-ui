@@ -44,7 +44,9 @@ impl PostgresOrganizationStore {
         organization: &Organization,
     ) -> Result<(), RepositoryError> {
         let mut connection = self.pool.acquire().await?;
-        save_organization_on(&mut connection, organization).await
+        save_organization_on(&mut connection, organization, true)
+            .await
+            .map(|_| ())
     }
 
     pub async fn save_organization_in_transaction(
@@ -52,7 +54,9 @@ impl PostgresOrganizationStore {
         transaction: &mut Transaction<'_, Postgres>,
         organization: &Organization,
     ) -> Result<(), RepositoryError> {
-        save_organization_on(&mut *transaction, organization).await
+        save_organization_on(&mut *transaction, organization, true)
+            .await
+            .map(|_| ())
     }
 
     pub async fn organization_by_id(
@@ -707,21 +711,6 @@ impl PostgresOrganizationStore {
         }
     }
 
-    pub async fn roles_by_organization_for_update_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-    ) -> Result<Vec<Role>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT * FROM organization_service.roles
-             WHERE organization_id=$1 ORDER BY is_system DESC,name FOR UPDATE",
-        )
-        .bind(organization_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-        hydrate_roles_in_transaction(transaction, rows).await
-    }
-
     pub async fn roles_for_member(&self, member_id: Uuid) -> Result<Vec<Role>, RepositoryError> {
         let rows = sqlx::query(
             "SELECT roles.* FROM organization_service.roles roles
@@ -736,22 +725,6 @@ impl PostgresOrganizationStore {
             roles.push(self.hydrate_role(&row).await?);
         }
         Ok(roles)
-    }
-
-    pub async fn roles_for_member_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        member_id: Uuid,
-    ) -> Result<Vec<Role>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT roles.* FROM organization_service.roles roles
-             JOIN organization_service.member_roles links ON links.role_id=roles.id
-             WHERE links.member_id=$1 ORDER BY roles.is_system DESC,roles.name",
-        )
-        .bind(member_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-        hydrate_roles_in_transaction(transaction, rows).await
     }
 
     async fn hydrate_role(&self, row: &PgRow) -> Result<Role, RepositoryError> {
@@ -864,40 +837,22 @@ impl PostgresOrganizationStore {
             .collect()
     }
 
-    pub async fn member_ids_with_role_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        role_id: Uuid,
-    ) -> Result<Vec<Uuid>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT member_id FROM organization_service.member_roles
-             WHERE role_id=$1 ORDER BY member_id FOR UPDATE",
-        )
-        .bind(role_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-        rows.iter()
-            .map(|row| row.try_get("member_id").map_err(RepositoryError::from))
-            .collect()
-    }
-
-    pub async fn delete_role(&self, role_id: Uuid) -> Result<bool, RepositoryError> {
-        let result = sqlx::query("DELETE FROM organization_service.roles WHERE id=$1")
-            .bind(role_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() == 1)
-    }
-
-    pub async fn delete_role_in_transaction(
+    pub(crate) async fn delete_unused_role(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
         role_id: Uuid,
     ) -> Result<bool, RepositoryError> {
-        let result = sqlx::query("DELETE FROM organization_service.roles WHERE id=$1")
-            .bind(role_id)
-            .execute(&mut **transaction)
-            .await?;
+        // The caller has locked the role row. Never cascade a membership
+        // deletion or remove a role reserved for the native directory.
+        let result = sqlx::query(
+            "DELETE FROM organization_service.roles
+             WHERE id=$1 AND NOT is_system AND NOT is_default_for_new_members
+               AND NOT EXISTS (SELECT 1 FROM organization_service.member_roles WHERE role_id=$1)
+               AND NOT EXISTS (SELECT 1 FROM organization_service.midpoint_object_mappings WHERE role_id=$1)",
+        )
+        .bind(role_id)
+        .execute(&mut **transaction)
+        .await?;
         Ok(result.rows_affected() == 1)
     }
 
@@ -1124,14 +1079,15 @@ async fn save_policy_set_on(
     Ok(())
 }
 
-async fn save_organization_on(
+pub(crate) async fn save_organization_on(
     connection: &mut PgConnection,
     organization: &Organization,
-) -> Result<(), RepositoryError> {
+    allow_update: bool,
+) -> Result<bool, RepositoryError> {
     if marty_key_material_policy::contains_private_key_map(&organization.settings) {
         return Err(RepositoryError::PrivateKeyMaterial);
     }
-    sqlx::query(
+    let result = sqlx::query(
         "INSERT INTO organization_service.organizations (
             id,name,display_name,description,status,owner_id,slug,org_type,
             contact_email,contact_phone,website,settings,plan,plan_expires_at,
@@ -1146,7 +1102,7 @@ async fn save_organization_on(
             plan_expires_at=EXCLUDED.plan_expires_at,
             join_mechanism=EXCLUDED.join_mechanism,
             requires_approval=EXCLUDED.requires_approval,
-            is_discoverable=EXCLUDED.is_discoverable,updated_at=EXCLUDED.updated_at",
+            is_discoverable=EXCLUDED.is_discoverable,updated_at=EXCLUDED.updated_at WHERE $20",
     )
     .bind(organization.id)
     .bind(&organization.name)
@@ -1167,9 +1123,10 @@ async fn save_organization_on(
     .bind(organization.is_discoverable)
     .bind(organization.created_at)
     .bind(organization.updated_at)
+    .bind(allow_update)
     .execute(connection)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 async fn save_member_on(

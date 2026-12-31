@@ -22,6 +22,17 @@ pub struct MidpointBindings {
     pub provision: Vec<MidpointMembershipMapping>,
 }
 
+/// One reviewed owner and one dedicated approval role. Never deserialized from HTTP.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MidpointBootstrap {
+    pub organization_id: Uuid,
+    pub principal_id: Uuid,
+    pub remote_org: Uuid,
+    pub remote_person: Uuid,
+    pub remote_role: Uuid,
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MidpointRoleMapping {
@@ -206,7 +217,7 @@ impl PostgresOrganizationStore {
     }
 }
 
-fn validate_principal(principal: Uuid) -> Result<(), MidpointMappingError> {
+pub(crate) fn validate_principal(principal: Uuid) -> Result<(), MidpointMappingError> {
     if principal.get_version_num() != 4 || principal.get_variant() != uuid::Variant::RFC4122 {
         return Err(MidpointMappingError::Invalid);
     }
@@ -283,4 +294,28 @@ async fn reserve_object(
         return Err(MidpointMappingError::Conflict);
     }
     Ok(())
+}
+
+impl MidpointMembershipMapping {
+    pub(crate) async fn is_pinned<'a>(
+        &self,
+        connection: impl sqlx::Executor<'a, Database = Postgres>,
+    ) -> Result<bool, RepositoryError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM organization_service.midpoint_directory_bindings d
+             JOIN organization_service.midpoint_object_mappings o
+               ON o.instance_id=d.instance_id AND o.organization_id=d.organization_id
+             JOIN organization_service.midpoint_object_mappings p ON p.instance_id=d.instance_id
+             WHERE d.instance_id=$1 AND d.organization_id=$2 AND o.remote_oid=$3
+               AND p.principal_id=$4 AND p.remote_oid=$5)",
+        )
+        .bind(self.instance_id)
+        .bind(self.organization_id)
+        .bind(self.remote_org)
+        .bind(self.principal_id)
+        .bind(self.remote_person)
+        .fetch_one(connection)
+        .await
+        .map_err(RepositoryError::from)
+    }
 }

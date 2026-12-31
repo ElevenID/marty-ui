@@ -23,7 +23,6 @@ pub struct AgentDirectoryService {
 
 enum Mutation {
     Register(RegisterAgentRequest),
-    Metadata(UpdateAgentMetadataRequest),
     Transition(AgentLifecycleAction, AgentLifecycleRequest),
     Rotate(RotateAgentKeyRequest),
 }
@@ -31,7 +30,6 @@ impl Mutation {
     fn permission(&self) -> &'static str {
         match self {
             Self::Register(_) => "agent-identity:create",
-            Self::Metadata(_) => "agent-identity:update",
             Self::Transition(action, _) => action.permission(),
             Self::Rotate(_) => "agent-identity:rotate-key",
         }
@@ -39,7 +37,6 @@ impl Mutation {
     fn action(&self) -> &'static str {
         match self {
             Self::Register(_) => "REGISTER",
-            Self::Metadata(_) => "UPDATE_METADATA",
             Self::Transition(action, _) => action.event(),
             Self::Rotate(_) => "ROTATE_KEY",
         }
@@ -47,7 +44,6 @@ impl Mutation {
     fn revision(&self) -> Option<u64> {
         match self {
             Self::Register(_) => None,
-            Self::Metadata(value) => Some(value.expected_revision),
             Self::Transition(_, value) => Some(value.expected_revision),
             Self::Rotate(value) => Some(value.expected_revision),
         }
@@ -100,26 +96,6 @@ impl AgentDirectoryService {
             principal,
             None,
             Mutation::Register(request),
-        )
-        .await
-    }
-    pub async fn update_metadata(
-        &self,
-        organization_id: Uuid,
-        principal: &ForwardedPrincipal,
-        id: Uuid,
-        request: UpdateAgentMetadataRequest,
-    ) -> Result<AgentIdentity, AgentDirectoryError> {
-        valid_metadata(
-            &request.display_name,
-            request.description.as_deref(),
-            &request.logical_application_ref,
-        )?;
-        self.mutate(
-            organization_id,
-            principal,
-            Some(id),
-            Mutation::Metadata(request),
         )
         .await
     }
@@ -467,16 +443,6 @@ impl AgentDirectoryService {
         };
         match &mutation {
             Mutation::Register(_) => {}
-            Mutation::Metadata(request) => {
-                if next.status.terminal() {
-                    return Err(AgentDirectoryError::InvalidTransition);
-                }
-                next.metadata = AgentMetadata {
-                    display_name: request.display_name.clone(),
-                    description: request.description.clone(),
-                    logical_application_ref: request.logical_application_ref.clone(),
-                };
-            }
             Mutation::Transition(action, _) => {
                 next.status = action.apply(next.status)?;
                 if next.status.terminal() {

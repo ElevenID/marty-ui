@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 
 use crate::issuance_native;
 
-pub const EXPECTED_ROUTE_COUNT: usize = 375;
+pub const EXPECTED_ROUTE_COUNT: usize = 374;
 const MDOC_CERTIFICATE_PATHS: [&str; 2] = [
     "/v1/signing-keys/issuer-identities/mdoc-iaca-self-signed-certificate",
     "/v1/signing-keys/issuer-identities/mdoc-dsc-certificate",
@@ -1761,11 +1761,9 @@ mod tests {
         let contract = GatewayContract::load().expect("gateway contract");
         let document = contract.openapi_document("1.2.3");
         assert_eq!(document["openapi"], "3.1.0");
-        assert_eq!(
-            document["paths"]["/v1/organizations/{org_id}"]["patch"]["requestBody"]["content"]
-                ["application/json"]["schema"]["$ref"],
-            "#/components/schemas/schemas__organization_update_request"
-        );
+        let organization = &document["paths"]["/v1/organizations/{org_id}"];
+        assert!(organization.get("get").is_some());
+        assert!(organization.get("patch").is_none());
         assert_eq!(
             document["paths"]["/v1/trust-profiles/{profile_id}"]["get"]
                 ["x-marty-response-schema-documented"],

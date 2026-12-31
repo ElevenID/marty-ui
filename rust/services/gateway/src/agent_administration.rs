@@ -46,7 +46,6 @@ pub enum Operation {
     Register,
     Inspect,
     History,
-    Update,
     Suspend,
     Revoke,
     Retire,
@@ -67,7 +66,6 @@ impl Operation {
             }
             Self::CreateEnrollmentChallenge | Self::CompleteEnrollment => "agent-identity:enroll",
             Self::Register => "agent-identity:create",
-            Self::Update => "agent-identity:update",
             Self::Suspend => "agent-identity:suspend",
             Self::Revoke => "agent-identity:revoke",
             Self::Retire => "agent-identity:retire",
@@ -143,7 +141,6 @@ pub fn route(method: &str, path: &str) -> Option<AdminRoute> {
         ("GET", "agents", 5, _) => Operation::List,
         ("POST", "agents", 5, _) => Operation::Register,
         ("GET", "agents", 6, _) => Operation::Inspect,
-        ("PATCH", "agents", 6, _) => Operation::Update,
         ("GET", "agents", 7, Some("history")) => Operation::History,
         ("POST", "agents", 7, Some("suspend")) => Operation::Suspend,
         ("POST", "agents", 7, Some("revoke")) => Operation::Revoke,
@@ -194,11 +191,6 @@ pub fn paths(directory: bool, approval: bool) -> Vec<(HttpMethod, String, &'stat
             (HttpMethod::Post, base.to_owned(), "organizations"),
             (
                 HttpMethod::Get,
-                format!("{base}/{{agent_id}}"),
-                "organizations",
-            ),
-            (
-                HttpMethod::Patch,
                 format!("{base}/{{agent_id}}"),
                 "organizations",
             ),
@@ -501,10 +493,10 @@ pub async fn admit(state: &GatewayRuntimeState, request: Request) -> Result<Requ
         return Err(fail(403, "session_observation_expired"));
     }
     let mut upstream = GatewayRequest::new(
-        match parts.method.as_str() {
-            "GET" => HttpMethod::Get,
-            "PATCH" => HttpMethod::Patch,
-            _ => HttpMethod::Post,
+        if parts.method == "GET" {
+            HttpMethod::Get
+        } else {
+            HttpMethod::Post
         },
         parts.uri.path(),
         OffsetDateTime::now_utc()
@@ -769,19 +761,6 @@ pub fn validate_body(route: &AdminRoute, raw: &[u8]) -> Result<(), &'static str>
                 .into_iter()
                 .all(|name| text_field(&value[name]))
                 && public_key(&value["public_key_jwk"])
-        }
-        Operation::Update => {
-            fields(
-                value,
-                &[
-                    "expected_revision",
-                    "display_name",
-                    "logical_application_ref",
-                ],
-                &["description"],
-            ) && revision(&value["expected_revision"])
-                && text_field(&value["display_name"])
-                && text_field(&value["logical_application_ref"])
         }
         Operation::RotateKey => {
             fields(value, &["expected_revision", "public_key_jwk"], &[])
@@ -1086,10 +1065,10 @@ pub fn extend_enrollment_openapi(document: &mut Value, enabled: bool) {
 
 fn document_routes(document: &mut Value, routes: Vec<(HttpMethod, String, &'static str)>) {
     for (method, path, service) in routes {
-        let method = match method {
-            HttpMethod::Get => "get",
-            HttpMethod::Patch => "patch",
-            _ => "post",
+        let method = if method == HttpMethod::Get {
+            "get"
+        } else {
+            "post"
         };
         let concrete = path
             .split('/')
@@ -1149,14 +1128,6 @@ fn request_schema(operation: Operation) -> Value {
             ],
             json!({"kind":{"enum":["EXTERNAL","MANAGED"]},"display_name":{"type":"string","minLength":1,"maxLength":200},"description":description,
                 "logical_application_ref":text,"issuer":text,"subject":{"type":"string","minLength":1,"maxLength":512},"runtime_instance_ref":text,"public_key_jwk":key}),
-        ),
-        Operation::Update => (
-            vec![
-                "expected_revision",
-                "display_name",
-                "logical_application_ref",
-            ],
-            json!({"expected_revision":revision,"display_name":{"type":"string","minLength":1,"maxLength":200},"description":description,"logical_application_ref":text}),
         ),
         Operation::RotateKey => (
             vec!["expected_revision", "public_key_jwk"],
@@ -1241,12 +1212,18 @@ mod tests {
         .is_none());
         let mut document = json!({"paths":{}});
         extend_openapi(&mut document, true, true);
-        assert_eq!(paths(true, true).len(), 12);
+        assert_eq!(paths(true, true).len(), 11);
+        assert!(route("PATCH", &format!("/v1/organizations/{ORG}/agents/{ORG}")).is_none());
+        assert!(
+            document["paths"]["/v1/organizations/{organization_id}/agents/{agent_id}"]
+                .get("patch")
+                .is_none()
+        );
         for (method, path, _) in paths(true, true) {
-            let method = match method {
-                HttpMethod::Get => "get",
-                HttpMethod::Patch => "patch",
-                _ => "post",
+            let method = if method == HttpMethod::Get {
+                "get"
+            } else {
+                "post"
             };
             assert_eq!(
                 document["paths"][&path][method]["security"],

@@ -402,5 +402,8 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
     assert!(store.delete_organization(fresh_org).await.unwrap());
 }
 
+#[path = "support/midpoint_bootstrap.rs"]
+mod midpoint_bootstrap;
+
 #[path = "support/midpoint_mapping.rs"]
 mod midpoint_mapping;

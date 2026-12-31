@@ -441,7 +441,6 @@ pub fn describe_operation(operation: &mut Value, method: HttpMethod, path: &str,
     }
     let request = match (method, path) {
         (Post, "/v1/organizations") => Some("organization-create-request"),
-        (Patch, "/v1/organizations/{org_id}") => Some("organization-update-request"),
         (Post, "/v1/issuer-entities") => Some("issuer-entity-create-request"),
         (Patch, "/v1/issuer-entities/{issuer_entity_id}") => Some("issuer-entity-update-request"),
         (Post, "/v1/signing-keys/issuer-identities") => Some("issuer-identity-create-request"),
@@ -454,9 +453,7 @@ pub fn describe_operation(operation: &mut Value, method: HttpMethod, path: &str,
         _ => None,
     };
     let response = match (method, path) {
-        (Get, "/v1/organizations/{org_id}")
-        | (Post, "/v1/organizations")
-        | (Patch, "/v1/organizations/{org_id}") => Some("organization"),
+        (Get, "/v1/organizations/{org_id}") | (Post, "/v1/organizations") => Some("organization"),
         (Get, "/v1/issuer-entities/{issuer_entity_id}")
         | (Post, "/v1/issuer-entities")
         | (Patch, "/v1/issuer-entities/{issuer_entity_id}") => Some("issuer-entity"),

@@ -17,7 +17,9 @@ use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+#[path = "support/http_fixture.rs"]
+mod http_fixture;
+use http_fixture::{request_json, TOKEN};
 
 #[tokio::test]
 async fn retired_admission_routes_reject_even_trusted_requests() {
@@ -30,6 +32,7 @@ async fn retired_admission_routes_reject_even_trusted_requests() {
         ),
         ("POST", "/v1/organizations/join/code".into()),
         ("POST", format!("/v1/organizations/{org}/join")),
+        ("PATCH", format!("/v1/organizations/{org}")),
         (
             "POST",
             format!("/v1/organizations/{org}/members/{}/approve", Uuid::new_v4()),
@@ -48,7 +51,12 @@ async fn retired_admission_routes_reject_even_trusted_requests() {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        let expected = if method == "PATCH" {
+            StatusCode::METHOD_NOT_ALLOWED
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(response.status(), expected, "{path}");
     }
 }
 
@@ -443,23 +451,6 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
         .unwrap()
         .iter()
         .any(|value| value["id"] == organization_id));
-
-    let update = request_json(
-        &router,
-        "PATCH",
-        &format!("/v1/organizations/{organization_id}"),
-        Some(&user_id),
-        Some(serde_json::json!({
-            "description": "Native HTTP adapter",
-            "requires_approval": false,
-            "visibility": "PUBLIC",
-            "join_mechanism": "open"
-        })),
-    )
-    .await;
-    assert_eq!(update.0, StatusCode::OK);
-    assert_eq!(update.1["description"], "Native HTTP adapter");
-    assert_eq!(update.1["requires_approval"], false);
 
     let joined_user = format!("http-member-{}", &suffix[..8]);
     let tenant = Uuid::parse_str(&organization_id).unwrap();
@@ -887,41 +878,4 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
         .delete_organization(organization_id.parse().unwrap())
         .await
         .expect("cleanup Organization HTTP fixture");
-}
-
-async fn request_json(
-    router: &axum::Router,
-    method: &str,
-    uri: &str,
-    user_id: Option<&str>,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("x-service-token", TOKEN);
-    if let Some(user_id) = user_id {
-        request = request.header("x-user-id", user_id);
-    }
-    let body = if let Some(value) = body {
-        request = request.header("content-type", "application/json");
-        Body::from(serde_json::to_vec(&value).unwrap())
-    } else {
-        Body::empty()
-    };
-    let response = router
-        .clone()
-        .oneshot(request.body(body).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("bounded response");
-    let value = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).expect("JSON response")
-    };
-    (status, value)
 }

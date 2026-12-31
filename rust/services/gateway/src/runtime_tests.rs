@@ -1316,7 +1316,7 @@ impl UpstreamClient for SuccessfulUpstream {
                     let organization = json!({
                         "id":"20000000-0000-4000-8000-000000000001",
                         "name":"example-issuer", "display_name":"Example Issuer",
-                        "description":"Example tenant", "join_code":null,
+                        "description":"Example tenant",
                         "visibility":"PUBLIC", "owner_id":"owner-subject",
                         "status":"active", "org_type":"healthcare",
                         "join_mechanism":"open", "requires_approval":true,

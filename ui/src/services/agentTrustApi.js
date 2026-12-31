@@ -128,12 +128,6 @@ export async function registerAgentIdentity(organizationId, input) {
   const publicKey = validateAgentPublicKey(input?.public_key_jwk);
   return agent(await request(`${base(organizationId)}/agents`, 'POST', { ...input, public_key_jwk: publicKey }), organizationId);
 }
-export async function updateAgentIdentity(organizationId, identity, metadata) {
-  if (!revision(identity.revision)) fail('invalid_request');
-  const result = agent(await request(`${base(organizationId)}/agents/${id(identity.id)}`, 'PATCH', { ...metadata, expected_revision: identity.revision }), organizationId);
-  if (result.id !== identity.id) fail('invalid_response');
-  return result;
-}
 export async function changeAgentIdentity(organizationId, identity, action, publicKey) {
   if (!revision(identity.revision) || !['suspend', 'revoke', 'retire', 'rotate-key'].includes(action)) fail('invalid_request');
   const validatedKey = action === 'rotate-key' ? validateAgentPublicKey(publicKey) : undefined;
