@@ -40,10 +40,11 @@ def local_page():
             browser.close()
 
 
-def qualify(credentials, observer):
+def qualify(credentials, observer, admin):
     # A shared user must be visible without revealing the other tenant's links.
     for collection, oid, key in (("users", PREFIX + "5", "user"),
-                                 ("roles", PREFIX + "2", "role")):
+                                 ("roles", PREFIX + "2", "role"),
+                                 ("services", PREFIX + "7", "service")):
         obj = probe["get_object"](credentials, collection, oid, key)
         probe["check"](set(obj) <= {"oid", "@version", "@type", "@ns", "version",
                                     "name", "fullName" if key == "user" else "displayName"},
@@ -73,7 +74,14 @@ def qualify(credentials, observer):
     print("PASS: two native roles, distinct tenant ownership and effective assignments")
     probe["denied"](credentials, "users/" + probe["EXCLUSIVE"])
     probe["denied"](credentials, "roles/" + PREFIX + "3")
-    for collection, oid in (("users", PREFIX + "5"), ("roles", PREFIX + "2")):
+    probe["denied"](credentials, "services/" + PREFIX + "8")
+    manager = probe["get_object"](admin, "users", PREFIX + "4", "user")
+    owners = [a["targetRef"] for a in refs(manager["assignment"])
+              if a.get("targetRef", {}).get("oid") == PREFIX + "7"]
+    probe["check"](len(owners) == 1 and owners[0].get("relation") in ("org:owner", "owner"),
+                   "service ownership must use the native owner relation")
+    for collection, oid in (("users", PREFIX + "5"), ("roles", PREFIX + "2"),
+                            ("services", PREFIX + "7")):
         probe["denied"](credentials, collection + "/" + oid, {
             "objectModification": {"itemDelta": {
                 "modificationType": "replace", "path": "name",
@@ -89,6 +97,11 @@ def qualify(credentials, observer):
             password = page.locator('input[type="password"]:visible')
             password.fill(credentials[1])
             password.press("Enter")
+            stage = "Compliance Profiles destination"
+            destination = "https://console.example.invalid/console/org/policies/compliance"
+            link = page.locator('a[href="' + destination + '"]')
+            expect(link.first).to_be_attached()
+            print("PASS: fixed Compliance Profiles link with no delegated credentials")
             for section, positive, negative in (
                 ("Users", r"marty-lab-academy-visible-member|Lab Academy Visible Member",
                  r"marty-lab-workforce-only|Lab Workforce Member"),
@@ -105,6 +118,12 @@ def qualify(credentials, observer):
                 expect(page.get_by_text(re.compile(positive, re.I)).first).to_be_visible(timeout=20000)
                 expect(page.get_by_text(re.compile(negative, re.I))).to_have_count(0)
                 print("PASS: native " + section + " list is tenant scoped")
+            stage = "agent service collection"
+            page.get_by_text("Services", exact=True).first.click()
+            page.get_by_text("Marty agents", exact=True).first.click()
+            expect(page.get_by_text(re.compile("marty-lab-academy-agent|Lab Academy Agent", re.I)).first).to_be_visible()
+            expect(page.get_by_text(re.compile("marty-lab-workforce-agent|Lab Workforce Agent", re.I))).to_have_count(0)
+            print("PASS: scoped agent collection and service ownership")
         except Exception:
             # Avoid publishing form values, screenshots or browser trace artifacts.
             raise SystemExit("FAIL: native console " + stage) from None

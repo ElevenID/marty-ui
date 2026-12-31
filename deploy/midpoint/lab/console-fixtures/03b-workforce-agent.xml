@@ -1,0 +1,13 @@
+<service xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+           xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+           xmlns:org="http://midpoint.evolveum.com/xml/ns/public/org-3"
+         oid="b5d89432-0ac7-45a5-9977-1d761ccf1008">
+    <name>marty-lab-workforce-agent</name>
+    <assignment>
+        <targetRef oid="b5d89432-0ac7-45a5-9977-1d761ccf1006" type="c:ArchetypeType"/>
+    </assignment>
+    <assignment>
+        <targetRef oid="a72e1eea-0545-4be2-a723-aad6868b6892" type="c:OrgType"/>
+    </assignment>
+    <displayName>Lab Workforce Agent</displayName>
+</service>

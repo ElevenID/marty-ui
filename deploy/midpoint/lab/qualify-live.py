@@ -33,7 +33,8 @@ def wait_for_admin():
 
 def import_fixtures(directory="fixtures", count=9, extra_passwords=None):
     passwords = {REVIEWER[0]: REVIEWER[1], OBSERVER[0]: OBSERVER[1]}
-    collections = {NS + "org": "orgs", NS + "role": "roles", NS + "user": "users"}
+    collections = {NS + "org": "orgs", NS + "role": "roles", NS + "user": "users",
+                   NS + "service": "services", NS + "archetype": "archetypes"}
     passwords.update(extra_passwords or {})
     files = sorted((LAB / directory).glob("*.xml"))
     if len(files) != count:
@@ -82,7 +83,7 @@ if __name__ == "__main__":
     native["qualify"](ADMIN, gate, invitee, requester, native["INVITATION"], OBSERVER)
     native["replace_default"](ADMIN, OBSERVER)
     console = ("marty-lab-console-manager", os.environ["MIDPOINT_LAB_CONSOLE_PASSWORD"])
-    import_fixtures("console-fixtures", 5, {console[0]: console[1]})
-    runpy.run_path(str(LAB / "check-native-console.py"))["qualify"](console, OBSERVER)
+    import_fixtures("console-fixtures", 8, {console[0]: console[1]})
+    runpy.run_path(str(LAB / "check-native-console.py"))["qualify"](console, OBSERVER, ADMIN)
     for scope in (native["ROLE"], native["ROLE_GRANT"]):
         native["qualify"](ADMIN, REVIEWER, gate, requester, scope, OBSERVER)

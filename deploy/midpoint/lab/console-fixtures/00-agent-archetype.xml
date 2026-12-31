@@ -1,0 +1,25 @@
+<archetype xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+           xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+           xmlns:org="http://midpoint.evolveum.com/xml/ns/public/org-3"
+           oid="b5d89432-0ac7-45a5-9977-1d761ccf1006">
+    <name>Marty agent</name>
+    <assignment>
+        <assignmentRelation>
+            <holderType>c:ServiceType</holderType>
+            <relation>org:default</relation>
+        </assignmentRelation>
+    </assignment>
+    <inducement>
+        <assignmentRelation>
+            <holderType>c:UserType</holderType>
+            <relation>org:owner</relation>
+        </assignmentRelation>
+    </inducement>
+    <archetypePolicy>
+        <display>
+            <label>Marty agent</label>
+            <pluralLabel>Marty agents</pluralLabel>
+            <icon><cssClass>fa fa-robot</cssClass></icon>
+        </display>
+    </archetypePolicy>
+</archetype>
