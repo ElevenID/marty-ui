@@ -218,16 +218,21 @@ async fn only_the_reviewed_owner_can_bootstrap_once_when_postgres_is_configured(
         .into_iter()
         .filter(|r| !r.is_system)
         .collect();
-    assert_eq!(custom.len(), 1);
-    let reader = &custom[0];
-    assert!(!reader.is_default_for_new_members);
-    assert_eq!(reader.permissions.len(), 1);
-    assert!(reader.has_permission("compliance-profile", "view"));
-    assert!(store
-        .member_ids_with_role(reader.id)
-        .await
-        .unwrap()
-        .is_empty());
+    assert_eq!(custom.len(), 2);
+    for (name, resource) in [
+        ("compliance_profile_reader", "compliance-profile"),
+        ("trust_profile_reader", "trust-profile"),
+    ] {
+        let reader = custom.iter().find(|role| role.name == name).unwrap();
+        assert!(!reader.is_default_for_new_members);
+        assert_eq!(reader.permissions.len(), 1);
+        assert!(reader.has_permission(resource, "view"));
+        assert!(store
+            .member_ids_with_role(reader.id)
+            .await
+            .unwrap()
+            .is_empty());
+    }
     // Reserving a second tenant for the same native org must roll back
     // the insert, including its would-be owner, after the binding fails.
     let conflict = pilot(Some(MidpointBootstrap {
@@ -267,7 +272,7 @@ async fn only_the_reviewed_owner_can_bootstrap_once_when_postgres_is_configured(
         roles: vec![MidpointRoleMapping {
             instance_id: instance,
             organization_id,
-            role_id: reader.id,
+            role_id: custom[0].id,
             remote_role,
         }],
         ..MidpointBindings::default()
@@ -277,6 +282,11 @@ async fn only_the_reviewed_owner_can_bootstrap_once_when_postgres_is_configured(
         .await
         .is_err());
     reviewed.roles[0].remote_role = Uuid::new_v4();
+    reviewed.roles.push(MidpointRoleMapping {
+        role_id: custom[1].id,
+        remote_role: Uuid::new_v4(),
+        ..reviewed.roles[0]
+    });
     pilot(None)
         .pin_midpoint_directory(&mut tx, &reviewed)
         .await

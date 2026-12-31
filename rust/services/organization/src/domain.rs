@@ -82,24 +82,6 @@ impl Role {
             .iter()
             .any(|permission| permission.resource == resource && permission.action == action)
     }
-
-    pub fn add_permission(&mut self, permission: Permission, now: OffsetDateTime) {
-        if !self.permission_keys().contains(&permission.key()) {
-            self.permissions.push(permission);
-            self.updated_at = now;
-        }
-    }
-
-    pub fn remove_permission(&mut self, resource: &str, action: &str, now: OffsetDateTime) {
-        self.permissions
-            .retain(|permission| permission.resource != resource || permission.action != action);
-        self.updated_at = now;
-    }
-
-    pub fn set_permissions(&mut self, permissions: Vec<Permission>, now: OffsetDateTime) {
-        self.permissions = permissions;
-        self.updated_at = now;
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -209,11 +209,12 @@ reach the endpoint. Never use that mode for a midPoint tenant.
    returns the active tenant without reassigning ownership or emitting
    another event. Confirm `midpoint_managed`, `owner_id` and
    `membership.is_owner` or inspect `GET /v1/organizations/mine`.
-   For this new tenant only, read back the unassigned custom
-   `compliance_profile_reader` via the owner’s role list. Check that it
-   is non-default and contains only `compliance-profile:view`. Review its
-   UUID separately before binding it to the native reader role. The
-   bootstrap role must never serve as the reader.
+   For this new tenant only, verify two unassigned, non-default roles in
+   the owner’s role list. `compliance_profile_reader` contains only
+   `compliance-profile:view` and `trust_profile_reader` contains only
+   `trust-profile:view`. Review each local UUID and its matching native
+   role OID separately. Bind only the approved pairs. Never bind the
+   bootstrap grant as a reader. Existing tenants receive no new roles.
 6. Close the window even after failure. On success remove the temporary
    role assignment, disable creation, remove `bootstrap` and keep the
    organization in `organization_ids` across restarts. The local primary
