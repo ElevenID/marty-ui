@@ -138,6 +138,55 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "apalis-codec"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43b5ebc6a2f5731ca7004e5a62baa57549571ac17955800c71ee62cad23638cb"
+dependencies = [
+ "apalis-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "apalis-core"
+version = "1.5.0"
+source = "git+https://github.com/ElevenID/apalis?rev=38ffda5253dba1383300c0cf47a14e2e50413393#38ffda5253dba1383300c0cf47a14e2e50413393"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "futures-sink",
+ "futures-timer",
+ "futures-util",
+ "pin-project",
+ "rand 0.10.3",
+ "serde",
+ "thiserror 2.0.21",
+ "tower-layer",
+ "tower-service",
+ "ulid",
+ "uuid",
+]
+
+[[package]]
+name = "apalis-postgres"
+version = "1.3.0"
+source = "git+https://github.com/ElevenID/apalis-postgres?rev=ea5eab08bed1e1c9d794c52612fcb4530c345b19#ea5eab08bed1e1c9d794c52612fcb4530c345b19"
+dependencies = [
+ "apalis-codec",
+ "apalis-core",
+ "futures",
+ "pin-project",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "ulid",
+]
+
+[[package]]
 name = "ar_archive_writer"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -214,15 +263,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "atomic"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89cbf775b137e9b968e67227ef7f775587cde3fd31b0d8599dbd0f598a48340"
-dependencies = [
- "bytemuck",
-]
-
-[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -262,9 +302,9 @@ dependencies = [
 
 [[package]]
 name = "aws-credential-types"
-version = "1.3.0"
+version = "1.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e93964ffdaf57857f544be3666a5f57570bb699e934700f11b49708f61bb556e"
+checksum = "576e8da35751dc85409ec1cd15999f692c277a1fbe9336780fe6f15e49dd637d"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api",
@@ -323,9 +363,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-kms"
-version = "1.114.0"
+version = "1.115.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0b7d906608ee41e7ddea9983577ba82200435644d567d63dc34e822e088b453"
+checksum = "d5b034f8b7ceadb873d0bc607c30bb4b0be68e09a84c837174e7c2c6878ff882"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -398,9 +438,9 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-async"
-version = "1.3.0"
+version = "1.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f02e407fb3b54891734224b9ffac8a71fdd35f542500fa1af95754a6b2beb316"
+checksum = "de681a9df7ff79823b759ee17061076ec049cd61a8fa28ece4293d89c9f6964e"
 dependencies = [
  "futures-util",
  "pin-project-lite",
@@ -430,9 +470,9 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-http-client"
-version = "1.3.0"
+version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c1c8a04cb31ba74d0115af5a890bb8c0d48fba64b52812fa13929a6ef0cc83c"
+checksum = "859a81364f8185349c584fb41cd8765a400cf982f447adada590cf008a9f3b85"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api",
@@ -513,15 +553,14 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime-api"
-version = "1.14.0"
+version = "1.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b98f2e1fd67ec06618f9c291e5e495a468e60519e44c9c1979cd0521f3affdb"
+checksum = "224f2e3029773af6118a427bb8a560a7ffce7f8aa6cf20f839f79b899a193bcb"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api-macros",
  "aws-smithy-types",
  "bytes",
- "http 0.2.12",
  "http 1.5.0",
  "pin-project-lite",
  "tokio",
@@ -531,9 +570,9 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime-api-macros"
-version = "1.1.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "221eaa237ddf1ca79b60d1372aad77e47f9c0ea5b3ce5099da8c61d027dc77b3"
+checksum = "ce237f890a2283c9b328955c3b0918d2d5bf66a1cb6ceccd36a0047246fbc6e6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -553,9 +592,9 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-types"
-version = "1.6.2"
+version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fce83ce9abbb198d25bc7131e468d0f9fe1257125e58c39f3f9fc9f5098c9647"
+checksum = "e52212b541faf7ffe306b121fa33c34e4f5043cb61ce9e185d0af5a7c7bf3505"
 dependencies = [
  "base64-simd",
  "bytes",
@@ -566,10 +605,9 @@ dependencies = [
  "http-body 0.4.6",
  "http-body 1.1.0",
  "http-body-util",
+ "indexmap 2.14.2",
  "itoa",
- "num-integer",
  "pin-project-lite",
- "pin-utils",
  "ryu",
  "serde",
  "time",
@@ -922,12 +960,6 @@ name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
-
-[[package]]
-name = "bytemuck"
-version = "1.25.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
 
 [[package]]
 name = "byteorder"
@@ -1520,7 +1552,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 1.0.109",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -1821,6 +1853,12 @@ name = "dotenvy"
 version = "0.15.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
+
+[[package]]
+name = "dtoa"
+version = "1.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c3cf4824e2d5f025c7b531afcb2325364084a16806f6d47fbc1f5fbd9960590"
 
 [[package]]
 name = "dunce"
@@ -2299,6 +2337,12 @@ name = "futures-task"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
+
+[[package]]
+name = "futures-timer"
+version = "3.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af43fadb8a98512d547e37b4e92e0ced13e205c061b87b4623eff01d918d6968"
 
 [[package]]
 name = "futures-util"
@@ -3842,6 +3886,8 @@ dependencies = [
 name = "marty-flow"
 version = "0.1.0"
 dependencies = [
+ "apalis-core",
+ "apalis-postgres",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -3864,12 +3910,10 @@ dependencies = [
  "marty-signing-grant",
  "marty-verification",
  "mmf-core",
- "mmf-messaging",
  "mmf-platform",
  "mmf-push",
  "mmf-runtime",
  "mmf-security",
- "mmf-workflow",
  "p256",
  "percent-encoding",
  "prost",
@@ -3890,6 +3934,7 @@ dependencies = [
  "tonic-health",
  "tonic-prost",
  "tonic-prost-build",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -4073,7 +4118,7 @@ dependencies = [
 [[package]]
 name = "marty-openbao-http"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
+source = "git+https://github.com/ElevenID/platform?rev=66ef60d695c339486863aee46974f4d2293fa449#66ef60d695c339486863aee46974f4d2293fa449"
 dependencies = [
  "reqwest",
 ]
@@ -4132,7 +4177,7 @@ dependencies = [
 [[package]]
 name = "marty-passport-tenant-config"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
+source = "git+https://github.com/ElevenID/platform?rev=66ef60d695c339486863aee46974f4d2293fa449#66ef60d695c339486863aee46974f4d2293fa449"
 dependencies = [
  "mmf-core",
  "serde",
@@ -4239,7 +4284,7 @@ dependencies = [
 [[package]]
 name = "marty-signing-grant-config"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=f402f74aeaf4ab4e4563e054aa232591c64bd00a#f402f74aeaf4ab4e4563e054aa232591c64bd00a"
+source = "git+https://github.com/ElevenID/platform?rev=66ef60d695c339486863aee46974f4d2293fa449#66ef60d695c339486863aee46974f4d2293fa449"
 dependencies = [
  "mmf-aws-kms",
  "serde",
@@ -4424,8 +4469,8 @@ dependencies = [
 
 [[package]]
 name = "mmf-aws-kms"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+version = "0.2.0"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=febb304dd5da1e6220c39055e00640d44e720a3a#febb304dd5da1e6220c39055e00640d44e720a3a"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -4441,21 +4486,21 @@ dependencies = [
 
 [[package]]
 name = "mmf-config"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+version = "0.2.0"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=febb304dd5da1e6220c39055e00640d44e720a3a#febb304dd5da1e6220c39055e00640d44e720a3a"
 dependencies = [
  "async-trait",
  "mmf-core",
  "serde",
  "serde_json",
  "tokio",
- "toml",
+ "toml 1.1.8+spec-1.1.0",
 ]
 
 [[package]]
 name = "mmf-core"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+version = "0.2.0"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=febb304dd5da1e6220c39055e00640d44e720a3a#febb304dd5da1e6220c39055e00640d44e720a3a"
 dependencies = [
  "serde",
  "serde_json",
@@ -4465,8 +4510,8 @@ dependencies = [
 
 [[package]]
 name = "mmf-data"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+version = "0.2.0"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=febb304dd5da1e6220c39055e00640d44e720a3a#febb304dd5da1e6220c39055e00640d44e720a3a"
 dependencies = [
  "async-trait",
  "mmf-core",
@@ -4480,9 +4525,11 @@ dependencies = [
 
 [[package]]
 name = "mmf-messaging"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+version = "0.2.0"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=febb304dd5da1e6220c39055e00640d44e720a3a#febb304dd5da1e6220c39055e00640d44e720a3a"
 dependencies = [
+ "apalis-core",
+ "apalis-postgres",
  "async-trait",
  "mmf-core",
  "mmf-observability",
@@ -4492,16 +4539,18 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
  "uuid",
 ]
 
 [[package]]
 name = "mmf-observability"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+version = "0.2.0"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=febb304dd5da1e6220c39055e00640d44e720a3a#febb304dd5da1e6220c39055e00640d44e720a3a"
 dependencies = [
  "async-trait",
  "mmf-core",
+ "prometheus-client",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4511,8 +4560,8 @@ dependencies = [
 
 [[package]]
 name = "mmf-platform"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+version = "0.2.0"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=febb304dd5da1e6220c39055e00640d44e720a3a#febb304dd5da1e6220c39055e00640d44e720a3a"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4543,8 +4592,8 @@ dependencies = [
 
 [[package]]
 name = "mmf-push"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+version = "0.2.0"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=febb304dd5da1e6220c39055e00640d44e720a3a#febb304dd5da1e6220c39055e00640d44e720a3a"
 dependencies = [
  "async-trait",
  "hmac 0.13.0",
@@ -4562,8 +4611,8 @@ dependencies = [
 
 [[package]]
 name = "mmf-resilience"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+version = "0.2.0"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=febb304dd5da1e6220c39055e00640d44e720a3a#febb304dd5da1e6220c39055e00640d44e720a3a"
 dependencies = [
  "async-trait",
  "mmf-core",
@@ -4575,8 +4624,8 @@ dependencies = [
 
 [[package]]
 name = "mmf-runtime"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+version = "0.2.0"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=febb304dd5da1e6220c39055e00640d44e720a3a#febb304dd5da1e6220c39055e00640d44e720a3a"
 dependencies = [
  "axum",
  "mmf-core",
@@ -4587,8 +4636,8 @@ dependencies = [
 
 [[package]]
 name = "mmf-security"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+version = "0.2.0"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=febb304dd5da1e6220c39055e00640d44e720a3a#febb304dd5da1e6220c39055e00640d44e720a3a"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4612,25 +4661,13 @@ dependencies = [
 
 [[package]]
 name = "mmf-security-contracts"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
+version = "0.2.0"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=febb304dd5da1e6220c39055e00640d44e720a3a#febb304dd5da1e6220c39055e00640d44e720a3a"
 dependencies = [
  "async-trait",
  "mmf-core",
  "serde",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mmf-workflow"
-version = "0.1.1"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=67e6121f233d3edbb07a35b9b3be2ae7e1462821#67e6121f233d3edbb07a35b9b3be2ae7e1462821"
-dependencies = [
- "async-trait",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]
@@ -5259,6 +5296,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "prometheus-client"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f021d42d29841d029b61b45a25a7ef94feaf1d744913e59665103333a56045b8"
+dependencies = [
+ "dtoa",
+ "itoa",
+ "parking_lot",
+ "prometheus-client-derive-encode",
+]
+
+[[package]]
+name = "prometheus-client-derive-encode"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01e34894696ff94f64a20c2c373a6440903e9c2789a303d68ec6e6f953f890e4"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -6157,6 +6217,15 @@ dependencies = [
 
 [[package]]
 name = "serde_spanned"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "serde_spanned"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7523beb55eece201a2356bee0bbca0d1ab466c14c07703b2e0ee6d42cb0c2c"
@@ -6536,6 +6605,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-stream",
+ "toml 0.8.23",
  "tracing",
  "url",
  "uuid",
@@ -6576,6 +6646,7 @@ dependencies = [
  "sqlx-postgres",
  "sqlx-sqlite",
  "syn 2.0.119",
+ "thiserror 2.0.21",
  "tokio",
  "url",
 ]
@@ -7439,7 +7510,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -7645,17 +7716,38 @@ dependencies = [
 
 [[package]]
 name = "toml"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362"
+dependencies = [
+ "serde",
+ "serde_spanned 0.6.9",
+ "toml_datetime 0.6.11",
+ "toml_edit",
+]
+
+[[package]]
+name = "toml"
 version = "1.1.8+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20489e00e4d8741d6be680764cc12e270655e375a20d1011e844a9c3379e678d"
 dependencies = [
  "indexmap 2.14.2",
  "serde_core",
- "serde_spanned",
- "toml_datetime",
+ "serde_spanned 1.1.2",
+ "toml_datetime 1.1.2+spec-1.1.0",
  "toml_parser",
  "toml_writer",
- "winnow",
+ "winnow 1.0.4",
+]
+
+[[package]]
+name = "toml_datetime"
+version = "0.6.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22cddaf88f4fbc13c51aebbf5f8eceb5c7c5a9da2ac40a13519eb5b0a0e8f11c"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -7668,13 +7760,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml_edit"
+version = "0.22.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
+dependencies = [
+ "indexmap 2.14.2",
+ "serde",
+ "serde_spanned 0.6.9",
+ "toml_datetime 0.6.11",
+ "toml_write",
+ "winnow 0.7.15",
+]
+
+[[package]]
 name = "toml_parser"
 version = "1.1.5+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
 dependencies = [
- "winnow",
+ "winnow 1.0.4",
 ]
+
+[[package]]
+name = "toml_write"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "toml_writer"
@@ -7939,6 +8051,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ulid"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "947dde63b6d514cc5e044edad4e0ca7261afd1099d16c83d942cb2b2f348689c"
+dependencies = [
+ "rand 0.10.3",
+ "serde",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
 name = "unicase"
 version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8066,16 +8190,25 @@ checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
 
 [[package]]
 name = "uuid"
-version = "1.28.0"
+version = "1.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7cc1186384beb7dd8eedea376413fd654937285ea6c9cfbb928dc3043ea4b606"
+checksum = "d565c3f46bc4b62bdbff868a5e8625e36af4ec6e6f1d95e4a0a224166335fdb7"
 dependencies = [
- "atomic",
  "getrandom 0.4.3",
  "js-sys",
  "serde_core",
  "sha1_smol",
+ "uuid-rng-internal",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "uuid-rng-internal"
+version = "1.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2c75f4744a3b7d07c79642eee6187eadfda91debb219b8d95d535aff7db91e9"
+dependencies = [
+ "getrandom 0.4.3",
 ]
 
 [[package]]
@@ -8398,6 +8531,15 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "winnow"
+version = "0.7.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "winnow"

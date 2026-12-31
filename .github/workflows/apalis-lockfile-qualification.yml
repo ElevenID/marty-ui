@@ -36,6 +36,8 @@ jobs:
           for lock in ("rust/Cargo.lock", ".github/feature-regression/rust-probe/Cargo.lock"):
               with open(lock, "rb") as f:
                   packages = tomllib.load(f)["package"]
+              mmf_sources = {p.get("source") for p in packages if p["name"].startswith("mmf-")}
+              assert mmf_sources == {"git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"}, (lock, mmf_sources)
               for name, repo, rev in (
                   ("apalis-core", "apalis", "38ffda5253dba1383300c0cf47a14e2e50413393"),
                   ("apalis-postgres", "apalis-postgres", "ea5eab08bed1e1c9d794c52612fcb4530c345b19"),
