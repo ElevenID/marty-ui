@@ -587,6 +587,41 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         .is_empty());
     *user.write().await = active.clone();
     assert!(target.reconcile().await.unwrap().value);
+    // A partial removal must not become a local deactivation. Once all
+    // ordinary links agree, the other organization keeps the same member.
+    let other = isolated.member_by_id(member_b).await.unwrap().unwrap();
+    PgTransactionManager::begin(&mut pool.acquire().await.unwrap(), None)
+        .await
+        .unwrap();
+    user.write().await["user"]["parentOrgRef"] = parent(org_b);
+    assert!(target.reconcile().await.is_err());
+    assert_eq!(
+        isolated
+            .member_by_id(member_a)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        MemberStatus::Active
+    );
+    *user.write().await = json!({"user":{
+        "oid":person, "version":"4", "activation":enabled,
+        "parentOrgRef":parent(org_b), "roleMembershipRef":parent(org_b),
+        "assignment":{"@id":2,"targetRef":parent(org_b)}
+    }});
+    assert!(target.reconcile().await.unwrap().value);
+    assert!(!target.reconcile().await.unwrap().value);
+    let withdrawn = isolated.member_by_id(member_a).await.unwrap().unwrap();
+    assert_eq!(withdrawn.status, MemberStatus::Deactivated);
+    assert!(withdrawn.roles.is_empty());
+    assert_eq!(
+        isolated.member_by_id(member_b).await.unwrap().unwrap(),
+        other
+    );
+    PgTransactionManager::rollback(&mut pool.acquire().await.unwrap())
+        .await
+        .unwrap();
+    *user.write().await = active.clone();
     user.write().await["user"]["activation"]["effectiveStatus"] = json!("disabled");
     assert!(target.reconcile().await.unwrap().value);
     let removed = isolated.member_by_id(member_a).await.unwrap().unwrap();

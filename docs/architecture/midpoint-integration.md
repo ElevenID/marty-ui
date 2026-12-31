@@ -351,43 +351,28 @@ From `rust/`, set `ORGANIZATION_POSTGRES_TEST_URL` to a disposable database
 and run `cargo test -p marty-organization --test postgres_integration midpoint_mapping`.
 The fixtures leave synthetic retained identifiers behind.
 
-## Staged revocation checkpoint
+## Native revocation and retained history
 
-Migration 0013 and the internal application method stage a single existing
-mapped membership revocation. The authenticated organization owner is
-re-authorized with the existing locked membership/role permission check.
-API keys and owner self-revocation are rejected. The method locks the target
-member and organization, resolves only the retained OID mappings, and commits
-a deactivated member with no role assignments, an immutable intent, and
-the existing member-removed audit/outbox event in one transaction. Exact
-operation retries do not emit a second event. The actor is retained in the
-intent and the audit event. Cache invalidation follows the existing path.
+midPoint owns the request, approval, rejection and case history. The
+Organization service observes the resulting ordinary assignments. There
+is no local staging API, approval case mirror or remote assignment writer.
+A decision, an HTTP acknowledgement or a missing object alone never
+authorizes a change. An incomplete read fails closed for access and defers
+reconciliation. A verified role withdrawal retracts that permission without
+removing the member. Confirmed loss of the organization deactivates only
+that membership. A disabled person is denied across all enrolled tenants.
+The protected local primary owner remains separate.
 
-A composite foreign key from the intent to the exact deactivated member
-prevents status/identity changes or deletion of that row (including cascading
-organization deletion). The existing unique member identity prevents
-replacement by a second row. A role-insert guard locks the same member row,
-and an intent-insert guard refuses outstanding roles or mismatched mappings.
-The member stays deactivated across timeouts and remote observations.
-There is no release, completion or remote mutation path yet. Only synthetic disposable fixtures may invoke
-the method until the native assignment write and reconciliation protocol
-is qualified. Existing authorization contracts are unchanged for unstaged
-members. The new foreign key and role guards require database/concurrency
-qualification.
+Stop prior replicas before migrating. Fresh databases skip pilot migrations
+0013–0015. Migration 0019 removes the four staging tables and their dedicated
+guards only when all four tables are empty. If evidence exists, the upgrade
+retains the tables, historical membership fences and integrity checks.
+A retained fence still prevents reactivation, retargeting, deletion or new
+role grants. Never drop retained data to unblock startup. Use a new disposable
+database for a clean pilot. Object mappings, tenant pins and audit events
+remain independent of staging.
 
-## Versioned evidence and native approvals
-
-Migration 0014 freezes the first exact assignment ID and person version for
-a staged revocation. Retries cannot silently target a replacement assignment.
-Readbacks remain diagnostic even when the assignment is absent. Migration
-0015 binds an immutable native approval case and work item to the existing
-intent, requester, person, target, version, single change and gate identity.
-No observed decision automatically releases a fence.
-
-The [stock REST observation](https://github.com/ElevenID/marty-ui/actions/runs/52383324412)
-did not return a strong ETag. The direct conditional-write experiment was
-removed. No unconditional assignment writer replaces it. Use midPoint's
-native cases for lifecycle qualification.
+## Native work items
 
 The [disposable live lab](../../deploy/midpoint/lab/README.md)
 [verified](https://github.com/ElevenID/marty-ui/actions/runs/52624969612)
@@ -448,8 +433,11 @@ in midPoint. The logical application reference stays fixed. Suspending a
 service in midPoint alone does not suspend Marty access. Follow the authorized
 Marty lifecycle path for enforcement until cross-system readback is qualified.
 
-**First resource — Compliance Profiles.** The lab grants and revokes a
-tenant-owned Compliance Profile Reader role through approved work items.
+**First resource — Compliance Profiles.** The eligible member requests the
+tenant-owned Compliance Profile Reader in the native role catalog. A
+separate approver decides the request. A manager can request withdrawal.
+The [requester and approval rule](../../deploy/midpoint/governance/) are
+opt-in and scoped to the reader. The reader is non-requestable by default.
 It contributes a fixed GUI menu destination. The example uses the inert
 host `console.example.invalid`. For an isolated integration set the target to
 the trusted Marty UI origin and path `/console/org/policies/compliance`.
@@ -498,8 +486,8 @@ privileged script or new proxy is required by this pilot.
    bootstrap through a real managed login and the Gateway. Qualify Keycloak
    and Supabase separately. Test lost responses and grant withdrawal with
    a tenant administrator before expanding the development pilot.
-2. Move workforce application access and provisioning clients to native
-   assignments, work items and resource connectors. Retire the remaining
+2. Qualify the first workforce reader request through the Gateway, then
+   move further application grants to native assignments. Retire remaining
    admission metadata once bootstrap and read clients no longer need it.
    Credential applications still require Marty evidence and issuer decisions.
 3. Correlate service records with exact Marty principal IDs and qualify

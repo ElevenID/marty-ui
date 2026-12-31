@@ -50,17 +50,45 @@ def sign_in(page, credentials):
     expect(page.locator(".sidebar-brand").first).to_be_visible(timeout=20000)
 
 
-def request_catalog(credentials):
+def request_catalog(credentials, application=False):
     with local_page() as page:
         stage = "applicant sign-in"
         try:
             sign_in(page, credentials)
             stage = "self-service request catalog"
             page.goto(ROOT + "self/requestAccess", wait_until="domcontentloaded")
-            expect(page.get_by_text("marty-lab-governed-org", exact=True).first).to_be_visible(timeout=20000)
-            expect(page.get_by_text(re.compile("marty-lab-(academy|workforce)", re.I))).to_have_count(0)
-            print("PASS: applicant sees the governed organization in Request access")
+            stage = "reader catalog" if application else "organization catalog"
+            expected = (r"marty-compliance-profile-reader|Compliance Profile Reader"
+                        if application else r"^marty-lab-governed-org$")
+            expect(page.get_by_text(re.compile(expected, re.I)).first).to_be_visible(timeout=20000)
+            stage += " exclusions"
+            hidden = (r"^marty-lab-(academy|workforce)$|marty-tenant-bootstrap|Approve Marty tenant creation"
+                      r"|marty-lab-workforce-hidden-role|Lab Workforce Hidden Role")
+            expect(page.get_by_text(re.compile(hidden, re.I))).to_have_count(0)
+            print("PASS: native Request access " + stage)
+            if application:
+                # Only the single allowlisted reader tile may be present.
+                stage = "add reader to cart"
+                add = page.locator("button.btn-info:visible").filter(has_text=re.compile(r"^\s*Add", re.I))
+                expect(add).to_have_count(1)
+                add.click()
+                stage = "review reader cart"
+                page.locator("a:visible:has(i.fa-arrow-right)").filter(has_text=re.compile("next|cart", re.I)).click()
+                stage = "submit reader request"
+                submit = page.locator("a.btn-success:visible").filter(has_text=re.compile("submit", re.I))
+                expect(submit).to_have_count(1)
+                expect(page.get_by_text(re.compile(expected, re.I)).first).to_be_visible()
+                submit.click()
+                expect(submit).to_have_count(0)
+                print("PASS: member submitted the reader request through the native wizard")
         except Exception:
+            # Report known categories only. Never print a page, username or error payload.
+            body = page.locator("body").inner_text().lower()
+            labels = ("access denied", "no data", "add to cart", "request access", "all roles",
+                      "not authorized", "not allowed", "search", "failed", "couldn't", "error",
+                      "parentorgref", "assignment", "requestable", "no results", "no objects",
+                      "no matching", "no records", "compliance", "next", "select relation")
+            print("Diagnostic: catalog labels", [label for label in labels if label in body])
             raise SystemExit("FAIL: native console " + stage) from None
 
 

@@ -65,12 +65,10 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
     // under the same advisory lock and atomic schema transaction.
     for migration in [
         include_str!("../migrations/0012_midpoint_shadow_mapping.sql"),
-        include_str!("../migrations/0013_midpoint_revocation_intent.sql"),
-        include_str!("../migrations/0014_midpoint_revocation_plans.sql"),
-        include_str!("../migrations/0015_midpoint_native_case_binding.sql"),
         include_str!("../migrations/0016_midpoint_role_mapping.sql"),
         include_str!("../migrations/0017_midpoint_directory_bindings.sql"),
         include_str!("../migrations/0018_retire_join_codes.sql"),
+        include_str!("../migrations/0019_retire_midpoint_approval_copies.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&mut *transaction).await?;
     }
@@ -265,14 +263,7 @@ pub(crate) async fn validate_connection(
 async fn validate_midpoint_schema(
     connection: &mut PgConnection,
 ) -> Result<(), OrganizationMigrationError> {
-    let expected_tables = [
-        "midpoint_object_mappings",
-        "midpoint_revocation_intents",
-        "midpoint_revocation_plans",
-        "midpoint_revocation_readbacks",
-        "midpoint_native_case_bindings",
-        "midpoint_directory_bindings",
-    ];
+    let expected_tables = ["midpoint_object_mappings", "midpoint_directory_bindings"];
     let expected_columns = [
         ("midpoint_object_mappings", "instance_id"),
         ("midpoint_object_mappings", "remote_oid"),
@@ -280,12 +271,6 @@ async fn validate_midpoint_schema(
         ("midpoint_object_mappings", "principal_id"),
         ("midpoint_object_mappings", "role_id"),
         ("midpoint_object_mappings", "role_organization_id"),
-        ("midpoint_revocation_intents", "operation_id"),
-        ("midpoint_revocation_intents", "member_id"),
-        ("midpoint_revocation_intents", "local_status"),
-        ("midpoint_native_case_bindings", "case_oid"),
-        ("midpoint_native_case_bindings", "work_item_id"),
-        ("midpoint_native_case_bindings", "case_version"),
         ("midpoint_directory_bindings", "organization_id"),
         ("midpoint_directory_bindings", "instance_id"),
     ];
@@ -316,6 +301,38 @@ async fn validate_midpoint_schema(
     if !mapping_guards {
         return Err(incompatible("midPoint mapping guards are missing"));
     }
+    // Only historical installations with retained evidence need these guards.
+    let retained: bool = sqlx::query_scalar(
+        "SELECT to_regclass('organization_service.midpoint_revocation_intents') IS NOT NULL
+         OR EXISTS (SELECT FROM organization_service.rust_schema_versions
+                    WHERE version='rust_organization_midpoint_retained_fences_0019')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !retained {
+        return Ok(());
+    }
+    validate_retained_revocations(connection).await
+}
+
+async fn validate_retained_revocations(
+    connection: &mut PgConnection,
+) -> Result<(), OrganizationMigrationError> {
+    let expected_tables = [
+        "midpoint_revocation_intents",
+        "midpoint_revocation_plans",
+        "midpoint_revocation_readbacks",
+        "midpoint_native_case_bindings",
+    ];
+    let expected_columns = [
+        ("midpoint_revocation_intents", "operation_id"),
+        ("midpoint_revocation_intents", "member_id"),
+        ("midpoint_revocation_intents", "local_status"),
+        ("midpoint_native_case_bindings", "case_oid"),
+        ("midpoint_native_case_bindings", "work_item_id"),
+        ("midpoint_native_case_bindings", "case_version"),
+    ];
+    validate_inventory(connection, &expected_tables, &expected_columns).await?;
     let midpoint_fence: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pg_constraint
             WHERE conrelid='organization_service.midpoint_revocation_intents'::regclass

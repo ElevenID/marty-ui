@@ -70,9 +70,9 @@ bash run-qualification.sh
 ```
 
 The runner creates a unique Compose project with fresh credentials and
-removes its own volumes on exit. It imports nine base fixtures, six
+removes its own volumes on exit. It imports nine base fixtures, seven
 [reusable governance objects](../governance/), eight approval fixtures
-and six console fixtures. It binds the reader and bootstrap roles to Academy
+and seven console fixtures. It binds the reader and bootstrap roles to Academy
 only in the lab. Never import the lab policy or grant its
 execution privileges to a deployed account.
 
@@ -117,8 +117,16 @@ execution privileges to a deployed account.
   exact direct grant and read-only observer scope. The reader menu must
   stay absent throughout. The Organization HTTP contract exercises the
   matching owner, database transaction and retries with synthetic REST data.
-- The requester removes and grants Compliance Profile Reader in Academy. For each change
-  the runner verifies the pending case, rejection, approval and a replay
+- A manager requests removal of the Academy reader. The member then
+  requests it for themselves. The approver rejects the first request
+  sent through native REST. The member submits the second through the
+  stock wizard and checkout. The same manager cannot grant it.
+  The stock Request access catalog and the unfiltered
+  role search expose the reader to the member. Another organization's
+  member cannot request it even with the requester role. The disposable
+  transport grant is separate from the reusable role. The packaged
+  approval rule routes requests to the independent approver.
+  For each change the runner verifies rejection, approval and a replay
   of the opposite decision on a closed case. A fresh reader session must
   lose the menu on revocation and regain it on grant. Playwright intercepts
   the exact redirect to the inert Marty URL. Only loopback traffic is

@@ -405,5 +405,8 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
 #[path = "support/midpoint_bootstrap.rs"]
 mod midpoint_bootstrap;
 
+#[path = "support/midpoint_retention.rs"]
+mod midpoint_retention;
+
 #[path = "support/midpoint_mapping.rs"]
 mod midpoint_mapping;

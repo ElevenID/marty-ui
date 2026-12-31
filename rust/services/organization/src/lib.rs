@@ -29,7 +29,6 @@ pub mod machine_use_access;
 pub mod midpoint;
 pub mod midpoint_mapping;
 pub mod midpoint_reconciliation;
-pub mod midpoint_revocation;
 pub mod migration;
 pub mod offline_audit;
 mod offline_audit_http;

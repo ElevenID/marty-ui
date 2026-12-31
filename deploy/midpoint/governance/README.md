@@ -1,10 +1,11 @@
 # Native governance objects for development
 
-Import these six XML files in numeric order into an isolated midPoint
+Import the seven XML files in numeric order into an isolated midPoint
 4.11.2 repository. Check the fixed OIDs for collisions first. Create new
 objects, never overwrite existing grants. The [live lab](../lab/) imports
 these same files before adding its disposable assignments. The reusable
-objects contain no users, tenant bindings, credentials or approval bypass.
+objects contain no users or credentials. Leave the requester unassigned
+and the reader non-requestable until its independent approval rule is installed.
 
 | Object | What it enables | What to configure separately |
 | --- | --- | --- |
@@ -14,6 +15,7 @@ objects contain no users, tenant bindings, credentials or approval bypass.
 | Self service | Own profile, own language preference and the Request access wizard for ordinary organization membership | Configure the permitted request targets and approval policy separately. The role alone cannot assign a membership. |
 | Tenant bootstrap | A dedicated role with no midPoint permissions | Scope to one organization and review grants through a separate approver. |
 | Agent profile editor | Service details and two editable descriptive fields | Select exact service OIDs and combine with the scoped reader only for approved managers. |
+| Application requester | Request Compliance Profile Reader for yourself in the native role catalog | Set the organization and exact reader OIDs. Configure the approval rule separately. |
 
 ## Bind an agent profile
 
@@ -61,6 +63,35 @@ to bind the approved owner, then withdraw this temporary grant.
 4. Check that the reader can list profiles, cannot edit or activate one,
    and loses permission when the assignment is revoked. Check independently
    that a new midPoint session no longer shows the menu.
+
+## Enable a single self-service application request
+
+The application requester is separate from the organization discovery role.
+Use the stock [Request access wizard](https://docs.evolveum.com/midpoint/reference/support-4.11/admin-gui/request-access/configuration/)
+and [assignment authorizations](https://docs.evolveum.com/midpoint/reference/support-4.11/security/authorization/configuration/).
+Start with one isolated tenant. Keep broad end-user grants off the test accounts.
+
+1. Configure the reader as above. Keep `requestable` false. In
+   `06-application-requester.xml` replace the zero OIDs with the organization
+   OID. Match the exact reader OID in the read and assignment selectors and
+   in `07-reader-approval.json`. Use unique objects and rule names per tenant.
+2. In the JSON replace the zero approver OID with a separate user who can
+   decide only assigned work items. Never assign the requester role to this
+   approver. Review existing rules and apply this addition once via native
+   PATCH to `systemConfigurations/00000000-0000-0000-0000-000000000001`.
+   Read back the matching target and approver before proceeding.
+3. Mark only the reviewed reader role requestable. Assign the requester
+   only to ordinary members of the reader's one direct parent organization.
+   The subject must be self and the target must share that organization. Check every other role for additional grant
+   authority. Test denial for a nonmember, another target and another user.
+4. Open **Request access** as the member. Confirm that a pending request
+   confers no access. Reject it, then approve a new request. Verify the
+   exact effective assignment, the menu in a fresh session and the normal
+   authenticated Gateway read. Check that editing is still denied.
+5. To stop new requests, turn off requestability and remove the requester
+   grant before changing the approval policy. Resolve any outstanding cases
+   and revoke existing reader assignments separately. Confirm loss of access
+   in both systems. No credentials, policies or profile records are copied.
 
 ## Configure self-service safely
 
