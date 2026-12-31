@@ -111,11 +111,33 @@ describe('authSession helpers', () => {
     expect(user.organizations).toEqual([])
   })
 
-  it('requires an explicit active membership decision even for known role names', () => {
-    const applicant = { status: 'active', has_org_console_access: false, roles: [{ name: 'admin' }], permissions: ['team:view'] }
-    for (const membership of [undefined, applicant, { ...reader.membership, status: 'pending' }]) {
-      expect(membershipHasOrgConsoleAccess({ membership })).toBe(false)
-    }
+  it.each([
+    { reason: 'missing membership', membership: undefined },
+    { reason: 'pending request', membership: { ...reader.membership, status: 'pending' } },
+    { reason: 'invitation without acceptance', membership: { ...reader.membership, status: 'invited' } },
+    { reason: 'deactivated owner', membership: { status: 'deactivated', is_owner: true } },
+    { reason: 'missing status', membership: { has_org_console_access: true } },
+    { reason: 'untrusted flag types', membership: { status: 'active', has_org_console_access: 'false', is_owner: 1 } },
+    { reason: 'denied admin', membership: {
+      status: 'active', has_org_console_access: false, roles: [{ name: 'admin' }], permissions: ['team:view'],
+    } },
+  ])('excludes $reason from console selection', ({ membership }) => {
+    expect(getConsoleEligibleOrganizations([{ id: 'org-1', membership }])).toEqual([])
+  })
+
+  it('discards a withdrawn selection while preserving an active tenant and its permission scope', () => {
+    const old = { ...reader, id: 'old', membership: { status: 'deactivated', is_owner: true } }
+    const user = createEnrichedUser({ organization_id: 'old' }, [old, reader], 'old')
+    expect(user.organization_id).toBe(reader.id)
+    expect(user.organizations).toEqual([reader])
+    expect(user.capabilities['org:manage']).toBe(false)
+  })
+
+  it('preserves explicitly limited API capabilities for an eligible operator', () => {
+    const user = createEnrichedUser({
+      roles: ['vendor'], capabilities: { apply: false, 'org:manage': true, 'org:issue': false },
+    }, [reader], null)
+    expect(user.capabilities).toMatchObject({ apply: false, 'org:view': true, 'org:manage': true, 'org:issue': false })
   })
 
   it.each(organizationDomainContract.member_cases)(
