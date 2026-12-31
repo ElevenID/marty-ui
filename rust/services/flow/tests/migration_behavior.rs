@@ -99,6 +99,80 @@ async fn fresh_postgres_migration_is_idempotent_when_configured() {
     .execute(&pool)
     .await
     .unwrap();
+
+    // Exercise the actual historical outbox SQL before installing a fresh Flow
+    // schema. Roll back the synthetic rows and schema, leaving the existing
+    // fresh-install and rerun checks independent.
+    apalis_postgres::PostgresStorage::<()>::setup(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0001_flow_schema.sql"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO flow_service.flow_instances(id,flow_definition_id,organization_id)
+         SELECT 'cutover-'||state,'legacy-definition','legacy-org'
+         FROM unnest(ARRAY['pending','retry','delivering','exhausted','expired','delivered']) AS state;
+         INSERT INTO flow_service.flow_callback_outbox
+            (event_id,flow_instance_id,organization_id,destination_url,audience,event_type,
+             payload,status,attempt_count,next_attempt_at,lease_token,lease_expires_at,expires_at)
+         SELECT id,id,'legacy-org','https://example.invalid/callback','legacy-audience','flow.completed',
+            '{\"legacy\":true}'::json,
+            CASE id WHEN 'cutover-exhausted' THEN 'retry' WHEN 'cutover-expired' THEN 'retry'
+              ELSE replace(id,'cutover-','') END,
+            CASE id WHEN 'cutover-pending' THEN 0 WHEN 'cutover-exhausted' THEN 3 ELSE 2 END,
+            now()+interval '30 seconds',
+            CASE WHEN id='cutover-delivering' THEN 'legacy-lease' END,
+            CASE WHEN id='cutover-delivering' THEN now()+interval '1 hour' END,
+            CASE WHEN id='cutover-expired' THEN now()-interval '1 second' ELSE now()+interval '1 day' END
+         FROM flow_service.flow_instances WHERE id LIKE 'cutover-%';
+         SELECT set_config('marty.flow_callback_max_attempts','3',true);",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let migration = include_str!("../migrations/0015_native_callback_queue.sql");
+    for _ in 0..2 {
+        sqlx::raw_sql(migration).execute(&mut *tx).await.unwrap();
+        let preserved: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM flow_service.flow_callback_outbox c
+             JOIN apalis.jobs j ON j.id=c.native_job_id
+             WHERE c.event_id IN ('cutover-pending','cutover-retry','cutover-delivering')
+             AND j.job_type='flow.callbacks' AND j.job=convert_to('null','UTF8')
+             AND j.status='Pending' AND j.attempts=c.attempt_count AND j.max_attempts=3
+             AND j.run_at=c.next_attempt_at AND j.expires_at=c.expires_at
+             AND c.payload::jsonb='{\"legacy\":true}'::jsonb
+             AND c.destination_url='https://example.invalid/callback'
+             AND ((c.event_id='cutover-pending' AND c.status='pending' AND c.attempt_count=0)
+               OR (c.event_id IN ('cutover-retry','cutover-delivering') AND c.status='retry' AND c.attempt_count=2))",
+        )
+        .fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(preserved, 3);
+        let terminal: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM flow_service.flow_callback_outbox
+             WHERE native_job_id IS NULL AND (
+                (event_id='cutover-exhausted' AND status='dead_letter' AND attempt_count=3 AND last_error_code='attempts_exhausted')
+                OR (event_id='cutover-expired' AND status='expired' AND payload::jsonb='{}'::jsonb AND destination_url='')
+                OR (event_id='cutover-delivered' AND status='delivered' AND attempt_count=2))",
+        ).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(terminal, 3);
+        let jobs: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM apalis.jobs WHERE job_type='flow.callbacks'")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(jobs, 3);
+        let retired: bool = sqlx::query_scalar(
+            "SELECT to_regclass('flow_service.ix_flow_callback_outbox_due') IS NULL AND NOT EXISTS (
+              SELECT 1 FROM information_schema.columns WHERE table_schema='flow_service'
+              AND table_name='flow_callback_outbox' AND column_name IN ('lease_token','lease_expires_at'))",
+        ).fetch_one(&mut *tx).await.unwrap();
+        assert!(retired);
+    }
+    tx.rollback().await.unwrap();
+
     for _ in 0..2 {
         marty_flow::migrate_flow_schema(&pool).await.unwrap();
         marty_flow::validate_flow_schema(&pool).await.unwrap();
