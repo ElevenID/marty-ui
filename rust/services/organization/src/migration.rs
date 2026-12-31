@@ -69,6 +69,7 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
         include_str!("../migrations/0017_midpoint_directory_bindings.sql"),
         include_str!("../migrations/0018_retire_join_codes.sql"),
         include_str!("../migrations/0019_retire_midpoint_approval_copies.sql"),
+        include_str!("../migrations/0020_retire_midpoint_local_admission.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&mut *transaction).await?;
     }
@@ -118,7 +119,6 @@ pub(crate) async fn validate_connection(
     ];
     let expected_columns = [
         ("organizations", "owner_id"),
-        ("organizations", "join_mechanism"),
         ("organizations", "plan"),
         ("members", "user_id"),
         ("api_keys", "scope_type"),

@@ -1,8 +1,8 @@
 //! Actual owner, RBAC, PostgreSQL source and immutable evidence regressions.
 use marty_organization::{
     catalog::seed_system_roles, delegation_use_policy::*, migration::migrate_organization_schema,
-    postgres::PostgresOrganizationStore, CedarPolicyDocument, ForwardedPrincipal, JoinMechanism,
-    Member, MemberStatus, Organization, OrganizationCreate, OrganizationType,
+    postgres::PostgresOrganizationStore, CedarPolicyDocument, ForwardedPrincipal, Member,
+    MemberStatus, Organization, OrganizationCreate, OrganizationType,
 };
 use serde_json::json;
 use sqlx::{postgres::PgPoolOptions, AssertSqlSafe, PgPool};
@@ -80,9 +80,6 @@ impl Fixture {
             org_type: OrganizationType::Enterprise,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();

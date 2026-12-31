@@ -2,9 +2,9 @@ use marty_organization::{
     catalog::seed_system_roles,
     migration::migrate_organization_schema,
     postgres::{PostgresOrganizationStore, RepositoryError},
-    ApiKey, ApiKeySpec, AuditEvent, AuditEventQuery, ConsoleContextPreference, JoinMechanism,
-    Member, MemberStatus, Organization, OrganizationStatus, OrganizationType, Permission,
-    PolicySet, PolicySetSpec, PolicySetStatus, PolicySetType, Role, ViewMode,
+    ApiKey, ApiKeySpec, AuditEvent, AuditEventQuery, ConsoleContextPreference, Member,
+    MemberStatus, Organization, OrganizationStatus, OrganizationType, Permission, PolicySet,
+    PolicySetSpec, PolicySetStatus, PolicySetType, Role, ViewMode,
 };
 use serde_json::{json, Map};
 use sqlx::postgres::PgPoolOptions;
@@ -43,10 +43,6 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
         org_type: OrganizationType::Enterprise,
         status: OrganizationStatus::Active,
         owner_id: "owner-subject".to_owned(),
-        visibility: "PUBLIC".to_owned(),
-        join_mechanism: JoinMechanism::Code,
-        requires_approval: true,
-        is_discoverable: true,
         contact_email: Some("operator@example.com".to_owned()),
         contact_phone: None,
         website: Some("https://example.com".to_owned()),

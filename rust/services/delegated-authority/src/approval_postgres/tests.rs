@@ -9,7 +9,7 @@ use crate::{
     SystemDelegationClock,
 };
 use marty_organization::{
-    domain::{JoinMechanism, Organization, OrganizationCreate, OrganizationType, Permission, Role},
+    domain::{Organization, OrganizationCreate, OrganizationType, Permission, Role},
     migration::migrate_organization_schema,
     postgres::PostgresOrganizationStore,
 };
@@ -53,9 +53,6 @@ impl Fixture {
             org_type: OrganizationType::Enterprise,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: true,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();

@@ -18,10 +18,10 @@ use uuid::Uuid;
 
 use crate::{
     authenticate_forwarded_http_request, authenticate_http_service, ApiKey, ApiKeyScopeType,
-    CreateApiKeyCommand, CreateOrganizationCommand, ForwardedPrincipal, HttpTrustError,
-    JoinMechanism, Member, MemberStatus, Organization, OrganizationApplication,
-    OrganizationApplicationError, OrganizationAuthorizationContext, OrganizationType,
-    RevokeApiKeyCommand, UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, ViewMode,
+    CreateApiKeyCommand, CreateOrganizationCommand, ForwardedPrincipal, HttpTrustError, Member,
+    MemberStatus, Organization, OrganizationApplication, OrganizationApplicationError,
+    OrganizationAuthorizationContext, OrganizationType, RevokeApiKeyCommand,
+    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, ViewMode,
 };
 
 pub const CORE_ORGANIZATION_HTTP_ROUTES: &[&str] = &[
@@ -327,16 +327,13 @@ async fn create_organization(
         .create_organization(CreateOrganizationCommand {
             name: input.name,
             owner_id: user_id.clone(),
-            org_type: input.org_type.parse().map_err(|_| invalid_request())?,
+            org_type: input
+                .org_type
+                .parse::<OrganizationType>()
+                .map_err(|_| invalid_request())?,
             display_name: Some(input.display_name),
             description: input.description,
             contact_email: input.contact_email,
-            visibility: input.visibility,
-            join_mechanism: input
-                .join_mechanism
-                .parse()
-                .map_err(|_| invalid_request())?,
-            requires_approval: input.requires_approval,
             now: OffsetDateTime::now_utc(),
         })
         .await
@@ -762,19 +759,10 @@ fn validate_create_request(input: &CreateOrganizationRequest) -> Result<(), Orga
             .contact_email
             .as_deref()
             .is_some_and(|value| !valid_email(value))
-        || !matches!(input.visibility.as_str(), "PUBLIC" | "PRIVATE")
+        || input.visibility != "PRIVATE"
+        || input.join_mechanism != "invite"
+        || input.requires_approval
     {
-        return Err(invalid_request());
-    }
-    let join_mechanism = input
-        .join_mechanism
-        .parse::<JoinMechanism>()
-        .map_err(|_| invalid_request())?;
-    input
-        .org_type
-        .parse::<OrganizationType>()
-        .map_err(|_| invalid_request())?;
-    if join_mechanism == JoinMechanism::Open && input.visibility != "PUBLIC" {
         return Err(invalid_request());
     }
     Ok(())
@@ -834,17 +822,13 @@ fn organization_response(
             .unwrap_or_else(|| organization.name.clone()),
         description: organization.description.clone(),
         midpoint_managed: midpoint_managed.then_some(true),
-        visibility: if organization.is_discoverable {
-            "PUBLIC".into()
-        } else {
-            "PRIVATE".into()
-        },
+        visibility: default_visibility(),
         owner_id: organization.owner_id.clone(),
         status: organization.status.as_str().into(),
         org_type: organization.org_type.as_str().into(),
-        join_mechanism: organization.join_mechanism.as_str().into(),
-        requires_approval: organization.requires_approval,
-        is_discoverable: organization.is_discoverable,
+        join_mechanism: default_join_mechanism(),
+        requires_approval: false,
+        is_discoverable: false,
         contact_email: organization.contact_email.clone(),
         contact_phone: organization.contact_phone.clone(),
         website: organization.website.clone(),
@@ -1145,9 +1129,6 @@ mod tests {
             org_type: OrganizationType::Startup,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();
@@ -1191,9 +1172,6 @@ mod tests {
             org_type: OrganizationType::Startup,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();
@@ -1295,9 +1273,6 @@ mod tests {
             org_type: OrganizationType::Startup,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now,
         })
         .unwrap();

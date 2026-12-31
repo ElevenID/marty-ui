@@ -17,8 +17,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use marty_organization::{
     postgres::PostgresOrganizationStore, ApiKey, ApiKeyScopeType, ApiKeyStatus,
     CreateApiKeyCommand, CreateOrganizationCommand, CreateRoleCommand, DeleteRoleCommand,
-    JoinMechanism, MemberStatus, OrganizationApplication, OrganizationCache, OrganizationType,
-    Permission, RemoveMemberCommand, RevokeApiKeyCommand, Role,
+    MemberStatus, OrganizationApplication, OrganizationCache, OrganizationType, Permission,
+    RemoveMemberCommand, RevokeApiKeyCommand, Role,
 };
 use mmf_data::MemoryCache;
 use sha2::{Digest, Sha256};
@@ -273,9 +273,6 @@ async fn issue_tenant_probe(
             display_name: Some("Disposable passport tenant isolation probe".into()),
             description: Some(operator_description(context)),
             contact_email: Some("disposable-tenant-probe@acceptance.invalid".into()),
-            visibility: "PRIVATE".into(),
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
             now,
         })
         .await?

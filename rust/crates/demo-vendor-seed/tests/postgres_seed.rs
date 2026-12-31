@@ -42,7 +42,7 @@ async fn count(conn: &mut PgConnection, table: &str) -> i64 {
 
 async fn schema(conn: &mut PgConnection, optional_tables: bool, optional_columns: bool) {
     exec(conn, "CREATE SCHEMA organization_service").await;
-    exec(conn, "CREATE TABLE organization_service.organizations (id uuid PRIMARY KEY, name text NOT NULL, display_name text NOT NULL, slug text NOT NULL, description text NOT NULL, org_type text NOT NULL, status text NOT NULL, join_mechanism text NOT NULL, requires_approval boolean NOT NULL, is_discoverable boolean NOT NULL, settings jsonb NOT NULL, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL)").await;
+    exec(conn, "CREATE TABLE organization_service.organizations (id uuid PRIMARY KEY, name text NOT NULL, display_name text NOT NULL, slug text NOT NULL, description text NOT NULL, org_type text NOT NULL, status text NOT NULL, settings jsonb NOT NULL, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL)").await;
     if !optional_tables {
         return;
     }

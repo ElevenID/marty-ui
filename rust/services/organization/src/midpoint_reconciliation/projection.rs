@@ -18,7 +18,7 @@ use crate::{
         MidpointMembershipMapping,
     },
     postgres::{PostgresOrganizationStore, RepositoryError},
-    JoinMechanism, Member, MemberStatus, Organization, OrganizationApplication,
+    Member, MemberStatus, Organization, OrganizationApplication,
     OrganizationApplicationError as AppError, OrganizationCreationPlan, OrganizationEnvironment,
     OrganizationStatus, OrganizationType,
 };
@@ -225,9 +225,6 @@ impl OrganizationApplication {
         let org = &mut plan.organization;
         if org.owner_id != b.principal_id.to_string()
             || Some(b.organization_id) == self.marty_organization_id
-            || org.is_discoverable
-            || org.join_mechanism != JoinMechanism::Invite
-            || org.requires_approval
             || org.display_name.as_ref() != Some(&org.name)
             || org.org_type != OrganizationType::Startup
             || org.description.is_some()

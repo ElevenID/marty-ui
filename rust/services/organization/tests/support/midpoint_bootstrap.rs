@@ -157,15 +157,27 @@ async fn only_the_reviewed_owner_can_bootstrap_once_when_postgres_is_configured(
         .0,
         StatusCode::FORBIDDEN
     );
-    for changed in [
-        json!({"name":"another","display_name":"another"}),
-        json!({"name":name,"display_name":name,"visibility":"PUBLIC"}),
+    // A retired admission field fails request validation before any
+    // native lookup. A valid but unapproved tenant still fails authorization.
+    for (changed, expected) in [
+        (
+            json!({"name":"another","display_name":"another"}),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            json!({"name":name,"display_name":"another"}),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            json!({"name":name,"display_name":name,"visibility":"PUBLIC"}),
+            StatusCode::BAD_REQUEST,
+        ),
     ] {
         assert_eq!(
             request_json(&router, "POST", path, Some(&owner), Some(changed))
                 .await
                 .0,
-            StatusCode::FORBIDDEN
+            expected
         );
     }
     scope.write().await["role"]["parentOrgRef"]["oid"] = json!(Uuid::new_v4());

@@ -11,7 +11,7 @@ use marty_organization::{
         MachineUsePermission, PgMachineUseAccessSource,
     },
     postgres::PostgresOrganizationStore,
-    ForwardedPrincipal, JoinMechanism, Organization, OrganizationCreate, OrganizationType,
+    ForwardedPrincipal, Organization, OrganizationCreate, OrganizationType,
 };
 use serde_json::Value;
 
@@ -32,9 +32,6 @@ async fn postgres_ingress_uses_actual_machine_access_and_denies_revocation_durin
         org_type: OrganizationType::Enterprise,
         display_name: None,
         description: None,
-        join_mechanism: JoinMechanism::Invite,
-        requires_approval: false,
-        is_discoverable: false,
         now: time::OffsetDateTime::now_utc(),
     })?;
     organization.id = org;

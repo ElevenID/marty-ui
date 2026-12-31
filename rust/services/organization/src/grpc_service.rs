@@ -16,8 +16,7 @@ use crate::{
         ResolveExternalOidcPrincipalRequest, ResolveExternalOidcPrincipalResponse, RoleSummary,
         ValidateApiKeyRequest, ValidateApiKeyResponse,
     },
-    JoinMechanism, Member, Organization, OrganizationApplication, OrganizationApplicationError,
-    OrganizationType,
+    Member, Organization, OrganizationApplication, OrganizationApplicationError, OrganizationType,
 };
 
 pub const ORGANIZATION_GRPC_METHODS: &[&str] = &[
@@ -191,16 +190,24 @@ impl OrganizationService for OrganizationGrpcService {
             .as_deref()
             .map(parse_organization_type)
             .transpose()?;
-        let join_mechanism = optional_text(input.join_mechanism)
-            .as_deref()
-            .map(parse_join_mechanism)
-            .transpose()?;
+        // All local tenants expose the same private compatibility fields.
+        // A legacy filter must never be widened to an unfiltered directory.
+        match input.join_mechanism.trim().to_ascii_lowercase().as_str() {
+            "" | "invite" => {}
+            "open" | "domain" | "code" => {
+                return Ok(Response::new(ListOrganizationsResponse::default()));
+            }
+            _ => {
+                return Err(Status::invalid_argument(
+                    "ORGANIZATION.INVALID_JOIN_MECHANISM",
+                ))
+            }
+        }
         let (organizations, total) = self
             .application
             .list_organizations_filtered(
                 optional_text(input.search).as_deref(),
                 org_type,
-                join_mechanism,
                 limit,
                 offset,
             )
@@ -385,9 +392,9 @@ fn organization_response(organization: &Organization) -> OrganizationResponse {
         contact_email: organization.contact_email.clone().unwrap_or_default(),
         contact_phone: organization.contact_phone.clone().unwrap_or_default(),
         website: organization.website.clone().unwrap_or_default(),
-        join_mechanism: organization.join_mechanism.as_str().into(),
-        requires_approval: organization.requires_approval,
-        is_discoverable: organization.is_discoverable,
+        join_mechanism: "invite".into(),
+        requires_approval: false,
+        is_discoverable: false,
         created_at: utc_timestamp::format_with_offset(organization.created_at),
         updated_at: utc_timestamp::format_with_offset(organization.updated_at),
     }
@@ -433,12 +440,6 @@ fn parse_organization_type(value: &str) -> Result<OrganizationType, Status> {
     value
         .parse()
         .map_err(|_| Status::invalid_argument("ORGANIZATION.INVALID_ORG_TYPE"))
-}
-
-fn parse_join_mechanism(value: &str) -> Result<JoinMechanism, Status> {
-    value
-        .parse()
-        .map_err(|_| Status::invalid_argument("ORGANIZATION.INVALID_JOIN_MECHANISM"))
 }
 
 fn optional_text(value: String) -> Option<String> {

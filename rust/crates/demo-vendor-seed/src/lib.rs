@@ -180,17 +180,15 @@ async fn seed_organization(
     let name = string(row, "name")?;
     let slug = string(row, "slug")?;
     let settings = json_text(row, "settings")?;
-    sqlx::query("UPDATE organization_service.organizations SET name=$2,display_name=$3,slug=$4,description=$5,org_type=$6,status=$7,join_mechanism=$8,requires_approval=$9,is_discoverable=$10,settings=$11::jsonb,updated_at=NOW() WHERE id=$1::uuid OR slug=$4 OR LOWER(name)=LOWER($2)")
+    sqlx::query("UPDATE organization_service.organizations SET name=$2,display_name=$3,slug=$4,description=$5,org_type=$6,status=$7,settings=$8::jsonb,updated_at=NOW() WHERE id=$1::uuid OR slug=$4 OR LOWER(name)=LOWER($2)")
         .bind(id).bind(name).bind(string(row,"display_name")?).bind(slug)
         .bind(string(row,"description")?).bind(string(row,"org_type")?).bind(string(row,"status")?)
-        .bind(string(row,"join_mechanism")?).bind(row["requires_approval"].as_bool().unwrap_or(false))
-        .bind(row["is_discoverable"].as_bool().unwrap_or(false)).bind(&settings)
+        .bind(&settings)
         .execute(&mut **tx).await.map_err(|e| e.to_string())?;
-    sqlx::query("INSERT INTO organization_service.organizations(id,name,display_name,slug,description,org_type,status,join_mechanism,requires_approval,is_discoverable,settings,created_at,updated_at) SELECT $1::uuid,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,NOW(),NOW() WHERE NOT EXISTS (SELECT 1 FROM organization_service.organizations WHERE id=$1::uuid OR slug=$4 OR LOWER(name)=LOWER($2))")
+    sqlx::query("INSERT INTO organization_service.organizations(id,name,display_name,slug,description,org_type,status,settings,created_at,updated_at) SELECT $1::uuid,$2,$3,$4,$5,$6,$7,$8::jsonb,NOW(),NOW() WHERE NOT EXISTS (SELECT 1 FROM organization_service.organizations WHERE id=$1::uuid OR slug=$4 OR LOWER(name)=LOWER($2))")
         .bind(id).bind(name).bind(string(row,"display_name")?).bind(slug)
         .bind(string(row,"description")?).bind(string(row,"org_type")?).bind(string(row,"status")?)
-        .bind(string(row,"join_mechanism")?).bind(row["requires_approval"].as_bool().unwrap_or(false))
-        .bind(row["is_discoverable"].as_bool().unwrap_or(false)).bind(&settings)
+        .bind(&settings)
         .execute(&mut **tx).await.map_err(|e| e.to_string())?;
     Ok(())
 }

@@ -132,6 +132,16 @@ before migration 0018. It permanently drops join codes. Reissue outstanding
 invitations in midPoint. Existing inactive members stay inactive and audit
 history remains available. See [membership review](../organization-membership-review.md).
 
+Stop earlier Organization binaries and seed jobs before migration 0020.
+It permanently drops the old discovery, join method and approval flags.
+Back up any settings needed for rollback. Configure admission in midPoint
+before reopening access. No old flag becomes a membership or permission.
+Technical creation accepts omitted fields or the fixed compatibility
+defaults only. HTTP responses retain `PRIVATE`, `invite`, `requires_approval=false`
+and `is_discoverable=false`. These describe the retired local directory,
+never the actual native admission policy. Private gRPC lists match the same
+defaults. Filters for open, code and domain admission return no rows.
+
 The Organization gRPC service has retired `CreateOrganization`,
 `UpdateOrganization`, `AddMember`, `UpdateMember` and `RemoveMember` and
 their HTTP annotations. Regenerate clients against the current proto.
@@ -185,7 +195,7 @@ reach the endpoint. Never use that mode for a midPoint tenant.
 3. Temporarily enable `ORGANIZATION_CREATION_ENABLED`. As the reviewed
    owner, submit the existing authenticated Gateway
    `POST /v1/organizations` with only `name` and `display_name`, both set
-   to the exact native technical name. Private, invite-only defaults apply.
+   to the exact native technical name. Omit legacy admission fields.
    Leave the descriptive profile in midPoint. Never send owner IDs or OIDs.
 4. The read-only observer checks the active organization, active person,
    ordinary direct and effective membership, and the same kind of grant for
@@ -501,8 +511,8 @@ privileged script or new proxy is required by this pilot.
    and Supabase separately. Test lost responses and grant withdrawal with
    a tenant administrator before expanding the development pilot.
 2. Qualify the first workforce reader request through the Gateway, then
-   move further application grants to native assignments. Retire remaining
-   admission metadata once bootstrap and read clients no longer need it.
+   move further application grants to native assignments. Remove compatibility
+   fields when the public schema and private clients can move together.
    Credential applications still require Marty evidence and issuer decisions.
 3. Correlate service records with exact Marty principal IDs and qualify
    owner changes, suspension and deprovisioning. Keep every delegation
