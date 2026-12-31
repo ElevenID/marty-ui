@@ -155,7 +155,8 @@ def fetch(args: argparse.Namespace) -> None:
             re.fullmatch(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)+", target)
             for target in targets
         ), "Use distinct named Cargo targets, not custom target files")
-    manifests = args.manifest_path or ["Cargo.toml"]
+    manifests = (["rust/Cargo.toml", ".github/feature-regression/rust-probe/Cargo.toml"]
+                 if args.command == "refresh-apalis-lockfiles" else args.manifest_path or ["Cargo.toml"])
     for manifest in manifests:
         require(Path(manifest).is_file(), "The requested Cargo manifest does not exist")
     env = fetch_environment(args.token_file)
