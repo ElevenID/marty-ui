@@ -3,17 +3,11 @@ import organizationDomainContract from '../../../../contracts/organization-domai
 import {
   DEFAULT_LOGIN_REDIRECT,
   createEnrichedUser,
-  deriveCapabilities,
-  getFallbackOrganizations,
   getAuthFlags,
   getConsoleEligibleOrganizations,
   membershipHasOrgConsoleAccess,
   normalizeCapabilities,
-  parseOrganizationClaim,
-  resolveActiveOrganization,
   resolveInteractiveLoginRedirect,
-  resolveUserOrganizations,
-  updateUserActiveOrganization,
 } from './authSession'
 
 describe('authSession helpers', () => {
@@ -27,123 +21,49 @@ describe('authSession helpers', () => {
     expect(resolveInteractiveLoginRedirect('/organizations/join?inviteToken=token-1')).toBe('/organizations/join?inviteToken=token-1')
   })
 
-  it('parses organization claims into memberships', () => {
-    expect(parseOrganizationClaim({
-      'org-1': { name: 'Acme' },
-      'org-2': { name: 'Beta' },
-    })).toEqual({
-      id: 'org-1',
-      name: 'Acme',
-      organizations: [
-        { id: 'org-1', name: 'Acme' },
-        { id: 'org-2', name: 'Beta' },
-      ],
-    })
-  })
-
   it('normalizes capabilities from arrays and maps', () => {
     expect(normalizeCapabilities(['apply', 'org:view'])).toEqual({ apply: true, 'org:view': true })
     expect(normalizeCapabilities({ apply: true, 'org:view': false })).toEqual({ apply: true, 'org:view': false })
   })
 
-  it('derives capabilities from roles and memberships', () => {
-    expect(
-      deriveCapabilities({ roles: ['vendor'] }, [{ id: 'org-1', name: 'Acme' }])
-    ).toMatchObject({
-      apply: true,
-      'org:view': true,
-      'org:manage': true,
-      'org:issue': true,
-      'admin:platform': false,
-    })
-  })
+  const reader = {
+    id: 'org-1', name: 'Acme',
+    membership: { status: 'active', has_org_console_access: true, permissions: ['compliance-profile:view'] },
+  }
 
-  it('does not downgrade role-derived admin capability when API flags are false', () => {
-    expect(
-      deriveCapabilities({
-        roles: ['administrator'],
-        capabilities: {
-          'admin:platform': false,
-          'org:view': false,
-        },
-      }, [])
-    ).toMatchObject({
-      'admin:platform': true,
-      'org:view': true,
-    })
-  })
+  it.each([
+    { memberships: null }, { memberships: [] },
+    { memberships: [{ ...reader, membership: { ...reader.membership, status: 'deactivated' } }] },
+  ])(
+    'never restores withdrawn membership from a stored selection, provider claims or a role %#',
+    ({ memberships }) => {
+      const user = createEnrichedUser({
+        user_id: 'owner', roles: ['admin', 'vendor'], organization: { 'org-1': { name: 'Old' } },
+        organization_id: 'org-1', organizations: [reader], capabilities: ['org:view', 'org:manage', 'org:issue'],
+      }, memberships, 'org-1')
+      expect(user.organizations).toEqual([])
+      expect(user.organization_id).toBeNull()
+      expect(getAuthFlags(user)).toMatchObject({ isVendor: false, isAdministrator: true })
+      expect(user.capabilities).toMatchObject({ 'org:view': false, 'org:manage': false, 'org:issue': false })
+    },
+  )
 
-  it('treats Keycloak admin as org-capable even when the role claim uses admin', () => {
-    expect(deriveCapabilities({ roles: ['admin'] }, [])).toMatchObject({
-      'admin:platform': true,
-      'org:view': true,
-      'org:manage': true,
-    })
-    expect(getAuthFlags({ roles: ['admin'], capabilities: { 'admin:platform': true } })).toMatchObject({
-      isAdministrator: true,
-    })
-  })
+  it.each([{ organization: { 'org-1': { name: 'Legacy' } } }, { sub: 'direct-subject' }])(
+    'selects only live memberships for a narrow reader regardless of provider claims', claims => {
+      const user = createEnrichedUser({ ...claims, roles: ['vendor'] }, [{ ...reader, id: 'org-2' }, reader], 'org-1')
+      expect(user.organization_id).toBe('org-1')
+      expect(user.organizations).toEqual([{ ...reader, id: 'org-2' }, reader])
+      expect(user.capabilities).toMatchObject({ apply: true, 'org:view': true, 'org:manage': false, 'org:issue': false })
+    },
+  )
 
-  it('falls back to claim memberships when the organizations API returns nothing', () => {
-    const rawUser = {
-      organization: {
-        'org-1': { name: 'Acme' },
-      },
-    }
-
-    expect(getFallbackOrganizations(rawUser)).toEqual([
-      { id: 'org-1', name: 'Acme', display_name: 'Acme' },
-    ])
-    expect(resolveUserOrganizations(rawUser, [])).toEqual([
-      { id: 'org-1', name: 'Acme', display_name: 'Acme' },
-    ])
-  })
-
-  it('falls back to the current organization when memberships are unavailable', () => {
-    const rawUser = {
-      organization_id: 'org-1',
-      organization_name: 'Marty Identity Platform',
-    }
-
-    expect(resolveUserOrganizations(rawUser, null)).toEqual([
-      { id: 'org-1', name: 'Marty Identity Platform', display_name: 'Marty Identity Platform' },
-    ])
-  })
-
-  it('prefers the stored org id when resolving the active org', () => {
-    expect(
-      resolveActiveOrganization({
-        storedOrgId: 'org-2',
-        organizations: [
-          { id: 'org-1', name: 'Acme' },
-          { id: 'org-2', name: 'Beta' },
-        ],
-        rawUser: null,
-      })
-    ).toEqual({ id: 'org-2', name: 'Beta' })
-  })
-
-  it('creates an enriched auth user with organizations and derived capabilities', () => {
-    const rawUser = {
-      user_id: 'user-1',
-      roles: ['administrator'],
-      organization_id: 'org-1',
-      organization_name: 'Acme',
-    }
-
-    expect(createEnrichedUser(rawUser, [{ id: 'org-1', name: 'Acme' }], 'org-1')).toMatchObject({
-      user_id: 'user-1',
-      organization_id: 'org-1',
-      organization_name: 'Acme',
-      organizations: [{ id: 'org-1', name: 'Acme' }],
-      capabilities: {
-        apply: true,
-        'org:view': true,
-        'org:manage': true,
-        'org:issue': true,
-        'admin:platform': true,
-      },
-    })
+  it('does not promote a provider admin over an explicit applicant restriction', () => {
+    const user = createEnrichedUser({
+      roles: ['admin'], capabilities: { 'org:view': false }, organization_id: 'org-1',
+    }, [reader], 'org-1')
+    expect(user.organization_access_restricted).toBe(true)
+    expect(getConsoleEligibleOrganizations(user.organizations)).toEqual([])
+    expect(getAuthFlags(user).isVendor).toBe(false)
   })
 
   it('derives a default applicant organization from memberships when no explicit default is present', () => {
@@ -154,7 +74,7 @@ describe('authSession helpers', () => {
       organization_name: null,
     }
 
-    expect(createEnrichedUser(rawUser, [{ id: 'org-1', name: 'Acme' }], null)).toMatchObject({
+    expect(createEnrichedUser(rawUser, [reader], null)).toMatchObject({
       organization_id: 'org-1',
       organization_name: 'Acme',
       default_organization_id: 'org-1',
@@ -174,7 +94,7 @@ describe('authSession helpers', () => {
 
     expect(createEnrichedUser(
       rawUser,
-      [{ id: 'org-1', name: 'Acme' }, { id: 'org-2', name: 'Beta' }],
+      [reader, { ...reader, id: 'org-2', name: 'Beta' }],
       'org-2'
     )).toMatchObject({
       organization_id: 'org-2',
@@ -184,92 +104,40 @@ describe('authSession helpers', () => {
     })
   })
 
-  it('restores the active organization from raw user claims when memberships are unavailable', () => {
-    const rawUser = {
-      user_id: 'user-1',
-      roles: ['applicant'],
-      organization_id: 'org-1',
-      organization_name: 'Acme',
-    }
-
-    expect(createEnrichedUser(rawUser, [], null)).toMatchObject({
-      user_id: 'user-1',
-      organization_id: 'org-1',
-      organization_name: 'Acme',
-      organizations: [{ id: 'org-1', name: 'Acme', display_name: 'Acme' }],
-    })
+  it('preserves an explicit applicant destination without granting membership', () => {
+    const user = createEnrichedUser({ default_organization_id: 'org-1' }, [], 'org-1')
+    expect(user.default_organization_id).toBe('org-1')
+    expect(user.organization_id).toBeNull()
+    expect(user.organizations).toEqual([])
   })
 
-  it('restores the active Marty organization from the raw Keycloak organization claim when the memberships API is empty', () => {
-    const rawUser = {
-      user_id: 'user-1',
-      roles: ['administrator'],
-      organization: {
-        'marty-org': { name: 'Marty Identity Platform' },
-        'org-2': { name: 'Beta Org' },
-      },
-    }
-
-    expect(createEnrichedUser(rawUser, [], 'marty-org')).toMatchObject({
-      user_id: 'user-1',
-      organization_id: 'marty-org',
-      organization_name: 'Marty Identity Platform',
-      organizations: [
-        { id: 'marty-org', name: 'Marty Identity Platform', display_name: 'Marty Identity Platform' },
-        { id: 'org-2', name: 'Beta Org', display_name: 'Beta Org' },
-      ],
-      capabilities: {
-        apply: true,
-        'org:view': true,
-        'org:manage': true,
-        'org:issue': true,
-        'admin:platform': true,
-      },
-    })
+  it.each([
+    { reason: 'missing membership', membership: undefined },
+    { reason: 'pending request', membership: { ...reader.membership, status: 'pending' } },
+    { reason: 'invitation without acceptance', membership: { ...reader.membership, status: 'invited' } },
+    { reason: 'deactivated owner', membership: { status: 'deactivated', is_owner: true } },
+    { reason: 'missing status', membership: { has_org_console_access: true } },
+    { reason: 'untrusted flag types', membership: { status: 'active', has_org_console_access: 'false', is_owner: 1 } },
+    { reason: 'denied admin', membership: {
+      status: 'active', has_org_console_access: false, roles: [{ name: 'admin' }], permissions: ['team:view'],
+    } },
+  ])('excludes $reason from console selection', ({ membership }) => {
+    expect(getConsoleEligibleOrganizations([{ id: 'org-1', membership }])).toEqual([])
   })
 
-  it('keeps a Keycloak org eligible when backend membership is applicant-only', () => {
-    const rawUser = {
-      user_id: 'user-1',
-      roles: ['administrator'],
-      organization: {
-        'marty-org': { name: 'Marty Identity Platform' },
-      },
-    }
-    const fetchedOrganizations = [{
-      id: 'marty-org',
-      name: 'marty',
-      display_name: 'Marty Identity Platform',
-      membership: {
-        roles: [{ id: 'role-applicant', name: 'applicant' }],
-        permissions: ['organization:view', 'application:view'],
-        has_org_console_access: false,
-      },
-    }]
-
-    const enriched = createEnrichedUser(rawUser, fetchedOrganizations, 'marty-org')
-
-    expect(enriched.organizations[0].membership.has_org_console_access).toBe(true)
-    expect(getConsoleEligibleOrganizations(enriched.organizations)).toHaveLength(1)
-    expect(enriched.organization_id).toBe('marty-org')
+  it('discards a withdrawn selection while preserving an active tenant and its permission scope', () => {
+    const old = { ...reader, id: 'old', membership: { status: 'deactivated', is_owner: true } }
+    const user = createEnrichedUser({ organization_id: 'old' }, [old, reader], 'old')
+    expect(user.organization_id).toBe(reader.id)
+    expect(user.organizations).toEqual([reader])
+    expect(user.capabilities['org:manage']).toBe(false)
   })
 
-  it('derives org console access from membership roles and permissions', () => {
-    expect(membershipHasOrgConsoleAccess({
-      membership: {
-        roles: [{ name: 'viewer' }],
-        permissions: ['organization:view'],
-        has_org_console_access: false,
-      },
-    })).toBe(true)
-
-    expect(membershipHasOrgConsoleAccess({
-      membership: {
-        roles: [{ name: 'applicant' }],
-        permissions: ['organization:view', 'application:view'],
-        has_org_console_access: false,
-      },
-    })).toBe(false)
+  it('preserves explicitly limited API capabilities for an eligible operator', () => {
+    const user = createEnrichedUser({
+      roles: ['vendor'], capabilities: { apply: false, 'org:manage': true, 'org:issue': false },
+    }, [reader], null)
+    expect(user.capabilities).toMatchObject({ apply: false, 'org:view': true, 'org:manage': true, 'org:issue': false })
   })
 
   it.each(organizationDomainContract.member_cases)(
@@ -323,121 +191,10 @@ describe('authSession helpers', () => {
     })).toBe(true)
   })
 
-  it('keeps explicitly restricted accounts in applicant-only access despite organization claims', () => {
-    const rawUser = {
-      user_id: 'applicant-1',
-      roles: ['applicant'],
-      capabilities: { 'org:view': false },
-      organization_id: 'marty-org',
-      organization_name: 'Marty',
-    }
-
-    const enriched = createEnrichedUser(rawUser, [{ id: 'marty-org', name: 'Marty' }], 'marty-org')
-
-    expect(enriched.capabilities).toMatchObject({
-      apply: true,
-      'org:view': false,
-      'org:manage': false,
-      'org:issue': false,
-    })
-    expect(getConsoleEligibleOrganizations(enriched.organizations)).toEqual([])
-    expect(enriched.default_organization_id).toBe('marty-org')
-    const applicant = organizationDomainContract.member_cases.find(({ name }) => name === 'applicant_only')!
-    expect(new Set(enriched.organizations[0].membership.permissions)).toEqual(
-      new Set(applicant.roles.flatMap(({ permissions }) => permissions)),
-    )
-  })
-
-  it('distinguishes computed absence of memberships from an explicit restriction', () => {
-    const user = createEnrichedUser({ user_id: 'new-user', roles: ['applicant'] }, [], null);
-    expect(user.capabilities['org:view']).toBe(false);
-    expect(user.organization_access_restricted).toBe(false);
-    const organization = { id: 'new-org', membership: { is_owner: true } };
-    expect(updateUserActiveOrganization(user, 'new-org', organization).capabilities['org:view']).toBe(true);
-    const restricted = createEnrichedUser({ user_id: 'restricted', capabilities: { 'org:view': false } }, [], null);
-    expect(restricted.organization_access_restricted).toBe(true);
-    expect(updateUserActiveOrganization(restricted, 'new-org', organization).capabilities['org:view']).toBe(false);
-  });
-
-  it('updates active organization in auth state', () => {
-    const previousUser = {
-      organization_id: null,
-      organization_name: 'Acme',
-      organizations: [{ id: 'org-1', name: 'Acme' }],
-      capabilities: { apply: true },
-    }
-
-    expect(updateUserActiveOrganization(previousUser, 'org-1')).toMatchObject({
-      organization_id: 'org-1',
-      organization_name: 'Acme',
-      capabilities: { apply: true, 'org:view': true },
-    })
-  })
-
-  it('adds supplied selected organization details when auth memberships are stale', () => {
-    const previousUser = {
-      organization_id: null,
-      organizations: [{ id: 'marty-org', name: 'Marty' }],
-      capabilities: { apply: true, 'org:view': true },
-    }
-
-    const updated = updateUserActiveOrganization(previousUser, 'org-new', {
-      id: 'org-new',
-      name: 'acme',
-      display_name: 'Acme',
-      membership: {
-        roles: [{ name: 'owner' }],
-        has_org_console_access: true,
-      },
-    })
-
-    expect(updated).toMatchObject({
-      organization_id: 'org-new',
-      organization_name: 'Acme',
-      capabilities: { apply: true, 'org:view': true },
-      organizations: [
-        { id: 'marty-org', name: 'Marty' },
-        {
-          id: 'org-new',
-          name: 'acme',
-          display_name: 'Acme',
-          membership: {
-            roles: [{ name: 'owner' }],
-            has_org_console_access: true,
-          },
-        },
-      ],
-    })
-  })
-
-  it('returns the previous auth user when the same active organization is written again', () => {
-    const previousUser = {
-      organization_id: 'org-1',
-      organization_name: 'Acme',
-      organizations: [{ id: 'org-1', name: 'Acme' }],
-      capabilities: { apply: true, 'org:view': true },
-    }
-
-    expect(updateUserActiveOrganization(previousUser, 'org-1')).toBe(previousUser)
-  })
-
-  it('preserves impersonation context when updating active organization', () => {
-    const impersonationContext = {
-      active: true,
-      admin_email: 'admin@example.com',
-      target_email: 'vendor@example.com',
-    }
-
-    const previousUser = {
-      organization_id: null,
-      organizations: [{ id: 'org-1', name: 'Acme' }],
-      capabilities: { apply: true },
-      impersonation: impersonationContext,
-    }
-
-    const updated = updateUserActiveOrganization(previousUser, 'org-1')
-
-    expect(updated?.impersonation).toEqual(impersonationContext)
+  it('distinguishes missing memberships from an applicant restriction', () => {
+    const user = createEnrichedUser({ user_id: 'new-user', roles: ['applicant'] }, [], null)
+    expect(user.capabilities['org:view']).toBe(false)
+    expect(user.organization_access_restricted).toBe(false)
   })
 
   it('derives auth flags for the context shell', () => {

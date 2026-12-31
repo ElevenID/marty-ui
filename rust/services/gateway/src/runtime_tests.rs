@@ -3846,6 +3846,30 @@ async fn compliance_public_catalog_and_lifecycle_enforce_exact_tenant_action_bef
     for (method, path, permission, owner, authenticated, expected) in [
         (
             "GET",
+            "/v1/compliance-profiles?organization_id=org-1&limit=50",
+            "compliance-profile:view",
+            "org-1",
+            true,
+            StatusCode::OK,
+        ),
+        (
+            "GET",
+            "/v1/compliance-profiles?organization_id=org-other&limit=50",
+            "compliance-profile:view",
+            "org-1",
+            true,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "GET",
+            "/v1/compliance-profiles?organization_id=org-1&limit=50",
+            "organization:view",
+            "org-1",
+            true,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "GET",
             "/v1/compliance-profiles/system/discoverable?organization_id=org-1",
             "compliance-profile:view",
             "org-1",

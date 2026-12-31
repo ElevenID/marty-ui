@@ -153,6 +153,12 @@ describe('guardPolicy', () => {
       ).toEqual({ kind: 'allow' })
     })
 
+    it('requires selection again when the last tenant is remembered in applicant mode', () => {
+      expect(evaluateOrgConsolePolicy({
+        consoleLoading: false, mode: 'applicant', activeOrgId: 'org-123',
+      })).toMatchObject({ kind: 'redirect', destination: '/console/org/setup' })
+    })
+
     it('redirects applicant mode users without an active organization', () => {
       expect(
         evaluateOrgConsolePolicy({

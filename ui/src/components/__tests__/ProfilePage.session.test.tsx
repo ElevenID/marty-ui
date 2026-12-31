@@ -226,10 +226,14 @@ describe('account readback with the real session providers', () => {
     { status: 403, claimed: false },
     { status: 401, claimed: true },
     { status: 403, claimed: true },
-  ])('withholds old membership grants when organization enrichment is denied with $status (raw claim fallback: $claimed)', async ({ status, claimed }) => {
+    { status: 403, claimed: true, vendor: true },
+  ])('withholds old grants on denied enrichment ($status, claimed=$claimed, vendor=$vendor)', async ({ status, claimed, vendor = false }) => {
     const strictRead = deferred();
     const organization = { id: 'private-org', name: 'Private Organization', display_name: 'Private Organization', membership: { status: 'active', roles: [{ name: 'owner' }], has_org_console_access: true } };
-    const currentPrincipal = claimed ? { ...principal, organizations: [organization] } : principal;
+    const currentPrincipal = {
+      ...principal, roles: vendor ? ['vendor'] : principal.roles,
+      organizations: claimed ? [organization] : [],
+    };
     let changed = false;
     let reads = 0;
     server.use(
@@ -256,7 +260,7 @@ describe('account readback with the real session providers', () => {
       expect(screen.getByTestId('team-grant')).toHaveTextContent('false');
       expect(screen.queryByRole('heading', { name: 'Profile Owner' })).not.toBeInTheDocument();
       await act(async () => strictRead.resolve());
-      if (claimed) {
+      if (vendor) {
         expect(await screen.findByText('Organization access denied')).toBeVisible();
         expect(screen.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
         expect(screen.queryByRole('heading', { name: 'Profile Owner' })).not.toBeInTheDocument();
@@ -265,6 +269,7 @@ describe('account readback with the real session providers', () => {
       }
       expect(screen.getByTestId('principal')).toHaveTextContent('profile-owner');
       expect(screen.getByTestId('auth-loading')).toHaveTextContent('false');
+      expect(screen.getByTestId('memberships')).toBeEmptyDOMElement();
       expect(screen.getByTestId('team-grant')).toHaveTextContent('false');
       expect(reads).toBe(3);
     } finally {

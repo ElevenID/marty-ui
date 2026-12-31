@@ -211,7 +211,7 @@ function ConsoleSessionProvider({ children }) {
   // Only the current membership response can supply selectable organizations.
   const eligible = useCallback(orgs => isApplicantOnlyUser
     ? []
-    : getConsoleEligibleOrganizations(orgs).filter(org => org?.id && org.membership?.status === 'active'),
+    : getConsoleEligibleOrganizations(orgs),
     [isApplicantOnlyUser]);
   const memberships = useMemo(() => eligible(organizations), [eligible, organizations]);
   const selection = useRef({ mode, activeOrgId, memberships });
@@ -384,7 +384,7 @@ function ConsoleSessionProvider({ children }) {
   const setActiveOrgId = useCallback(async (orgId, options = {}) => {
     assertSession();
     const current = selection.current;
-    if (orgId === current.activeOrgId) return;
+    if (orgId === current.activeOrgId && (!orgId || current.mode === 'org')) return;
     const nextSelection = resolveActiveOrgSelection({
       orgId,
       currentMode: current.mode,
