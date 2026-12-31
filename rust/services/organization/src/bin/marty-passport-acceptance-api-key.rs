@@ -424,11 +424,9 @@ async fn issue_operator(
             display_name: Some("Disposable passport Flow operator".into()),
             description: Some(operator_description(context)),
             permission_ids: operator_permission_ids(&application.list_permissions().await?)?,
-            is_default_for_new_members: false,
             now,
         })
-        .await?
-        .value;
+        .await?;
     let result: Result<(), Box<dyn Error>> = async {
         let creation = application.create_api_key(key_command).await?.value;
         let key = &creation.api_key;
@@ -538,7 +536,6 @@ async fn cleanup_operator(
                 role_id: role.id,
                 organization_id: context.organization_id,
                 deleted_by: run_actor(context),
-                replacement_role_id: None,
                 now: OffsetDateTime::now_utc(),
             })
             .await?;

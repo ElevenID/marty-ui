@@ -144,6 +144,9 @@ The platform's configured bootstrap still runs separately at startup.
 The disposable passport operator uses a local service principal derived
 from an active API key and a single custom role in the same organization.
 The service blocks these local provisioning calls for enrolled tenants.
+The disposable operator can only clean up an unused, unmapped custom role.
+It cannot change defaults or transfer member permissions to another role.
+Use native role assignments and recomputation for replacements.
 
 Use SCIM only for reads, including for tenants awaiting enrollment. The
 Gateway proxies GET. The service exposes seven discovery and read endpoints.
@@ -196,6 +199,11 @@ reach the endpoint. Never use that mode for a midPoint tenant.
    returns the active tenant without reassigning ownership or emitting
    another event. Confirm `midpoint_managed`, `owner_id` and
    `membership.is_owner` or inspect `GET /v1/organizations/mine`.
+   For this new tenant only, read back the unassigned custom
+   `compliance_profile_reader` via the owner’s role list. Check that it
+   is non-default and contains only `compliance-profile:view`. Review its
+   UUID separately before binding it to the native reader role. The
+   bootstrap role must never serve as the reader.
 6. Close the window even after failure. On success remove the temporary
    role assignment, disable creation, remove `bootstrap` and keep the
    organization in `organization_ids` across restarts. The local primary

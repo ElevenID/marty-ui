@@ -100,7 +100,7 @@ pub use preferences::{
     apply_console_preference_patch, UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch,
 };
 pub use rbac_http::*;
-pub use roles::{resolve_replacement_role, CreateRoleCommand, DeleteRoleCommand};
+pub use roles::{CreateRoleCommand, DeleteRoleCommand};
 pub use runtime::*;
 pub use scim_http::*;
 pub use startup::*;

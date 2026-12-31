@@ -109,8 +109,6 @@ pub enum OrganizationApplicationError {
     RoleConflict(String),
     #[error("ORGANIZATION.APPLICATION_SYSTEM_ROLE_DELETE_FORBIDDEN")]
     SystemRoleDeleteForbidden,
-    #[error("ORGANIZATION.APPLICATION_REPLACEMENT_ROLE_REQUIRED")]
-    ReplacementRoleRequired,
     #[error("ORGANIZATION.APPLICATION_POLICY_SET_NOT_FOUND: {0}")]
     PolicySetNotFound(Uuid),
     #[error("ORGANIZATION.APPLICATION_POLICY_VALIDATOR_UNAVAILABLE")]
@@ -285,11 +283,32 @@ impl OrganizationApplication {
                 .await?;
             persisted_permissions.insert(key.clone(), permission);
         }
-        let roles = materialize_system_roles(
+        let mut roles = materialize_system_roles(
             creation.organization.id,
             &persisted_permissions,
             creation.organization.created_at,
         )?;
+        if binding.is_some() {
+            // New native tenants have no pre-existing custom roles to bind.
+            // Prepare a single unassigned permission bundle for later review.
+            let key = "compliance-profile:view";
+            let reader = crate::Role {
+                id: Uuid::new_v4(),
+                organization_id: creation.organization.id,
+                name: "compliance_profile_reader".into(),
+                display_name: Some("Compliance Profile Reader".into()),
+                description: None,
+                is_system: false,
+                is_default_for_new_members: false,
+                permissions: vec![persisted_permissions
+                    .get(key)
+                    .ok_or_else(|| SeedError::MissingPermission(key.into()))?
+                    .clone()],
+                created_at: now,
+                updated_at: now,
+            };
+            roles.insert(reader.name.clone(), reader);
+        }
         for role in roles.values() {
             self.store
                 .save_role_in_transaction(&mut transaction, role)
