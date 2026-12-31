@@ -7,6 +7,8 @@
     <name>marty-agent-profile-editor</name>
     <displayName>Marty agent profile editor</displayName>
     <authorization>
+        <!-- The 4.11.2 service page and its details link have separate UI actions. -->
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#service</action>
         <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#serviceDetails</action>
     </authorization>
     <authorization>

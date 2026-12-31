@@ -265,6 +265,7 @@ def agent_profile(admin, manager, native, owner_credentials):
             page.get_by_text("Marty agents", exact=True).first.click()
             stage = "agent service details"
             page.get_by_text(re.compile("marty-lab-academy-agent|Academy inventory helper", re.I)).first.click()
+            page.wait_for_url(re.compile(r"/admin/service(/|[?#]|$)"))
             stage = "editable native profile"
             page.wait_for_function("""values => values.every(value =>
                 Array.from(document.querySelectorAll("input,textarea")).some(el =>
@@ -274,7 +275,9 @@ def agent_profile(admin, manager, native, owner_credentials):
         except Exception:
             controls = page.locator("input:visible,textarea:visible")
             editable = controls.evaluate_all("els => els.filter(e => !e.disabled && !e.readOnly).length")
-            print(f"Diagnostic: visible fields={controls.count()} editable={editable}")
+            present = controls.evaluate_all("""els => ['Academy inventory helper', 'Reviewed lab service']
+                .map(value => els.some(e => e.value === value))""")
+            print(f"Diagnostic: visible fields={controls.count()} editable={editable} expected values={present}")
             raise SystemExit("FAIL: native console " + stage) from None
     user = probe["get_object"](admin, "users", manager_id, "user")
     ids = [a["@id"] for a in probe["one_or_many"](user["assignment"]) if a["targetRef"]["oid"] == editor]
