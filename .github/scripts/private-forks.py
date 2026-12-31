@@ -160,6 +160,16 @@ def fetch(args: argparse.Namespace) -> None:
         require(Path(manifest).is_file(), "The requested Cargo manifest does not exist")
     env = fetch_environment(args.token_file)
     try:
+        if args.command == "refresh-apalis-lockfiles":
+            require(not args.container and not args.package and not args.manifest_path,
+                    "Lockfile qualification is restricted to the two Application manifests")
+            require(os.environ.get("GITHUB_REPOSITORY") == "ElevenID/marty-ui"
+                    and os.environ.get("GITHUB_REF") == "refs/heads/feat/apalis-lockfile-qualification",
+                    "Use the dedicated internal Apalis lockfile branch")
+            for manifest in ("rust/Cargo.toml", ".github/feature-regression/rust-probe/Cargo.toml"):
+                subprocess.run(["cargo", "fetch", "--manifest-path", manifest, "--target", "host-tuple"],
+                               env=env, check=True)
+            return
         if args.command == "update-core":
             require(not args.container and len(manifests) == 1,
                     "Core dependency updates require one host workspace")
@@ -182,7 +192,7 @@ def fetch(args: argparse.Namespace) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["check", "fetch", "update-core", "credential"])
+    parser.add_argument("command", choices=["check", "fetch", "update-core", "refresh-apalis-lockfiles", "credential"])
     parser.add_argument("operation", nargs="?")
     parser.add_argument("--manifest-path", action="append")
     parser.add_argument("--package", action="append")
