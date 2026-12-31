@@ -6,6 +6,7 @@ import { screen, waitFor } from '@testing-library/react'
 import { renderWithRouter } from '@test/utils'
 
 import ComplianceProfilesPage from '../ComplianceProfilesPage'
+import TrustProfilesPage from '../../trust/TrustProfilesPage'
 import { AuthProvider } from '../../../../contexts/AuthContext'
 import { ConsoleProvider, useConsole } from '../../../../contexts/ConsoleContext'
 import { OrgConsoleRoute } from '../../../ProtectedRoute'
@@ -17,14 +18,15 @@ const reader = {
   membership: { status: 'active', has_org_console_access: true, permissions: ['compliance-profile:view'], roles: [] },
 }
 
-const destination = '/console/org/policies/compliance'
+const compliance = '/console/org/policies/compliance'
+const trust = '/console/org/trust/profiles'
 
 function RefreshAccess() {
   const { refreshMemberships } = useConsole()
   return <button onClick={() => refreshMemberships()}>Recheck membership</button>
 }
 
-function renderReader() {
+function renderReader(destination = compliance, permissions = reader.membership.permissions) {
   let exchanged = false
   const principal = { user_id: 'reader', roles: ['applicant'] }
   const state = encodeURIComponent(btoa(JSON.stringify({ returnTo: destination })))
@@ -34,29 +36,41 @@ function renderReader() {
     http.get('*/v1/auth/callback', () => { exchanged = true; return HttpResponse.json({ ok: true }) }),
     http.get('*/v1/me/preferences', () => HttpResponse.json({ last_view_mode: 'applicant', last_active_org_id: reader.id })),
     http.put('*/v1/me/preferences', async ({ request }) => HttpResponse.json(await request.json() as Record<string, string>)),
-    http.get('*/v1/organizations/mine', () => HttpResponse.json([reader])),
+    http.get('*/v1/organizations/mine', () => HttpResponse.json([{ ...reader, membership: { ...reader.membership, permissions } }])),
   )
   return renderWithRouter(<AuthProvider><ConsoleProvider><RefreshAccess /><Routes>
     <Route path="/console/auth/callback" element={<AuthCallback />} />
     <Route path="/console/org/setup" element={<OrgSetupPage />} />
-    <Route path={destination} element={<OrgConsoleRoute><ComplianceProfilesPage /></OrgConsoleRoute>} />
+    <Route path={compliance} element={<OrgConsoleRoute><ComplianceProfilesPage /></OrgConsoleRoute>} />
+    <Route path={trust} element={<OrgConsoleRoute><TrustProfilesPage /></OrgConsoleRoute>} />
   </Routes></ConsoleProvider></AuthProvider>, {
     initialEntries: [`/console/auth/callback?code=reader-code&state=${state}`],
   })
 }
 
-vi.mock('../../../common', () => ({
-  ResourcePage: ({ children, title, tabs, actions }: { actions?: React.ReactNode; children: React.ReactNode; title: string; tabs?: Array<{ label: string }> }) => (
-    <div>
-      <h1>{title}</h1>
-      {tabs?.length ? <div data-testid="resource-tabs">{tabs.map((tab) => tab.label).join(',')}</div> : null}
-      {actions}
-      {children}
-    </div>
-  ),
-}))
+describe('Governed profile inventories', () => {
+  it('opens Trust with only its view grant and drops the inventory when only Compliance remains', async () => {
+    const requests: URL[] = []
+    server.use(http.get('*/v1/trust-profiles', ({ request }) => {
+      requests.push(new URL(request.url))
+      return HttpResponse.json([{ id: 'trust-1', organization_id: reader.id, name: 'Issuer policy', status: 'active' }])
+    }))
+    const { user } = renderReader(trust, ['trust-profile:view'])
+    await user.click(await screen.findByRole('button', { name: 'Open Org Console' }))
+    expect(await screen.findByText('Issuer policy')).toBeInTheDocument()
+    expect(requests).toHaveLength(1)
+    expect(requests[0].searchParams.get('organization_id')).toBe(reader.id)
+    expect(screen.getByRole('link', { name: 'View details' })).toHaveAttribute('href', trust + '/trust-1')
+    expect(screen.queryByRole('link', { name: 'Edit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /build|create/i })).not.toBeInTheDocument()
 
-describe('ComplianceProfilesPage', () => {
+    server.use(http.get('*/v1/organizations/mine', () => HttpResponse.json([reader])))
+    await user.click(screen.getByRole('button', { name: 'Recheck membership' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('do not have permission')
+    expect(screen.queryByText('Issuer policy')).not.toBeInTheDocument()
+    expect(requests).toHaveLength(1)
+  })
+
   it('uses the scoped Gateway inventory for a Compliance Profile Reader without offering writes', async () => {
     const requests: URL[] = []
     server.use(http.get('*/v1/compliance-profiles', ({ request }) => {

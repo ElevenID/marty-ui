@@ -149,12 +149,15 @@ export function ConsoleProvider({ children }) {
   const sessionKey = JSON.stringify([principalId, isAuthenticated, sessionLoading, Boolean(applicantOnly)]);
   const previousSession = useRef({ principalId, isAuthenticated });
   useLayoutEffect(() => {
+    // A pending identity check temporarily hides the account. Only a
+    // confirmed change or sign-out should forget the selected organization.
+    if (authLoading) return;
     if (previousSession.current.principalId && (previousSession.current.principalId !== principalId
       || previousSession.current.isAuthenticated !== isAuthenticated)) {
       window.localStorage.removeItem('activeOrgId');
     }
     previousSession.current = { principalId, isAuthenticated };
-  }, [principalId, isAuthenticated]);
+  }, [principalId, isAuthenticated, authLoading]);
 
   // Account changes must clear both context and its independently loading pages
   // in the same render, before the replacement account's requests complete.

@@ -50,7 +50,13 @@ def sign_in(page, credentials):
     expect(page.locator(".sidebar-brand").first).to_be_visible(timeout=20000)
 
 
-def request_catalog(credentials, application=False):
+READERS = {
+    "marty-compliance-profile-reader": ("Compliance Profiles", "policies/compliance"),
+    "marty-trust-profile-reader": ("Trust Profiles", "trust/profiles"),
+}
+
+
+def request_catalog(credentials, application=None):
     with local_page() as page:
         stage = "applicant sign-in"
         try:
@@ -58,18 +64,20 @@ def request_catalog(credentials, application=False):
             stage = "self-service request catalog"
             page.goto(ROOT + "self/requestAccess", wait_until="domcontentloaded")
             stage = "reader catalog" if application else "organization catalog"
-            expected = (r"marty-compliance-profile-reader|Compliance Profile Reader"
+            expected = (application + "|" + READERS[application][0].removesuffix("s") + " Reader"
                         if application else r"^marty-lab-governed-org$")
-            expect(page.get_by_text(re.compile(expected, re.I)).first).to_be_visible(timeout=20000)
+            title = page.get_by_text(re.compile(expected, re.I)).first
+            expect(title).to_be_visible(timeout=20000)
             stage += " exclusions"
             hidden = (r"^marty-lab-(academy|workforce)$|marty-tenant-bootstrap|Approve Marty tenant creation"
                       r"|marty-lab-workforce-hidden-role|Lab Workforce Hidden Role")
             expect(page.get_by_text(re.compile(hidden, re.I))).to_have_count(0)
             print("PASS: native Request access " + stage)
             if application:
-                # Only the single allowlisted reader tile may be present.
-                stage = "add reader to cart"
-                add = page.locator("button.btn-info:visible").filter(has_text=re.compile(r"^\s*Add", re.I))
+                # Select by the requested tile, independent of ordering or existing grants.
+                stage = "add " + application + " to cart"
+                tile = title.locator("xpath=ancestor::*[.//button[contains(@class,'btn-info')]][1]")
+                add = tile.locator("button.btn-info:visible").filter(has_text=re.compile(r"^\s*Add", re.I))
                 expect(add).to_have_count(1)
                 add.click()
                 stage = "review reader cart"
@@ -77,10 +85,10 @@ def request_catalog(credentials, application=False):
                 stage = "submit reader request"
                 submit = page.locator("a.btn-success:visible").filter(has_text=re.compile("submit", re.I))
                 expect(submit).to_have_count(1)
-                expect(page.get_by_text(re.compile(expected, re.I)).first).to_be_visible()
+                expect(title).to_be_visible()
                 submit.click()
                 expect(submit).to_have_count(0)
-                print("PASS: member submitted the reader request through the native wizard")
+                print(f"PASS: member submitted {application} through the native wizard")
         except Exception:
             # Report known categories only. Never print a page, username or error payload.
             body = page.locator("body").inner_text().lower()
@@ -92,24 +100,26 @@ def request_catalog(credentials, application=False):
             raise SystemExit("FAIL: native console " + stage) from None
 
 
-def compliance_access(credentials, allowed):
+def reader_access(credentials, *granted):
     with local_page() as page:
         stage = "reader sign-in"
         try:
             sign_in(page, credentials)
-            stage = "reader menu after " + ("grant" if allowed else "revocation")
-            link = page.get_by_text("Compliance Profiles", exact=True)
-            if allowed:
-                # Wicket redirects on click. Catch the navigation before any
-                # external traffic can leave this loopback-only context.
-                expect(link.first).to_be_visible()
-                stage = "fixed Compliance Profiles destination"
+            for name, (label, _) in READERS.items():
+                stage = label + " menu"
+                link = page.get_by_text(label, exact=True)
+                if name in granted:
+                    expect(link.first).to_be_visible()
+                else:
+                    expect(link).to_have_count(0)
+            if granted:
+                label, path = READERS[granted[-1]]
+                stage = "fixed " + label + " destination"
+                # Wicket redirects on click. Intercept before leaving loopback.
                 with page.context.expect_event("request", predicate=lambda r: r.is_navigation_request()
-                                               and r.url == "https://console.example.invalid/console/org/policies/compliance"):
-                    link.first.click(no_wait_after=True)
-            else:
-                expect(link).to_have_count(0)
-            print("PASS: " + stage)
+                                               and r.url == "https://console.example.invalid/console/org/" + path):
+                    page.get_by_text(label, exact=True).first.click(no_wait_after=True)
+            print("PASS: exact reader menus and destination", list(granted))
         except Exception:
             raise SystemExit("FAIL: native console " + stage) from None
 

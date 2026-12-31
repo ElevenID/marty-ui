@@ -117,20 +117,18 @@ execution privileges to a deployed account.
   exact direct grant and read-only observer scope. The reader menu must
   stay absent throughout. The Organization HTTP contract exercises the
   matching owner, database transaction and retries with synthetic REST data.
-- A manager requests removal of the Academy reader. The member then
-  requests it for themselves. The approver rejects the first request
-  sent through native REST. The member submits the second through the
-  stock wizard and checkout. The same manager cannot grant it.
-  The stock Request access catalog and the unfiltered
-  role search expose the reader to the member. Another organization's
-  member cannot request it even with the requester role. The disposable
-  transport grant is separate from the reusable role. The packaged
-  approval rule routes requests to the independent approver.
-  For each change the runner verifies rejection, approval and a replay
-  of the opposite decision on a closed case. A fresh reader session must
-  lose the menu on revocation and regain it on grant. Playwright intercepts
-  the exact redirect to the inert Marty URL. Only loopback traffic is
-  allowed. This checks menu visibility separately from Gateway authority.
+- A manager requests removal of the Academy Compliance reader. The
+  member then requests Compliance and Trust separately. The approver
+  rejects the initial REST submission for each. The member selects the
+  exact role in the stock wizard and submits a second request for review.
+  The catalog lists exactly the two approved targets. Managers cannot
+  grant them and a nonmember cannot request them. The reusable policy
+  selects an independent approver. Test-only REST transport is separate.
+- Withdraw Trust while retaining Compliance. Check unrelated assignments
+  and their identifiers across rejection, approval and opposite-decision
+  replay. Check each fresh browser session for the exact menu set and
+  intercept navigation to the fixed inert destination. The browser can
+  reach loopback only. Gateway authorization is tested separately.
 
 The path-filtered `midPoint Live Lab` workflow also applies the Organization
 schema and midPoint migrations twice to a fresh PostgreSQL cluster. This

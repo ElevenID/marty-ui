@@ -444,21 +444,26 @@ in midPoint. The logical application reference stays fixed. Suspending a
 service in midPoint alone does not suspend Marty access. Follow the authorized
 Marty lifecycle path for enforcement until cross-system readback is qualified.
 
-**First resource — Compliance Profiles.** The eligible member requests the
-tenant-owned Compliance Profile Reader in the native role catalog. A
-separate approver decides the request. A manager can request withdrawal.
-The [requester and approval rule](../../deploy/midpoint/governance/) are
-opt-in and scoped to the reader. The reader is non-requestable by default.
-It contributes a fixed GUI menu destination. The example uses the inert
-host `console.example.invalid`. For an isolated integration set the target to
-the trusted Marty UI origin and path `/console/org/policies/compliance`.
-The destination contains no user, tenant, token or permission. The browser
-must already have or establish its own Marty session through a managed flow.
+**Compliance and Trust Profile Readers.** In the disposable lab an
+eligible member selects each reader independently in the native role
+catalog. A separate approver decides each request. A manager can request
+withdrawal. The [requester and approval rule](../../deploy/midpoint/governance/)
+use the same two explicit role OIDs. Both readers are non-requestable by
+default. Each role has one menu destination on `console.example.invalid`.
+For isolated testing replace only the origin with the trusted Marty UI
+origin. Keep user, tenant, token and permission out of the URL.
 
-Bind that role's exact OID to a reviewed custom Marty role containing only
-`compliance-profile:view` in the same organization. The GUI link conveys no
-entitlement. The console uses the active membership and access flags from
-the Gateway. It never promotes provider groups, remembered organizations
+| Native role | Fixed console path | Only permission on the bound Marty role | Gateway inventory |
+| --- | --- | --- | --- |
+| Compliance Profile Reader | `/console/org/policies/compliance` | `compliance-profile:view` | `GET /v1/compliance-profiles` |
+| Trust Profile Reader | `/console/org/trust/profiles` | `trust-profile:view` | `GET /v1/trust-profiles` |
+
+Bind each role's exact OID to a separate reviewed, non-default custom role
+in the same tenant. The menu grants no access. The browser must establish
+its own Marty session through a managed flow. Every identity refresh
+withholds the previous principal and permissions while the session and
+memberships load. An unchanged account can keep its selection.
+The console uses the active membership and access flags from the Gateway. It never promotes provider groups, remembered organizations
 or role names into tenant permissions. An applicant-mode session selects
 an organization before resuming the requested page, even when a previous
 selection is stored.
@@ -469,10 +474,10 @@ add that grant to a reader. For a narrower membership, the console reads
 match for the selected tenant. The earlier list only chooses the endpoint.
 A missing, ambiguous or revoked grant cannot load the inventory. A
 membership refresh invalidates page permissions even if the user and
-tenant stay the same. The page lists profiles through the authenticated
-Gateway `GET /v1/compliance-profiles?organization_id=…`. The Gateway and
-owning service retain scope checks and validation for every operation.
-The [live lab](https://github.com/ElevenID/marty-ui/actions/runs/52881946437),
+tenant stay the same. Inventory reads carry the selected `organization_id`.
+Withdrawing Trust must preserve Compliance. The Gateway and owning
+service retain scope checks and validation for every operation.
+The [disposable lab](../../deploy/midpoint/lab/),
 Organization PostgreSQL test, Gateway authorization tests and
 console callback test exercise separate boundaries. The console test uses
 simulated HTTP responses through login, tenant selection, inventory and
@@ -481,8 +486,8 @@ remains a release gate.
 
 | Resource | Next native responsibility | Authority retained in Marty |
 | --- | --- | --- |
-| Compliance Profiles | Request and review reader access first, then review a proposed change by immutable reference | Inventory, schema and system presets, edits, activation and suspension |
-| Trust Profiles | Separate reader and steward grants | Trust anchors, validation, activation and trust decisions |
+| Compliance Profiles | Qualify installed reader access, then review a proposed change by immutable reference | Inventory, schema and system presets, edits, activation and suspension |
+| Trust Profiles | Qualify installed reader withdrawal before considering steward grants | Trust anchors, validation, activation and trust decisions |
 | Credential Templates | Entitle authors and reviewers independently | Schema, versions, issuer bindings, publication and issuance |
 | Presentation Policies | Grant organization-scoped policy review | Claim requirements, alternatives, authorization and verification |
 | Deployment Profiles | Approve environment-specific operator access last | Deployment bindings, secrets, policy validation and rollout |
@@ -518,9 +523,11 @@ privileged script or new proxy is required by this pilot.
 3. Correlate service records with exact Marty principal IDs and qualify
    owner changes, suspension and deprovisioning. Keep every delegation
    check in Marty. Retire duplicate metadata controls only after readback.
-4. Complete the Compliance Profile Reader round trip before extending
-   access governance in table order. Retire a resource editor only after
-   the native path preserves all validation, concurrency and tenant tests.
+4. Complete installed Compliance and Trust reader journeys before widening
+   the pilot. Credential template viewing is also an applicant permission.
+   Preserve that boundary and review an author grant separately. Retire a
+   resource editor only after the native path preserves validation,
+   concurrency and tenant tests.
 
 Compare handwritten runtime sources against the parent of each cutover.
 Record UI, Rust, startup scripts and migrations separately. Exclude tests,

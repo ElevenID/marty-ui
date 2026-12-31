@@ -71,9 +71,9 @@ if __name__ == "__main__":
     gate = ("marty-lab-fence-approver", os.environ["MIDPOINT_LAB_GATE_PASSWORD"])
     requester = ("marty-lab-org-removal-requester", os.environ["MIDPOINT_LAB_REQUESTER_PASSWORD"])
     invitee = ("marty-lab-invitee", "Aa1!" + secrets.token_hex(24))
-    import_fixtures("../governance", 7)
+    import_fixtures("../governance", 8)
     bootstrap = native["BOOTSTRAP"]
-    for scope in (native["ROLE"], bootstrap):
+    for scope in (native["ROLE"], native["TRUST"], bootstrap):
         status, _ = probe["request"](*ADMIN, "roles/" + scope.target,
                                      native["assignment_change"](probe["ACADEMY"]))
         probe["check"](status == 204, f"{scope.target_name} organization assignment HTTP {status}")
@@ -109,11 +109,15 @@ if __name__ == "__main__":
         native["qualify"](ADMIN, REVIEWER, gate, requester, scope, OBSERVER)
         if scope == bootstrap:
             browser["verify_role"](OBSERVER, bootstrap.person, bootstrap.target, probe["ACADEMY"])
-        browser["compliance_access"](reader, False)
+        browser["reader_access"](reader)
     browser["request_catalog"](applicant)
-    grant = native["ROLE_GRANT"]
     native["prepare_catalog"](ADMIN, requester, reader, applicant, member)
-    native["qualify"](ADMIN, REVIEWER, gate, reader, grant, OBSERVER,
-                      submit_in_console=lambda: browser["request_catalog"](reader, application=True))
-    browser["verify_role"](OBSERVER, grant.person, grant.target, probe["ACADEMY"])
-    browser["compliance_access"](reader, True)
+    granted = []
+    for grant in native["READER_GRANTS"]:
+        native["qualify"](ADMIN, REVIEWER, gate, reader, grant, OBSERVER,
+                          submit_in_console=lambda role=grant: browser["request_catalog"](reader, role.target_name))
+        browser["verify_role"](OBSERVER, grant.person, grant.target, probe["ACADEMY"])
+        granted.append(grant.target_name)
+        browser["reader_access"](reader, *granted)
+    native["qualify"](ADMIN, REVIEWER, gate, requester, native["TRUST"], OBSERVER)
+    browser["reader_access"](reader, native["ROLE"].target_name)
