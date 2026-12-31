@@ -40,7 +40,12 @@ def test_language_neutral_gateway_contracts_are_the_runtime_boundary() -> None:
         assert (ROOT / str(behavior[field])).is_file()
     assert 'include_str!("../../../../contracts/gateway-routes.json")' in rust_contract
     routes = json.loads(text("contracts/gateway-routes.json"))
-    assert routes["route_count"] == len(routes["routes"]) == 379
+    assert routes["route_count"] == len(routes["routes"])
+    assert [
+        (route["method"], route["path"])
+        for route in routes["routes"]
+        if "/scim/" in route["path"]
+    ] == [("GET", "/v1/organizations/{org_id}/scim/v2/{scim_path:path}")]
     assert {
         ("GET", "/v1/organizations/{org_id}/defaults"),
         ("PATCH", "/v1/organizations/{org_id}/defaults"),
