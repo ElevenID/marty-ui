@@ -22,7 +22,7 @@ Platform's two affected crates passed `cargo check --locked`.
 
 The full Application and standalone feature-regression lockfiles were refreshed
 with the repository's existing restricted private-fork credential helper on
-[the lockfile qualification branch](https://github.com/ElevenID/marty-ui/actions/runs/53036960804).
+[the lockfile qualification branch](https://github.com/ElevenID/marty-ui/actions/runs/53037347705).
 Both passed offline `cargo metadata --locked` with the exact Apalis core and
 PostgreSQL fork revisions, one MMF revision, no `mmf-workflow`, and unchanged
 private cryptographic fork revisions. The standalone probe mirrors the production
@@ -150,3 +150,7 @@ Apalis core/workflow and PostgreSQL fork branches
 production outbox pin, require backend-specific qualification, and do not
 make external handler effects exactly-once. No callback or workflow
 production cutover is performed by this retirement branch.
+
+## Final scheduler retirement
+
+[MMF #171](https://github.com/ElevenID/marty-microservices-framework/pull/171) removes the unused in-memory delivery store and its test-only claim state machine. The independent memory message transport and native backend routing remain. Platform #111 and both Application lockfiles now agree with MMF #171. Compared to the preceding qualified lockfiles, only the MMF and Platform source revisions changed. Six local messaging unit tests, five live restricted-role PostgreSQL tests, and the two Platform crate checks passed. The current Application CI requires the public release compiler seed recipe to be refreshed for the upgraded public dependencies; its compatibility gate remains unchanged.
