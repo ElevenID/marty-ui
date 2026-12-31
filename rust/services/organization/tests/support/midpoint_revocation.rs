@@ -134,8 +134,8 @@ async fn staged_revocation_is_atomic_idempotent_and_tenant_bound_when_configured
     ));
 
     let before: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM mmf_messaging.outbox_messages
-         WHERE source_service='organization' AND tenant_id=$1",
+        "SELECT count(*) FROM apalis.jobs
+         WHERE job_type='mmf.outbox/organization' AND metadata->>'tenant_id'=$1",
     )
     .bind(a.to_string())
     .fetch_one(&pool)
@@ -183,8 +183,8 @@ async fn staged_revocation_is_atomic_idempotent_and_tenant_bound_when_configured
     ));
 
     let after: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM mmf_messaging.outbox_messages
-         WHERE source_service='organization' AND tenant_id=$1",
+        "SELECT count(*) FROM apalis.jobs
+         WHERE job_type='mmf.outbox/organization' AND metadata->>'tenant_id'=$1",
     )
     .bind(a.to_string())
     .fetch_one(&pool)
