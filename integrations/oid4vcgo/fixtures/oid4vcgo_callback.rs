@@ -13,7 +13,7 @@ use marty_auth::{
     CredentialStateError, CredentialVerifiedPayload, ManagedCredentialFlowBinding,
     ManagedCredentialPrincipalResolver, PendingCredentialLogin,
 };
-use marty_flow::{deliver_due_callbacks, CallbackDeliveryConfig};
+use marty_flow::{run_callback_dispatcher, CallbackDeliveryConfig};
 
 // An age-only presentation never supplies an account identifier.
 struct NoPrincipal;
@@ -78,7 +78,7 @@ pub(super) async fn deliver(
 ) {
     let snapshot = || {
         sqlx::query_scalar::<_, Value>(
-            "SELECT to_jsonb(c) FROM flow_service.flow_callback_outbox c WHERE event_id=$1",
+            "SELECT to_jsonb(c) || jsonb_build_object(\n                'native_status', j.status, 'native_attempts', j.attempts,\n                'native_payload', convert_from(j.job, 'UTF8'))\n             FROM flow_service.flow_callback_outbox c\n             JOIN apalis.jobs j ON j.id=c.native_job_id AND j.job_type='flow.callbacks'\n             WHERE c.event_id=$1",
         )
         .bind(id)
         .fetch_one(pool)
@@ -124,47 +124,60 @@ pub(super) async fn deliver(
     });
     let app = Router::new().route(&format!("/flows/{id}"), receiver);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    assert_eq!(event["native_status"], "Pending");
+    assert_eq!(event["native_attempts"], 0);
+    assert_eq!(event["native_payload"], "null");
     let repo = PostgresFlowRepository::new(pool.clone());
-    let config = CallbackDeliveryConfig {
-        retry_base_seconds: 1,
-        ..Default::default()
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let mut worker = tokio::spawn(run_callback_dispatcher(
+        repo,
+        options.callback_destinations.clone(),
+        options.callback_secret.as_ref().unwrap().clone(),
+        CallbackDeliveryConfig {
+            // Leave time to observe the committed retry before the next claim.
+            retry_base_seconds: 5,
+            poll_milliseconds: 100,
+            batch_size: 1,
+            ..Default::default()
+        },
+        shutdown,
+    ));
+    let wait_for = |expected: &'static str| async move {
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let state = snapshot().await.unwrap();
+                if state["status"] == expected {
+                    return state;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }).await.expect("native callback did not reach expected status")
     };
-    let dispatch = || {
-        deliver_due_callbacks(
-            &repo,
-            &options.callback_destinations,
-            options.callback_secret.as_deref().unwrap(),
-            &config,
-        )
-    };
-    let first = dispatch().await.unwrap();
-    assert_eq!(
-        (
-            first.claimed,
-            first.retry_scheduled,
-            first.delivered,
-            first.dead_lettered
-        ),
-        (1, 1, 0, 0)
-    );
-    let retry = snapshot().await.unwrap();
-    assert_eq!(retry["status"], "retry");
+    let retry = wait_for("retry").await;
     assert_eq!(retry["last_error_code"], "http_503");
     assert_eq!(retry["attempt_count"], 1);
+    assert_eq!(retry["native_status"], "Failed");
+    assert_eq!(retry["native_attempts"], 1);
+    assert_eq!(retry["native_payload"], "null");
     assert!(
         retry["payload"] == event["payload"]
             && retry["destination_url"] == event["destination_url"]
     );
-    assert!(retry["lease_token"].is_null());
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let next = dispatch().await.unwrap();
-    assert_eq!((next.claimed, next.delivered), (1, 1));
-    let done = snapshot().await.unwrap();
-    assert_eq!(done["status"], "delivered");
+    let done = wait_for("delivered").await;
     assert_eq!(done["attempt_count"], 2);
+    assert_eq!(done["native_status"], "Done");
+    assert_eq!(done["native_attempts"], 2);
+    assert_eq!(done["native_payload"], "null");
     assert!(done["destination_url"] == "" && done["payload"] == json!({}));
-    assert!(done["lease_token"].is_null() && done["last_error_code"].is_null());
-    assert_eq!(dispatch().await.unwrap().claimed, 0);
+    assert!(done["last_error_code"].is_null());
+    stop.send(true).unwrap();
+    match tokio::time::timeout(std::time::Duration::from_secs(5), &mut worker).await {
+        Ok(result) => result.unwrap().unwrap(),
+        Err(_) => {
+            worker.abort();
+            panic!("native callback dispatcher failed to stop");
+        }
+    }
     assert_eq!(count.load(Ordering::SeqCst), 2);
     let nonce = &login.context.nonce;
     assert!(matches!(login.state.poll(nonce, now_ms()).await.unwrap(), CredentialLoginPoll::Failed { .. }));
