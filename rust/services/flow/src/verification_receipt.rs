@@ -10,18 +10,17 @@ use marty_oid4vp_contract::{
     FLOW_REQUEST_BINDING_DIGEST_DOMAIN, VERIFICATION_RECEIPT,
 };
 use marty_verification::flow::FlowInstanceStatus;
-use mmf_messaging::Message;
 use mmf_push::payload_digest;
 use serde_json::Value;
 
 use crate::{
     presentation_request::load_frozen_flow_presentation_request,
-    verification_submission::sha256_hex, FlowInstanceRecord, PreparedVerificationFinalization,
-    RepositoryError,
+    verification_submission::sha256_hex, CallbackEvent, FlowInstanceRecord,
+    PreparedVerificationFinalization, RepositoryError,
 };
 
 const PREPARED_INSTANCE_DOMAIN: &str = "marty.flow/prepared-verification-instance/v1";
-const PREPARED_CALLBACK_DOMAIN: &str = "marty.flow/prepared-verification-callback/v1";
+const PREPARED_CALLBACK_DOMAIN: &str = "marty.flow/prepared-verification-callback/v2";
 
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedVerificationReceipt {
@@ -256,8 +255,9 @@ impl PreparedVerificationReceipt {
         let payload = callback_payload(instance)?;
         if finalization.callback.as_ref().is_some_and(|callback| {
             callback.payload != payload
-                || callback.metadata.message_id != instance.id
-                || callback.metadata.tenant_id.as_deref() != Some(instance.organization_id.as_str())
+                || callback
+                    .validate_for(&instance.id, &instance.organization_id)
+                    .is_err()
         }) {
             return Err(invalid());
         }
@@ -319,7 +319,7 @@ impl PreparedVerificationReceipt {
     ) -> Result<
         (
             FlowInstanceRecord,
-            Option<Message>,
+            Option<CallbackEvent>,
             FlowVerificationReceiptV1,
         ),
         RepositoryError,
@@ -365,7 +365,7 @@ impl PreparedVerificationReceipt {
         let callback = finalization
             .callback
             .clone()
-            .map(|mut callback| -> Result<Message, RepositoryError> {
+            .map(|mut callback| -> Result<CallbackEvent, RepositoryError> {
                 callback.payload = callback_payload(&instance)?;
                 Ok(callback)
             })

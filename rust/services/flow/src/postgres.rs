@@ -24,7 +24,6 @@ mod public_retention;
 mod registered_verification;
 
 use marty_verification::flow::FlowInstanceStatus;
-use mmf_messaging::Message;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::{
@@ -37,9 +36,9 @@ use uuid::Uuid;
 
 use crate::repository::valid_sha256;
 use crate::{
-    checked_public_record, ApplicationEventReceipt, FlowArtifactRecord, FlowDefinitionRecord,
-    FlowInstanceRecord, FlowRecordError, PhysicalStartSnapshot, PlannedApplicationFlowRecord,
-    RepositoryError,
+    checked_public_record, ApplicationEventReceipt, CallbackEvent, FlowArtifactRecord,
+    FlowDefinitionRecord, FlowInstanceRecord, FlowRecordError, PhysicalStartSnapshot,
+    PlannedApplicationFlowRecord, RepositoryError,
 };
 
 #[derive(Clone)]
@@ -1192,7 +1191,7 @@ impl PostgresFlowRepository {
         nonce_digest: &str,
         replay_expires_at_ms: u64,
         expected: &FlowInstanceRecord,
-        callback: Option<&Message>,
+        callback: Option<&CallbackEvent>,
     ) -> Result<bool, RepositoryError> {
         if instance.result.as_ref().is_some_and(|result| {
             result
@@ -1260,7 +1259,7 @@ impl PostgresFlowRepository {
         nonce_digest: &str,
         replay_expires_at_ms: u64,
         expected: &FlowInstanceRecord,
-        callback: Option<&Message>,
+        callback: Option<&CallbackEvent>,
         receipt_preparation: Option<&crate::PreparedVerificationFinalization>,
     ) -> Result<
         Option<(
@@ -1475,61 +1474,21 @@ impl PostgresFlowRepository {
 
 async fn insert_callback(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    callback: &Message,
+    callback: &CallbackEvent,
 ) -> Result<(), RepositoryError> {
-    let destination = callback
-        .reply_to
-        .as_deref()
-        .ok_or_else(|| RepositoryError::Storage("callback destination is missing".into()))?;
-    let organization = callback
-        .metadata
-        .tenant_id
-        .as_deref()
-        .ok_or_else(|| RepositoryError::Storage("callback organization is missing".into()))?;
-    let flow_instance = callback
-        .metadata
-        .correlation_id
-        .as_deref()
-        .ok_or_else(|| RepositoryError::Storage("callback flow identity is missing".into()))?;
-    let audience = callback
-        .metadata
-        .headers
-        .get("X-MIP-Audience")
-        .ok_or_else(|| RepositoryError::Storage("callback audience is missing".into()))?;
-    let created = timestamp(callback.metadata.created_at_ms)?;
-    let next_attempt = timestamp(
-        callback
-            .metadata
-            .scheduled_at_ms
-            .unwrap_or(callback.metadata.created_at_ms),
-    )?;
-    let expires = timestamp(
-        callback
-            .metadata
-            .expires_at_ms
-            .ok_or_else(|| RepositoryError::Storage("callback expiry is missing".into()))?,
-    )?;
+    let created = timestamp(callback.created_at_ms)?;
+    let expires = timestamp(callback.expires_at_ms)?;
     // Only a random native job ID and a unit payload leave the domain table.
     // Enqueue and terminal Flow update share this same transaction.
     let job_id = apalis_core::task::task_id::TaskId::from_ulid(Uuid::new_v4().as_u128().into());
-    let max_attempts = callback
-        .max_retries
-        .checked_add(1)
-        .filter(|attempts| (1..=32).contains(attempts))
-        .ok_or_else(|| RepositoryError::Storage("invalid callback attempt limit".into()))?;
     let task = apalis_core::task::builder::TaskBuilder::new(b"null".to_vec())
         .task_id(job_id.clone())
-        .data(apalis_postgres::RunAtMillis(
-            callback
-                .metadata
-                .scheduled_at_ms
-                .unwrap_or(callback.metadata.created_at_ms),
-        ))
+        .data(apalis_postgres::RunAtMillis(callback.created_at_ms))
         .data(apalis_postgres::DeliveryOptions {
-            expires_at_ms: callback.metadata.expires_at_ms,
+            expires_at_ms: Some(callback.expires_at_ms),
             ..Default::default()
         })
-        .max_attempts(max_attempts as usize)
+        .max_attempts(callback.max_attempts as usize)
         .build();
     apalis_postgres::queries::push_tasks(
         &mut **transaction,
@@ -1545,14 +1504,14 @@ async fn insert_callback(
           next_attempt_at, created_at, expires_at, native_job_id) \
          VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',0,$8,$9,$10,$11)",
     )
-    .bind(&callback.metadata.message_id)
-    .bind(flow_instance)
-    .bind(organization)
-    .bind(destination)
-    .bind(audience)
-    .bind(&callback.message_type)
+    .bind(&callback.event_id)
+    .bind(&callback.flow_instance_id)
+    .bind(&callback.organization_id)
+    .bind(&callback.destination_url)
+    .bind(&callback.audience)
+    .bind(&callback.event_type)
     .bind(&callback.payload)
-    .bind(next_attempt)
+    .bind(created)
     .bind(created)
     .bind(expires)
     .bind(job_id.to_string())
@@ -1564,19 +1523,10 @@ async fn insert_callback(
 
 fn validate_callback(
     instance: &FlowInstanceRecord,
-    callback: Option<&Message>,
+    callback: Option<&CallbackEvent>,
 ) -> Result<(), RepositoryError> {
-    if let Some(message) = callback {
-        checked_public_record(&message.payload)?;
-    }
-    if callback.is_some_and(|message| {
-        message.metadata.message_id != instance.id
-            || message.metadata.correlation_id.as_deref() != Some(instance.id.as_str())
-            || message.metadata.tenant_id.as_deref() != Some(instance.organization_id.as_str())
-    }) {
-        return Err(RepositoryError::Storage(
-            "callback identity does not match terminal flow".into(),
-        ));
+    if let Some(callback) = callback {
+        callback.validate_for(&instance.id, &instance.organization_id)?;
     }
     Ok(())
 }

@@ -37,7 +37,6 @@ marty-verification.workspace = true
 p256.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
-mmf-messaging.workspace = true
 mmf-core.workspace = true
 mmf-platform.workspace = true
 mmf-push.workspace = true
