@@ -28,7 +28,7 @@ const auth = {
 
 function ScopeControls() {
   const { setActiveOrgId } = useConsole();
-  return <button onClick={() => setActiveOrgId('org-b', null, { navigate: false })}>Switch organization</button>;
+  return <button onClick={() => setActiveOrgId('org-b', { navigate: false })}>Switch organization</button>;
 }
 function App({ account = 'user-a', controls = false }: { account?: string; controls?: boolean }) {
   return <AuthContext.Provider value={{ ...auth, user: { ...auth.user, user_id: account, sub: account } } as any}>
