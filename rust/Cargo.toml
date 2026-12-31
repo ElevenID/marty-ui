@@ -9,16 +9,16 @@ repository = "https://github.com/ElevenID/marty-ui"
 rust-version = "1.95"
 
 [workspace.dependencies]
-marty-selfhost-bundle = { git = "https://github.com/ElevenID/platform", rev = "04b186dd4e1dcf62a8b8db4966cfdec9b2a6e73a" }
+marty-selfhost-bundle = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
 ring = "0.17.14"
 ssi-jwk = { version = "0.4", default-features = false, features = ["ed25519", "secp256r1", "secp384r1", "ring"] }
 ssi-jws = { version = "0.5", default-features = false, features = ["ed25519", "secp256r1", "secp384r1", "ring"] }
-marty-acme-client = { git = "https://github.com/ElevenID/platform", rev = "04b186dd4e1dcf62a8b8db4966cfdec9b2a6e73a" }
-marty-openbao-http = { git = "https://github.com/ElevenID/platform", rev = "04b186dd4e1dcf62a8b8db4966cfdec9b2a6e73a" }
-marty-managed-key-reference = { git = "https://github.com/ElevenID/platform", rev = "04b186dd4e1dcf62a8b8db4966cfdec9b2a6e73a" }
-marty-selfhost-identity = { git = "https://github.com/ElevenID/platform", rev = "04b186dd4e1dcf62a8b8db4966cfdec9b2a6e73a" }
-marty-passport-tenant-config = { git = "https://github.com/ElevenID/platform", rev = "04b186dd4e1dcf62a8b8db4966cfdec9b2a6e73a" }
-marty-signing-grant-config = { git = "https://github.com/ElevenID/platform", rev = "04b186dd4e1dcf62a8b8db4966cfdec9b2a6e73a" }
+marty-acme-client = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
+marty-openbao-http = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
+marty-managed-key-reference = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
+marty-selfhost-identity = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
+marty-passport-tenant-config = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
+marty-signing-grant-config = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
 webpki-roots = "1.0.10"
 marty-claim-collection = { path = "crates/claim-collection" }
 aes-gcm = "0.10"
