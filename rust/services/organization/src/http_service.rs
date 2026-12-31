@@ -14,7 +14,6 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use time::OffsetDateTime;
-use url::Url;
 use uuid::Uuid;
 
 use crate::{
@@ -22,8 +21,7 @@ use crate::{
     CreateApiKeyCommand, CreateOrganizationCommand, ForwardedPrincipal, HttpTrustError,
     JoinMechanism, Member, MemberStatus, Organization, OrganizationApplication,
     OrganizationApplicationError, OrganizationAuthorizationContext, OrganizationType,
-    RevokeApiKeyCommand, UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch,
-    UpdateOrganizationCommand, UpdateOrganizationPatch, ViewMode,
+    RevokeApiKeyCommand, UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, ViewMode,
 };
 
 pub const CORE_ORGANIZATION_HTTP_ROUTES: &[&str] = &[
@@ -35,7 +33,6 @@ pub const CORE_ORGANIZATION_HTTP_ROUTES: &[&str] = &[
     "POST /v1/organizations",
     "GET /v1/organizations/mine",
     "GET /v1/organizations/{org_id}",
-    "PATCH /v1/organizations/{org_id}",
     "GET /v1/organizations/{org_id}/defaults",
     "PATCH /v1/organizations/{org_id}/defaults",
     "GET /v1/organizations/{org_id}/environment",
@@ -64,10 +61,7 @@ pub fn organization_core_router(state: OrganizationHttpState) -> Router {
             get(list_organizations).post(create_organization),
         )
         .route("/v1/organizations/mine", get(my_organizations))
-        .route(
-            "/v1/organizations/{organization_id}",
-            get(get_organization).patch(update_organization),
-        )
+        .route("/v1/organizations/{organization_id}", get(get_organization))
         .route(
             "/v1/organizations/{organization_id}/defaults",
             get(get_organization_defaults).patch(update_organization_defaults),
@@ -407,26 +401,6 @@ async fn get_organization(
     Ok(Json(state.organization_response(&organization, None)))
 }
 
-async fn update_organization(
-    State(state): State<OrganizationHttpState>,
-    headers: HeaderMap,
-    Path(organization_id): Path<Uuid>,
-    Json(input): Json<Value>,
-) -> Result<Json<OrganizationResponse>, OrganizationHttpError> {
-    authorize_action(&state, &headers, organization_id, "organization:edit").await?;
-    let patch = parse_update_patch(input)?;
-    let result = state
-        .application
-        .update_organization(UpdateOrganizationCommand {
-            organization_id,
-            patch,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok(Json(state.organization_response(&result.value, None)))
-}
-
 async fn get_organization_lifecycle(
     State(state): State<OrganizationHttpState>,
     headers: HeaderMap,
@@ -482,19 +456,10 @@ async fn update_organization_defaults(
     let settings = parse_defaults_patch(input)?;
     let result = state
         .application
-        .update_organization(UpdateOrganizationCommand {
-            organization_id,
-            patch: UpdateOrganizationPatch {
-                // Merge only supplied keys while holding the existing row lock.
-                // Null clears a key; omitted defaults and private settings survive.
-                settings: Some(settings),
-                ..UpdateOrganizationPatch::default()
-            },
-            now: OffsetDateTime::now_utc(),
-        })
+        .update_organization_settings(organization_id, settings, OffsetDateTime::now_utc())
         .await
         .map_err(application_error)?;
-    Ok(Json(defaults_response(&result.value)))
+    Ok(Json(defaults_response(&result)))
 }
 
 async fn update_organization_environment(
@@ -507,20 +472,14 @@ async fn update_organization_environment(
     let environment = normalize_environment(&input.environment).ok_or_else(invalid_request)?;
     let result = state
         .application
-        .update_organization(UpdateOrganizationCommand {
+        .update_organization_settings(
             organization_id,
-            patch: UpdateOrganizationPatch {
-                settings: Some(Map::from_iter([(
-                    "environment".into(),
-                    Value::String(environment.into()),
-                )])),
-                ..UpdateOrganizationPatch::default()
-            },
-            now: OffsetDateTime::now_utc(),
-        })
+            Map::from_iter([("environment".into(), Value::String(environment.into()))]),
+            OffsetDateTime::now_utc(),
+        )
         .await
         .map_err(application_error)?;
-    Ok(Json(environment_response(&result.value)))
+    Ok(Json(environment_response(&result)))
 }
 
 async fn update_internal_organization_settings(
@@ -532,18 +491,15 @@ async fn update_internal_organization_settings(
     authenticate_service(&state, &headers)?;
     let result = state
         .application
-        .update_organization(UpdateOrganizationCommand {
+        .update_organization_settings(
             organization_id,
-            patch: UpdateOrganizationPatch {
-                settings: Some(input.settings_patch),
-                ..UpdateOrganizationPatch::default()
-            },
-            now: OffsetDateTime::now_utc(),
-        })
+            input.settings_patch,
+            OffsetDateTime::now_utc(),
+        )
         .await
         .map_err(application_error)?;
     Ok(Json(json!({
-        "organization_id": result.value.id,
+        "organization_id": result.id,
         "updated": true
     })))
 }
@@ -824,132 +780,6 @@ fn validate_create_request(input: &CreateOrganizationRequest) -> Result<(), Orga
     Ok(())
 }
 
-fn parse_update_patch(input: Value) -> Result<UpdateOrganizationPatch, OrganizationHttpError> {
-    let object = strict_object(
-        input,
-        &[
-            "name",
-            "display_name",
-            "org_type",
-            "description",
-            "contact_email",
-            "contact_phone",
-            "website",
-            "visibility",
-            "join_mechanism",
-            "requires_approval",
-        ],
-    )?;
-    if object.is_empty() {
-        return Err(invalid_request());
-    }
-    let text = |name: &str| -> Result<Option<String>, OrganizationHttpError> {
-        object
-            .get(name)
-            .map(|value| {
-                value
-                    .as_str()
-                    .filter(|value| !value.trim().is_empty())
-                    .map(str::to_owned)
-                    .ok_or_else(invalid_request)
-            })
-            .transpose()
-    };
-    let nullable = |name: &str| -> Result<Option<Option<String>>, OrganizationHttpError> {
-        object
-            .get(name)
-            .map(|value| {
-                if value.is_null() {
-                    Ok(None)
-                } else {
-                    value
-                        .as_str()
-                        .map(str::to_owned)
-                        .map(Some)
-                        .ok_or_else(invalid_request)
-                }
-            })
-            .transpose()
-    };
-    let name = text("name")?;
-    if name
-        .as_ref()
-        .is_some_and(|value| value.len() > 64 || value.len() < 2)
-    {
-        return Err(invalid_request());
-    }
-    let display_name = text("display_name")?;
-    if display_name.as_ref().is_some_and(|value| value.len() > 128) {
-        return Err(invalid_request());
-    }
-    let org_type = text("org_type")?
-        .as_deref()
-        .map(str::parse::<OrganizationType>)
-        .transpose()
-        .map_err(|_| invalid_request())?;
-    let description = nullable("description")?;
-    if description
-        .as_ref()
-        .and_then(Option::as_ref)
-        .is_some_and(|value| value.len() > 1_024)
-    {
-        return Err(invalid_request());
-    }
-    let contact_email = nullable("contact_email")?;
-    if contact_email
-        .as_ref()
-        .and_then(Option::as_deref)
-        .is_some_and(|value| !valid_email(value))
-    {
-        return Err(invalid_request());
-    }
-    let contact_phone = nullable("contact_phone")?;
-    if contact_phone
-        .as_ref()
-        .and_then(Option::as_ref)
-        .is_some_and(|value| value.len() > 50)
-    {
-        return Err(invalid_request());
-    }
-    let website = nullable("website")?;
-    if website
-        .as_ref()
-        .and_then(Option::as_deref)
-        .is_some_and(|value| !valid_http_url(value))
-    {
-        return Err(invalid_request());
-    }
-    let visibility = text("visibility")?;
-    if visibility
-        .as_deref()
-        .is_some_and(|value| !matches!(value, "PUBLIC" | "PRIVATE"))
-    {
-        return Err(invalid_request());
-    }
-    let join_mechanism = text("join_mechanism")?
-        .as_deref()
-        .map(str::parse::<JoinMechanism>)
-        .transpose()
-        .map_err(|_| invalid_request())?;
-    let requires_approval = object
-        .get("requires_approval")
-        .map(|value| value.as_bool().ok_or_else(invalid_request))
-        .transpose()?;
-    Ok(UpdateOrganizationPatch {
-        name,
-        display_name,
-        org_type,
-        description,
-        contact_email,
-        contact_phone,
-        website,
-        visibility,
-        join_mechanism,
-        requires_approval,
-        settings: None,
-    })
-}
-
 fn parse_defaults_patch(input: Value) -> Result<Map<String, Value>, OrganizationHttpError> {
     let object = strict_object(input, organization_defaults::FIELDS)?;
     if object.is_empty()
@@ -1213,15 +1043,6 @@ fn valid_email(value: &str) -> bool {
             .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
 }
 
-fn valid_http_url(value: &str) -> bool {
-    Url::parse(value).is_ok_and(|url| {
-        matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-    })
-}
-
 fn limit(query: &PaginationQuery, maximum: u32) -> u32 {
     query.limit.unwrap_or(100).min(maximum)
 }
@@ -1429,16 +1250,12 @@ mod tests {
             json!({"default_template_id":"template-1"}),
             json!({"default_policy_id":null}),
         ] {
-            organization = crate::application::plan_organization_update(
-                &organization,
-                UpdateOrganizationPatch {
-                    settings: Some(parse_defaults_patch(patch).unwrap()),
-                    ..UpdateOrganizationPatch::default()
-                },
+            crate::application::merge_organization_settings(
+                &mut organization,
+                parse_defaults_patch(patch).unwrap(),
                 now,
             )
-            .unwrap()
-            .0;
+            .unwrap();
         }
         assert_eq!(organization.settings["environment"], "staging");
         assert_eq!(organization.settings["pilot_retention_days"], 30);
@@ -1467,24 +1284,6 @@ mod tests {
         ] {
             assert!(parse_defaults_patch(invalid).is_err());
         }
-    }
-
-    #[test]
-    fn strict_update_parsing_preserves_omit_clear_and_replace() {
-        let patch = parse_update_patch(json!({
-            "display_name": "Updated",
-            "description": null,
-            "website": "https://example.com",
-            "requires_approval": true
-        }))
-        .unwrap();
-        assert_eq!(patch.display_name.as_deref(), Some("Updated"));
-        assert_eq!(patch.description, Some(None));
-        assert_eq!(patch.contact_email, None);
-        assert_eq!(patch.website, Some(Some("https://example.com".into())));
-        assert_eq!(patch.requires_approval, Some(true));
-        assert!(parse_update_patch(json!({})).is_err());
-        assert!(parse_update_patch(json!({"private": true})).is_err());
     }
 
     #[test]

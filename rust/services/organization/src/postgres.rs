@@ -44,7 +44,9 @@ impl PostgresOrganizationStore {
         organization: &Organization,
     ) -> Result<(), RepositoryError> {
         let mut connection = self.pool.acquire().await?;
-        save_organization_on(&mut connection, organization).await
+        save_organization_on(&mut connection, organization, true)
+            .await
+            .map(|_| ())
     }
 
     pub async fn save_organization_in_transaction(
@@ -52,7 +54,9 @@ impl PostgresOrganizationStore {
         transaction: &mut Transaction<'_, Postgres>,
         organization: &Organization,
     ) -> Result<(), RepositoryError> {
-        save_organization_on(&mut *transaction, organization).await
+        save_organization_on(&mut *transaction, organization, true)
+            .await
+            .map(|_| ())
     }
 
     pub async fn organization_by_id(
@@ -1124,14 +1128,15 @@ async fn save_policy_set_on(
     Ok(())
 }
 
-async fn save_organization_on(
+pub(crate) async fn save_organization_on(
     connection: &mut PgConnection,
     organization: &Organization,
-) -> Result<(), RepositoryError> {
+    allow_update: bool,
+) -> Result<bool, RepositoryError> {
     if marty_key_material_policy::contains_private_key_map(&organization.settings) {
         return Err(RepositoryError::PrivateKeyMaterial);
     }
-    sqlx::query(
+    let result = sqlx::query(
         "INSERT INTO organization_service.organizations (
             id,name,display_name,description,status,owner_id,slug,org_type,
             contact_email,contact_phone,website,settings,plan,plan_expires_at,
@@ -1146,7 +1151,7 @@ async fn save_organization_on(
             plan_expires_at=EXCLUDED.plan_expires_at,
             join_mechanism=EXCLUDED.join_mechanism,
             requires_approval=EXCLUDED.requires_approval,
-            is_discoverable=EXCLUDED.is_discoverable,updated_at=EXCLUDED.updated_at",
+            is_discoverable=EXCLUDED.is_discoverable,updated_at=EXCLUDED.updated_at WHERE $20",
     )
     .bind(organization.id)
     .bind(&organization.name)
@@ -1167,9 +1172,10 @@ async fn save_organization_on(
     .bind(organization.is_discoverable)
     .bind(organization.created_at)
     .bind(organization.updated_at)
+    .bind(allow_update)
     .execute(connection)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 async fn save_member_on(

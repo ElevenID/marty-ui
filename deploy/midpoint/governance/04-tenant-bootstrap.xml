@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      oid="b5d89432-0ac7-45a5-9977-1d761ccf1010">
+    <name>marty-tenant-bootstrap</name>
+    <displayName>Approve Marty tenant creation</displayName>
+    <description>One reviewed owner in one organization. Remove after creation.</description>
+</role>

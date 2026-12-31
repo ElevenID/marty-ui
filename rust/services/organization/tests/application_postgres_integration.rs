@@ -6,8 +6,8 @@ use marty_organization::{
     CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand, DeleteRoleCommand,
     JoinMechanism, OrganizationApplication, OrganizationApplicationError, OrganizationCache,
     OrganizationType, PolicySetStatus, PolicySetType, RemoveMemberCommand, RevokeApiKeyCommand,
-    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdateOrganizationCommand,
-    UpdateOrganizationPatch, UpdatePolicySetCommand, UpdatePolicySetPatch, ViewMode,
+    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdatePolicySetCommand,
+    UpdatePolicySetPatch, ViewMode,
 };
 use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator};
@@ -117,21 +117,15 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
     );
 
     let updated = application
-        .update_organization(UpdateOrganizationCommand {
+        .update_organization_settings(
             organization_id,
-            patch: UpdateOrganizationPatch {
-                description: Some(None),
-                visibility: Some("PUBLIC".into()),
-                join_mechanism: Some(JoinMechanism::Open),
-                ..UpdateOrganizationPatch::default()
-            },
-            now: OffsetDateTime::now_utc(),
-        })
+            serde_json::Map::from_iter([("environment".into(), serde_json::json!("staging"))]),
+            OffsetDateTime::now_utc(),
+        )
         .await
-        .expect("transactional update must pass");
-    assert!(updated.warnings.is_empty());
-    assert_eq!(updated.value.description, None);
-    assert!(updated.value.is_discoverable);
+        .expect("transactional settings update");
+    assert_eq!(updated.settings["environment"], "staging");
+    assert_eq!(updated.owner_id, owner.user_id);
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM organization_service.audit_events WHERE organization_id=$1",

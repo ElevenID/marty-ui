@@ -85,6 +85,34 @@ def compliance_access(credentials, allowed):
             raise SystemExit("FAIL: native console " + stage) from None
 
 
+def verify_role(observer, person, oid, org):
+    shared = probe["get_object"](observer, "users", person, "user")
+    refs = probe["one_or_many"]
+    role = probe["get_object"](observer, "roles", oid, "role")
+    tenant = probe["get_object"](observer, "orgs", org, "org")
+    for obj in (shared, role, tenant):
+        probe["check"](obj.get("version") and obj.get("activation", {}).get("effectiveStatus") == "enabled",
+                       "observer missing object version or enabled status")
+    if org == probe["ACADEMY"]:
+        name = tenant.get("name")
+        probe["check"]((name.get("orig") if isinstance(name, dict) else name) == "marty-lab-academy",
+                       "technical organization name missing")
+
+    def ordinary(ref, kind):
+        return (ref.get("type") in (kind, "c:" + kind)
+                and ref.get("relation") in (None, "org:default", "default"))
+
+    owners = refs(role["parentOrgRef"])
+    probe["check"](len(owners) == 1 and owners[0]["oid"] == org and ordinary(owners[0], "OrgType"),
+                   "role must belong to one exact organization")
+    for target, kind in ((org, "OrgType"), (oid, "RoleType")):
+        assignments = [a for a in refs(shared["assignment"]) if a["targetRef"]["oid"] == target]
+        effective = [r for r in refs(shared["roleMembershipRef"]) if r["oid"] == target]
+        probe["check"](len(assignments) == len(effective) == 1 and assignments[0]["@id"] > 0
+                       and ordinary(assignments[0]["targetRef"], kind) and ordinary(effective[0], kind),
+                       "observer missing an ordinary direct and effective " + kind)
+
+
 def qualify(credentials, observer, admin):
     # A shared user must be visible without revealing the other tenant's links.
     for collection, oid, key in (("users", PREFIX + "5", "user"),
@@ -98,28 +126,9 @@ def qualify(credentials, observer, admin):
             archetypes = probe["one_or_many"](obj.get("archetypeRef", []))
             probe["check"]([r["oid"] for r in archetypes] == [PREFIX + "6"], "agent archetype mismatch")
         probe["check"](set(obj) <= allowed, "tenant reader received private lifecycle fields")
-    shared = probe["get_object"](observer, "users", PREFIX + "5", "user")
     refs = probe["one_or_many"]
     for index, org in (("2", probe["ACADEMY"]), ("3", probe["WORKFORCE"])):
-        oid = PREFIX + index
-        role = probe["get_object"](observer, "roles", oid, "role")
-        tenant = probe["get_object"](observer, "orgs", org, "org")
-        for obj in (shared, role, tenant):
-            probe["check"](obj.get("version") and obj.get("activation", {}).get("effectiveStatus") == "enabled",
-                           "observer missing object version or enabled status")
-        def ordinary(ref, kind):
-            return (ref.get("type") in (kind, "c:" + kind)
-                    and ref.get("relation") in (None, "org:default", "default"))
-
-        owners = refs(role["parentOrgRef"])
-        probe["check"](len(owners) == 1 and owners[0]["oid"] == org and ordinary(owners[0], "OrgType"),
-                       "role must belong to one exact organization")
-        for target, kind in ((org, "OrgType"), (oid, "RoleType")):
-            assignments = [a for a in refs(shared["assignment"]) if a["targetRef"]["oid"] == target]
-            effective = [r for r in refs(shared["roleMembershipRef"]) if r["oid"] == target]
-            probe["check"](len(assignments) == len(effective) == 1 and assignments[0]["@id"] > 0
-                           and ordinary(assignments[0]["targetRef"], kind) and ordinary(effective[0], kind),
-                           "observer missing an ordinary direct and effective " + kind)
+        verify_role(observer, PREFIX + "5", PREFIX + index, org)
     print("PASS: two native roles, distinct tenant ownership and effective assignments")
     probe["denied"](credentials, "users/" + probe["EXCLUSIVE"])
     probe["denied"](credentials, "roles/" + PREFIX + "3")

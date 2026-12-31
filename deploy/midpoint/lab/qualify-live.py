@@ -66,12 +66,12 @@ if __name__ == "__main__":
     gate = ("marty-lab-fence-approver", os.environ["MIDPOINT_LAB_GATE_PASSWORD"])
     requester = ("marty-lab-org-removal-requester", os.environ["MIDPOINT_LAB_REQUESTER_PASSWORD"])
     invitee = ("marty-lab-invitee", "Aa1!" + secrets.token_hex(24))
-    import_fixtures("../governance", 4)
-    # The reusable reader has no tenant or grants. Bind it to Academy only
-    # in this disposable repository, before granting it to any user.
-    status, _ = probe["request"](*ADMIN, "roles/" + native["ROLE"].target,
-                                native["assignment_change"](probe["ACADEMY"]))
-    probe["check"](status == 204, f"reader organization assignment HTTP {status}")
+    import_fixtures("../governance", 5)
+    bootstrap = native["BOOTSTRAP"]
+    for scope in (native["ROLE"], bootstrap):
+        status, _ = probe["request"](*ADMIN, "roles/" + scope.target,
+                                     native["assignment_change"](probe["ACADEMY"]))
+        probe["check"](status == 204, f"{scope.target_name} organization assignment HTTP {status}")
     import_fixtures("approval-fixtures", 8, dict([gate, requester, invitee]))
     member, applicant = enrollment["register"](ADMIN, native)
     membership = native["AssignmentChange"](member, native["ORG"], native["OTHER"], "OrgType",
@@ -95,7 +95,9 @@ if __name__ == "__main__":
     import_fixtures("console-fixtures", 5, dict([console, reader]))
     browser = runpy.run_path(str(LAB / "check-native-console.py"))
     browser["qualify"](console, OBSERVER, ADMIN)
-    for scope in (native["ROLE"], native["ROLE_GRANT"]):
+    for scope in (native["ROLE"], bootstrap, bootstrap._replace(operation="delete"), native["ROLE_GRANT"]):
         native["qualify"](ADMIN, REVIEWER, gate, requester, scope, OBSERVER)
-        browser["compliance_access"](reader, scope.operation == "add")
+        if scope == bootstrap:
+            browser["verify_role"](OBSERVER, bootstrap.person, bootstrap.target, probe["ACADEMY"])
+        browser["compliance_access"](reader, scope == native["ROLE_GRANT"])
     browser["request_catalog"](applicant)

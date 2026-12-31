@@ -1,6 +1,6 @@
 # Native governance objects for development
 
-Import these four XML files in numeric order into an isolated midPoint
+Import these five XML files in numeric order into an isolated midPoint
 4.11.2 repository. Check the fixed OIDs for collisions first. Create new
 objects, never overwrite existing grants. The [live lab](../lab/) imports
 these same files before adding its disposable assignments. The reusable
@@ -12,6 +12,17 @@ objects contain no users, tenant bindings, credentials or approval bypass.
 | Organization reader | Read-only Users, Roles and Marty agents views and scoped REST reads | Assign to reviewed managers. Scope follows direct descendants of organizations they manage. Check other assigned roles for additional access. |
 | Compliance Profile Reader | A fixed menu entry for the existing Marty inventory | Set the trusted origin, assign the role to one organization and bind that role's OID to the matching Marty permission as described below. |
 | Self service | Own profile, own language preference and the Request access wizard for ordinary organization membership | Configure the permitted request targets and approval policy separately. The role alone cannot assign a membership. |
+| Tenant bootstrap | A dedicated role with no midPoint permissions | Scope to one organization and review grants through a separate approver. |
+
+## Configure one bootstrap role per organization
+
+Give each tenant a unique OID and name. Assign the role to just that
+organization. Require a native approval work item for the exact person's
+grant. Restrict requesters and approvers independently. Do not allow
+self-approval, indirect grants or automatic inducement. The empty role
+alone installs no policy. Check that pending and rejected decisions leave
+the grant absent. Follow [restricted tenant bootstrap](../../../docs/architecture/midpoint-integration.md#restricted-tenant-bootstrap)
+to bind the approved owner, then withdraw this temporary grant.
 
 ## Configure one reader role per organization
 

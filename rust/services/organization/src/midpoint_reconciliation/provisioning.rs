@@ -98,23 +98,7 @@ impl MidpointProvisioning<'_> {
             .ok_or(Error::ActionNotAuthorized)?;
         // Require the committed tenant and object reservations before HTTP.
         // All three mappings are immutable, including across cold starts.
-        let pinned: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM organization_service.midpoint_directory_bindings d
-             JOIN organization_service.midpoint_object_mappings o
-               ON o.instance_id=d.instance_id AND o.organization_id=d.organization_id
-             JOIN organization_service.midpoint_object_mappings p ON p.instance_id=d.instance_id
-             WHERE d.instance_id=$1 AND d.organization_id=$2 AND o.remote_oid=$3
-               AND p.principal_id=$4 AND p.remote_oid=$5)",
-        )
-        .bind(m.instance_id)
-        .bind(m.organization_id)
-        .bind(m.remote_org)
-        .bind(m.principal_id)
-        .bind(m.remote_person)
-        .fetch_one(store.pool())
-        .await
-        .map_err(RepositoryError::from)?;
-        if !pinned {
+        if !m.is_pinned(store.pool()).await? {
             return Err(Error::ActionNotAuthorized);
         }
         let principal = m.principal_id.to_string();

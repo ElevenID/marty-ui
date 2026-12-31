@@ -61,10 +61,9 @@ pub use api_keys::{
     RevokeApiKeyCommand, MIP_API_KEY_SCOPES,
 };
 pub use application::{
-    plan_organization_creation, plan_organization_update, ApplicationWarning,
+    merge_organization_settings, plan_organization_creation, ApplicationWarning,
     ApplicationWarningCode, CreateOrganizationCommand, MutationResult, OrganizationApplication,
     OrganizationApplicationError, OrganizationCreationPlan, RemoveMemberCommand,
-    UpdateOrganizationCommand, UpdateOrganizationPatch,
 };
 pub use audit::{
     normalize_audit_query, normalize_pagination, start_from_time_range, AuditEventPage,

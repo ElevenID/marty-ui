@@ -39,10 +39,10 @@ Administrators create and edit the organization in midPoint. Creating an
 [restricted bootstrap](#restricted-tenant-bootstrap) to bind the technical
 tenant and its independently authenticated owner.
 The HTTP creation switch `ORGANIZATION_CREATION_ENABLED` defaults to false.
-Limit explicit enablement to technical provisioning. The setting cannot
-restore the former UI. For enrolled tenants, the Organization application
-rejects profile and admission edits, including mixed settings patches.
-Marty retains resource defaults and execution environment settings.
+Limit explicit enablement to technical provisioning. A configured midPoint
+directory also requires an approved owner binding. The general organization
+profile PATCH route is retired for all tenants. Marty retains resource
+defaults and execution environment settings.
 
 People use native profile self-service. The local account page shows
 provider-supplied details and Marty references and keeps passkey enrollment.
@@ -123,10 +123,10 @@ or midPoint username is used as a Marty identity binding.
 
 ## Organization service pilot
 
-Sixteen legacy Organization HTTP routes have been retired across all tenants.
+Seventeen legacy Organization HTTP routes have been retired across all tenants.
 Use midPoint to invite or remove members and to manage roles and role
 assignments. The gateway and Organization service no longer serve the
-team snapshot, local discovery and joins, invitations, direct member
+profile writer, team snapshot, local discovery and joins, invitations, direct member
 writes, pending membership decisions or role writes. Stop older writers
 before migration 0018. It permanently drops join codes. Reissue outstanding
 invitations in midPoint. Existing inactive members stay inactive and audit
@@ -161,30 +161,47 @@ can receive new local authorization from native decisions.
 
 ### Restricted tenant bootstrap
 
-For a new development tenant only, use an isolated installation with traffic
-restricted to the approved owner. The creation switch enables creation for
-signed-in users who can reach the service. It does not identify the owner
-in advance or authorize an administrator to impersonate anyone.
+In development or test, preselect one new tenant and one independently
+authenticated Marty owner. Keep the service isolated. Stop replicas before
+changing the private directory file. Enabling the creation switch **without**
+a directory still allows standalone creation by any signed-in user who can
+reach the endpoint. Never use that mode for a midPoint tenant.
 
-1. Create the organization in midPoint. Check its OID, status, approved
-   administrator and ordinary membership in the intended repository.
-   Verify the owner's Marty principal separately through the managed login.
-2. Temporarily enable `ORGANIZATION_CREATION_ENABLED` for the isolated
-   Organization service. As the reviewed owner, use the existing authenticated
-   Gateway `POST /v1/organizations` with a technical name, display name,
-   `PRIVATE` visibility and `invite` join mechanism. Supply no owner ID.
-   Match the response's `owner_id` to the signed-in principal and verify
-   `membership.is_owner`. On a lost response, inspect `GET /v1/organizations/mine`
-   before retrying. Never correlate accounts by display name or email.
-3. Close the creation window even if the request failed. Stop the service
-   replicas and set the switch back to false. Using the new organization ID
-   and its authorized member readback, review the principal and member UUIDs
-   against the intended midPoint OIDs. Follow directory enrollment below.
-   Stage custom roles before enrollment. A system role cannot be mapped.
-4. Verify `midpoint_managed` and owner access after restart. Exercise an
-   ordinary user's grant, denial in a different tenant and revocation before
-   allowing other users into this test installation. Keep unverified pairs
-   out of the bindings file.
+1. In midPoint create the organization with a Gateway-compatible technical
+   name. Assign a separate [bootstrap role](../../deploy/midpoint/governance/)
+   to just this organization. Configure native approval for direct grants to
+   the reviewed person. Give the requester no direct assignment bypass.
+   Check a rejection first. Record OIDs through administrative review,
+   separately from proof of the signed-in Marty principal.
+2. Reserve a fresh Marty organization UUID in `organization_ids`. Add a
+   top-level `bootstrap` object to `MARTY_MIDPOINT_DIRECTORY_FILE`. Supply
+   `organization_id`, the canonical v4 `principal_id`, and midPoint OIDs
+   `remote_org`, `remote_person` and `remote_role` from the selected instance.
+   Do not map this role to a Marty permission. Omit regular bindings for
+   this new tenant. Startup does not allocate the tenant or its first pin.
+3. Temporarily enable `ORGANIZATION_CREATION_ENABLED`. As the reviewed
+   owner, submit the existing authenticated Gateway
+   `POST /v1/organizations` with only `name` and `display_name`, both set
+   to the exact native technical name. Private, invite-only defaults apply.
+   Leave the descriptive profile in midPoint. Never send owner IDs or OIDs.
+4. The read-only observer checks the active organization, active person,
+   ordinary direct and effective membership, and the same kind of grant for
+   the dedicated active role. Its only parent must be this organization.
+   A second read must agree. Approval policy enforcement belongs to midPoint.
+   The service consumes the effective assignment and cannot distinguish an
+   administrator's direct grant from a completed work item. Remote reads
+   and the local commit are separate operations.
+5. The tenant, owner, reviewed mappings, directory pin, audit event and
+   outbox message commit together. An exact retry with a still-valid grant
+   returns the active tenant without reassigning ownership or emitting
+   another event. Confirm `midpoint_managed`, `owner_id` and
+   `membership.is_owner` or inspect `GET /v1/organizations/mine`.
+6. Close the window even after failure. On success remove the temporary
+   role assignment, disable creation, remove `bootstrap` and keep the
+   organization in `organization_ids` across restarts. The local primary
+   owner remains responsible for Marty operations. Removing a bootstrap
+   grant blocks another bootstrap request and never transfers ownership.
+   Qualify regular user access and revocation separately before rollout.
 
 ### Directory enrollment
 
@@ -221,7 +238,7 @@ entry repeats the selected instance and organization IDs.
 | `roles` | `instance_id`, `organization_id`, `role_id`, `remote_role` |
 
 At startup the service imports membership pairs first, then custom roles,
-then pins the selected organizations under the same database lock. A
+then pins the existing organizations under the same database lock. A
 conflicting OID, missing `memberships` row in Marty, system role or different instance
 aborts the entire transaction. An exact repeat is safe. Removing input rows
 never releases a retained binding. Review remote OIDs before the first run.
@@ -259,8 +276,9 @@ responses. An unverified active member is excluded from directory results
 and denied membership authorization. Unavailable dependencies return errors.
 Unenrolled tenants retain their existing membership directory for reads.
 
-Migration 0017 records the selected organization and instance pairs at
-service startup, under the schema migration lock. Each must reference a
+Migration 0017 stores the selected organization and instance pairs.
+Existing tenants are pinned at startup under the schema migration lock.
+New tenants are pinned in the owner creation transaction. Each must reference a
 reviewed organization mapping. Shadow mappings alone never enroll anyone.
 Restarting with the same scope or adding mapped tenants is supported.
 A missing file, omitted tenant or changed instance after enrollment stops
@@ -450,9 +468,10 @@ privileged script or new proxy is required by this pilot.
 
 ## Replacement order
 
-1. Qualify the restricted bootstrap, native discovery, access request and
-   invitation journey with a real managed provider and tenant administrator.
-   Automate allocation only with reviewed owner proof and idempotent creation.
+1. Exercise native discovery, access requests, invitations and approved
+   bootstrap through a real managed login and the Gateway. Qualify Keycloak
+   and Supabase separately. Test lost responses and grant withdrawal with
+   a tenant administrator before expanding the development pilot.
 2. Move workforce application access and provisioning clients to native
    assignments, work items and resource connectors. Retire the remaining
    admission metadata once bootstrap and read clients no longer need it.

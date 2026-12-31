@@ -21,34 +21,6 @@
       "required_permission_keys": ["application:manage-ownership", "external-observation:manage", "audit:ingest", "mdoc-certificate:issue-iaca", "mdoc-certificate:issue", "agent-identity:enroll", "delegation-grant:create", "delegation-grant:suspend", "delegation-grant:reinstate", "delegation-grant:revoke"]
     }
   },
-  "update": {
-    "fields_set": [
-      "name",
-      "description",
-      "contact_phone",
-      "visibility",
-      "join_mechanism",
-      "settings"
-    ],
-    "name": "renamed-org",
-    "description": null,
-    "contact_phone": "+1-303-555-0100",
-    "visibility": "PUBLIC",
-    "join_mechanism": "open",
-    "settings": {
-      "new_setting": "enabled"
-    },
-    "expected_updated_fields": [
-      "name",
-      "description",
-      "contact_phone",
-      "visibility",
-      "is_discoverable",
-      "join_mechanism",
-      "settings"
-    ],
-    "expected_existing_setting": "preserved"
-  },
   "invalid_admission": {
     "visibility": "PRIVATE",
     "join_mechanism": "open",

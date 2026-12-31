@@ -38,6 +38,8 @@ ROLE = AssignmentChange(CONSOLE + "5", CONSOLE + "2", CONSOLE + "3", "RoleType",
 INVITATION = AssignmentChange(INVITEE, ORG, OTHER, "OrgType", "marty-lab-invitee",
                               "marty-lab-governed-org", operation="add", approver=INVITEE)
 ROLE_GRANT = ROLE._replace(operation="add")
+BOOTSTRAP = ROLE_GRANT._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1010",
+                               target_name="marty-tenant-bootstrap")
 
 
 def post(credentials, path, payload):
@@ -150,7 +152,7 @@ def install_policy(admin, scope):
     delta = {"objectModification": {"itemDelta": {
         "modificationType": "add", "path": "globalPolicyRule",
         "value": {
-            "name": "marty-lab-hold-" + scope.kind + "-" + scope.operation + "-" + scope.person_name,
+            "name": "marty-lab-hold-" + scope.kind + "-" + scope.operation + "-" + scope.person_name + "-" + scope.target_name,
             "policyConstraints": {"assignment": {"operation": scope.operation, "scope": "any"}},
             "policyActions": {"approval": {"approvalSchema": {"stage": {
                 "name": "Disposable fence checkpoint",
@@ -313,6 +315,8 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
         status, _ = probe["request"](*requester, path, delta)
         check(status in (200, 204), f"native {scope.kind} {scope.operation} request HTTP {status}")
         item = wait_pending(admin, original, scope)
+        if scope == BOOTSTRAP:
+            check(links(observer, scope) == original, "pending bootstrap was already effective")
         # The production-side candidate consumes GET, not the search envelope.
         # Confirm the direct case shape while the work item is still pending.
         case = probe["get_object"](admin, "cases", item[0], "case")
@@ -367,5 +371,5 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
               "replayed decision changed membership or case")
         check(links(observer, scope) == expected,
               "read-only observer cannot confirm exact links after native decision")
-        change = "invitation" if scope == INVITATION else f"{scope.kind} {scope.operation}"
+        change = "invitation" if scope == INVITATION else f"{scope.target_name} {scope.operation}"
         print(f"PASS: native {change} {outcome} preserved expected links and decision on replay (HTTP {status})")

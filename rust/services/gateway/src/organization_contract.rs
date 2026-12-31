@@ -14,62 +14,33 @@ const CREATE_FIELDS: &[&str] = &[
     "join_mechanism",
     "requires_approval",
 ];
-const UPDATE_FIELDS: &[&str] = &[
-    "organization_id",
-    "name",
-    "display_name",
-    "description",
-    "org_type",
-    "contact_email",
-    "contact_phone",
-    "website",
-    "visibility",
-    "join_mechanism",
-    "requires_approval",
-];
 
 pub fn canonicalize_request(
     method: &str,
     path: &str,
     body: &[u8],
 ) -> Result<Option<Vec<u8>>, OrganizationContractError> {
-    let create = method == "POST" && path == "/v1/organizations";
-    let update = matches!(method, "PATCH" | "PUT")
-        && path
-            .strip_prefix("/v1/organizations/")
-            .is_some_and(|tail| !tail.is_empty() && !tail.contains('/'));
-    if !create && !update {
+    if method != "POST" || path != "/v1/organizations" {
         return Ok(None);
     }
     let mut value: Map<String, Value> = serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|value| value.as_object().cloned())
         .ok_or(OrganizationContractError)?;
-    let allowed = if create { CREATE_FIELDS } else { UPDATE_FIELDS };
-    if value.keys().any(|key| !allowed.contains(&key.as_str())) {
+    if value
+        .keys()
+        .any(|key| !CREATE_FIELDS.contains(&key.as_str()))
+    {
         return Err(OrganizationContractError);
     }
-    if create {
-        validate_name(value.get("name"))?;
-        validate_nonempty(value.get("display_name"), 128)?;
-        value.entry("description").or_insert(Value::Null);
-        value.entry("org_type").or_insert(json!("startup"));
-        value.entry("contact_email").or_insert(Value::Null);
-        value.entry("visibility").or_insert(json!("PRIVATE"));
-        value.entry("join_mechanism").or_insert(json!("invite"));
-        value.entry("requires_approval").or_insert(json!(false));
-    } else {
-        value.remove("organization_id");
-        if value.is_empty() {
-            return Err(OrganizationContractError);
-        }
-        if value.contains_key("name") {
-            validate_name(value.get("name"))?;
-        }
-        if value.contains_key("display_name") && !value["display_name"].is_null() {
-            validate_nonempty(value.get("display_name"), 128)?;
-        }
-    }
+    validate_name(value.get("name"))?;
+    validate_nonempty(value.get("display_name"), 128)?;
+    value.entry("description").or_insert(Value::Null);
+    value.entry("org_type").or_insert(json!("startup"));
+    value.entry("contact_email").or_insert(Value::Null);
+    value.entry("visibility").or_insert(json!("PRIVATE"));
+    value.entry("join_mechanism").or_insert(json!("invite"));
+    value.entry("requires_approval").or_insert(json!(false));
     validate_enums(&value)?;
     if value.get("join_mechanism").and_then(Value::as_str) == Some("open")
         && value.get("visibility").and_then(Value::as_str) != Some("PUBLIC")
@@ -89,8 +60,6 @@ pub struct OrganizationResponse {
     display_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    join_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     midpoint_managed: Option<bool>,
     visibility: Visibility,
@@ -206,7 +175,7 @@ pub fn response_shape(method: &str, path: &str) -> Option<bool> {
     if method == "POST" && path == "/v1/organizations" {
         return Some(false);
     }
-    if matches!(method, "GET" | "PATCH" | "PUT")
+    if method == "GET"
         && path
             .strip_prefix("/v1/organizations/")
             .is_some_and(|tail| !tail.is_empty() && !tail.contains('/') && tail != "mine")

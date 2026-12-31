@@ -161,8 +161,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     use marty_organization::{
         midpoint_mapping::{MidpointBindings, MidpointRoleMapping},
         OrganizationApplication, OrganizationApplicationError, OrganizationCache,
-        OrganizationEnvironment, Permission, RemoveMemberCommand, Role, UpdateOrganizationCommand,
-        UpdateOrganizationPatch,
+        OrganizationEnvironment, Permission, RemoveMemberCommand, Role,
     };
     use mmf_data::MemoryCache;
     use serde_json::json;
@@ -306,27 +305,12 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let pilot = |orgs| {
         local
             .clone()
-            .with_midpoint_directory(OrganizationEnvironment::Test, orgs, observer())
+            .with_midpoint_directory(OrganizationEnvironment::Test, orgs, observer(), None)
     };
     for invalid in [vec![], vec![a, a], vec![a, Uuid::nil()]] {
         assert!(pilot(invalid).is_err());
     }
     let directory = pilot(vec![a, b]).unwrap();
-    // A mixed settings update must not write a native organization's profile.
-    assert!(matches!(
-        directory
-            .update_organization(UpdateOrganizationCommand {
-                organization_id: a,
-                patch: UpdateOrganizationPatch {
-                    name: Some("local override".into()),
-                    settings: Some(Default::default()),
-                    ..Default::default()
-                },
-                now,
-            })
-            .await,
-        Err(OrganizationApplicationError::ActionNotAuthorized)
-    ));
     // Exercise repeated startup and missing configuration without committing
     // these synthetic tenant bindings into the shared test database.
     let one = pilot(vec![a]).unwrap();
@@ -562,7 +546,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let isolated = PostgresOrganizationStore::new(pool.clone());
     let writer = OrganizationApplication::new(isolated.clone(), cache)
         .unwrap()
-        .with_midpoint_directory(OrganizationEnvironment::Test, vec![a], observer())
+        .with_midpoint_directory(OrganizationEnvironment::Test, vec![a], observer(), None)
         .unwrap();
     writer.outbox().migrate().await.unwrap();
     PgTransactionManager::begin(&mut pool.acquire().await.unwrap(), None)

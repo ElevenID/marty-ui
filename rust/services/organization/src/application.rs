@@ -22,7 +22,7 @@ use crate::domain::{
     OrganizationType, Permission,
 };
 use crate::events::{OrganizationEvent, OrganizationEventError, OrganizationEventKind};
-use crate::midpoint_mapping::MidpointBindings;
+use crate::midpoint_mapping::{MidpointBindings, MidpointBootstrap};
 use crate::midpoint_reconciliation::provisioning::MidpointProvisioning;
 use crate::migration::{migrate_organization_schema, OrganizationMigrationError};
 use crate::postgres::{PostgresOrganizationStore, RepositoryError};
@@ -41,45 +41,6 @@ pub struct CreateOrganizationCommand {
     pub visibility: String,
     pub join_mechanism: JoinMechanism,
     pub requires_approval: bool,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct UpdateOrganizationPatch {
-    pub name: Option<String>,
-    pub display_name: Option<String>,
-    pub org_type: Option<OrganizationType>,
-    pub description: Option<Option<String>>,
-    pub contact_email: Option<Option<String>>,
-    pub contact_phone: Option<Option<String>>,
-    pub website: Option<Option<String>>,
-    pub visibility: Option<String>,
-    pub join_mechanism: Option<JoinMechanism>,
-    pub requires_approval: Option<bool>,
-    pub settings: Option<Map<String, Value>>,
-}
-
-impl UpdateOrganizationPatch {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.name.is_none()
-            && self.display_name.is_none()
-            && self.org_type.is_none()
-            && self.description.is_none()
-            && self.contact_email.is_none()
-            && self.contact_phone.is_none()
-            && self.website.is_none()
-            && self.visibility.is_none()
-            && self.join_mechanism.is_none()
-            && self.requires_approval.is_none()
-            && self.settings.is_none()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct UpdateOrganizationCommand {
-    pub organization_id: Uuid,
-    pub patch: UpdateOrganizationPatch,
     pub now: OffsetDateTime,
 }
 
@@ -201,6 +162,7 @@ pub struct OrganizationApplication {
     pub(crate) cache: OrganizationCache,
     pub(crate) marty_organization_id: Option<Uuid>,
     pub(crate) policy_validator: Option<Arc<CedarPolicyValidator>>,
+    pub(crate) midpoint_bootstrap: Option<MidpointBootstrap>,
     pub(crate) midpoint_directory: Option<(BTreeSet<Uuid>, Arc<crate::midpoint::MidpointClient>)>,
 }
 
@@ -218,6 +180,7 @@ impl OrganizationApplication {
             marty_organization_id: None,
             policy_validator: None,
             midpoint_directory: None,
+            midpoint_bootstrap: None,
         })
     }
 
@@ -268,7 +231,8 @@ impl OrganizationApplication {
         command: CreateOrganizationCommand,
     ) -> Result<MutationResult<Organization>, OrganizationApplicationError> {
         let now = command.now;
-        let creation = plan_organization_creation(command)?;
+        let mut creation = plan_organization_creation(command)?;
+        let binding = self.authorize_bootstrap(&mut creation).await?;
         let mut event_data = Map::new();
         event_data.insert(
             "name".into(),
@@ -285,13 +249,34 @@ impl OrganizationApplication {
             now,
         )?;
         let mut transaction = self.store.begin_transaction().await?;
-        self.store
-            .save_organization_in_transaction(&mut transaction, &creation.organization)
-            .await?;
+        if !crate::postgres::save_organization_on(&mut transaction, &creation.organization, false)
+            .await?
+        {
+            let mapping = binding.ok_or(OrganizationApplicationError::ActionNotAuthorized)?;
+            let existing = self
+                .bootstrap_replay(&mut transaction, mapping, &creation.organization)
+                .await?;
+            return Ok(MutationResult::without_warnings(existing));
+        }
         self.store
             .save_member_in_transaction(&mut transaction, &creation.owner)
             .await?;
 
+        if let Some(mapping) = binding {
+            PostgresOrganizationStore::bind_membership(&mut transaction, mapping)
+                .await
+                .map_err(crate::midpoint_reconciliation::projection::binding_error)?;
+            // A retained pin blocks recreation even after deletion.
+            sqlx::query(
+                "INSERT INTO organization_service.midpoint_directory_bindings
+                 (instance_id,organization_id) VALUES ($1,$2)",
+            )
+            .bind(mapping.instance_id)
+            .bind(mapping.organization_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::from)?;
+        }
         let mut persisted_permissions = BTreeMap::new();
         for (key, permission) in &creation.permissions {
             let permission = self
@@ -331,34 +316,24 @@ impl OrganizationApplication {
         Ok(result)
     }
 
-    pub async fn update_organization(
+    pub async fn update_organization_settings(
         &self,
-        command: UpdateOrganizationCommand,
-    ) -> Result<MutationResult<Organization>, OrganizationApplicationError> {
+        organization_id: Uuid,
+        settings: Map<String, Value>,
+        now: OffsetDateTime,
+    ) -> Result<Organization, OrganizationApplicationError> {
         let mut transaction = self.store.begin_transaction().await?;
-        let current = self
+        let mut organization = self
             .store
-            .organization_by_id_for_update_in_transaction(&mut transaction, command.organization_id)
+            .organization_by_id_for_update_in_transaction(&mut transaction, organization_id)
             .await?
-            .ok_or(OrganizationApplicationError::NotFound(
-                command.organization_id,
-            ))?;
-        let (organization, updated_fields) =
-            plan_organization_update(&current, command.patch, command.now)?;
-        // Native tenants retain only Marty-specific settings in this write path.
-        if updated_fields.iter().any(|field| field != "settings") {
-            self.require_local_directory(command.organization_id)?;
-        }
-        let mut event_data = Map::new();
-        event_data.insert(
-            "updated_fields".into(),
-            Value::Array(updated_fields.iter().cloned().map(Value::String).collect()),
-        );
+            .ok_or(OrganizationApplicationError::NotFound(organization_id))?;
+        merge_organization_settings(&mut organization, settings, now)?;
         let event = OrganizationEvent::new(
             OrganizationEventKind::OrganizationUpdated,
-            organization.id,
-            event_data,
-            command.now,
+            organization_id,
+            Map::from_iter([("updated_fields".into(), serde_json::json!(["settings"]))]),
+            now,
         )?;
         self.store
             .save_organization_in_transaction(&mut transaction, &organization)
@@ -366,7 +341,7 @@ impl OrganizationApplication {
         self.persist_event_in_transaction(&mut transaction, &event)
             .await?;
         transaction.commit().await.map_err(RepositoryError::from)?;
-        Ok(MutationResult::without_warnings(organization))
+        Ok(organization)
     }
 
     pub async fn get_organization(
@@ -673,74 +648,18 @@ pub fn plan_organization_creation(
     })
 }
 
-pub fn plan_organization_update(
-    current: &Organization,
-    patch: UpdateOrganizationPatch,
+pub fn merge_organization_settings(
+    organization: &mut Organization,
+    settings: Map<String, Value>,
     now: OffsetDateTime,
-) -> Result<(Organization, Vec<String>), OrganizationApplicationError> {
-    if patch.is_empty() {
+) -> Result<(), OrganizationApplicationError> {
+    if settings.is_empty() || marty_key_material_policy::contains_private_key_map(&settings) {
         return Err(OrganizationApplicationError::InvalidCommand(
-            "at least one organization field is required",
+            "invalid organization settings",
         ));
     }
-    let mut organization = current.clone();
-    let mut updated_fields = Vec::new();
-    if let Some(name) = patch.name {
-        require_non_empty(&name, "name must not be empty")?;
-        organization.name = name;
-        updated_fields.push("name".into());
-    }
-    if let Some(display_name) = patch.display_name {
-        require_non_empty(&display_name, "display_name must not be empty")?;
-        organization.display_name = Some(display_name);
-        updated_fields.push("display_name".into());
-    }
-    if let Some(org_type) = patch.org_type {
-        organization.org_type = org_type;
-        updated_fields.push("org_type".into());
-    }
-    if let Some(description) = patch.description {
-        organization.description = description;
-        updated_fields.push("description".into());
-    }
-    if let Some(contact_email) = patch.contact_email {
-        organization.contact_email = contact_email;
-        updated_fields.push("contact_email".into());
-    }
-    if let Some(contact_phone) = patch.contact_phone {
-        organization.contact_phone = contact_phone;
-        updated_fields.push("contact_phone".into());
-    }
-    if let Some(website) = patch.website {
-        organization.website = website;
-        updated_fields.push("website".into());
-    }
-    if let Some(visibility) = patch.visibility {
-        organization.is_discoverable = parse_visibility(&visibility)?;
-        organization.visibility = visibility;
-        updated_fields.push("visibility".into());
-        updated_fields.push("is_discoverable".into());
-    }
-    if let Some(join_mechanism) = patch.join_mechanism {
-        organization.join_mechanism = join_mechanism;
-        updated_fields.push("join_mechanism".into());
-    }
-    if let Some(requires_approval) = patch.requires_approval {
-        organization.requires_approval = requires_approval;
-        updated_fields.push("requires_approval".into());
-    }
-    if let Some(settings) = patch.settings {
-        if marty_key_material_policy::contains_private_key_map(&settings) {
-            return Err(OrganizationApplicationError::InvalidCommand(
-                "organization settings must not contain private key material",
-            ));
-        }
-        organization.settings.extend(settings);
-        updated_fields.push("settings".into());
-    }
-    validate_admission(organization.join_mechanism, organization.is_discoverable)?;
-    organization.updated_at = now;
-    Ok((organization, updated_fields))
+    organization.update_settings(settings, now);
+    Ok(())
 }
 
 fn parse_visibility(visibility: &str) -> Result<bool, OrganizationApplicationError> {
