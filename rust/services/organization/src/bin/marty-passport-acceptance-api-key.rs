@@ -17,8 +17,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use marty_organization::{
     postgres::PostgresOrganizationStore, ApiKey, ApiKeyScopeType, ApiKeyStatus,
     CreateApiKeyCommand, CreateOrganizationCommand, CreateRoleCommand, DeleteRoleCommand,
-    JoinMechanism, MemberStatus, OrganizationApplication, OrganizationCache, OrganizationType,
-    Permission, RemoveMemberCommand, RevokeApiKeyCommand, Role,
+    MemberStatus, OrganizationApplication, OrganizationCache, OrganizationType, Permission,
+    RemoveMemberCommand, RevokeApiKeyCommand, Role,
 };
 use mmf_data::MemoryCache;
 use sha2::{Digest, Sha256};
@@ -273,9 +273,6 @@ async fn issue_tenant_probe(
             display_name: Some("Disposable passport tenant isolation probe".into()),
             description: Some(operator_description(context)),
             contact_email: Some("disposable-tenant-probe@acceptance.invalid".into()),
-            visibility: "PRIVATE".into(),
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
             now,
         })
         .await?
@@ -424,11 +421,9 @@ async fn issue_operator(
             display_name: Some("Disposable passport Flow operator".into()),
             description: Some(operator_description(context)),
             permission_ids: operator_permission_ids(&application.list_permissions().await?)?,
-            is_default_for_new_members: false,
             now,
         })
-        .await?
-        .value;
+        .await?;
     let result: Result<(), Box<dyn Error>> = async {
         let creation = application.create_api_key(key_command).await?.value;
         let key = &creation.api_key;
@@ -538,7 +533,6 @@ async fn cleanup_operator(
                 role_id: role.id,
                 organization_id: context.organization_id,
                 deleted_by: run_actor(context),
-                replacement_role_id: None,
                 now: OffsetDateTime::now_utc(),
             })
             .await?;

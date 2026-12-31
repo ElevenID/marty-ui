@@ -24,7 +24,10 @@ async function installReviewerMocks(page) {
     name: 'Marty Identity Platform',
     display_name: 'Marty Identity Platform',
     membership: {
-      roles: ['reviewer'],
+      status: 'active',
+      has_org_console_access: true,
+      is_owner: false,
+      roles: [{ id: 'reviewer-role', name: 'reviewer' }],
       permissions: ['application:review', 'application:approve', 'application:reject', 'issuance:initiate'],
     },
   };
@@ -70,11 +73,6 @@ async function installReviewerMocks(page) {
     }
     if (method === 'PUT' && path === '/v1/me/preferences') {
       return fulfillJson(route, { last_view_mode: 'org', last_active_org_id: ORG_ID });
-    }
-    if (method === 'GET' && path === `/v1/organizations/${ORG_ID}/members/me/permissions`) {
-      return fulfillJson(route, {
-        permissions: ['application:review', 'application:approve', 'application:reject', 'issuance:initiate'],
-      });
     }
 
     const applicantBase = `/v1/organizations/${ORG_ID}/applicants/${APPLICATION_ID}`;

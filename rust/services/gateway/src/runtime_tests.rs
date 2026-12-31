@@ -1316,7 +1316,7 @@ impl UpstreamClient for SuccessfulUpstream {
                     let organization = json!({
                         "id":"20000000-0000-4000-8000-000000000001",
                         "name":"example-issuer", "display_name":"Example Issuer",
-                        "description":"Example tenant", "join_code":null,
+                        "description":"Example tenant",
                         "visibility":"PUBLIC", "owner_id":"owner-subject",
                         "status":"active", "org_type":"healthcare",
                         "join_mechanism":"open", "requires_approval":true,
@@ -3846,6 +3846,30 @@ async fn compliance_public_catalog_and_lifecycle_enforce_exact_tenant_action_bef
     for (method, path, permission, owner, authenticated, expected) in [
         (
             "GET",
+            "/v1/compliance-profiles?organization_id=org-1&limit=50",
+            "compliance-profile:view",
+            "org-1",
+            true,
+            StatusCode::OK,
+        ),
+        (
+            "GET",
+            "/v1/compliance-profiles?organization_id=org-other&limit=50",
+            "compliance-profile:view",
+            "org-1",
+            true,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "GET",
+            "/v1/compliance-profiles?organization_id=org-1&limit=50",
+            "organization:view",
+            "org-1",
+            true,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "GET",
             "/v1/compliance-profiles/system/discoverable?organization_id=org-1",
             "compliance-profile:view",
             "org-1",
@@ -6043,7 +6067,7 @@ async fn organization_requests_and_responses_use_strict_public_contract() {
                     .header("x-request-id", "11111111-1111-4111-8111-111111111111")
                     .header("content-type", "application/json")
                     .body(Body::from(
-                        br#"{"name":"example-issuer","display_name":"Example Issuer","org_type":"healthcare","visibility":"PUBLIC","join_mechanism":"open","requires_approval":true}"#.as_slice(),
+                        br#"{"name":"example-issuer","display_name":"Example Issuer","org_type":"healthcare","visibility":"PRIVATE","join_mechanism":"invite","requires_approval":false}"#.as_slice(),
                     ))
                     .expect("request"),
             )
@@ -6079,7 +6103,7 @@ async fn public_gateway_replaces_every_client_request_id() {
                     .header("content-type", "application/json")
                     .header("x-request-id", "client-chosen")
                     .body(Body::from(
-                        br#"{"name":"request-id-test","display_name":"Request ID Test","org_type":"healthcare","visibility":"PUBLIC","join_mechanism":"open","requires_approval":true}"#.as_slice(),
+                        br#"{"name":"request-id-test","display_name":"Request ID Test","org_type":"healthcare","visibility":"PRIVATE","join_mechanism":"invite","requires_approval":false}"#.as_slice(),
                     ))
                     .expect("request"),
             )

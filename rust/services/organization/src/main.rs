@@ -4,7 +4,7 @@ use time::OffsetDateTime;
 
 use marty_organization::{
     midpoint::MidpointClient,
-    midpoint_mapping::MidpointBindings,
+    midpoint_mapping::{MidpointBindings, MidpointBootstrap},
     migration::{migrate_organization_schema, validate_organization_schema},
     organization_core_router,
     organization_proto::organization_service_server::OrganizationServiceServer,
@@ -36,6 +36,7 @@ struct DirectoryPilot {
     organization_ids: Vec<uuid::Uuid>,
     #[serde(default)]
     bindings: MidpointBindings,
+    bootstrap: Option<MidpointBootstrap>,
     rest_url: String,
     username: String,
     password: String,
@@ -176,6 +177,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             config.environment,
             pilot.organization_ids,
             client,
+            pilot.bootstrap,
         )?;
     }
     if compare {

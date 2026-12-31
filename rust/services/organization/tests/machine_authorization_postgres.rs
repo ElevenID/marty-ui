@@ -2,9 +2,9 @@
 //! Organization membership/RBAC and the canonical MMF policy engine.
 use marty_organization::{
     catalog::seed_system_roles, machine_authorization::*, migration::migrate_organization_schema,
-    postgres::PostgresOrganizationStore, CedarPolicyDocument, ForwardedPrincipal, JoinMechanism,
-    Member, MemberStatus, Organization, OrganizationCreate, OrganizationType, PolicySet,
-    PolicySetSpec, PolicySetStatus, PolicySetType,
+    postgres::PostgresOrganizationStore, CedarPolicyDocument, ForwardedPrincipal, Member,
+    MemberStatus, Organization, OrganizationCreate, OrganizationType, PolicySet, PolicySetSpec,
+    PolicySetStatus, PolicySetType,
 };
 use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -60,9 +60,6 @@ impl Fixture {
             org_type: OrganizationType::Enterprise,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();

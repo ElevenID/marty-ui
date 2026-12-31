@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      xmlns:q="http://prism.evolveum.com/xml/ns/public/query-3"
+      xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      xmlns:org="http://midpoint.evolveum.com/xml/ns/public/common/org-3"
+      oid="b5d89432-0ac7-45a5-9977-1d761ccf1001">
+    <name>marty-organization-reader</name>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#home</action>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#users</action>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#roles</action>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#servicesView</action>
+    </authorization>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-rest-3#getObject</action>
+    </authorization>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>
+        <object>
+            <type>c:UserType</type>
+            <orgRelation>
+                <subjectRelation>org:manager</subjectRelation>
+                <scope>directDescendants</scope>
+            </orgRelation>
+        </object>
+        <item>name</item>
+        <item>fullName</item>
+    </authorization>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>
+        <object>
+            <type>c:RoleType</type>
+            <orgRelation>
+                <subjectRelation>org:manager</subjectRelation>
+                <scope>directDescendants</scope>
+            </orgRelation>
+        </object>
+        <item>name</item>
+        <item>displayName</item>
+    </authorization>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>
+        <object>
+            <type>c:ServiceType</type>
+            <archetypeRef oid="b5d89432-0ac7-45a5-9977-1d761ccf1006"/>
+            <orgRelation>
+                <subjectRelation>org:manager</subjectRelation>
+                <scope>directDescendants</scope>
+            </orgRelation>
+        </object>
+        <item>name</item>
+        <item>displayName</item>
+        <item>archetypeRef</item>
+    </authorization>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>
+        <object>
+            <type>c:ArchetypeType</type>
+            <filter><q:equal><q:path>name</q:path><q:value>Marty agent</q:value></q:equal></filter>
+        </object>
+    </authorization>
+    <adminGuiConfiguration>
+        <objectCollectionViews>
+            <objectCollectionView>
+                <identifier>marty-agents</identifier>
+                <type>c:ServiceType</type>
+                <display><label>Marty agents</label><pluralLabel>Marty agents</pluralLabel></display>
+                <collection>
+                    <collectionRef oid="b5d89432-0ac7-45a5-9977-1d761ccf1006" type="c:ArchetypeType"/>
+                </collection>
+            </objectCollectionView>
+        </objectCollectionViews>
+    </adminGuiConfiguration>
+</role>

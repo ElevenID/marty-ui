@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
   memberships: [] as Array<{ id: string; owner_id?: string | null }>, membershipsLoaded: true,
 }));
 const api = vi.hoisted(() => ({
-  listAgentIdentities: vi.fn(), registerAgentIdentity: vi.fn(), updateAgentIdentity: vi.fn(),
+  listAgentIdentities: vi.fn(), registerAgentIdentity: vi.fn(),
   changeAgentIdentity: vi.fn(), listAgentHistory: vi.fn(), reviewDelegation: vi.fn(),
   confirmDelegation: vi.fn(), withdrawDelegation: vi.fn(), refresh: vi.fn(),
 }));

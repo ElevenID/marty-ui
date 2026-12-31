@@ -6,6 +6,16 @@ set -eu
 TARGET_DIR="/usr/share/nginx/html"
 RUNTIME_CONFIG_PATH="${MARTY_UI_RUNTIME_CONFIG_PATH:-${TARGET_DIR}/runtime-config.js}"
 . /scripts/load-secrets-env.sh
+midpoint_origin="${UI_MIDPOINT_CONSOLE_ORIGIN:-}"
+case "$midpoint_origin" in
+    *'
+'*) echo 'Invalid midPoint console origin' >&2; exit 1 ;;
+esac
+if [ -n "$midpoint_origin" ] && ! printf '%s' "$midpoint_origin" | LC_ALL=C grep -Eq '^https://[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?/?$'; then
+    echo 'Invalid midPoint console origin' >&2
+    exit 1
+fi
+
 ga_measurement_id="${GOOGLE_ANALYTICS_MEASUREMENT_ID:-}"
 site_verification="${GOOGLE_SITE_VERIFICATION:-}"
 organization_creation_enabled="${ORGANIZATION_CREATION_ENABLED-false}"
@@ -44,6 +54,9 @@ window.__MARTY_RUNTIME_CONFIG__ = Object.assign({}, window.__MARTY_RUNTIME_CONFI
   organizationCreationEnabled: ${organization_creation_enabled}
 });
 EOF
+if [ -n "$midpoint_origin" ]; then
+    printf "window.__MARTY_RUNTIME_CONFIG__.midpointConsoleOrigin = '%s';\n" "$midpoint_origin" >> "${RUNTIME_CONFIG_PATH}.tmp"
+fi
 mv "${RUNTIME_CONFIG_PATH}.tmp" "$RUNTIME_CONFIG_PATH"
 
 # Each prerendered route has its own HTML head. Replace only our public meta

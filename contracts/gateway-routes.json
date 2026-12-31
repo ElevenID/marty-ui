@@ -21,7 +21,7 @@
       "MIPVersionMiddleware"
     ]
   },
-  "route_count": 390,
+  "route_count": 374,
   "routes": [
     {
       "include_in_schema": true,
@@ -1244,48 +1244,12 @@
     {
       "include_in_schema": true,
       "method": "GET",
-      "path": "/v1/organizations/discover",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "POST",
-      "path": "/v1/organizations/invitations/accept",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "GET",
-      "path": "/v1/organizations/invitations/validate",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "POST",
-      "path": "/v1/organizations/join/code",
-      "status_code": 201
-    },
-    {
-      "include_in_schema": true,
-      "method": "GET",
-      "path": "/v1/organizations/join/code/validate",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "GET",
       "path": "/v1/organizations/mine",
       "status_code": 200
     },
     {
       "include_in_schema": true,
       "method": "GET",
-      "path": "/v1/organizations/{org_id}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "PATCH",
       "path": "/v1/organizations/{org_id}",
       "status_code": 200
     },
@@ -1346,36 +1310,6 @@
     {
       "include_in_schema": true,
       "method": "GET",
-      "path": "/v1/organizations/{org_id}/invites",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "POST",
-      "path": "/v1/organizations/{org_id}/invites",
-      "status_code": 201
-    },
-    {
-      "include_in_schema": true,
-      "method": "DELETE",
-      "path": "/v1/organizations/{org_id}/invites/{invite_id}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "POST",
-      "path": "/v1/organizations/{org_id}/invites/{invite_id}/resend",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "POST",
-      "path": "/v1/organizations/{org_id}/join",
-      "status_code": 201
-    },
-    {
-      "include_in_schema": true,
-      "method": "GET",
       "path": "/v1/organizations/{org_id}/lifecycle",
       "status_code": 200
     },
@@ -1395,12 +1329,6 @@
       "include_in_schema": true,
       "method": "GET",
       "path": "/v1/organizations/{org_id}/members/me/permissions",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "POST",
-      "path": "/v1/organizations/{org_id}/members/{member_id}/approve",
       "status_code": 200
     },
     {
@@ -1429,31 +1357,7 @@
     },
     {
       "include_in_schema": true,
-      "method": "DELETE",
-      "path": "/v1/organizations/{org_id}/scim/v2/{scim_path:path}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
       "method": "GET",
-      "path": "/v1/organizations/{org_id}/scim/v2/{scim_path:path}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "PATCH",
-      "path": "/v1/organizations/{org_id}/scim/v2/{scim_path:path}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "POST",
-      "path": "/v1/organizations/{org_id}/scim/v2/{scim_path:path}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "PUT",
       "path": "/v1/organizations/{org_id}/scim/v2/{scim_path:path}",
       "status_code": 200
     },

@@ -30,8 +30,7 @@ use marty_organization::{
     machine_registry::{MachineRegistryDocuments, MachineRegistryService},
     machine_use_access::{MachineUseAccessInput, MachineUseAccessOwner, MachineUsePermission},
     postgres::PostgresOrganizationStore,
-    CedarPolicyDocument, ForwardedPrincipal, JoinMechanism, Organization, OrganizationCreate,
-    OrganizationType,
+    CedarPolicyDocument, ForwardedPrincipal, Organization, OrganizationCreate, OrganizationType,
 };
 use marty_principal_runtime_binding::{jwk_sha256_thumbprint, ThumbprintEncoding};
 use marty_trust_profile::{
@@ -104,9 +103,6 @@ impl OwnedIdentity {
             org_type: OrganizationType::Enterprise,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: time,
         })?;
         let store = PostgresOrganizationStore::new(admin.clone());

@@ -5,6 +5,8 @@
       oid="d7c34be9-e75c-4b58-9cea-022276a4bb38">
   <name>marty-lab-applicant</name>
   <authorization>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-rest-3#getObject</action>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-rest-3#searchObjects</action>
     <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-rest-3#modifyObject</action>
   </authorization>
   <authorization>
@@ -25,11 +27,12 @@
     <item>assignment</item>
   </authorization>
   <authorization>
-    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#get</action>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>
     <object>
       <type>c:OrgType</type>
       <filter><q:equal><q:path>name</q:path><q:value>marty-lab-governed-org</q:value></q:equal></filter>
     </object>
     <item>name</item>
+    <item>requestable</item>
   </authorization>
 </role>

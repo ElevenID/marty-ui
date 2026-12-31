@@ -4,49 +4,10 @@
  * API client functions for organization management.
  * Uses the centralized api.js service for consistent error handling and retry logic.
  */
-import { get, getWithRetryConfig, post, patch, getErrorMessage } from './api';
-import { buildDefinedQueryString, buildTruthyQueryString, requireOrganizationId, withQuery } from './queryUtils';
+import { get, getWithRetryConfig, patch } from './api';
+import { requireOrganizationId } from './queryUtils';
 
 const BASE_PATH = '/v1/organizations';
-
-/**
- * Get organization details
- * @param {string} organizationId - Organization ID
- * @returns {Promise<Object>} - Organization object with details
- */
-export async function getOrganization(organizationId) {
-  const orgId = requireOrganizationId(organizationId, 'loading organization');
-  return get(`${BASE_PATH}/${encodeURIComponent(orgId)}`);
-}
-
-/**
- * Create a new organization
- * @param {Object} data - Organization data
- * @param {string} data.name - Organization name (unique identifier)
- * @param {string} data.display_name - Display name
- * @param {string} data.org_type - Organization type (e.g., 'enterprise', 'startup')
- * @param {string} [data.description] - Optional description
- * @param {string} [data.contact_email] - Optional contact email
- * @param {string} [data.visibility] - PUBLIC or PRIVATE discovery visibility
- * @param {string} [data.join_mechanism] - open, code, invite, or domain
- * @param {boolean} [data.requires_approval] - Whether direct admission requires approval
- * @returns {Promise<Object>} - Created organization object
- */
-export async function createOrganization(data) {
-  return post(BASE_PATH, data);
-}
-
-/**
- * List all organizations (admin only)
- * @param {Object} options - Filter options
- * @param {number} options.limit - Max number of records (default: 100)
- * @param {number} options.offset - Pagination offset (default: 0)
- * @returns {Promise<Array>} - Array of organization objects
- */
-export async function listOrganizations({ limit = 100, offset = 0 } = {}) {
-  const queryString = buildDefinedQueryString({ limit, offset });
-  return get(withQuery(BASE_PATH, queryString));
-}
 
 /**
  * Get current user's organizations with membership details
@@ -57,82 +18,6 @@ export async function getMyOrganizations({ retryConfig } = {}) {
     return getWithRetryConfig(`${BASE_PATH}/mine`, {}, retryConfig);
   }
   return get(`${BASE_PATH}/mine`);
-}
-
-/**
- * Discover publicly available organizations
- * @param {Object} options - Filter options
- * @param {string} options.search - Search by name or display name
- * @param {string} options.orgType - Filter by organization type
- * @param {string} options.joinMechanism - Filter by join mechanism
- * @param {number} options.limit - Max number of records (default: 100)
- * @param {number} options.offset - Pagination offset (default: 0)
- * @returns {Promise<Array>} - Array of discoverable organization objects
- */
-export async function discoverOrganizations({ search, orgType, joinMechanism, limit = 100, offset = 0 } = {}) {
-  const queryString = buildTruthyQueryString({
-    search,
-    org_type: orgType,
-    join_mechanism: joinMechanism,
-    limit,
-    offset,
-  });
-  return get(withQuery(`${BASE_PATH}/discover`, queryString));
-}
-
-/**
- * Join an organization using a join code
- * @param {string} code - 8-character join code
- * @returns {Promise<Object>} - Organization and membership details
- */
-export async function joinByCode(code) {
-  return post(`${BASE_PATH}/join/code`, { code });
-}
-
-/**
- * Validate a join/invitation code without joining.
- * Public endpoint.
- * @param {string} code - Join/invitation code
- * @returns {Promise<Object>} - Validation result
- */
-export async function validateJoinCode(code) {
-  const encoded = encodeURIComponent(code);
-  return get(`${BASE_PATH}/join/code/validate?code=${encoded}`);
-}
-
-/**
- * Join/request to join an organization directly by ID.
- * Works for organizations with open join enabled.
- * @param {string} organizationId - Organization ID
- * @returns {Promise<Object>} - Organization and membership details
- */
-export async function joinOrganization(organizationId) {
-  const orgId = requireOrganizationId(organizationId, 'joining organization');
-  return post(`${BASE_PATH}/${encodeURIComponent(orgId)}/join`, {});
-}
-
-/**
- * Update organization details
- * @param {string} organizationId - Organization ID
- * @param {Object} updates - Fields to update
- * @param {string} updates.name - Organization name
- * @param {string} updates.websiteUrl - Website URL
- * @param {string} updates.contactEmail - Contact email
- * @returns {Promise<Object>} - Updated organization object
- */
-export async function updateOrganization(organizationId, updates) {
-  const orgId = requireOrganizationId(organizationId, 'updating organization');
-  const body = {};
-  if (updates.name !== undefined) body.name = updates.name;
-  if (updates.displayName !== undefined) body.display_name = updates.displayName;
-  if (updates.description !== undefined) body.description = updates.description;
-  if (updates.websiteUrl !== undefined) body.website = updates.websiteUrl;
-  if (updates.contactEmail !== undefined) body.contact_email = updates.contactEmail;
-  if (updates.contactPhone !== undefined) body.contact_phone = updates.contactPhone;
-  if (updates.visibility !== undefined) body.visibility = updates.visibility;
-  if (updates.joinMechanism !== undefined) body.join_mechanism = updates.joinMechanism;
-  if (updates.requiresApproval !== undefined) body.requires_approval = updates.requiresApproval;
-  return patch(`${BASE_PATH}/${encodeURIComponent(orgId)}`, body);
 }
 
 /**
@@ -158,21 +43,3 @@ export async function updateOrganizationDefaults(organizationId, defaults) {
   const orgId = requireOrganizationId(organizationId, 'updating organization defaults');
   return patch(`${BASE_PATH}/${encodeURIComponent(orgId)}/defaults`, defaults);
 }
-
-// Re-export getErrorMessage for convenience
-export { getErrorMessage };
-
-export default {
-  getOrganization,
-  createOrganization,
-  listOrganizations,
-  getMyOrganizations,
-  discoverOrganizations,
-  validateJoinCode,
-  joinByCode,
-  joinOrganization,
-  updateOrganization,
-  getOrganizationDefaults,
-  updateOrganizationDefaults,
-  getErrorMessage,
-};

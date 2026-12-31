@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Route, Routes, useLocation } from 'react-router';
-import { act, renderWithRouter, screen, waitFor, within } from '@test/utils';
+import { act, renderWithRouter, screen, waitFor } from '@test/utils';
 import { AuthContext } from '../../../contexts/AuthContext';
 import { ConsoleProvider, useConsole } from '../../../contexts/ConsoleContext';
 import { ConsoleHeaderBar } from '../../navigation/ConsoleHeaderBar';
@@ -15,7 +15,7 @@ import OrganizationSettingsPage from './OrganizationSettingsPage';
 const api = vi.hoisted(() => ({
   getPreferences: vi.fn(), updatePreferences: vi.fn(), getMyOrganizations: vi.fn(),
   getMyPermissions: vi.fn(),
-  loadOrgSettings: vi.fn(), saveOrgSettings: vi.fn(), showNotification: vi.fn(),
+  showNotification: vi.fn(),
 }));
 const layout = vi.hoisted(() => ({ mobile: false }));
 vi.mock('@mui/material', async importOriginal => ({
@@ -27,9 +27,6 @@ vi.mock('../../../services/preferencesApi', () => ({
 }));
 vi.mock('../../../services/organizationsApi', () => ({ getMyOrganizations: api.getMyOrganizations }));
 vi.mock('../../../services/rbacApi', () => ({ getMyPermissions: api.getMyPermissions }));
-vi.mock('../../../application/orgSettings', () => ({
-  loadOrgSettings: api.loadOrgSettings, saveOrgSettings: api.saveOrgSettings,
-}));
 vi.mock('../../../hooks/useNotifications', () => ({ useNotifications: () => ({
   showNotification: api.showNotification, showSuccess: api.showNotification,
 }) }));
@@ -43,10 +40,6 @@ const organization = {
 };
 const otherOrganization = { ...organization, id: 'org-b', name: 'other-name', display_name: 'Other organization' };
 const currentEmail = 'current@example.invalid';
-const profile = {
-  name: organization.name, displayName: organization.display_name, description: '',
-  website: '', contactEmail: '', contactPhone: '', visibility: 'PRIVATE', joinMechanism: 'invite', requiresApproval: true,
-};
 const auth = {
   user: { user_id: 'user-a', email: currentEmail, roles: ['admin'], organizations: [organization, otherOrganization] },
   isAuthenticated: true, isLoading: false, isVendor: true, isApplicant: false,
@@ -61,7 +54,7 @@ function ContextProbe({ controls = false }: { controls?: boolean }) {
     <output data-testid="selected-org">{context.activeOrgId || ''}</output>
     <output data-testid="memberships">{JSON.stringify(context.memberships)}</output>
     <output data-testid="location">{location.pathname}</output>
-    {controls && <><button onClick={() => context.setActiveOrgId(otherOrganization.id, null, { navigate: false })}>Switch organization</button><button onClick={() => context.reconcileMembershipRemoval(organization.id)}>Observe membership removal</button></>}
+    {controls && <><button onClick={() => context.setActiveOrgId(otherOrganization.id, { navigate: false })}>Switch organization</button><button onClick={() => context.refreshMemberships()}>Observe membership removal</button></>}
   </>;
 }
 
@@ -104,8 +97,6 @@ describe('organization mutations and permission recovery with real console state
       permissions: ['team:view', 'team:manage', 'role:view', 'role:assign', 'organization:view', 'organization:edit'],
       roles: organization.membership.roles,
     });
-    api.loadOrgSettings.mockResolvedValue({ org: profile, error: null });
-    api.saveOrgSettings.mockResolvedValue({ org: { ...profile, name: 'updated-name', displayName: 'Updated organization' }, error: null });
   });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); delete (window as any).__MARTY_RUNTIME_CONFIG__; });
 
@@ -186,10 +177,10 @@ describe('organization mutations and permission recovery with real console state
     expect(api.getMyPermissions).toHaveBeenLastCalledWith(owner === 'organization' ? otherOrganization.id : organization.id);
   });
 
-  it('leaves the removed current membership immediately even if a subsequent inventory or preference request would fail', async () => {
+  it('leaves the revoked organization on refresh even when preference persistence fails', async () => {
     const { user } = renderWithRouter(<App controls />, { initialEntries: ['/console/org/team'] });
     await screen.findByRole('link', { name: 'Open midPoint' });
-    api.getMyOrganizations.mockRejectedValue(new Error('Inventory temporarily unavailable'));
+    api.getMyOrganizations.mockResolvedValueOnce([otherOrganization]);
     api.updatePreferences.mockRejectedValue(new Error('Preferences temporarily unavailable'));
     await user.click(screen.getByRole('button', { name: 'Observe membership removal' }));
     expect(await screen.findByRole('heading', { name: 'Choose an organization' })).toBeInTheDocument();
@@ -197,30 +188,12 @@ describe('organization mutations and permission recovery with real console state
     expect(JSON.parse(screen.getByTestId('memberships').textContent!)).toEqual([otherOrganization]);
     expect(window.localStorage.getItem('activeOrgId')).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
-    expect(api.getMyOrganizations).toHaveBeenCalledOnce();
-    // Native projection must ultimately invoke this same local reconciliation path.
+    expect(api.getMyOrganizations).toHaveBeenCalledTimes(2);
   });
 
-  it('reconciles saved names in the header and switcher while retaining the selected ID and membership roles', async () => {
-    const { user } = renderWithRouter(<App shell />, { initialEntries: ['/console/org/settings'] });
-    await screen.findByRole('textbox', { name: 'Organization Name' });
-    api.getMyOrganizations.mockRejectedValue(new Error('Inventory temporarily unavailable'));
-    await user.click(screen.getByRole('button', { name: 'Edit' }));
-    const name = screen.getByRole('textbox', { name: 'Organization Name' });
-    const displayName = screen.getByRole('textbox', { name: 'Display Name' });
-    await user.clear(name); await user.type(name, 'updated-name');
-    await user.clear(displayName); await user.type(displayName, 'Updated organization');
-    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
-    expect(await screen.findByText('Organization settings saved successfully.')).toBeInTheDocument();
-    await waitFor(() => {
-      expect(within(screen.getByTestId('console-header')).getByText('Updated organization')).toBeInTheDocument();
-      expect(within(screen.getByTestId('org-switcher')).getByText('Updated organization')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('selected-org')).toHaveTextContent(organization.id);
-    expect(JSON.parse(screen.getByTestId('memberships').textContent!)).toEqual([
-      { ...organization, name: 'updated-name', display_name: 'Updated organization' }, otherOrganization,
-    ]);
-    expect(api.getMyOrganizations).toHaveBeenCalledOnce();
-    expect(api.saveOrgSettings).toHaveBeenCalledOnce();
+  it('keeps authorized settings on the same native console as membership governance', async () => {
+    renderWithRouter(<App />, { initialEntries: ['/console/org/settings'] });
+    expect(await screen.findByRole('link', { name: 'Open midPoint' }))
+      .toHaveAttribute('href', 'https://identity.example.test/midpoint/');
   });
 });

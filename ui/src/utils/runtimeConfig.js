@@ -49,14 +49,6 @@ export function getHostingRuntimeConfig() {
   return getWindowRuntimeConfig().hosting;
 }
 
-export function isOrganizationCreationEnabled(legacyDefault = false) {
-  const runtimeConfig = getWindowRuntimeConfig();
-  if (Object.prototype.hasOwnProperty.call(runtimeConfig, 'organizationCreationEnabled')) {
-    return runtimeConfig.organizationCreationEnabled === true;
-  }
-  return legacyDefault === true;
-}
-
 export function getEnabledWebSections() {
   const runtimeConfig = getWindowRuntimeConfig();
   if (!Object.prototype.hasOwnProperty.call(runtimeConfig, 'web')) {

@@ -121,7 +121,7 @@ export function evaluateOrgConsolePolicy({
     return { kind: 'loading' };
   }
 
-  if (!activeOrgId) {
+  if (mode !== 'org' || !activeOrgId) {
     return {
       kind: 'redirect',
       destination: setupRedirect,

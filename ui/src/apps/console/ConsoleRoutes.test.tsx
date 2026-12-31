@@ -76,18 +76,6 @@ vi.mock('../../components/pages/MyOrganizationsPage', () => ({
   default: () => <div data-testid="my-organizations-page" />,
 }));
 
-vi.mock('../../components/pages/DiscoverOrganizationsPage', () => ({
-  default: () => <div data-testid="discover-organizations-page" />,
-}));
-
-vi.mock('../../components/pages/JoinOrganizationPage', () => ({
-  default: () => <div data-testid="join-organization-page" />,
-}));
-
-vi.mock('../../components/organizations/CreateOrganizationPage', () => ({
-  default: () => <div data-testid="create-organization-page" />,
-}));
-
 vi.mock('../../components/console', async () => ({
   ConsoleDashboard: () => <div data-testid="console-dashboard" />,
   TrustPage: () => <div data-testid="trust-page" />,
@@ -192,6 +180,12 @@ describe('resource navigation through the console route table', () => {
     expect(await screen.findByTestId('credential-template-editor-page')).toBeInTheDocument();
     expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/templates/credentials/template-1/edit');
     expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
+  });
+
+  it.each(['create', 'discover', 'join'])('replaces the legacy %s route without carrying admission parameters', async path => {
+    renderConsoleRoutes('/console/organizations/' + path + '?code=obsolete&returnTo=https://other.test');
+    expect(await screen.findByTestId('my-organizations-page')).toBeInTheDocument();
+    expect(screen.getByTestId('current-path')).toHaveTextContent(/^\/console\/organizations$/);
   });
 
   it('opens permission-scoped native administration from all four old bookmarks', async () => {

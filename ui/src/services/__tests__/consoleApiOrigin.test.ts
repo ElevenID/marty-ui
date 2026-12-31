@@ -3,7 +3,6 @@ import { resolveApiBaseUrl, resolveApiUrl } from '../authApiOrigin';
 import { getPreferences, updatePreferences } from '../preferencesApi';
 import { getSystemHealth } from '../healthApi';
 import { listAgentIdentities } from '../agentTrustApi';
-import { getDomainMatches } from '../domainMatchingApi';
 import sseService from '../sseService';
 import { fetchDigitalCredentialRequest, submitDigitalCredentialResponse } from '../digitalCredentialsApi';
 
@@ -48,12 +47,6 @@ describe('static console API origin transport', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls[0][0]).toBe(api + `/v1/organizations/${org}/agents?limit=50&offset=0`);
     expect(fetch.mock.calls[0][1]).toMatchObject({ method: 'GET', credentials: 'include', redirect: 'error', cache: 'no-store' });
-  });
-  it('keeps the legacy onboarding path while selecting the configured API', async () => {
-    vi.stubEnv('VITE_API_URL', api);
-    const fetch = transport({ matches: [] });
-    await getDomainMatches();
-    expect(fetch).toHaveBeenCalledWith(api + '/api/onboarding/domain-matches', expect.objectContaining({ credentials: 'include' }));
   });
   it('includes API cookies for digital-credential calls while preserving external request credential mode', async () => {
     vi.stubEnv('VITE_API_URL', api);

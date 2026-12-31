@@ -8,8 +8,7 @@ use marty_organization::postgres::PostgresOrganizationStore;
 use marty_organization::{
     organization_core_router, OrganizationApplication, OrganizationCache, OrganizationHttpState,
     AUDIT_HTTP_ROUTES, CORE_ORGANIZATION_HTTP_ROUTES, MEMBERSHIP_API_HTTP_ROUTES,
-    POLICY_HTTP_ROUTES, RBAC_HTTP_ROUTES, SCIM_GROUP_MUTATION_HTTP_ROUTES, SCIM_READ_HTTP_ROUTES,
-    SCIM_USER_MUTATION_HTTP_ROUTES,
+    POLICY_HTTP_ROUTES, RBAC_HTTP_ROUTES, SCIM_READ_HTTP_ROUTES,
 };
 use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator, ServiceTokenAuthenticator};
@@ -18,70 +17,47 @@ use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+#[path = "support/http_fixture.rs"]
+mod http_fixture;
+use http_fixture::{request_json, TOKEN};
 
 #[tokio::test]
-async fn membership_approval_requires_trusted_tenant_scoped_manage_permission() {
-    let organization_id = Uuid::from_u128(1);
-    let path = format!(
-        "/v1/organizations/{organization_id}/members/{}/approve",
-        Uuid::from_u128(2)
-    );
-    let response = router()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(&path)
-                .header("x-user-id", "forged-reviewer")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    for (principal_org, permission) in [
-        (Uuid::from_u128(3), "team:manage"),
-        (organization_id, "team:invite"),
-        (organization_id, "team:view"),
+async fn retired_admission_routes_reject_even_trusted_requests() {
+    let org = Uuid::new_v4();
+    for (method, path) in [
+        ("GET", "/api/onboarding/status".into()),
+        (
+            "GET",
+            "/v1/organizations/join/code/validate?code=obsolete".into(),
+        ),
+        ("POST", "/v1/organizations/join/code".into()),
+        ("POST", format!("/v1/organizations/{org}/join")),
+        ("PATCH", format!("/v1/organizations/{org}")),
+        (
+            "POST",
+            format!("/v1/organizations/{org}/members/{}/approve", Uuid::new_v4()),
+        ),
     ] {
         let response = router()
             .oneshot(
                 Request::builder()
-                    .method("POST")
-                    .uri(&path)
+                    .method(method)
+                    .uri(path.as_str())
                     .header("x-service-token", TOKEN)
-                    .header("x-user-id", "api_key:reviewer-key")
-                    .header("x-api-key-id", "reviewer-key")
-                    .header("x-organization-id", principal_org.to_string())
-                    .header("x-required-permission", permission)
-                    .body(Body::empty())
+                    .header("x-user-id", "owner")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"code":"obsolete"}"#))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let expected = if method == "PATCH" {
+            StatusCode::METHOD_NOT_ALLOWED
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(response.status(), expected, "{path}");
     }
-    let response = router()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(&path)
-                .header("x-service-token", TOKEN)
-                .header("x-user-id", "api_key:reviewer-key")
-                .header("x-api-key-id", "reviewer-key")
-                .header("x-organization-id", organization_id.to_string())
-                .header("x-required-permission", "team:manage")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"role_ids":["owner"],"status":"active"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        response.status(),
-        StatusCode::BAD_REQUEST,
-        "approval cannot accept role/status assignment payloads"
-    );
 }
 
 #[tokio::test]
@@ -179,8 +155,6 @@ fn implemented_routes_are_unique_members_of_the_frozen_http_surface() {
         .chain(MEMBERSHIP_API_HTTP_ROUTES)
         .chain(RBAC_HTTP_ROUTES)
         .chain(SCIM_READ_HTTP_ROUTES)
-        .chain(SCIM_USER_MUTATION_HTTP_ROUTES)
-        .chain(SCIM_GROUP_MUTATION_HTTP_ROUTES)
         .chain(POLICY_HTTP_ROUTES)
         .chain(AUDIT_HTTP_ROUTES)
         .copied()
@@ -191,8 +165,6 @@ fn implemented_routes_are_unique_members_of_the_frozen_http_surface() {
             + MEMBERSHIP_API_HTTP_ROUTES.len()
             + RBAC_HTTP_ROUTES.len()
             + SCIM_READ_HTTP_ROUTES.len()
-            + SCIM_USER_MUTATION_HTTP_ROUTES.len()
-            + SCIM_GROUP_MUTATION_HTTP_ROUTES.len()
             + POLICY_HTTP_ROUTES.len()
             + AUDIT_HTTP_ROUTES.len()
     );
@@ -212,22 +184,44 @@ async fn untrusted_requests_and_malformed_bodies_fail_before_database_access() {
         .unwrap();
     assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
 
-    let invalid = router()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/organizations")
-                .header("content-type", "application/json")
-                .header("x-service-token", TOKEN)
-                .header("x-user-id", "user-1")
-                .body(Body::from(
-                    r#"{"name":"test-org","display_name":"Test","visibility":"PRIVATE","join_mechanism":"open"}"#,
-                ))
-                .unwrap(),
+    // The private provisioning window is independent of a valid user session.
+    let mut disabled = http_state(true);
+    disabled.organization_creation_enabled = false;
+    let (status, error) = request_json(
+        &organization_core_router(disabled),
+        "POST",
+        "/v1/organizations",
+        Some("user-1"),
+        Some(serde_json::json!({"name":"technical","display_name":"Technical"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(error["detail"], "ORGANIZATION.CREATION_DISABLED");
+
+    let app = router();
+    for retired in [
+        serde_json::json!({"visibility":"PUBLIC"}),
+        serde_json::json!({"visibility":"PUBLIC","join_mechanism":"open"}),
+        serde_json::json!({"visibility":"PRIVATE","join_mechanism":"open"}),
+        serde_json::json!({"join_mechanism":"code"}),
+        serde_json::json!({"join_mechanism":"domain"}),
+        serde_json::json!({"requires_approval":true}),
+    ] {
+        let mut input = serde_json::json!({"name":"test-org", "display_name":"Test"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(retired.as_object().unwrap().clone());
+        let (status, _) = request_json(
+            &app,
+            "POST",
+            "/v1/organizations",
+            Some("user-1"),
+            Some(input),
         )
-        .await
-        .unwrap();
-    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{retired}");
+    }
 
     let private = router()
         .oneshot(
@@ -243,21 +237,6 @@ async fn untrusted_requests_and_malformed_bodies_fail_before_database_access() {
         .await
         .unwrap();
     assert_eq!(private.status(), StatusCode::BAD_REQUEST);
-
-    let join_without_email = router()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/organizations/join/code")
-                .header("content-type", "application/json")
-                .header("x-service-token", TOKEN)
-                .header("x-user-id", "user-1")
-                .body(Body::from(r#"{"code":"ABC123"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(join_without_email.status(), StatusCode::BAD_REQUEST);
 
     let api_key_without_trust = router()
         .oneshot(
@@ -329,35 +308,6 @@ async fn defaults_reject_untrusted_forwarding_and_wrong_tenant_or_grant_before_s
 }
 
 #[tokio::test]
-async fn onboarding_projection_preserves_the_public_behavior_without_storage() {
-    let response = router()
-        .oneshot(
-            Request::builder()
-                .uri("/api/onboarding/status")
-                .header("x-service-token", TOKEN)
-                .header(
-                    "x-user-context",
-                    r#"{"roles":["admin"],"organization_id":"org-1","organization_name":"Example"}"#,
-                )
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body: Value = serde_json::from_slice(
-        &to_bytes(response.into_body(), 16 * 1024)
-            .await
-            .expect("bounded response body"),
-    )
-    .expect("JSON response");
-    assert_eq!(body["needs_onboarding"], false);
-    assert_eq!(body["user_type"], "administrator");
-    assert_eq!(body["organization_id"], "org-1");
-    assert_eq!(body["organization_name"], "Example");
-}
-
-#[tokio::test]
 async fn scim_discovery_is_service_authenticated_and_storage_independent() {
     let missing = router()
         .oneshot(
@@ -393,39 +343,25 @@ async fn scim_discovery_is_service_authenticated_and_storage_independent() {
             .expect("bounded SCIM discovery response"),
     )
     .expect("SCIM discovery JSON");
-    assert_eq!(body["patch"]["supported"], true);
+    assert_eq!(body["patch"]["supported"], false);
     assert_eq!(body["filter"]["maxResults"], 200);
     assert_eq!(body["bulk"]["supported"], false);
 }
 
 #[tokio::test]
-async fn native_scim_advertises_read_only_and_refuses_writes_before_storage() {
-    use marty_organization::{midpoint::MidpointClient, OrganizationEnvironment};
-
+async fn scim_is_read_only_even_before_directory_enrollment() {
     let org = Uuid::new_v4();
-    let mut state = http_state(true);
-    marty_service_runtime::install_tls_crypto_provider();
-    let client = MidpointClient::new(
-        Uuid::new_v4(),
-        "http://127.0.0.1:1/midpoint/ws/rest/".parse().unwrap(),
-        "observer".into(),
-        "synthetic".into(),
-    )
-    .unwrap();
-    let pilot = (*state.application)
-        .clone()
-        .with_midpoint_directory(OrganizationEnvironment::Test, vec![org], client)
-        .unwrap();
-    state.application = Arc::new(pilot);
-    let router = organization_core_router(state);
+    let router = router();
     let path = format!("/v1/organizations/{org}/scim/v2");
-    let config = format!("{path}/ServiceProviderConfig");
-    let (_, body) = request_json(&router, "GET", &config, None, None).await;
-    assert_eq!(body["patch"]["supported"], false);
     let schemas = format!("{path}/Schemas");
     let (_, body) = request_json(&router, "GET", &schemas, None, None).await;
-    let attribute = &body["Resources"][0]["attributes"][0];
-    assert_eq!(attribute["mutability"], "readOnly");
+    let resources = body["Resources"].as_array().unwrap();
+    assert_eq!(resources.len(), 4);
+    for schema in resources {
+        let attributes = schema["attributes"].as_array().unwrap();
+        assert!(!attributes.is_empty());
+        assert!(attributes.iter().all(|a| a["mutability"] == "readOnly"));
+    }
     for resource in ["Users", "Groups"] {
         for method in ["POST", "PUT", "PATCH", "DELETE"] {
             let uri = if method == "POST" {
@@ -444,8 +380,7 @@ async fn native_scim_advertises_read_only_and_refuses_writes_before_storage() {
                 .body(Body::empty())
                 .unwrap();
             let response = router.clone().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), StatusCode::FORBIDDEN);
-            assert_eq!(response.headers()["content-type"], "application/scim+json");
+            assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
         }
     }
 }
@@ -507,6 +442,49 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
     assert_eq!(create.0, StatusCode::OK);
     let organization_id = create.1["id"].as_str().unwrap().to_owned();
     assert_eq!(create.1["membership"]["is_owner"], true);
+    assert_eq!(create.1["owner_id"], user_id);
+    assert_eq!(create.1["visibility"], "PRIVATE");
+    assert_eq!(create.1["join_mechanism"], "invite");
+    assert_eq!(create.1["requires_approval"], false);
+    assert_eq!(create.1["is_discoverable"], false);
+
+    // A stale directory filter must not turn into a broader private lookup.
+    use marty_organization::organization_proto::{
+        organization_service_server::OrganizationService, ListOrganizationsRequest,
+    };
+    let grpc = marty_organization::OrganizationGrpcService::new(
+        application.clone(),
+        Some(TOKEN.into()),
+        true,
+    )
+    .unwrap();
+    for filter in ["open", "code", "domain", "invite", "", "unknown"] {
+        let mut request = tonic::Request::new(ListOrganizationsRequest {
+            search: create.1["name"].as_str().unwrap().to_owned(),
+            org_type: "startup".into(),
+            join_mechanism: filter.into(),
+            ..Default::default()
+        });
+        request
+            .metadata_mut()
+            .insert("x-service-token", TOKEN.parse().unwrap());
+        let result = grpc.list_organizations(request).await;
+        if filter == "unknown" {
+            assert_eq!(result.unwrap_err().code(), tonic::Code::InvalidArgument);
+            continue;
+        }
+        let page = result.unwrap().into_inner();
+        if matches!(filter, "" | "invite") {
+            assert_eq!(page.total, 1);
+            assert_eq!(page.organizations[0].id, organization_id);
+            assert_eq!(page.organizations[0].join_mechanism, "invite");
+            assert!(!page.organizations[0].is_discoverable);
+            assert!(!page.organizations[0].requires_approval);
+        } else {
+            assert_eq!(page.total, 0);
+            assert!(page.organizations.is_empty());
+        }
+    }
 
     let mine = request_json(
         &router,
@@ -524,36 +502,26 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
         .iter()
         .any(|value| value["id"] == organization_id));
 
-    let update = request_json(
-        &router,
-        "PATCH",
-        &format!("/v1/organizations/{organization_id}"),
-        Some(&user_id),
-        Some(serde_json::json!({
-            "description": "Native HTTP adapter",
-            "requires_approval": false,
-            "visibility": "PUBLIC",
-            "join_mechanism": "open"
-        })),
-    )
-    .await;
-    assert_eq!(update.0, StatusCode::OK);
-    assert_eq!(update.1["description"], "Native HTTP adapter");
-    assert_eq!(update.1["requires_approval"], false);
-
     let joined_user = format!("http-member-{}", &suffix[..8]);
-    let joined = request_json_with_email(
-        &router,
-        "POST",
-        &format!("/v1/organizations/{organization_id}/join"),
-        Some(&joined_user),
-        Some("member@example.com"),
-        None,
-    )
-    .await;
-    assert_eq!(joined.0, StatusCode::CREATED);
-    assert_eq!(joined.1["membership"]["status"], "active");
-    let joined_member_id = joined.1["membership"]["id"].as_str().unwrap().to_owned();
+    let tenant = Uuid::parse_str(&organization_id).unwrap();
+    let member = marty_organization::Member::create(
+        tenant,
+        joined_user.clone(),
+        Some("member@example.com".into()),
+        marty_organization::MemberStatus::Active,
+        time::OffsetDateTime::now_utc(),
+    );
+    let store = application.store();
+    let applicant = store
+        .role_by_name(tenant, "applicant")
+        .await
+        .unwrap()
+        .unwrap();
+    store.save_member(&member).await.unwrap();
+    store
+        .add_member_role(member.id, applicant.id)
+        .await
+        .unwrap();
 
     // The privileged native call represents a gateway write whose resource
     // references were already validated by the gateway composition boundary.
@@ -691,123 +659,21 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
         .as_str()
         .unwrap();
 
-    let scim_created = request_json(
-        &router,
-        "POST",
-        &format!("/v1/organizations/{organization_id}/scim/v2/Users"),
-        Some(&user_id),
-        Some(serde_json::json!({
-            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
-            "userName": "scim-user@example.com",
-            "externalId": format!("scim-user-{}", &suffix[..8]),
-            "active": true,
-            "urn:mip:scim:schemas:extension:Organization:2.0:User": {
-                "role_ids": [role_id]
-            }
-        })),
-    )
-    .await;
-    assert_eq!(scim_created.0, StatusCode::CREATED);
-    assert_eq!(scim_created.1["active"], true);
-    let scim_member_id = scim_created.1["id"].as_str().unwrap().to_owned();
-
-    let scim_patched = request_json(
-        &router,
-        "PATCH",
-        &format!("/v1/organizations/{organization_id}/scim/v2/Users/{scim_member_id}"),
-        Some(&user_id),
-        Some(serde_json::json!({
-            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-            "Operations": [{"op": "replace", "path": "externalId", "value": "scim-updated"}]
-        })),
-    )
-    .await;
-    assert_eq!(scim_patched.0, StatusCode::OK);
-    assert_eq!(scim_patched.1["externalId"], "scim-updated");
-
-    let scim_replaced = request_json(
-        &router,
-        "PUT",
-        &format!("/v1/organizations/{organization_id}/scim/v2/Users/{scim_member_id}"),
-        Some(&user_id),
-        Some(serde_json::json!({
-            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
-            "userName": "scim-replaced@example.com",
-            "externalId": "scim-replaced",
-            "active": true
-        })),
-    )
-    .await;
-    assert_eq!(scim_replaced.0, StatusCode::OK);
-    assert_eq!(scim_replaced.1["userName"], "scim-replaced@example.com");
-
-    let scim_deleted = request_json(
-        &router,
-        "DELETE",
-        &format!("/v1/organizations/{organization_id}/scim/v2/Users/{scim_member_id}"),
-        Some(&user_id),
-        None,
-    )
-    .await;
-    assert_eq!(scim_deleted.0, StatusCode::NO_CONTENT);
-
-    let scim_deactivated = request_json(
-        &router,
-        "GET",
-        &format!("/v1/organizations/{organization_id}/scim/v2/Users/{scim_member_id}"),
-        Some(&user_id),
-        None,
-    )
-    .await;
-    assert_eq!(scim_deactivated.0, StatusCode::OK);
-    assert_eq!(scim_deactivated.1["active"], false);
-
-    let scim_group = request_json(
-        &router,
-        "POST",
-        &format!("/v1/organizations/{organization_id}/scim/v2/Groups"),
-        Some(&user_id),
-        Some(serde_json::json!({
-            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
-            "displayName": format!("SCIM Auditors {}", &suffix[..8]),
-            "members": [{"value": joined_member_id}],
-            "urn:mip:scim:schemas:extension:Organization:2.0:Role": {
-                "permissions": ["organization:view"],
-                "description": "SCIM managed"
-            }
-        })),
-    )
-    .await;
-    assert_eq!(scim_group.0, StatusCode::CREATED);
-    assert_eq!(scim_group.1["members"].as_array().unwrap().len(), 1);
-    let scim_group_id = scim_group.1["id"].as_str().unwrap().to_owned();
-
-    let scim_group_patch = request_json(
-        &router,
-        "PATCH",
-        &format!("/v1/organizations/{organization_id}/scim/v2/Groups/{scim_group_id}"),
-        Some(&user_id),
-        Some(serde_json::json!({
-            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-            "Operations": [
-                {"op": "replace", "path": "urn:mip:scim:schemas:extension:Organization:2.0:Role:description", "value": "Updated"},
-                {"op": "remove", "path": "members", "value": [{"value": joined_member_id}]}
-            ]
-        })),
-    )
-    .await;
-    assert_eq!(scim_group_patch.0, StatusCode::OK);
-    assert_eq!(scim_group_patch.1["members"].as_array().unwrap().len(), 0);
-
-    let scim_group_delete = request_json(
-        &router,
-        "DELETE",
-        &format!("/v1/organizations/{organization_id}/scim/v2/Groups/{scim_group_id}"),
-        Some(&user_id),
-        None,
-    )
-    .await;
-    assert_eq!(scim_group_delete.0, StatusCode::NO_CONTENT);
+    let scim = format!("/v1/organizations/{organization_id}/scim/v2");
+    for (collection, id) in [
+        ("Users", member.id.to_string()),
+        ("Groups", role_id.to_owned()),
+    ] {
+        let path = format!("{scim}/{collection}");
+        let single = format!("{path}/{id}");
+        let (status, record) = request_json(&router, "GET", &single, Some(&user_id), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(record["id"], id);
+        for url in [&path, &single] {
+            let (status, _) = request_json(&router, "GET", url, Some(&joined_user), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+    }
 
     let my_permissions = request_json(
         &router,
@@ -1062,55 +928,4 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
         .delete_organization(organization_id.parse().unwrap())
         .await
         .expect("cleanup Organization HTTP fixture");
-}
-
-async fn request_json(
-    router: &axum::Router,
-    method: &str,
-    uri: &str,
-    user_id: Option<&str>,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    request_json_with_email(router, method, uri, user_id, None, body).await
-}
-
-async fn request_json_with_email(
-    router: &axum::Router,
-    method: &str,
-    uri: &str,
-    user_id: Option<&str>,
-    user_email: Option<&str>,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("x-service-token", TOKEN);
-    if let Some(user_id) = user_id {
-        request = request.header("x-user-id", user_id);
-    }
-    if let Some(user_email) = user_email {
-        request = request.header("x-user-email", user_email);
-    }
-    let body = if let Some(value) = body {
-        request = request.header("content-type", "application/json");
-        Body::from(serde_json::to_vec(&value).unwrap())
-    } else {
-        Body::empty()
-    };
-    let response = router
-        .clone()
-        .oneshot(request.body(body).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("bounded response");
-    let value = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).expect("JSON response")
-    };
-    (status, value)
 }

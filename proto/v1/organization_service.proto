@@ -17,22 +17,6 @@ service OrganizationService {
     };
   }
 
-  // Create a new organization.
-  rpc CreateOrganization(CreateOrganizationRequest) returns (OrganizationResponse) {
-    option (google.api.http) = {
-      post: "/v1/organizations"
-      body: "*"
-    };
-  }
-
-  // Update an organization.
-  rpc UpdateOrganization(UpdateOrganizationRequest) returns (OrganizationResponse) {
-    option (google.api.http) = {
-      patch: "/v1/organizations/{organization_id}"
-      body: "*"
-    };
-  }
-
   // List organizations (with optional filters).
   rpc ListOrganizations(ListOrganizationsRequest) returns (ListOrganizationsResponse) {
     option (google.api.http) = {
@@ -89,27 +73,6 @@ service OrganizationService {
 
 message GetOrganizationRequest {
   string organization_id = 1;
-}
-
-message CreateOrganizationRequest {
-  string name = 1;
-  string display_name = 2;
-  string org_type = 3;
-  string description = 4;
-  string contact_email = 5;
-  string creator_user_id = 6;
-}
-
-message UpdateOrganizationRequest {
-  string organization_id = 1;
-  string display_name = 2;
-  string description = 3;
-  string contact_email = 4;
-  string contact_phone = 5;
-  string website = 6;
-  string join_mechanism = 7;
-  bool requires_approval = 8;
-  bool is_discoverable = 9;
 }
 
 message ListOrganizationsRequest {

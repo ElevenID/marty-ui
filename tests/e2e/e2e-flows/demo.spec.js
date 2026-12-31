@@ -24,7 +24,7 @@ let applicationId;
 
 async function signIn(page, role) {
   await page.goto('/');
-  await new AuthHelpers(page).loginAsSeededUser(role, { uiOnboarding: true });
+  await new AuthHelpers(page).loginAsSeededUser(role);
   await requireSession(page, SEEDED_USERS[role].email);
   if (role === 'vendor' && setup) await bindOrganization(page, setup.organizationId);
 }

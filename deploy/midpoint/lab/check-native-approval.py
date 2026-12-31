@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disposable native approval qualification, NOT a production fence integration."""
+"""Qualify native assignment decisions against independent readbacks."""
 
 import json
 from pathlib import Path
@@ -31,12 +31,17 @@ class AssignmentChange(NamedTuple):
     approver: str = GATE
 
 
+SELF_SERVICE = CONSOLE + "9"
 ROLE = AssignmentChange(CONSOLE + "5", CONSOLE + "2", CONSOLE + "3", "RoleType",
-               "marty-lab-academy-visible-member", "marty-lab-academy-visible-role")
+               "marty-lab-academy-visible-member", "marty-compliance-profile-reader")
 
 INVITATION = AssignmentChange(INVITEE, ORG, OTHER, "OrgType", "marty-lab-invitee",
                               "marty-lab-governed-org", operation="add", approver=INVITEE)
-ROLE_GRANT = ROLE._replace(operation="add")
+CATALOG = "b5d89432-0ac7-45a5-9977-1d761ccf1014"
+TRANSPORT = "b5d89432-0ac7-45a5-9977-1d761ccf1013"
+ROLE_GRANT = ROLE._replace(operation="add", requester=ROLE.person)
+BOOTSTRAP = ROLE._replace(operation="add", target="b5d89432-0ac7-45a5-9977-1d761ccf1010",
+                               target_name="marty-tenant-bootstrap")
 
 
 def post(credentials, path, payload):
@@ -99,8 +104,16 @@ def check_case_delta(case, assignment_id, scope):
 
 
 def open_items(admin, assignment_id, scope):
+    def verify(case):
+        check(case["targetRef"]["oid"] == scope.target, "unexpected native approval target")
+        check_case_delta(case, assignment_id, scope)
+
+    return pending_items(admin, scope.person, scope.approver, verify)
+
+
+def pending_items(admin, subject, approver, verify):
     status, data = post(admin, "cases/search", {"query": {"filter": {
-        "text": f"objectRef matches (oid = '{scope.person}') AND state = 'open'"
+        "text": f"objectRef matches (oid = '{subject}') AND state = 'open'"
     }}})
     check(status == 200, f"native case search HTTP {status}")
     result = json.loads(data)["object"].get("object", [])
@@ -108,15 +121,14 @@ def open_items(admin, assignment_id, scope):
     for case in one_or_many(result):
         if not case.get("workItem"):
             continue
-        check(case["objectRef"]["oid"] == scope.person and case["targetRef"]["oid"] == scope.target,
-              "unexpected native approval target")
+        check(case["objectRef"]["oid"] == subject, "unexpected native approval subject")
         cid = str(uuid.UUID(case["oid"]))
-        check_case_delta(case, assignment_id, scope)
+        verify(case)
         for item in one_or_many(case["workItem"]):
             if item.get("closeTimestamp"):
                 continue
             assignees = {ref["oid"] for ref in one_or_many(item["assigneeRef"])}
-            check(assignees == {scope.approver}, "unexpected approval assignee")
+            check(assignees == {approver}, "unexpected approval assignee")
             wid = item["@id"]
             check(type(wid) is int and wid > 0, "invalid work item identifier")
             items.append((cid, wid))
@@ -149,7 +161,7 @@ def install_policy(admin, scope):
     delta = {"objectModification": {"itemDelta": {
         "modificationType": "add", "path": "globalPolicyRule",
         "value": {
-            "name": "marty-lab-hold-" + scope.kind + "-" + scope.operation + "-" + scope.person_name,
+            "name": "marty-lab-hold-" + scope.kind + "-" + scope.operation + "-" + scope.person_name + "-" + scope.target_name,
             "policyConstraints": {"assignment": {"operation": scope.operation, "scope": "any"}},
             "policyActions": {"approval": {"approvalSchema": {"stage": {
                 "name": "Disposable fence checkpoint",
@@ -235,15 +247,73 @@ def replace_default(admin, observer):
     print("PASS: native recomputation replaced the default and preserved all direct assignments")
 
 
-def qualify(admin, reviewer, gate, requester, scope, observer):
-    install_policy(admin, scope)
+def self_service(applicant, member):
+    # The unfiltered catalog query must still exclude other organizations,
+    # including one to which this user has an unrelated membership.
+    status, body = post(applicant, "orgs/search", {"query": {"paging": {"maxSize": 30}}})
+    check(status == 200, f"applicant catalog HTTP {status}")
+    orgs = one_or_many(json.loads(body)["object"].get("object", []))
+    check([org["oid"] for org in orgs] == [ORG] and "name" in orgs[0]
+          and orgs[0].get("requestable") is True, "unexpected request catalog")
+    probe["denied"](applicant, "orgs/" + OTHER)
+    preference = {"objectModification": {"itemDelta": {
+        "modificationType": "replace", "path": "preferredLanguage", "value": "en"
+    }}}
+    probe["denied"](applicant, "users/" + probe["EXCLUSIVE"], preference)
+    status, _ = probe["request"](*applicant, "users/" + member, preference)
+    check(status == 204, f"native profile preference HTTP {status}")
+    profile = probe["get_object"](applicant, "users", member, "user")
+    check(profile.get("preferredLanguage") == "en" and "credentials" not in profile,
+          "native profile preference readback")
+    print("PASS: scoped native organization discovery and self-service profile")
+
+
+def prepare_catalog(admin, manager, reader, outsider, other_id):
+    path = "users/" + ROLE.person
+    delta = assignment_change(ROLE.target, "RoleType")
+    template = Path(__file__).resolve().parents[1] / "governance" / "07-reader-approval.json"
+    rule = json.loads(template.read_text().replace("00000000-0000-0000-0000-000000000000", GATE))
+    status, _ = probe["request"](*admin, SYSTEM, rule)
+    check(status == 204, f"reader approval configuration HTTP {status}")
+    for user, role in ((ROLE.person, TRANSPORT), (ROLE.person, CATALOG), (other_id, CATALOG)):
+        status, _ = probe["request"](*admin, "users/" + user, assignment_change(role, "RoleType"))
+        check(status == 204, f"request catalog fixture HTTP {status}")
+    def deny(label, account, url, change=None):
+        status, _ = probe["request"](*account, url, change)
+        check(status in (403, 404), f"{label} expected explicit denial, got HTTP {status}")
+
+    deny("unavailable role", reader, path, delta)
+    status, _ = probe["request"](*admin, "roles/" + ROLE.target, {
+        "objectModification": {"itemDelta": {
+            "modificationType": "replace", "path": "requestable", "value": True
+        }}
+    })
+    check(status == 204, f"enable reviewed role HTTP {status}")
+    deny("manager assignment", manager, path, delta)
+    deny("nonmember request", outsider, "users/" + other_id, delta)
+    deny("bootstrap visibility", reader, "roles/" + BOOTSTRAP.target)
+    status, data = post(reader, "roles/search", {"query": {"paging": {"maxSize": 30}}})
+    check(status == 200, f"application catalog HTTP {status}")
+    roles = one_or_many(json.loads(data)["object"].get("object", []))
+    check([r["oid"] for r in roles] == [ROLE.target] and roles[0].get("requestable") is True,
+          "application catalog scope mismatch")
+    check("parentOrgRef" not in roles[0] and "authorization" not in roles[0],
+          "catalog search exposed underlying role details")
+    print("PASS: reader disabled by default, only the eligible member can request access")
+
+
+def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console=None):
+    if scope != ROLE_GRANT:
+        install_policy(admin, scope)
     path = f"users/{scope.person}"
     original = links(admin, scope)
     expected_targets = {scope.target, scope.other}
     if scope.kind == "RoleType":
         expected_targets.update([probe["ACADEMY"], probe["WORKFORCE"]])
     else:
-        expected_targets.add(CASE_ROLE if scope == INVITATION else APPLICANT)
+        expected_targets.update({CASE_ROLE} if scope == INVITATION else {APPLICANT, SELF_SERVICE})
+    if scope == ROLE_GRANT:
+        expected_targets.update({CATALOG, TRANSPORT})
     if scope.operation == "add":
         expected_targets.remove(scope.target)
     check(set(original) == expected_targets, "unexpected governed member fixture")
@@ -275,12 +345,18 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
             (f'users/{probe["EXCLUSIVE"]}', delta),
             (path, assignment_change(DEFAULT_ROLE if scope.kind == "OrgType" else CONSOLE + "1", "RoleType")),
         ])
+    if scope == ROLE_GRANT:
+        denied_changes.append((path, assignment_change(BOOTSTRAP.target, "RoleType")))
+        elevated = assignment_change(scope.target, scope.kind)
+        elevated["objectModification"]["itemDelta"]["value"]["targetRef"]["relation"] = "org:owner"
+        denied_changes.append((path, elevated))
     if scope.kind == "OrgType" and scope.operation == "add":
         manager = assignment_change(ORG)
         manager["objectModification"]["itemDelta"]["value"]["targetRef"]["relation"] = "org:manager"
         denied_changes.append((path, manager))
-    for subject_path, change in denied_changes:
-        probe["denied"](requester, subject_path, change)
+    for index, (subject_path, change) in enumerate(denied_changes):
+        status, _ = probe["request"](*requester, subject_path, change)
+        check(status in (403, 404), f"assignment exclusion {index} expected denial, got HTTP {status}")
     check(links(admin, scope) == original and not open_items(admin, original.get(scope.target), scope),
           "out-of-scope requester changed state")
     check(probe["get_object"](admin, "users", probe["EXCLUSIVE"], "user") == exclusive,
@@ -288,10 +364,14 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
     print("PASS: requester target, subject, field, add, mixed and raw-mode restrictions")
     remaining = {k: v for k, v in original.items() if k != scope.target}
     for outcome, expected in (("reject", original), ("approve", remaining)):
-        status, _ = probe["request"](*requester, path, delta)
-        check(status in (200, 204), f"native {scope.kind} {scope.operation} request HTTP {status}")
+        if submit_in_console and outcome == "approve":
+            submit_in_console()
+        else:
+            status, _ = probe["request"](*requester, path, delta)
+            check(status in (200, 204), f"native {scope.kind} {scope.operation} request HTTP {status}")
         item = wait_pending(admin, original, scope)
-        # The production-side candidate consumes GET, not the search envelope.
+        if scope in (BOOTSTRAP, ROLE_GRANT):
+            check(links(observer, scope) == original, "pending role was already effective")
         # Confirm the direct case shape while the work item is still pending.
         case = probe["get_object"](admin, "cases", item[0], "case")
         version = case.get("version")
@@ -310,13 +390,12 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
         print("PASS: direct native case read, version, exact delta and gate work item correlated")
         status = complete(reviewer, item, "approve")
         check(status in (403, 404), f"unassigned reviewer decision HTTP {status}")
-        if scope == INVITATION:
+        if scope in (INVITATION, ROLE_GRANT):
             check(complete(requester, item, "approve") in (403, 404),
-                  "the manager cannot accept for the invitee")
+                  "a requester cannot decide the work item")
         check(links(admin, scope) == original and open_items(admin, original.get(scope.target), scope) == [item],
               "unauthorized decision changed state")
         probe["denied"](gate, path, delta)
-        # This is ONLY a synthetic decision; no Marty fence is represented here.
         status = complete(gate, item, outcome)
         check(status == 204, f"native {outcome} decision HTTP {status}")
         for _ in range(30):
@@ -345,5 +424,5 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
               "replayed decision changed membership or case")
         check(links(observer, scope) == expected,
               "read-only observer cannot confirm exact links after native decision")
-        change = "invitation" if scope == INVITATION else f"{scope.kind} {scope.operation}"
+        change = "invitation" if scope == INVITATION else f"{scope.target_name} {scope.operation}"
         print(f"PASS: native {change} {outcome} preserved expected links and decision on replay (HTTP {status})")

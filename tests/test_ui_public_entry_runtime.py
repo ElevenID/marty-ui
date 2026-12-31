@@ -28,7 +28,7 @@ def prepare(tmp_path, **values):
     script = script.replace('TARGET_DIR="/usr/share/nginx/html"', "TARGET_DIR=" + shlex.quote(str(target)))
     env = {k: v for k, v in os.environ.items() if k not in {
         "UI_CANONICAL_ORIGIN", "UI_PUBLIC_ENTRY_ORIGINS", "GOOGLE_ANALYTICS_MEASUREMENT_ID", "GOOGLE_SITE_VERIFICATION", "UI_ENABLED_SECTIONS",
-        "ORGANIZATION_CREATION_ENABLED",
+        "ORGANIZATION_CREATION_ENABLED", "UI_MIDPOINT_CONSOLE_ORIGIN",
     }}
     result = subprocess.run(["sh"], input=script, text=True, capture_output=True, env={**env, **values})
     return result, target
@@ -54,11 +54,26 @@ def test_startup_emits_the_bound_public_origin_and_alias(tmp_path, alias):
     assert "<main>Marty</main>" in (target / "index.html").read_text()
 
 
+def test_native_console_is_an_explicit_public_origin(tmp_path):
+    origin = "https://governance.example:8443"
+    result, target = prepare(tmp_path, UI_MIDPOINT_CONSOLE_ORIGIN=origin)
+    assert result.returncode == 0, result.stderr
+    assert runtime_config(target)["midpointConsoleOrigin"] == origin
+
+
+@pytest.mark.parametrize("origin", ["http://governance.example", "https://a@b", "https://a/t", "https://a\n'"])
+def test_invalid_native_console_origin_fails_before_replacing_assets(tmp_path, origin):
+    result, target = prepare(tmp_path, UI_MIDPOINT_CONSOLE_ORIGIN=origin)
+    assert result.returncode != 0
+    assert (target / "retained.txt").is_file()
+
+
 def test_existing_runtime_without_hosting_inputs_keeps_normal_mode(tmp_path):
     result, target = prepare(tmp_path)
     assert result.returncode == 0, result.stderr
     assert runtime_config(target)["hosting"] == {"canonicalOrigin": "", "publicEntryOrigins": []}
     assert runtime_config(target)["web"] == {"enabled_sections": ["public", "console"]}
+    assert "midpointConsoleOrigin" not in runtime_config(target)
     assert runtime_config(target)["organizationCreationEnabled"] is False
 
 
@@ -86,9 +101,11 @@ def test_production_hook_preserves_pages_and_binds_organization_setting(tmp_path
         'TARGET_DIR="/usr/share/nginx/html"', "TARGET_DIR=" + shlex.quote(str(target)))
     script = script.replace(". /scripts/load-secrets-env.sh", ": # no secrets in this fixture")
     result = subprocess.run(["sh"], input=script, text=True, capture_output=True,
-                            env={"PATH": os.environ["PATH"], "ORGANIZATION_CREATION_ENABLED": choice})
+                            env={"PATH": os.environ["PATH"], "ORGANIZATION_CREATION_ENABLED": choice,
+                                 "UI_MIDPOINT_CONSOLE_ORIGIN": CANONICAL})
     assert result.returncode == 0, result.stderr
     assert runtime_config(target)["organizationCreationEnabled"] is expected
+    assert runtime_config(target)["midpointConsoleOrigin"] == CANONICAL
     assert page.read_text() == "<h1>Prerendered production homepage</h1>"
 
 

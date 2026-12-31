@@ -2,11 +2,10 @@ use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
 use axum::{
-    body::Bytes,
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch},
     Json, Router,
 };
 use marty_service_contracts::organization_defaults;
@@ -15,31 +14,25 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use time::OffsetDateTime;
-use url::Url;
 use uuid::Uuid;
 
 use crate::{
     authenticate_forwarded_http_request, authenticate_http_service, ApiKey, ApiKeyScopeType,
-    ApproveMemberCommand, CreateApiKeyCommand, CreateOrganizationCommand, DomainError,
-    ForwardedPrincipal, HttpTrustError, JoinByCodeCommand, JoinMechanism, JoinOrganizationCommand,
-    Member, MemberStatus, Organization, OrganizationApplication, OrganizationApplicationError,
+    CreateApiKeyCommand, CreateOrganizationCommand, ForwardedPrincipal, HttpTrustError, Member,
+    MemberStatus, Organization, OrganizationApplication, OrganizationApplicationError,
     OrganizationAuthorizationContext, OrganizationType, RevokeApiKeyCommand,
-    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdateOrganizationCommand,
-    UpdateOrganizationPatch, ViewMode,
+    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, ViewMode,
 };
 
 pub const CORE_ORGANIZATION_HTTP_ROUTES: &[&str] = &[
-    "GET /api/onboarding/status",
     "GET /internal/v1/organizations/{org_id}/lifecycle",
     "PATCH /internal/v1/organizations/{org_id}/settings",
     "GET /v1/me/preferences",
     "PUT /v1/me/preferences",
     "GET /v1/organizations",
     "POST /v1/organizations",
-    "GET /v1/organizations/discover",
     "GET /v1/organizations/mine",
     "GET /v1/organizations/{org_id}",
-    "PATCH /v1/organizations/{org_id}",
     "GET /v1/organizations/{org_id}/defaults",
     "PATCH /v1/organizations/{org_id}/defaults",
     "GET /v1/organizations/{org_id}/environment",
@@ -48,11 +41,7 @@ pub const CORE_ORGANIZATION_HTTP_ROUTES: &[&str] = &[
 ];
 
 pub const MEMBERSHIP_API_HTTP_ROUTES: &[&str] = &[
-    "POST /v1/organizations/join/code",
-    "GET /v1/organizations/join/code/validate",
-    "POST /v1/organizations/{org_id}/join",
     "GET /v1/organizations/{org_id}/members",
-    "POST /v1/organizations/{org_id}/members/{member_id}/approve",
     "GET /v1/organizations/{org_id}/api-keys",
     "POST /v1/organizations/{org_id}/api-keys",
     "DELETE /v1/organizations/{org_id}/api-keys/{key_id}",
@@ -71,12 +60,8 @@ pub fn organization_core_router(state: OrganizationHttpState) -> Router {
             "/v1/organizations",
             get(list_organizations).post(create_organization),
         )
-        .route("/v1/organizations/discover", get(discover_organizations))
         .route("/v1/organizations/mine", get(my_organizations))
-        .route(
-            "/v1/organizations/{organization_id}",
-            get(get_organization).patch(update_organization),
-        )
+        .route("/v1/organizations/{organization_id}", get(get_organization))
         .route(
             "/v1/organizations/{organization_id}/defaults",
             get(get_organization_defaults).patch(update_organization_defaults),
@@ -101,23 +86,9 @@ pub fn organization_core_router(state: OrganizationHttpState) -> Router {
             "/v1/me/preferences",
             get(get_preferences).put(update_preferences),
         )
-        .route("/api/onboarding/status", get(onboarding_status))
-        .route("/v1/organizations/join/code", post(join_by_code))
-        .route(
-            "/v1/organizations/join/code/validate",
-            get(validate_join_code),
-        )
-        .route(
-            "/v1/organizations/{organization_id}/join",
-            post(join_organization),
-        )
         .route(
             "/v1/organizations/{organization_id}/members",
             get(list_members),
-        )
-        .route(
-            "/v1/organizations/{organization_id}/members/{member_id}/approve",
-            post(approve_member),
         )
         .route(
             "/v1/organizations/{organization_id}/api-keys",
@@ -168,9 +139,6 @@ struct CreateOrganizationRequest {
 struct PaginationQuery {
     limit: Option<u32>,
     offset: Option<u32>,
-    search: Option<String>,
-    org_type: Option<String>,
-    join_mechanism: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -207,8 +175,6 @@ struct OrganizationResponse {
     display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    join_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     midpoint_managed: Option<bool>,
     visibility: String,
@@ -283,45 +249,6 @@ struct PreferencesResponse {
     last_view_mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_active_org_id: Option<String>,
-}
-
-#[derive(Serialize)]
-struct OnboardingStatusResponse {
-    needs_onboarding: bool,
-    user_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    organization_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    organization_name: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JoinByCodeRequest {
-    code: String,
-}
-
-#[derive(Deserialize)]
-struct ValidateJoinCodeQuery {
-    code: String,
-}
-
-#[derive(Serialize)]
-struct JoinResponse {
-    organization: OrganizationResponse,
-    membership: MemberResponse,
-}
-
-#[derive(Serialize)]
-struct ValidateJoinCodeResponse {
-    valid: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    organization_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    organization_name: Option<String>,
-    expired: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -400,16 +327,13 @@ async fn create_organization(
         .create_organization(CreateOrganizationCommand {
             name: input.name,
             owner_id: user_id.clone(),
-            org_type: input.org_type.parse().map_err(|_| invalid_request())?,
+            org_type: input
+                .org_type
+                .parse::<OrganizationType>()
+                .map_err(|_| invalid_request())?,
             display_name: Some(input.display_name),
             description: input.description,
             contact_email: input.contact_email,
-            visibility: input.visibility,
-            join_mechanism: input
-                .join_mechanism
-                .parse()
-                .map_err(|_| invalid_request())?,
-            requires_approval: input.requires_approval,
             now: OffsetDateTime::now_utc(),
         })
         .await
@@ -434,43 +358,6 @@ async fn list_organizations(
     let organizations = state
         .application
         .list_organizations(limit(&query, 1_000), query.offset.unwrap_or_default())
-        .await
-        .map_err(application_error)?;
-    Ok(Json(
-        organizations
-            .iter()
-            .map(|organization| state.organization_response(organization, None))
-            .collect(),
-    ))
-}
-
-async fn discover_organizations(
-    State(state): State<OrganizationHttpState>,
-    headers: HeaderMap,
-    Query(query): Query<PaginationQuery>,
-) -> Result<Json<Vec<OrganizationResponse>>, OrganizationHttpError> {
-    authenticate_service(&state, &headers)?;
-    let org_type = query
-        .org_type
-        .as_deref()
-        .map(str::parse::<OrganizationType>)
-        .transpose()
-        .map_err(|_| invalid_request())?;
-    let join_mechanism = query
-        .join_mechanism
-        .as_deref()
-        .map(str::parse::<JoinMechanism>)
-        .transpose()
-        .map_err(|_| invalid_request())?;
-    let organizations = state
-        .application
-        .discover_organizations(
-            query.search.as_deref(),
-            org_type,
-            join_mechanism,
-            limit(&query, 1_000),
-            query.offset.unwrap_or_default(),
-        )
         .await
         .map_err(application_error)?;
     Ok(Json(
@@ -509,26 +396,6 @@ async fn get_organization(
     authorize_membership(&state, &headers, organization_id).await?;
     let organization = load_organization(&state, organization_id).await?;
     Ok(Json(state.organization_response(&organization, None)))
-}
-
-async fn update_organization(
-    State(state): State<OrganizationHttpState>,
-    headers: HeaderMap,
-    Path(organization_id): Path<Uuid>,
-    Json(input): Json<Value>,
-) -> Result<Json<OrganizationResponse>, OrganizationHttpError> {
-    authorize_action(&state, &headers, organization_id, "organization:edit").await?;
-    let patch = parse_update_patch(input)?;
-    let result = state
-        .application
-        .update_organization(UpdateOrganizationCommand {
-            organization_id,
-            patch,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok(Json(state.organization_response(&result.value, None)))
 }
 
 async fn get_organization_lifecycle(
@@ -586,19 +453,10 @@ async fn update_organization_defaults(
     let settings = parse_defaults_patch(input)?;
     let result = state
         .application
-        .update_organization(UpdateOrganizationCommand {
-            organization_id,
-            patch: UpdateOrganizationPatch {
-                // Merge only supplied keys while holding the existing row lock.
-                // Null clears a key; omitted defaults and private settings survive.
-                settings: Some(settings),
-                ..UpdateOrganizationPatch::default()
-            },
-            now: OffsetDateTime::now_utc(),
-        })
+        .update_organization_settings(organization_id, settings, OffsetDateTime::now_utc())
         .await
         .map_err(application_error)?;
-    Ok(Json(defaults_response(&result.value)))
+    Ok(Json(defaults_response(&result)))
 }
 
 async fn update_organization_environment(
@@ -611,20 +469,14 @@ async fn update_organization_environment(
     let environment = normalize_environment(&input.environment).ok_or_else(invalid_request)?;
     let result = state
         .application
-        .update_organization(UpdateOrganizationCommand {
+        .update_organization_settings(
             organization_id,
-            patch: UpdateOrganizationPatch {
-                settings: Some(Map::from_iter([(
-                    "environment".into(),
-                    Value::String(environment.into()),
-                )])),
-                ..UpdateOrganizationPatch::default()
-            },
-            now: OffsetDateTime::now_utc(),
-        })
+            Map::from_iter([("environment".into(), Value::String(environment.into()))]),
+            OffsetDateTime::now_utc(),
+        )
         .await
         .map_err(application_error)?;
-    Ok(Json(environment_response(&result.value)))
+    Ok(Json(environment_response(&result)))
 }
 
 async fn update_internal_organization_settings(
@@ -636,18 +488,15 @@ async fn update_internal_organization_settings(
     authenticate_service(&state, &headers)?;
     let result = state
         .application
-        .update_organization(UpdateOrganizationCommand {
+        .update_organization_settings(
             organization_id,
-            patch: UpdateOrganizationPatch {
-                settings: Some(input.settings_patch),
-                ..UpdateOrganizationPatch::default()
-            },
-            now: OffsetDateTime::now_utc(),
-        })
+            input.settings_patch,
+            OffsetDateTime::now_utc(),
+        )
         .await
         .map_err(application_error)?;
     Ok(Json(json!({
-        "organization_id": result.value.id,
+        "organization_id": result.id,
         "updated": true
     })))
 }
@@ -719,123 +568,6 @@ async fn update_preferences(
     Ok(Json(preferences_response(&preference)))
 }
 
-async fn onboarding_status(
-    State(state): State<OrganizationHttpState>,
-    headers: HeaderMap,
-) -> Result<Json<OnboardingStatusResponse>, OrganizationHttpError> {
-    authenticate_service(&state, &headers)?;
-    let context = headers
-        .get("x-user-context")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| serde_json::from_str::<Value>(value).ok());
-    let roles = context
-        .as_ref()
-        .and_then(|value| value.get("roles"))
-        .and_then(Value::as_array);
-    let has_role = |name: &str| {
-        roles.is_some_and(|roles| roles.iter().any(|role| role.as_str() == Some(name)))
-    };
-    let user_type = if has_role("administrator") || has_role("admin") {
-        "administrator"
-    } else if has_role("applicant") {
-        "applicant"
-    } else {
-        "vendor"
-    };
-    Ok(Json(OnboardingStatusResponse {
-        needs_onboarding: false,
-        user_type: user_type.into(),
-        organization_id: context
-            .as_ref()
-            .and_then(|value| value.get("organization_id"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        organization_name: context
-            .as_ref()
-            .and_then(|value| value.get("organization_name"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-    }))
-}
-
-async fn join_by_code(
-    State(state): State<OrganizationHttpState>,
-    headers: HeaderMap,
-    Json(input): Json<JoinByCodeRequest>,
-) -> Result<(StatusCode, Json<JoinResponse>), OrganizationHttpError> {
-    let user_id = authenticated_user_id(&state, &headers)?;
-    let email = authenticated_user_email(&headers)?;
-    let result = state
-        .application
-        .join_by_code(JoinByCodeCommand {
-            user_id,
-            code: input.code.to_ascii_uppercase(),
-            email,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(JoinResponse {
-            organization: state.organization_response(&result.value.0, None),
-            membership: member_response(&result.value.1),
-        }),
-    ))
-}
-
-async fn validate_join_code(
-    State(state): State<OrganizationHttpState>,
-    headers: HeaderMap,
-    Query(query): Query<ValidateJoinCodeQuery>,
-) -> Result<Json<ValidateJoinCodeResponse>, OrganizationHttpError> {
-    authenticate_service(&state, &headers)?;
-    let validation = state
-        .application
-        .validate_join_code(&query.code, OffsetDateTime::now_utc())
-        .await
-        .map_err(application_error)?;
-    Ok(Json(ValidateJoinCodeResponse {
-        valid: validation.is_valid,
-        organization_id: validation
-            .organization
-            .as_ref()
-            .map(|organization| organization.id.to_string()),
-        organization_name: validation
-            .organization
-            .as_ref()
-            .map(|organization| organization.name.clone()),
-        expired: validation.expired,
-        message: Some(validation.message),
-    }))
-}
-
-async fn join_organization(
-    State(state): State<OrganizationHttpState>,
-    Path(organization_id): Path<Uuid>,
-    headers: HeaderMap,
-) -> Result<(StatusCode, Json<JoinResponse>), OrganizationHttpError> {
-    let user_id = authenticated_user_id(&state, &headers)?;
-    let email = authenticated_user_email(&headers)?;
-    let result = state
-        .application
-        .join_organization(JoinOrganizationCommand {
-            user_id,
-            organization_id,
-            email,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(JoinResponse {
-            organization: state.organization_response(&result.value.0, None),
-            membership: member_response(&result.value.1),
-        }),
-    ))
-}
-
 async fn list_members(
     State(state): State<OrganizationHttpState>,
     Path(organization_id): Path<Uuid>,
@@ -869,30 +601,6 @@ async fn list_members(
             .map(member_response)
             .collect(),
     ))
-}
-
-async fn approve_member(
-    State(state): State<OrganizationHttpState>,
-    Path((organization_id, member_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<MemberResponse>, OrganizationHttpError> {
-    let context = authorize_action(&state, &headers, organization_id, "team:manage").await?;
-    if !body.is_empty() {
-        return Err(invalid_request());
-    }
-    let result = state
-        .application
-        .approve_member(ApproveMemberCommand {
-            organization_id,
-            member_id,
-            approved_by: context.principal_id,
-            approved_by_source: context.source,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok(Json(member_response(&result.value)))
 }
 
 async fn list_api_keys(
@@ -986,16 +694,6 @@ fn authenticated_user_id(
     }
 }
 
-fn authenticated_user_email(headers: &HeaderMap) -> Result<String, OrganizationHttpError> {
-    headers
-        .get("x-user-email")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| valid_email(value))
-        .map(str::to_owned)
-        .ok_or_else(invalid_request)
-}
-
 pub(crate) async fn authorize_membership(
     state: &OrganizationHttpState,
     headers: &HeaderMap,
@@ -1061,148 +759,13 @@ fn validate_create_request(input: &CreateOrganizationRequest) -> Result<(), Orga
             .contact_email
             .as_deref()
             .is_some_and(|value| !valid_email(value))
-        || !matches!(input.visibility.as_str(), "PUBLIC" | "PRIVATE")
+        || input.visibility != "PRIVATE"
+        || input.join_mechanism != "invite"
+        || input.requires_approval
     {
-        return Err(invalid_request());
-    }
-    let join_mechanism = input
-        .join_mechanism
-        .parse::<JoinMechanism>()
-        .map_err(|_| invalid_request())?;
-    input
-        .org_type
-        .parse::<OrganizationType>()
-        .map_err(|_| invalid_request())?;
-    if join_mechanism == JoinMechanism::Open && input.visibility != "PUBLIC" {
         return Err(invalid_request());
     }
     Ok(())
-}
-
-fn parse_update_patch(input: Value) -> Result<UpdateOrganizationPatch, OrganizationHttpError> {
-    let object = strict_object(
-        input,
-        &[
-            "name",
-            "display_name",
-            "org_type",
-            "description",
-            "contact_email",
-            "contact_phone",
-            "website",
-            "visibility",
-            "join_mechanism",
-            "requires_approval",
-        ],
-    )?;
-    if object.is_empty() {
-        return Err(invalid_request());
-    }
-    let text = |name: &str| -> Result<Option<String>, OrganizationHttpError> {
-        object
-            .get(name)
-            .map(|value| {
-                value
-                    .as_str()
-                    .filter(|value| !value.trim().is_empty())
-                    .map(str::to_owned)
-                    .ok_or_else(invalid_request)
-            })
-            .transpose()
-    };
-    let nullable = |name: &str| -> Result<Option<Option<String>>, OrganizationHttpError> {
-        object
-            .get(name)
-            .map(|value| {
-                if value.is_null() {
-                    Ok(None)
-                } else {
-                    value
-                        .as_str()
-                        .map(str::to_owned)
-                        .map(Some)
-                        .ok_or_else(invalid_request)
-                }
-            })
-            .transpose()
-    };
-    let name = text("name")?;
-    if name
-        .as_ref()
-        .is_some_and(|value| value.len() > 64 || value.len() < 2)
-    {
-        return Err(invalid_request());
-    }
-    let display_name = text("display_name")?;
-    if display_name.as_ref().is_some_and(|value| value.len() > 128) {
-        return Err(invalid_request());
-    }
-    let org_type = text("org_type")?
-        .as_deref()
-        .map(str::parse::<OrganizationType>)
-        .transpose()
-        .map_err(|_| invalid_request())?;
-    let description = nullable("description")?;
-    if description
-        .as_ref()
-        .and_then(Option::as_ref)
-        .is_some_and(|value| value.len() > 1_024)
-    {
-        return Err(invalid_request());
-    }
-    let contact_email = nullable("contact_email")?;
-    if contact_email
-        .as_ref()
-        .and_then(Option::as_deref)
-        .is_some_and(|value| !valid_email(value))
-    {
-        return Err(invalid_request());
-    }
-    let contact_phone = nullable("contact_phone")?;
-    if contact_phone
-        .as_ref()
-        .and_then(Option::as_ref)
-        .is_some_and(|value| value.len() > 50)
-    {
-        return Err(invalid_request());
-    }
-    let website = nullable("website")?;
-    if website
-        .as_ref()
-        .and_then(Option::as_deref)
-        .is_some_and(|value| !valid_http_url(value))
-    {
-        return Err(invalid_request());
-    }
-    let visibility = text("visibility")?;
-    if visibility
-        .as_deref()
-        .is_some_and(|value| !matches!(value, "PUBLIC" | "PRIVATE"))
-    {
-        return Err(invalid_request());
-    }
-    let join_mechanism = text("join_mechanism")?
-        .as_deref()
-        .map(str::parse::<JoinMechanism>)
-        .transpose()
-        .map_err(|_| invalid_request())?;
-    let requires_approval = object
-        .get("requires_approval")
-        .map(|value| value.as_bool().ok_or_else(invalid_request))
-        .transpose()?;
-    Ok(UpdateOrganizationPatch {
-        name,
-        display_name,
-        org_type,
-        description,
-        contact_email,
-        contact_phone,
-        website,
-        visibility,
-        join_mechanism,
-        requires_approval,
-        settings: None,
-    })
 }
 
 fn parse_defaults_patch(input: Value) -> Result<Map<String, Value>, OrganizationHttpError> {
@@ -1258,23 +821,14 @@ fn organization_response(
             .clone()
             .unwrap_or_else(|| organization.name.clone()),
         description: organization.description.clone(),
-        join_code: if midpoint_managed {
-            None
-        } else {
-            organization.join_code.clone()
-        },
         midpoint_managed: midpoint_managed.then_some(true),
-        visibility: if organization.is_discoverable {
-            "PUBLIC".into()
-        } else {
-            "PRIVATE".into()
-        },
+        visibility: default_visibility(),
         owner_id: organization.owner_id.clone(),
         status: organization.status.as_str().into(),
         org_type: organization.org_type.as_str().into(),
-        join_mechanism: organization.join_mechanism.as_str().into(),
-        requires_approval: organization.requires_approval,
-        is_discoverable: organization.is_discoverable,
+        join_mechanism: default_join_mechanism(),
+        requires_approval: false,
+        is_discoverable: false,
         contact_email: organization.contact_email.clone(),
         contact_phone: organization.contact_phone.clone(),
         website: organization.website.clone(),
@@ -1473,15 +1027,6 @@ fn valid_email(value: &str) -> bool {
             .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
 }
 
-fn valid_http_url(value: &str) -> bool {
-    Url::parse(value).is_ok_and(|url| {
-        matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-    })
-}
-
 fn limit(query: &PaginationQuery, maximum: u32) -> u32 {
     query.limit.unwrap_or(100).min(maximum)
 }
@@ -1522,12 +1067,6 @@ fn trust_error(error: HttpTrustError) -> OrganizationHttpError {
 
 pub(crate) fn application_error(error: OrganizationApplicationError) -> OrganizationHttpError {
     match error {
-        OrganizationApplicationError::Domain(DomainError::MembershipNotPending) => {
-            OrganizationHttpError {
-                status: StatusCode::CONFLICT,
-                detail: "ORGANIZATION.MEMBERSHIP_NOT_PENDING",
-            }
-        }
         OrganizationApplicationError::NotFound(_)
         | OrganizationApplicationError::MemberNotFound(_)
         | OrganizationApplicationError::RoleNotFound(_)
@@ -1542,7 +1081,6 @@ pub(crate) fn application_error(error: OrganizationApplicationError) -> Organiza
         | OrganizationApplicationError::MembershipInactive
         | OrganizationApplicationError::ActionNotAuthorized
         | OrganizationApplicationError::OwnerCannotBeRemoved
-        | OrganizationApplicationError::OwnerRoleRequired
         | OrganizationApplicationError::SystemRoleDeleteForbidden => {
             forbidden("ORGANIZATION.ACTION_NOT_AUTHORIZED")
         }
@@ -1591,9 +1129,6 @@ mod tests {
             org_type: OrganizationType::Startup,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();
@@ -1616,9 +1151,8 @@ mod tests {
         let response =
             serde_json::to_value(organization_response(&organization, Some(&owner), false))
                 .unwrap();
-        let mut managed = organization.clone();
-        managed.join_code = Some("OBSOLETE".into());
-        let preview = serde_json::to_value(organization_response(&managed, None, true)).unwrap();
+        let preview =
+            serde_json::to_value(organization_response(&organization, None, true)).unwrap();
         assert_eq!(preview["midpoint_managed"], true);
         assert!(preview.get("join_code").is_none());
         let membership = &response["membership"];
@@ -1638,9 +1172,6 @@ mod tests {
             org_type: OrganizationType::Startup,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();
@@ -1697,16 +1228,12 @@ mod tests {
             json!({"default_template_id":"template-1"}),
             json!({"default_policy_id":null}),
         ] {
-            organization = crate::application::plan_organization_update(
-                &organization,
-                UpdateOrganizationPatch {
-                    settings: Some(parse_defaults_patch(patch).unwrap()),
-                    ..UpdateOrganizationPatch::default()
-                },
+            crate::application::merge_organization_settings(
+                &mut organization,
+                parse_defaults_patch(patch).unwrap(),
                 now,
             )
-            .unwrap()
-            .0;
+            .unwrap();
         }
         assert_eq!(organization.settings["environment"], "staging");
         assert_eq!(organization.settings["pilot_retention_days"], 30);
@@ -1738,24 +1265,6 @@ mod tests {
     }
 
     #[test]
-    fn strict_update_parsing_preserves_omit_clear_and_replace() {
-        let patch = parse_update_patch(json!({
-            "display_name": "Updated",
-            "description": null,
-            "website": "https://example.com",
-            "requires_approval": true
-        }))
-        .unwrap();
-        assert_eq!(patch.display_name.as_deref(), Some("Updated"));
-        assert_eq!(patch.description, Some(None));
-        assert_eq!(patch.contact_email, None);
-        assert_eq!(patch.website, Some(Some("https://example.com".into())));
-        assert_eq!(patch.requires_approval, Some(true));
-        assert!(parse_update_patch(json!({})).is_err());
-        assert!(parse_update_patch(json!({"private": true})).is_err());
-    }
-
-    #[test]
     fn lifecycle_defaults_and_hosted_pilot_policy_match_legacy_behavior() {
         let now = OffsetDateTime::now_utc();
         let (mut organization, _) = Organization::create(crate::OrganizationCreate {
@@ -1764,9 +1273,6 @@ mod tests {
             org_type: OrganizationType::Startup,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now,
         })
         .unwrap();

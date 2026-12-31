@@ -3,24 +3,16 @@ use std::sync::Arc;
 use marty_organization::postgres::PostgresOrganizationStore;
 use marty_organization::{
     ApiKeyScopeType, AuditQueryInput, CedarPolicyDocument, CreateApiKeyCommand,
-    CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand, CreateScimMemberCommand,
-    DeleteRoleCommand, JoinByCodeCommand, JoinCode, JoinMechanism, JoinOrganizationCommand,
+    CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand, DeleteRoleCommand,
     OrganizationApplication, OrganizationApplicationError, OrganizationCache, OrganizationType,
     PolicySetStatus, PolicySetType, RemoveMemberCommand, RevokeApiKeyCommand,
-    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdateOrganizationCommand,
-    UpdateOrganizationPatch, UpdatePolicySetCommand, UpdatePolicySetPatch, UpdateScimMemberCommand,
-    ViewMode,
+    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdatePolicySetCommand,
+    UpdatePolicySetPatch, ViewMode,
 };
 use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator};
 use sqlx::postgres::PgPoolOptions;
 use time::OffsetDateTime;
-
-#[path = "support/membership_approval.rs"]
-mod membership_approval;
-
-#[path = "support/midpoint_revocation.rs"]
-mod midpoint_revocation;
 
 #[tokio::test]
 async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured() {
@@ -68,9 +60,6 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             display_name: Some("Rust Application Contract".into()),
             description: Some("transactional behavior".into()),
             contact_email: Some("owner@example.com".into()),
-            visibility: "PRIVATE".into(),
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
             now,
         })
         .await
@@ -122,21 +111,15 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
     );
 
     let updated = application
-        .update_organization(UpdateOrganizationCommand {
+        .update_organization_settings(
             organization_id,
-            patch: UpdateOrganizationPatch {
-                description: Some(None),
-                visibility: Some("PUBLIC".into()),
-                join_mechanism: Some(JoinMechanism::Open),
-                ..UpdateOrganizationPatch::default()
-            },
-            now: OffsetDateTime::now_utc(),
-        })
+            serde_json::Map::from_iter([("environment".into(), serde_json::json!("staging"))]),
+            OffsetDateTime::now_utc(),
+        )
         .await
-        .expect("transactional update must pass");
-    assert!(updated.warnings.is_empty());
-    assert_eq!(updated.value.description, None);
-    assert!(updated.value.is_discoverable);
+        .expect("transactional settings update");
+    assert_eq!(updated.settings["environment"], "staging");
+    assert_eq!(updated.owner_id, owner.user_id);
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM organization_service.audit_events WHERE organization_id=$1",
@@ -175,83 +158,19 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .expect("reviewer role")
         .clone();
 
-    let owner_role_error = application
-        .update_scim_member(UpdateScimMemberCommand {
+    let owner_error = application
+        .remove_member(RemoveMemberCommand {
+            organization_id,
             member_id: owner.id,
-            organization_id,
-            user_id: owner.user_id.clone(),
-            email: "owner@example.com".into(),
-            role_ids: Some(vec![applicant_role.id]),
-            active: true,
+            removed_by: owner.user_id.clone(),
             now: OffsetDateTime::now_utc(),
         })
         .await
-        .expect_err("owner role removal must fail closed");
+        .expect_err("primary owner must remain active");
     assert!(matches!(
-        owner_role_error,
-        OrganizationApplicationError::OwnerRoleRequired
+        owner_error,
+        OrganizationApplicationError::OwnerCannotBeRemoved
     ));
-
-    let join_code = JoinCode {
-        id: uuid::Uuid::new_v4(),
-        organization_id,
-        code: format!("RUST{}", &organization_id.simple().to_string()[..4]).to_uppercase(),
-        created_by: "application-owner".into(),
-        expires_at: None,
-        max_uses: Some(2),
-        use_count: 0,
-        is_active: true,
-        created_at: OffsetDateTime::now_utc(),
-        updated_at: OffsetDateTime::now_utc(),
-    };
-    application
-        .store()
-        .save_join_code(&join_code)
-        .await
-        .expect("join-code seed must pass");
-    let joined_by_code = application
-        .join_by_code(JoinByCodeCommand {
-            user_id: "code-user".into(),
-            code: join_code.code.to_lowercase(),
-            email: "code@example.com".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("code join must commit");
-    assert!(joined_by_code.value.1.has_role(&["applicant"]));
-    assert_eq!(
-        application
-            .store()
-            .join_code_by_code(&join_code.code)
-            .await
-            .expect("join-code lookup must pass")
-            .expect("join code must exist")
-            .use_count,
-        1
-    );
-
-    let joined_directly = application
-        .join_organization(JoinOrganizationCommand {
-            user_id: "open-user".into(),
-            organization_id,
-            email: "open@example.com".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("open join must commit");
-    assert!(joined_directly.value.1.has_role(&["applicant"]));
-    let provisioned = application
-        .create_scim_member(CreateScimMemberCommand {
-            organization_id,
-            user_id: "provisioned-user".into(),
-            email: "provisioned@example.com".into(),
-            active: true,
-            role_ids: Some(vec![reviewer_role.id]),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("SCIM provisioning must commit");
-    assert!(provisioned.value.has_role(&["reviewer"]));
 
     let created_key = application
         .create_api_key(CreateApiKeyCommand {
@@ -285,24 +204,44 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             display_name: Some("Application Contract Custom".into()),
             description: Some("native RBAC contract".into()),
             permission_ids: vec![permission.id],
-            is_default_for_new_members: true,
             now: OffsetDateTime::now_utc(),
         })
         .await
         .expect("role creation must commit");
-    assert_eq!(custom_role.value.permissions, vec![permission]);
-    assert!(custom_role.value.is_default_for_new_members);
+    assert_eq!(custom_role.permissions, vec![permission]);
+    assert!(!custom_role.is_default_for_new_members);
     let key_id = created_key.value.api_key.id;
     assert!(application
         .create_api_key_membership(organization_id, key_id, reviewer_role.id, used_at)
         .await
         .is_err());
     let added = application
-        .create_api_key_membership(organization_id, key_id, custom_role.value.id, used_at)
+        .create_api_key_membership(organization_id, key_id, custom_role.id, used_at)
         .await
         .expect("an active service key may receive its custom role");
     assert_eq!(added.value.user_id, format!("api_key:{key_id}"));
-    assert_eq!(added.value.roles[0].id, custom_role.value.id);
+    assert_eq!(added.value.roles[0].id, custom_role.id);
+    assert!(matches!(
+        application
+            .delete_role(DeleteRoleCommand {
+                role_id: custom_role.id,
+                organization_id,
+                deleted_by: "application-owner".into(),
+                now: OffsetDateTime::now_utc(),
+            })
+            .await,
+        Err(OrganizationApplicationError::RoleConflict(_))
+    ));
+    assert_eq!(
+        application
+            .get_membership(&added.value.user_id, organization_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .roles[0]
+            .id,
+        custom_role.id
+    );
     let cross_tenant = application
         .remove_member(RemoveMemberCommand {
             organization_id: uuid::Uuid::new_v4(),
@@ -408,16 +347,15 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
 
     application
         .delete_role(DeleteRoleCommand {
-            role_id: custom_role.value.id,
+            role_id: custom_role.id,
             organization_id,
             deleted_by: "application-owner".into(),
-            replacement_role_id: Some(applicant_role.id),
             now: OffsetDateTime::now_utc(),
         })
         .await
-        .expect("role deletion and default transfer must commit");
+        .expect("deletion of an unused operator role must commit");
     assert!(application
-        .get_role(organization_id, custom_role.value.id)
+        .get_role(organization_id, custom_role.id)
         .await
         .expect("deleted role lookup must pass")
         .is_none());
@@ -425,8 +363,8 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         application
             .get_role(organization_id, applicant_role.id)
             .await
-            .expect("replacement role lookup must pass")
-            .expect("replacement role must remain")
+            .expect("applicant role lookup must pass")
+            .expect("applicant default must be unchanged")
             .is_default_for_new_members
     );
     let system_role_error = application
@@ -434,7 +372,6 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             role_id: reviewer_role.id,
             organization_id,
             deleted_by: "application-owner".into(),
-            replacement_role_id: Some(applicant_role.id),
             now: OffsetDateTime::now_utc(),
         })
         .await
@@ -570,7 +507,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .expect("cross-tenant audit detail lookup must pass")
         .is_none());
 
-    // Two organization events, five membership events, two API key events
+    // Two organization events, two membership events, two API key events
     // and two role events. Each operation must persist both records.
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -580,7 +517,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .fetch_one(&pool)
         .await
         .expect("final audit count must pass"),
-        11
+        8
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -591,7 +528,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .fetch_one(&pool)
         .await
         .expect("final outbox count must pass"),
-        11
+        8
     );
 
     application

@@ -5,8 +5,8 @@ use marty_organization::{
     catalog::seed_system_roles,
     migration::{migrate_organization_schema, validate_organization_schema},
     postgres::PostgresOrganizationStore,
-    ForwardedPrincipal, JoinMechanism, Member, MemberStatus, Organization, OrganizationCreate,
-    OrganizationType, Role,
+    ForwardedPrincipal, Member, MemberStatus, Organization, OrganizationCreate, OrganizationType,
+    Role,
 };
 use marty_principal_runtime_binding::parse_thumbprint;
 use marty_service_contracts::utc_timestamp;
@@ -72,9 +72,6 @@ impl Fixture {
             org_type: OrganizationType::Enterprise,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();
@@ -490,27 +487,21 @@ async fn agent_directory_suspend_revoke_and_retire_never_reactivate_identity() {
 
 #[tokio::test]
 #[ignore = "requires ORGANIZATION_AGENT_DIRECTORY_TEST_DATABASE_URL and actual PostgreSQL"]
-async fn agent_directory_metadata_compare_and_swap_has_one_winner() {
+async fn agent_directory_suspension_compare_and_swap_has_one_winner() {
     let f = Fixture::new().await;
     let original = f.register(AgentKind::External).await;
-    let a = UpdateAgentMetadataRequest {
-        expected_revision: 1,
-        display_name: "Updated A".into(),
-        description: None,
-        logical_application_ref: "urn:application-test:app:a".into(),
+    let suspend = || {
+        f.service.transition(
+            f.organization,
+            &f.owner,
+            original.id,
+            AgentLifecycleAction::Suspend,
+            AgentLifecycleRequest {
+                expected_revision: original.revision,
+            },
+        )
     };
-    let b = UpdateAgentMetadataRequest {
-        expected_revision: 1,
-        display_name: "Updated B".into(),
-        description: None,
-        logical_application_ref: "urn:application-test:app:b".into(),
-    };
-    let (a, b) = tokio::join!(
-        f.service
-            .update_metadata(f.organization, &f.owner, original.id, a),
-        f.service
-            .update_metadata(f.organization, &f.owner, original.id, b)
-    );
+    let (a, b) = tokio::join!(suspend(), suspend());
     assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
     assert!(
         matches!(a, Err(AgentDirectoryError::Conflict))
@@ -521,6 +512,7 @@ async fn agent_directory_metadata_compare_and_swap_has_one_winner() {
         .inspect(f.organization, &f.owner, original.id)
         .await
         .unwrap();
+    assert_eq!(current.status, AgentIdentityStatus::Suspended);
     assert_eq!(current.owner_user_id, original.owner_user_id);
     assert_eq!(current.issuer, original.issuer);
     assert_eq!(current.runtime_instance_ref, original.runtime_instance_ref);

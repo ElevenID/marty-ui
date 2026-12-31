@@ -228,7 +228,11 @@ impl OrganizationServiceConfig {
             event_stream_target,
             event_stream_ca_certificate,
             event_stream_timeout_seconds: number(&values, "ES_GRPC_TIMEOUT_SECONDS", 5)?,
-            organization_creation_enabled: boolean(&values, "ORGANIZATION_CREATION_ENABLED", true)?,
+            organization_creation_enabled: boolean(
+                &values,
+                "ORGANIZATION_CREATION_ENABLED",
+                false,
+            )?,
             agent_admin_enabled,
             agent_enrollment,
             marty_organization_id,
@@ -417,7 +421,14 @@ mod tests {
         assert_eq!(config.grpc_addr.port(), 9002);
         assert_eq!(config.redis_url, "redis://localhost:6379/2");
         assert!(config.database_url.starts_with("postgresql://"));
-        assert!(config.organization_creation_enabled);
+        assert!(!config.organization_creation_enabled);
+        let mut bootstrap = base();
+        bootstrap.insert("ORGANIZATION_CREATION_ENABLED".into(), "true".into());
+        assert!(
+            OrganizationServiceConfig::from_values(bootstrap)
+                .unwrap()
+                .organization_creation_enabled
+        );
         assert_eq!(config.marty_organization_name, "Marty");
         assert_eq!(config.marty_organization_slug, "marty");
     }

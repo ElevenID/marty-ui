@@ -97,7 +97,7 @@ describe('authentication callback with session providers', () => {
     const initialRead = deferred();
     const exchange = deferred();
     const oldPrincipal = { ...principal, user_id: 'previous-account', roles: ['owner'] };
-    const oldOrganization = { id: 'previous-private-org', membership: { roles: [{ name: 'owner' }], has_org_console_access: true } };
+    const oldOrganization = { id: 'previous-private-org', membership: { status: 'active', roles: [{ name: 'owner' }], has_org_console_access: true } };
     let authReads = 0;
     let organizationReads = 0;
     server.use(
@@ -138,7 +138,7 @@ describe('authentication callback with session providers', () => {
   it('waits for the current console preferences before choosing the default destination', async () => {
     const preferences = deferred();
     let exchanged = false;
-    const organization = { id: 'current-org', membership: { roles: [{ name: 'owner' }], has_org_console_access: true } };
+    const organization = { id: 'current-org', membership: { status: 'active', roles: [{ name: 'owner' }], has_org_console_access: true } };
     server.use(
       http.get('*/v1/auth/me', () => HttpResponse.json({ authenticated: exchanged, user: exchanged ? principal : null })),
       http.get('*/v1/auth/callback', () => {

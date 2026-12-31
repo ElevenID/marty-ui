@@ -1,10 +1,10 @@
-import { Alert, Button, CircularProgress, Typography } from '@mui/material';
+import { Alert, CircularProgress } from '@mui/material';
 import ResourcePage from '../../common/ResourcePage';
 import ErrorState from '../../common/ErrorState';
 import { useConsole } from '../../../contexts/ConsoleContext';
 import { useAuth } from '../../../hooks/useAuth';
 import { usePermissions } from '../../../hooks/usePermissions';
-import { getMidpointConsoleUrl } from '../../../utils/runtimeConfig';
+import MidpointAccess from '../../MidpointAccess';
 
 /** Native administration only. No Marty lifecycle inventory or mutation calls. */
 export default function NativeLifecycleConsole({ resource, title, children }) {
@@ -21,23 +21,11 @@ export default function NativeLifecycleConsole({ resource, title, children }) {
     return <ErrorState title="Access denied" message="You do not have permission to view this area in this organization." showSupport={false} />;
   }
 
-  const url = getMidpointConsoleUrl();
   return (
     <ResourcePage title={title}>
-      {url ? (
-        <>
-          <Typography sx={{ mb: 2 }}>
-            Sign in to midPoint and select your organization. Your midPoint permissions determine which members, roles and requests you can access.
-          </Typography>
-          <Button href={url} target="_blank" rel="noopener noreferrer" variant="contained">
-            Open midPoint
-          </Button>
-        </>
-      ) : (
-        <Alert severity="warning">
-          Native organization management is not configured for this deployment.
-        </Alert>
-      )}
+      <MidpointAccess>
+        Select your organization in midPoint to manage its profile, members, roles and access requests. Your midPoint permissions apply there.
+      </MidpointAccess>
       {children?.({ can, roles })}
     </ResourcePage>
   );

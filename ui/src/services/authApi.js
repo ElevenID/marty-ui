@@ -7,7 +7,6 @@
 import { LOGOUT_STARTED_EVENT } from './authEvents';
 import { getPublicEntryCanonicalOrigin, publicEntryHref } from '../application/routing/publicEntry';
 import { redirectBrowser } from '../application/routing/appHandoff';
-import { createProfilePictureBody } from './profilePicturePayload';
 import { navigateToAuthApi, navigateToPasskeyProvider, resolveAuthBaseUrl } from './authApiOrigin';
 
 // Static consoles call the API directly; self-hosted builds keep relative URLs.
@@ -166,38 +165,6 @@ export async function getUserOrganizations() {
   }
 }
 
-/**
- * Update the current user's profile picture
- * @param {string} pictureDataUrl - Data URL of the image (e.g., "data:image/jpeg;base64,...")
- * @returns {Promise<{success: boolean, error?: string}>}
- */
-export async function updateProfilePicture(pictureDataUrl) {
-  if (getPublicEntryCanonicalOrigin()) {
-    return { success: false, error: 'Sign in at the configured application origin to update your profile.' };
-  }
-  try {
-    const response = await fetch(authUrl('/me'), {
-      method: 'PATCH',
-      credentials: 'include',
-      headers: {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
-      },
-      body: createProfilePictureBody(pictureDataUrl),
-    });
-
-    if (!response.ok) {
-      const err = await response.json().catch(() => ({}));
-      return { success: false, error: err.detail || `HTTP ${response.status}` };
-    }
-
-    return { success: true };
-  } catch (error) {
-    console.error('Error updating profile picture:', error);
-    return { success: false, error: error.message };
-  }
-}
-
 export async function startPasskeyEnrollment(redirectUri = '/console/applicant/profile') {
   const response = await fetch(authUrl('/passkeys/enroll'), {
     method: 'POST',
@@ -225,6 +192,5 @@ export default {
   initiateLogout,
   isAuthenticated,
   getUserOrganizations,
-  updateProfilePicture,
   startPasskeyEnrollment,
 };

@@ -13,10 +13,14 @@ use super::{provisioning::MidpointProvisioning, Activation, Reference, User, Use
 use crate::{
     locked_membership,
     midpoint::MidpointClient,
-    midpoint_mapping::{MidpointBindings, MidpointMappingError as Error},
+    midpoint_mapping::{
+        validate_principal, MidpointBindings, MidpointBootstrap, MidpointMappingError as Error,
+        MidpointMembershipMapping,
+    },
     postgres::{PostgresOrganizationStore, RepositoryError},
-    Member, MemberStatus, OrganizationApplication, OrganizationApplicationError as AppError,
-    OrganizationEnvironment, OrganizationStatus,
+    Member, MemberStatus, Organization, OrganizationApplication,
+    OrganizationApplicationError as AppError, OrganizationCreationPlan, OrganizationEnvironment,
+    OrganizationStatus, OrganizationType,
 };
 
 /// A difference report, deliberately unusable as an authorized Member.
@@ -44,6 +48,8 @@ struct Focus {
     oid: Uuid,
     version: String,
     activation: Activation,
+    #[serde(default)]
+    name: serde_json::Value,
     #[serde(default, deserialize_with = "crate::midpoint::one_or_many")]
     parent_org_ref: Vec<Reference>,
     #[serde(default)]
@@ -67,6 +73,45 @@ impl Focus {
         if self.oid != expected
             || !super::valid_version(&self.version)
             || self.activation.effective_status != "enabled"
+        {
+            return Err(Error::Unverified);
+        }
+        Ok(())
+    }
+}
+
+async fn scoped_role(client: &MidpointClient, oid: Uuid, org: Uuid) -> Result<Focus, Error> {
+    let role = client.get::<RoleResponse>("roles", oid).await?.role;
+    role.verify(oid)?;
+    if !matches!(role.parent_org_ref.as_slice(), [r] if r.oid == org && r.ordinary("OrgType")) {
+        return Err(Error::Unverified);
+    }
+    Ok(role)
+}
+
+impl MidpointBootstrap {
+    // The native approval policy controls this direct, effective assignment.
+    // Never infer the owner from a name, manager relation or induced role.
+    async fn verify(&self, client: &MidpointClient, name: &str) -> Result<(), Error> {
+        let org = self.remote_org;
+        let person = self.remote_person;
+        let tenant = client.get::<OrgResponse>("orgs", org).await?.org;
+        tenant.verify(org)?;
+        let native_name = tenant
+            .name
+            .as_str()
+            .or_else(|| tenant.name["orig"].as_str());
+        let user = client.get::<UserResponse>("users", person).await?.user;
+        if native_name != Some(name)
+            || !user.in_scope(person, org)?
+            || !user.effective_assignment(self.remote_role, "RoleType", None)?
+        {
+            return Err(Error::Unverified);
+        }
+        let role = scoped_role(client, self.remote_role, org).await?;
+        if tenant != client.get::<OrgResponse>("orgs", org).await?.org
+            || role != scoped_role(client, self.remote_role, org).await?
+            || user != client.get::<UserResponse>("users", person).await?.user
         {
             return Err(Error::Unverified);
         }
@@ -100,7 +145,7 @@ impl User {
 
     // Distinguish explicit loss of scope from a partial or ambiguous answer.
     fn in_scope(&self, person: Uuid, org: Uuid) -> Result<bool, Error> {
-        self.validate(person).map_err(|_| Error::Unverified)?;
+        self.validate(person)?;
         match self
             .activation
             .as_ref()
@@ -120,7 +165,7 @@ impl User {
     }
 }
 
-pub(super) fn binding_error(error: Error) -> AppError {
+pub(crate) fn binding_error(error: Error) -> AppError {
     match error {
         Error::Repository(error) => AppError::Repository(error),
         Error::Storage(error) => AppError::Repository(error.into()),
@@ -137,6 +182,7 @@ impl OrganizationApplication {
         environment: OrganizationEnvironment,
         organization_ids: Vec<Uuid>,
         client: MidpointClient,
+        bootstrap: Option<MidpointBootstrap>,
     ) -> Result<Self, AppError> {
         let count = organization_ids.len();
         let ids: BTreeSet<_> = organization_ids.into_iter().collect();
@@ -151,8 +197,86 @@ impl OrganizationApplication {
         {
             return Err(AppError::InvalidCommand("invalid midPoint directory scope"));
         }
+        if let Some(b) = bootstrap {
+            let oids = BTreeSet::from([b.remote_org, b.remote_person, b.remote_role]);
+            if !ids.contains(&b.organization_id)
+                || validate_principal(b.principal_id).is_err()
+                || oids.len() != 3
+                || oids.contains(&Uuid::nil())
+            {
+                return Err(AppError::InvalidCommand("invalid midPoint bootstrap"));
+            }
+        }
+        self.midpoint_bootstrap = bootstrap;
         self.midpoint_directory = Some((ids, Arc::new(client)));
         Ok(self)
+    }
+
+    pub(crate) async fn authorize_bootstrap(
+        &self,
+        plan: &mut OrganizationCreationPlan,
+    ) -> Result<Option<MidpointMembershipMapping>, AppError> {
+        let Some((_, client)) = &self.midpoint_directory else {
+            return Ok(None);
+        };
+        let b = self
+            .midpoint_bootstrap
+            .ok_or(AppError::ActionNotAuthorized)?;
+        let org = &mut plan.organization;
+        if org.owner_id != b.principal_id.to_string()
+            || Some(b.organization_id) == self.marty_organization_id
+            || org.display_name.as_ref() != Some(&org.name)
+            || org.org_type != OrganizationType::Startup
+            || org.description.is_some()
+            || org.contact_email.is_some()
+        {
+            return Err(AppError::ActionNotAuthorized);
+        }
+        b.verify(client, &org.name).await.map_err(|err| match err {
+            Error::Observation(_) => AppError::DirectoryUnavailable,
+            _ => AppError::ActionNotAuthorized,
+        })?;
+        org.id = b.organization_id;
+        plan.owner.organization_id = org.id;
+        Ok(Some(MidpointMembershipMapping {
+            instance_id: client.instance_id(),
+            organization_id: org.id,
+            member_id: plan.owner.id,
+            remote_org: b.remote_org,
+            remote_person: b.remote_person,
+            principal_id: b.principal_id,
+        }))
+    }
+
+    pub(crate) async fn bootstrap_replay(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        mapping: MidpointMembershipMapping,
+        requested: &Organization,
+    ) -> Result<Organization, AppError> {
+        if !mapping.is_pinned(&mut **tx).await? {
+            return Err(AppError::ActionNotAuthorized);
+        }
+        let existing = self
+            .store
+            .organization_by_id_in_transaction(tx, requested.id)
+            .await?
+            .filter(|o| {
+                o.status == OrganizationStatus::Active
+                    && o.owner_id == requested.owner_id
+                    && o.name == requested.name
+            })
+            .ok_or(AppError::ActionNotAuthorized)?;
+        self.store
+            .member_by_user_and_organization_for_update_in_transaction(
+                tx,
+                &existing.owner_id,
+                existing.id,
+            )
+            .await?
+            .filter(|m| m.status == MemberStatus::Active && m.is_owner())
+            .map(|_| existing)
+            .ok_or(AppError::ActionNotAuthorized)
     }
 
     /// Serialize cold starts. Once a tenant is enrolled, a missing or narrowed
@@ -178,6 +302,33 @@ impl OrganizationApplication {
                 return Err(AppError::InvalidCommand(
                     "midPoint directory binding required",
                 ));
+            }
+        }
+        if let Some(b) = self.midpoint_bootstrap {
+            let client = self
+                .native_directory(b.organization_id)
+                .ok_or(AppError::ActionNotAuthorized)?;
+            let conflict: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM organization_service.organizations o
+                   WHERE o.id=$1 AND NOT EXISTS (
+                     SELECT 1 FROM organization_service.midpoint_directory_bindings d
+                     WHERE d.organization_id=o.id))
+                 OR EXISTS(SELECT 1 FROM organization_service.midpoint_object_mappings
+                   WHERE instance_id=$2 AND remote_oid=$3)",
+            )
+            .bind(b.organization_id)
+            .bind(client.instance_id())
+            .bind(b.remote_role)
+            .fetch_one(&mut **transaction)
+            .await
+            .map_err(RepositoryError::from)?;
+            if conflict
+                || bindings
+                    .roles
+                    .iter()
+                    .any(|r| r.remote_role == b.remote_role)
+            {
+                return Err(AppError::InvalidCommand("conflicting midPoint bootstrap"));
             }
         }
         // Import all reviewed pairs under the same lock as the tenant pins.
@@ -213,12 +364,21 @@ impl OrganizationApplication {
             {
                 return Err(AppError::InvalidCommand("invalid midPoint directory scope"));
             }
+            // The owner request commits the first pin with the tenant and outbox.
+            let existing = ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.midpoint_bootstrap
+                        .is_none_or(|b| *id != b.organization_id)
+                })
+                .collect::<Vec<_>>();
             sqlx::query(
                 "INSERT INTO organization_service.midpoint_directory_bindings(instance_id, organization_id)
                  SELECT $1, unnest($2::uuid[]) ON CONFLICT (organization_id) DO NOTHING",
             )
             .bind(client.instance_id())
-            .bind(ids.iter().copied().collect::<Vec<_>>())
+            .bind(existing)
             .execute(&mut **transaction)
             .await
             .map_err(RepositoryError::from)?;
@@ -299,7 +459,7 @@ impl OrganizationApplication {
             member.roles.clear();
             return Ok(());
         }
-        // Ownership is outside this pilot. A role label alone is insufficient.
+        // Ongoing ownership is local. A role label alone is insufficient.
         if member.is_owner() {
             return self
                 .store
@@ -372,12 +532,7 @@ impl PostgresOrganizationStore {
             if default_role == Some(oid) {
                 inherited = Some(local);
             }
-            let role = client.get::<RoleResponse>("roles", oid).await?.role;
-            role.verify(oid)?;
-            if !matches!(role.parent_org_ref.as_slice(), [r] if r.oid == org && r.ordinary("OrgType"))
-            {
-                return Err(Error::Unverified);
-            }
+            scoped_role(client, oid, org).await?;
             projected.push(local);
         }
         // Check the organization again only when its policy contributed a role.

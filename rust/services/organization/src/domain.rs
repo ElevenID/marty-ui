@@ -21,16 +21,10 @@ pub const APPLICANT_PERMISSION_KEYS: &[&str] = &[
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum DomainError {
-    #[error("can only approve pending membership requests")]
-    MembershipNotPending,
     #[error("organization name does not contain a slug-safe character")]
     InvalidOrganizationName,
-    #[error("join-code usage counter overflow")]
-    JoinCodeUsageOverflow,
     #[error("invalid organization type: {0}")]
     InvalidOrganizationType(String),
-    #[error("invalid join mechanism: {0}")]
-    InvalidJoinMechanism(String),
     #[error("invalid view mode: {0}")]
     InvalidViewMode(String),
 }
@@ -243,41 +237,6 @@ impl std::str::FromStr for ViewMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum JoinMechanism {
-    Open,
-    Code,
-    Invite,
-    Domain,
-}
-
-impl JoinMechanism {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Code => "code",
-            Self::Invite => "invite",
-            Self::Domain => "domain",
-        }
-    }
-}
-
-impl std::str::FromStr for JoinMechanism {
-    type Err = DomainError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "open" => Ok(Self::Open),
-            "code" => Ok(Self::Code),
-            "invite" => Ok(Self::Invite),
-            "domain" => Ok(Self::Domain),
-            _ => Err(DomainError::InvalidJoinMechanism(value.into())),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuditEvent {
     pub id: Uuid,
@@ -327,56 +286,6 @@ pub struct ConsoleContextPreference {
     pub updated_at: OffsetDateTime,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JoinCode {
-    pub id: Uuid,
-    pub organization_id: Uuid,
-    pub code: String,
-    pub created_by: String,
-    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
-    pub expires_at: Option<OffsetDateTime>,
-    pub max_uses: Option<u32>,
-    pub use_count: u32,
-    pub is_active: bool,
-    #[serde(with = "marty_service_contracts::utc_timestamp")]
-    pub created_at: OffsetDateTime,
-    #[serde(with = "marty_service_contracts::utc_timestamp")]
-    pub updated_at: OffsetDateTime,
-}
-
-impl JoinCode {
-    const ALPHABET: &'static [u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
-    #[must_use]
-    pub fn generate_code() -> String {
-        let mut random = rand::rng();
-        (0..8)
-            .map(|_| {
-                let index = random.random_range(0..Self::ALPHABET.len());
-                char::from(Self::ALPHABET[index])
-            })
-            .collect()
-    }
-
-    #[must_use]
-    pub fn is_valid_at(&self, now: OffsetDateTime) -> bool {
-        self.is_active
-            && self.expires_at.is_none_or(|expires_at| now <= expires_at)
-            && self
-                .max_uses
-                .is_none_or(|max_uses| self.use_count < max_uses)
-    }
-
-    pub fn increment_usage(&mut self, now: OffsetDateTime) -> Result<(), DomainError> {
-        self.use_count = self
-            .use_count
-            .checked_add(1)
-            .ok_or(DomainError::JoinCodeUsageOverflow)?;
-        self.updated_at = now;
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Organization {
     pub id: Uuid,
@@ -387,11 +296,6 @@ pub struct Organization {
     pub org_type: OrganizationType,
     pub status: OrganizationStatus,
     pub owner_id: String,
-    pub join_code: Option<String>,
-    pub visibility: String,
-    pub join_mechanism: JoinMechanism,
-    pub requires_approval: bool,
-    pub is_discoverable: bool,
     pub contact_email: Option<String>,
     pub contact_phone: Option<String>,
     pub website: Option<String>,
@@ -412,9 +316,6 @@ pub struct OrganizationCreate {
     pub org_type: OrganizationType,
     pub display_name: Option<String>,
     pub description: Option<String>,
-    pub join_mechanism: JoinMechanism,
-    pub requires_approval: bool,
-    pub is_discoverable: bool,
     pub now: OffsetDateTime,
 }
 
@@ -426,9 +327,6 @@ impl Organization {
             org_type,
             display_name,
             description,
-            join_mechanism,
-            requires_approval,
-            is_discoverable,
             now,
         } = command;
         let slug = Self::generate_slug(&name)?;
@@ -441,11 +339,6 @@ impl Organization {
             org_type,
             status: OrganizationStatus::Active,
             owner_id: owner_id.clone(),
-            join_code: None,
-            visibility: if is_discoverable { "PUBLIC" } else { "PRIVATE" }.to_owned(),
-            join_mechanism,
-            requires_approval,
-            is_discoverable,
             contact_email: None,
             contact_phone: None,
             website: None,
@@ -536,16 +429,6 @@ impl Member {
     pub fn deactivate(&mut self, now: OffsetDateTime) {
         self.status = MemberStatus::Deactivated;
         self.updated_at = now;
-    }
-
-    pub fn approve_membership(&mut self, now: OffsetDateTime) -> Result<(), DomainError> {
-        if self.status != MemberStatus::Pending {
-            return Err(DomainError::MembershipNotPending);
-        }
-        self.status = MemberStatus::Active;
-        self.joined_at = Some(now);
-        self.updated_at = now;
-        Ok(())
     }
 
     #[must_use]

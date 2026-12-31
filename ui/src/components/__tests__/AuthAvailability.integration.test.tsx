@@ -14,7 +14,11 @@ vi.mock('../../services/authApi', () => ({
   initiateRegister: vi.fn(),
   initiateLogout: vi.fn(),
 }));
-vi.mock('../../services/organizationsApi', () => ({ getMyOrganizations: vi.fn().mockResolvedValue([]) }));
+vi.mock('../../services/organizationsApi', () => ({
+  getMyOrganizations: vi.fn().mockResolvedValue([{
+    id: 'issuer', membership: { status: 'active', has_org_console_access: true, permissions: ['issuance:create'] },
+  }]),
+}));
 vi.mock('../../application/routing/appHandoff', () => ({
   shouldBrowserRedirect: () => false,
   redirectBrowser: vi.fn(),

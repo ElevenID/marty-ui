@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::{
     catalog::{seed_system_roles, SeedError},
     postgres::{PostgresOrganizationStore, RepositoryError},
-    JoinMechanism, Member, MemberStatus, Organization, OrganizationStatus, OrganizationType, Role,
+    Member, MemberStatus, Organization, OrganizationStatus, OrganizationType, Role,
 };
 
 const MARTY_ORGANIZATION_NAME: &str = "Marty";
@@ -130,11 +130,6 @@ pub fn default_marty_organization(id: Uuid, now: OffsetDateTime) -> Organization
         org_type: OrganizationType::Enterprise,
         status: OrganizationStatus::Active,
         owner_id: String::new(),
-        join_code: None,
-        visibility: "PRIVATE".into(),
-        join_mechanism: JoinMechanism::Invite,
-        requires_approval: false,
-        is_discoverable: false,
         contact_email: Some("support@marty.com".into()),
         contact_phone: None,
         website: Some("https://marty.com".into()),
@@ -260,9 +255,6 @@ mod tests {
         assert!(organization.contact_email.is_none());
         assert!(organization.website.is_none());
         assert_eq!(organization.status, OrganizationStatus::Active);
-        assert_eq!(organization.join_mechanism, JoinMechanism::Invite);
-        assert_eq!(organization.visibility, "PRIVATE");
-        assert!(!organization.is_discoverable);
     }
 
     #[test]
@@ -280,10 +272,6 @@ mod tests {
         assert_eq!(organization.slug, "marty");
         assert_eq!(organization.org_type, OrganizationType::Enterprise);
         assert_eq!(organization.status, OrganizationStatus::Active);
-        assert_eq!(organization.join_mechanism, JoinMechanism::Invite);
-        assert!(!organization.requires_approval);
-        assert!(!organization.is_discoverable);
-        assert_eq!(organization.visibility, "PRIVATE");
         assert_eq!(
             organization.contact_email.as_deref(),
             Some("support@marty.com")

@@ -70,10 +70,15 @@ const LEGACY_RECEIPT_SCHEMA = 'marty.application-source-package-producer/v1';
 // Only these exact contract bytes may select current or historical semantics.
 const APPROVED_CONTRACTS = Object.freeze([
   Object.freeze({ generation: 'application-only', path: CONTRACT, schema: MANIFEST_SCHEMA, producer: ORIGINAL_REPOSITORY,
-    sha256: 'sha256:b8d442d2e46f7cf049588aa85b9a3ddcc132657fad7a26655073a973b53ead35', expected_tests: APPLICATION_EXPECTED_TESTS, files: 610, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
+    sha256: 'sha256:83879c5254727f444b4a815520eb6969e65c979aef204ce1f9b435f61c053324', expected_tests: APPLICATION_EXPECTED_TESTS, files: 574, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
   Object.freeze({ generation: 'application-rename', path: RENAMED_CONTRACT, schema: MANIFEST_SCHEMA, producer: APPLICATION_REPOSITORY,
+    manifestPath: RENAMED_CONTRACT, sha256: 'sha256:5c3efd9818047498471b2e3dc52f3628728f5d58580529a1128f050194c7c3f2',
+    expected_tests: APPLICATION_EXPECTED_TESTS, files: 574, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
+  Object.freeze({ generation: 'before-native-governance-original', path: 'contracts/application-source-export-history/before-native-governance-original-v2.json', schema: MANIFEST_SCHEMA, producer: ORIGINAL_REPOSITORY,
+    sha256: 'sha256:b8d442d2e46f7cf049588aa85b9a3ddcc132657fad7a26655073a973b53ead35', expected_tests: 438, files: 610, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
+  Object.freeze({ generation: 'before-native-governance-renamed', path: 'contracts/application-source-export-history/before-native-governance-renamed-v2.json', schema: MANIFEST_SCHEMA, producer: APPLICATION_REPOSITORY,
     manifestPath: RENAMED_CONTRACT, sha256: 'sha256:d144cf5d31718c02498e1163868901d1476a4ad0ba0a6387761357ff0177d373',
-    expected_tests: APPLICATION_EXPECTED_TESTS, files: 610, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
+    expected_tests: 438, files: 610, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
   Object.freeze({ generation: 'before-managed-login-original', path: 'contracts/application-source-export-history/before-managed-login-original-v2.json',
     schema: MANIFEST_SCHEMA, producer: ORIGINAL_REPOSITORY,
     sha256: 'sha256:266c86ec10c9d8cf2e7a39549f38bbe728c4173362a5dbeeac8adb12e2d76753', expected_tests: 433, files: 602, test_files: 33, output: SHARED_LAYOUT_OUTPUT }),

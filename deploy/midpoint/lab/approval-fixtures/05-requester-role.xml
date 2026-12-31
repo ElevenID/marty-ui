@@ -42,7 +42,7 @@
     </object>
     <item>name</item>
   </authorization>
-  <!-- Only the synthetic Academy role can be granted to this test member. -->
+  <!-- Only bootstrap may be requested by the manager. The reader is self-requested. -->
   <authorization>
     <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#assign</action>
     <phase>request</phase>
@@ -54,7 +54,7 @@
     <item>assignment/targetRef</item>
     <target>
       <type>c:RoleType</type>
-      <filter><q:equal><q:path>name</q:path><q:value>marty-lab-academy-visible-role</q:value></q:equal></filter>
+      <filter><q:equal><q:path>name</q:path><q:value>marty-tenant-bootstrap</q:value></q:equal></filter>
       <orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation>
     </target>
     <relation>org:default</relation>

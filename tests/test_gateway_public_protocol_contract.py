@@ -21,7 +21,15 @@ def test_gateway_public_dto_shape_manifest_is_unique_and_versioned() -> None:
     contract = json.loads(DTO_SHAPES.read_text(encoding="utf-8"))
     assert contract["schema_version"] == 1
     models = contract["models"]
-    assert len(models) >= 40
+    by_schema = {model["schema"]: model["model"] for model in models}
+    assert len(by_schema) == len(models)
+    assert protocol_contract.ELEVENID_PROTOCOL_RUNTIME_EXTENSIONS.keys() <= by_schema.keys()
+    assert protocol_contract.ELEVENID_PROTOCOL_RUNTIME_OPTIONAL_FIELDS.keys() <= by_schema.keys()
+    assert {k: v for k, v in by_schema.items() if k.startswith("organization")} == {
+        "organization.json": "OrganizationResponse",
+        "organization-create-request.json": "OrganizationCreate",
+        "organization-trust-profile.json": "OrganizationTrustProfileResponse",
+    }
     assert len({model["model"] for model in models}) == len(models)
     assert all(model["schema"].endswith(".json") for model in models)
     assert all(len(model["fields"]) == len(set(model["fields"])) for model in models)

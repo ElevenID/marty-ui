@@ -14,65 +14,39 @@ const CREATE_FIELDS: &[&str] = &[
     "join_mechanism",
     "requires_approval",
 ];
-const UPDATE_FIELDS: &[&str] = &[
-    "organization_id",
-    "name",
-    "display_name",
-    "description",
-    "org_type",
-    "contact_email",
-    "contact_phone",
-    "website",
-    "visibility",
-    "join_mechanism",
-    "requires_approval",
-];
 
 pub fn canonicalize_request(
     method: &str,
     path: &str,
     body: &[u8],
 ) -> Result<Option<Vec<u8>>, OrganizationContractError> {
-    let create = method == "POST" && path == "/v1/organizations";
-    let update = matches!(method, "PATCH" | "PUT")
-        && path
-            .strip_prefix("/v1/organizations/")
-            .is_some_and(|tail| !tail.is_empty() && !tail.contains('/'));
-    if !create && !update {
+    if method != "POST" || path != "/v1/organizations" {
         return Ok(None);
     }
     let mut value: Map<String, Value> = serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|value| value.as_object().cloned())
         .ok_or(OrganizationContractError)?;
-    let allowed = if create { CREATE_FIELDS } else { UPDATE_FIELDS };
-    if value.keys().any(|key| !allowed.contains(&key.as_str())) {
+    if value
+        .keys()
+        .any(|key| !CREATE_FIELDS.contains(&key.as_str()))
+    {
         return Err(OrganizationContractError);
     }
-    if create {
-        validate_name(value.get("name"))?;
-        validate_nonempty(value.get("display_name"), 128)?;
-        value.entry("description").or_insert(Value::Null);
-        value.entry("org_type").or_insert(json!("startup"));
-        value.entry("contact_email").or_insert(Value::Null);
-        value.entry("visibility").or_insert(json!("PRIVATE"));
-        value.entry("join_mechanism").or_insert(json!("invite"));
-        value.entry("requires_approval").or_insert(json!(false));
-    } else {
-        value.remove("organization_id");
-        if value.is_empty() {
-            return Err(OrganizationContractError);
-        }
-        if value.contains_key("name") {
-            validate_name(value.get("name"))?;
-        }
-        if value.contains_key("display_name") && !value["display_name"].is_null() {
-            validate_nonempty(value.get("display_name"), 128)?;
-        }
-    }
-    validate_enums(&value)?;
-    if value.get("join_mechanism").and_then(Value::as_str) == Some("open")
-        && value.get("visibility").and_then(Value::as_str) != Some("PUBLIC")
+    validate_name(value.get("name"))?;
+    validate_nonempty(value.get("display_name"), 128)?;
+    value.entry("description").or_insert(Value::Null);
+    value.entry("org_type").or_insert(json!("startup"));
+    value.entry("contact_email").or_insert(Value::Null);
+    value.entry("visibility").or_insert(json!("PRIVATE"));
+    value.entry("join_mechanism").or_insert(json!("invite"));
+    value.entry("requires_approval").or_insert(json!(false));
+    // Keep the wire defaults for technical bootstrap. Local admission is retired.
+    if value["visibility"] != "PRIVATE"
+        || value["join_mechanism"] != "invite"
+        || value["requires_approval"].as_bool() != Some(false)
+        || !value["org_type"].is_string()
+        || OrganizationType::deserialize(&value["org_type"]).is_err()
     {
         return Err(OrganizationContractError);
     }
@@ -89,8 +63,6 @@ pub struct OrganizationResponse {
     display_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    join_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     midpoint_managed: Option<bool>,
     visibility: Visibility,
@@ -200,21 +172,16 @@ pub fn project_response(value: Value, many: bool) -> Result<Value, OrganizationC
 }
 
 pub fn response_shape(method: &str, path: &str) -> Option<bool> {
-    if method == "GET"
-        && matches!(
-            path,
-            "/v1/organizations" | "/v1/organizations/discover" | "/v1/organizations/mine"
-        )
-    {
+    if method == "GET" && matches!(path, "/v1/organizations" | "/v1/organizations/mine") {
         return Some(true);
     }
     if method == "POST" && path == "/v1/organizations" {
         return Some(false);
     }
-    if matches!(method, "GET" | "PATCH" | "PUT")
-        && path.strip_prefix("/v1/organizations/").is_some_and(|tail| {
-            !tail.is_empty() && !tail.contains('/') && !matches!(tail, "discover" | "mine")
-        })
+    if method == "GET"
+        && path
+            .strip_prefix("/v1/organizations/")
+            .is_some_and(|tail| !tail.is_empty() && !tail.contains('/') && tail != "mine")
     {
         return Some(false);
     }
@@ -255,38 +222,6 @@ fn validate_nonempty(
         Ok(())
     }
 }
-fn validate_enums(value: &Map<String, Value>) -> Result<(), OrganizationContractError> {
-    let sets = [
-        (
-            "org_type",
-            [
-                "enterprise",
-                "startup",
-                "individual",
-                "government",
-                "education",
-                "healthcare",
-                "financial",
-                "other",
-            ]
-            .as_slice(),
-        ),
-        ("visibility", ["PUBLIC", "PRIVATE"].as_slice()),
-        (
-            "join_mechanism",
-            ["open", "code", "invite", "domain"].as_slice(),
-        ),
-    ];
-    for (field, allowed) in sets {
-        if let Some(entry) = value.get(field).filter(|entry| !entry.is_null()) {
-            if entry.as_str().is_none_or(|entry| !allowed.contains(&entry)) {
-                return Err(OrganizationContractError);
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

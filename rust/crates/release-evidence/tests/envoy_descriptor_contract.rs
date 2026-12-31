@@ -96,10 +96,10 @@ fn shipped_descriptor_preserves_exact_initiation_capability_and_all_eleven_sibli
     // Flow's internal OIDC admission, completion, consumption, and validation RPCs
     // plus provider resolution and relying-party composition, and Organization's
     // private principal lookup and ownership evidence match the canonical sources.
-    // Organization no longer ships the AddMember, UpdateMember or RemoveMember RPCs.
+    // Organization creation, profile edits and membership writes have left the gRPC surface.
     assert_eq!(
         format!("{:x}", Sha256::digest(DESCRIPTOR)),
-        "dda221a5f6bd99a451a9d461d242f738d611e2cb586f849a54b848926a26d00e"
+        "44164fbac1b8db1cab875ce3430f690ad67c37f6d53c6ab6f149b6cbf996a3f5"
     );
     let set = DescriptorSet::decode(DESCRIPTOR).unwrap();
     let files: Vec<_> = set

@@ -10,8 +10,7 @@ use marty_organization::{
     catalog::seed_system_roles,
     migration::migrate_organization_schema,
     postgres::PostgresOrganizationStore,
-    JoinMechanism, MemberStatus, Organization, OrganizationCreate, OrganizationServiceConfig,
-    OrganizationType,
+    MemberStatus, Organization, OrganizationCreate, OrganizationServiceConfig, OrganizationType,
 };
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
@@ -173,19 +172,24 @@ async fn directory_http_rejects_ambiguous_owned_fields_and_unsupported_activatio
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            &path.replace("revoke", "activate"),
-            ORG,
-            USER,
-            "agent-identity:update",
-            r#"{"expected_revision":1}"#,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    for (method, target) in [
+        ("POST", path.replace("revoke", "activate")),
+        ("PATCH", format!("/v1/organizations/{ORG}/agents/{AGENT}")),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request(
+                method,
+                &target,
+                ORG,
+                USER,
+                "agent-identity:update",
+                r#"{"expected_revision":1}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
     let path = format!("/v1/organizations/{ORG}/agents?limit=1&limit=2");
     assert_eq!(
         app.oneshot(request("GET", &path, ORG, USER, "agent-identity:view", ""))
@@ -217,9 +221,6 @@ async fn directory_http_persists_real_actor_owner_correlation_and_rechecks_revok
         org_type: OrganizationType::Enterprise,
         display_name: None,
         description: None,
-        join_mechanism: JoinMechanism::Invite,
-        requires_approval: false,
-        is_discoverable: false,
         now: OffsetDateTime::now_utc(),
     })
     .unwrap();

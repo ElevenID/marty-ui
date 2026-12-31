@@ -4,9 +4,9 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::domain::{
-    ApiKey, ApiKeyStatus, AuditEvent, AuditEventQuery, ConsoleContextPreference, JoinCode,
-    JoinMechanism, Member, MemberStatus, Organization, OrganizationStatus, OrganizationType,
-    Permission, PolicySet, PolicySetStatus, PolicySetType, Role, ViewMode,
+    ApiKey, ApiKeyStatus, AuditEvent, AuditEventQuery, ConsoleContextPreference, Member,
+    MemberStatus, Organization, OrganizationStatus, OrganizationType, Permission, PolicySet,
+    PolicySetStatus, PolicySetType, Role, ViewMode,
 };
 
 #[derive(Debug, Error)]
@@ -44,7 +44,9 @@ impl PostgresOrganizationStore {
         organization: &Organization,
     ) -> Result<(), RepositoryError> {
         let mut connection = self.pool.acquire().await?;
-        save_organization_on(&mut connection, organization).await
+        save_organization_on(&mut connection, organization, true)
+            .await
+            .map(|_| ())
     }
 
     pub async fn save_organization_in_transaction(
@@ -52,7 +54,9 @@ impl PostgresOrganizationStore {
         transaction: &mut Transaction<'_, Postgres>,
         organization: &Organization,
     ) -> Result<(), RepositoryError> {
-        save_organization_on(&mut *transaction, organization).await
+        save_organization_on(&mut *transaction, organization, true)
+            .await
+            .map(|_| ())
     }
 
     pub async fn organization_by_id(
@@ -114,22 +118,6 @@ impl PostgresOrganizationStore {
         Ok(members)
     }
 
-    pub async fn lock_organization_for_member_review_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-    ) -> Result<bool, RepositoryError> {
-        // Match the audit FK's parent lock without waiting behind an org-first join.
-        // The caller must roll back on contention to release its member row lock.
-        Ok(sqlx::query(
-            "SELECT id FROM organization_service.organizations WHERE id=$1 FOR KEY SHARE NOWAIT",
-        )
-        .bind(organization_id)
-        .fetch_optional(&mut **transaction)
-        .await?
-        .is_some())
-    }
-
     pub async fn organization_by_slug(
         &self,
         slug: &str,
@@ -175,7 +163,6 @@ impl PostgresOrganizationStore {
         &self,
         search: Option<&str>,
         org_type: Option<OrganizationType>,
-        join_mechanism: Option<JoinMechanism>,
         limit: u32,
         offset: u32,
     ) -> Result<(Vec<Organization>, u64), RepositoryError> {
@@ -184,12 +171,10 @@ impl PostgresOrganizationStore {
              WHERE ($1::text IS NULL OR name ILIKE '%' || $1 || '%'
                     OR display_name ILIKE '%' || $1 || '%')
                AND ($2::text IS NULL OR org_type=$2)
-               AND ($3::text IS NULL OR join_mechanism=$3)
-             ORDER BY created_at DESC LIMIT $4 OFFSET $5",
+             ORDER BY created_at DESC LIMIT $3 OFFSET $4",
         )
         .bind(search)
         .bind(org_type.map(OrganizationType::as_str))
-        .bind(join_mechanism.map(JoinMechanism::as_str))
         .bind(i64::from(limit.min(1_000)))
         .bind(i64::from(offset))
         .fetch_all(&self.pool)
@@ -198,12 +183,10 @@ impl PostgresOrganizationStore {
             "SELECT COUNT(*) FROM organization_service.organizations
              WHERE ($1::text IS NULL OR name ILIKE '%' || $1 || '%'
                     OR display_name ILIKE '%' || $1 || '%')
-               AND ($2::text IS NULL OR org_type=$2)
-               AND ($3::text IS NULL OR join_mechanism=$3)",
+               AND ($2::text IS NULL OR org_type=$2)",
         )
         .bind(search)
         .bind(org_type.map(OrganizationType::as_str))
-        .bind(join_mechanism.map(JoinMechanism::as_str))
         .fetch_one(&self.pool)
         .await?;
         let total = u64::try_from(total).map_err(|_| RepositoryError::InvalidData {
@@ -216,33 +199,6 @@ impl PostgresOrganizationStore {
                 .collect::<Result<Vec<_>, _>>()?,
             total,
         ))
-    }
-
-    pub async fn list_discoverable_organizations(
-        &self,
-        search: Option<&str>,
-        org_type: Option<OrganizationType>,
-        join_mechanism: Option<JoinMechanism>,
-        limit: u32,
-        offset: u32,
-    ) -> Result<Vec<Organization>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT * FROM organization_service.organizations
-             WHERE is_discoverable=true AND status='active'
-               AND ($1::text IS NULL OR name ILIKE '%' || $1 || '%'
-                    OR display_name ILIKE '%' || $1 || '%')
-               AND ($2::text IS NULL OR org_type=$2)
-               AND ($3::text IS NULL OR join_mechanism=$3)
-             ORDER BY created_at DESC LIMIT $4 OFFSET $5",
-        )
-        .bind(search)
-        .bind(org_type.map(OrganizationType::as_str))
-        .bind(join_mechanism.map(JoinMechanism::as_str))
-        .bind(i64::from(limit.min(1_000)))
-        .bind(i64::from(offset))
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(organization_from_row).collect()
     }
 
     pub async fn delete_organization(
@@ -553,62 +509,6 @@ impl PostgresOrganizationStore {
         row.as_ref().map(preference_from_row).transpose()
     }
 
-    pub async fn save_join_code(&self, join_code: &JoinCode) -> Result<(), RepositoryError> {
-        let mut connection = self.pool.acquire().await?;
-        save_join_code_on(&mut connection, join_code).await
-    }
-
-    pub async fn save_join_code_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        join_code: &JoinCode,
-    ) -> Result<(), RepositoryError> {
-        save_join_code_on(&mut *transaction, join_code).await
-    }
-
-    pub async fn join_code_by_code_for_update_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        code: &str,
-    ) -> Result<Option<JoinCode>, RepositoryError> {
-        let row =
-            sqlx::query("SELECT * FROM organization_service.join_codes WHERE code=$1 FOR UPDATE")
-                .bind(code)
-                .fetch_optional(&mut **transaction)
-                .await?;
-        row.as_ref().map(join_code_from_row).transpose()
-    }
-
-    pub async fn join_code_by_code(&self, code: &str) -> Result<Option<JoinCode>, RepositoryError> {
-        let row = sqlx::query("SELECT * FROM organization_service.join_codes WHERE code=$1")
-            .bind(code)
-            .fetch_optional(&self.pool)
-            .await?;
-        row.as_ref().map(join_code_from_row).transpose()
-    }
-
-    pub async fn join_codes_by_organization(
-        &self,
-        organization_id: Uuid,
-    ) -> Result<Vec<JoinCode>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT * FROM organization_service.join_codes
-             WHERE organization_id=$1 ORDER BY created_at DESC,id",
-        )
-        .bind(organization_id)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(join_code_from_row).collect()
-    }
-
-    pub async fn delete_join_code(&self, code_id: Uuid) -> Result<bool, RepositoryError> {
-        let result = sqlx::query("DELETE FROM organization_service.join_codes WHERE id=$1")
-            .bind(code_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() == 1)
-    }
-
     pub async fn save_permission(&self, permission: &Permission) -> Result<(), RepositoryError> {
         let mut connection = self.pool.acquire().await?;
         save_permission_on(&mut connection, permission).await
@@ -786,22 +686,6 @@ impl PostgresOrganizationStore {
         hydrate_roles_in_transaction(transaction, rows).await
     }
 
-    pub async fn default_roles_for_organization_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-    ) -> Result<Vec<Role>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT * FROM organization_service.roles
-             WHERE organization_id=$1 AND is_default_for_new_members=true
-             ORDER BY is_system DESC,name",
-        )
-        .bind(organization_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-        hydrate_roles_in_transaction(transaction, rows).await
-    }
-
     pub async fn role_by_name_for_update_in_transaction(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
@@ -822,21 +706,6 @@ impl PostgresOrganizationStore {
         }
     }
 
-    pub async fn roles_by_organization_for_update_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-    ) -> Result<Vec<Role>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT * FROM organization_service.roles
-             WHERE organization_id=$1 ORDER BY is_system DESC,name FOR UPDATE",
-        )
-        .bind(organization_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-        hydrate_roles_in_transaction(transaction, rows).await
-    }
-
     pub async fn roles_for_member(&self, member_id: Uuid) -> Result<Vec<Role>, RepositoryError> {
         let rows = sqlx::query(
             "SELECT roles.* FROM organization_service.roles roles
@@ -851,22 +720,6 @@ impl PostgresOrganizationStore {
             roles.push(self.hydrate_role(&row).await?);
         }
         Ok(roles)
-    }
-
-    pub async fn roles_for_member_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        member_id: Uuid,
-    ) -> Result<Vec<Role>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT roles.* FROM organization_service.roles roles
-             JOIN organization_service.member_roles links ON links.role_id=roles.id
-             WHERE links.member_id=$1 ORDER BY roles.is_system DESC,roles.name",
-        )
-        .bind(member_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-        hydrate_roles_in_transaction(transaction, rows).await
     }
 
     async fn hydrate_role(&self, row: &PgRow) -> Result<Role, RepositoryError> {
@@ -979,40 +832,22 @@ impl PostgresOrganizationStore {
             .collect()
     }
 
-    pub async fn member_ids_with_role_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        role_id: Uuid,
-    ) -> Result<Vec<Uuid>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT member_id FROM organization_service.member_roles
-             WHERE role_id=$1 ORDER BY member_id FOR UPDATE",
-        )
-        .bind(role_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-        rows.iter()
-            .map(|row| row.try_get("member_id").map_err(RepositoryError::from))
-            .collect()
-    }
-
-    pub async fn delete_role(&self, role_id: Uuid) -> Result<bool, RepositoryError> {
-        let result = sqlx::query("DELETE FROM organization_service.roles WHERE id=$1")
-            .bind(role_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() == 1)
-    }
-
-    pub async fn delete_role_in_transaction(
+    pub(crate) async fn delete_unused_role(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
         role_id: Uuid,
     ) -> Result<bool, RepositoryError> {
-        let result = sqlx::query("DELETE FROM organization_service.roles WHERE id=$1")
-            .bind(role_id)
-            .execute(&mut **transaction)
-            .await?;
+        // The caller has locked the role row. Never cascade a membership
+        // deletion or remove a role reserved for the native directory.
+        let result = sqlx::query(
+            "DELETE FROM organization_service.roles
+             WHERE id=$1 AND NOT is_system AND NOT is_default_for_new_members
+               AND NOT EXISTS (SELECT 1 FROM organization_service.member_roles WHERE role_id=$1)
+               AND NOT EXISTS (SELECT 1 FROM organization_service.midpoint_object_mappings WHERE role_id=$1)",
+        )
+        .bind(role_id)
+        .execute(&mut **transaction)
+        .await?;
         Ok(result.rows_affected() == 1)
     }
 
@@ -1239,19 +1074,20 @@ async fn save_policy_set_on(
     Ok(())
 }
 
-async fn save_organization_on(
+pub(crate) async fn save_organization_on(
     connection: &mut PgConnection,
     organization: &Organization,
-) -> Result<(), RepositoryError> {
+    allow_update: bool,
+) -> Result<bool, RepositoryError> {
     if marty_key_material_policy::contains_private_key_map(&organization.settings) {
         return Err(RepositoryError::PrivateKeyMaterial);
     }
-    sqlx::query(
+    let result = sqlx::query(
         "INSERT INTO organization_service.organizations (
             id,name,display_name,description,status,owner_id,slug,org_type,
             contact_email,contact_phone,website,settings,plan,plan_expires_at,
-            join_mechanism,requires_approval,is_discoverable,created_at,updated_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+            created_at,updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
          ON CONFLICT (id) DO UPDATE SET
             name=EXCLUDED.name,display_name=EXCLUDED.display_name,
             description=EXCLUDED.description,status=EXCLUDED.status,
@@ -1259,9 +1095,7 @@ async fn save_organization_on(
             contact_email=EXCLUDED.contact_email,contact_phone=EXCLUDED.contact_phone,
             website=EXCLUDED.website,settings=EXCLUDED.settings,plan=EXCLUDED.plan,
             plan_expires_at=EXCLUDED.plan_expires_at,
-            join_mechanism=EXCLUDED.join_mechanism,
-            requires_approval=EXCLUDED.requires_approval,
-            is_discoverable=EXCLUDED.is_discoverable,updated_at=EXCLUDED.updated_at",
+            updated_at=EXCLUDED.updated_at WHERE $17",
     )
     .bind(organization.id)
     .bind(&organization.name)
@@ -1277,14 +1111,12 @@ async fn save_organization_on(
     .bind(Value::Object(organization.settings.clone()))
     .bind(&organization.plan)
     .bind(organization.plan_expires_at)
-    .bind(organization.join_mechanism.as_str())
-    .bind(organization.requires_approval)
-    .bind(organization.is_discoverable)
     .bind(organization.created_at)
     .bind(organization.updated_at)
+    .bind(allow_update)
     .execute(connection)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 async fn save_member_on(
@@ -1385,47 +1217,6 @@ async fn save_preference_on(
     .bind(preference.last_active_org_id)
     .bind(preference.created_at)
     .bind(preference.updated_at)
-    .execute(connection)
-    .await?;
-    Ok(())
-}
-
-async fn save_join_code_on(
-    connection: &mut PgConnection,
-    join_code: &JoinCode,
-) -> Result<(), RepositoryError> {
-    let max_uses = join_code
-        .max_uses
-        .map(i32::try_from)
-        .transpose()
-        .map_err(|_| {
-            invalid(
-                "join_codes.max_uses",
-                join_code.max_uses.unwrap().to_string(),
-            )
-        })?;
-    let use_count = i32::try_from(join_code.use_count)
-        .map_err(|_| invalid("join_codes.use_count", join_code.use_count.to_string()))?;
-    sqlx::query(
-        "INSERT INTO organization_service.join_codes (
-            id,organization_id,code,created_by,expires_at,max_uses,use_count,is_active,
-            created_at,updated_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-         ON CONFLICT (id) DO UPDATE SET
-            code=EXCLUDED.code,expires_at=EXCLUDED.expires_at,max_uses=EXCLUDED.max_uses,
-            use_count=EXCLUDED.use_count,is_active=EXCLUDED.is_active,
-            updated_at=EXCLUDED.updated_at",
-    )
-    .bind(join_code.id)
-    .bind(join_code.organization_id)
-    .bind(&join_code.code)
-    .bind(&join_code.created_by)
-    .bind(join_code.expires_at)
-    .bind(max_uses)
-    .bind(use_count)
-    .bind(join_code.is_active)
-    .bind(join_code.created_at)
-    .bind(join_code.updated_at)
     .execute(connection)
     .await?;
     Ok(())
@@ -1684,7 +1475,6 @@ fn organization_from_row(row: &PgRow) -> Result<Organization, RepositoryError> {
         .as_object()
         .cloned()
         .ok_or_else(|| invalid("organizations.settings", settings.to_string()))?;
-    let is_discoverable: bool = row.try_get("is_discoverable")?;
     Ok(Organization {
         id: row.try_get("id")?,
         name: row.try_get("name")?,
@@ -1696,11 +1486,6 @@ fn organization_from_row(row: &PgRow) -> Result<Organization, RepositoryError> {
         owner_id: row
             .try_get::<Option<String>, _>("owner_id")?
             .unwrap_or_default(),
-        join_code: None,
-        visibility: if is_discoverable { "PUBLIC" } else { "PRIVATE" }.to_owned(),
-        join_mechanism: parse_join_mechanism(row.try_get("join_mechanism")?)?,
-        requires_approval: row.try_get("requires_approval")?,
-        is_discoverable,
         contact_email: row.try_get("contact_email")?,
         contact_phone: row.try_get("contact_phone")?,
         website: row.try_get("website")?,
@@ -1763,29 +1548,6 @@ fn preference_from_row(row: &PgRow) -> Result<ConsoleContextPreference, Reposito
         user_id: row.try_get("user_id")?,
         last_view_mode: parse_view_mode(row.try_get("last_view_mode")?)?,
         last_active_org_id: row.try_get("last_active_org_id")?,
-        created_at: row.try_get("created_at")?,
-        updated_at: row.try_get("updated_at")?,
-    })
-}
-
-fn join_code_from_row(row: &PgRow) -> Result<JoinCode, RepositoryError> {
-    let max_uses = row.try_get::<Option<i32>, _>("max_uses")?;
-    let use_count = row.try_get::<i32, _>("use_count")?;
-    if max_uses.is_some_and(|value| value < 0) || use_count < 0 {
-        return Err(invalid(
-            "join_codes.usage",
-            format!("max_uses={max_uses:?},use_count={use_count}"),
-        ));
-    }
-    Ok(JoinCode {
-        id: row.try_get("id")?,
-        organization_id: row.try_get("organization_id")?,
-        code: row.try_get("code")?,
-        created_by: row.try_get("created_by")?,
-        expires_at: row.try_get("expires_at")?,
-        max_uses: max_uses.map(|value| value as u32),
-        use_count: use_count as u32,
-        is_active: row.try_get("is_active")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
@@ -1883,16 +1645,6 @@ fn parse_organization_status(value: String) -> Result<OrganizationStatus, Reposi
     }
 }
 
-fn parse_join_mechanism(value: String) -> Result<JoinMechanism, RepositoryError> {
-    match value.as_str() {
-        "open" => Ok(JoinMechanism::Open),
-        "code" => Ok(JoinMechanism::Code),
-        "invite" => Ok(JoinMechanism::Invite),
-        "domain" => Ok(JoinMechanism::Domain),
-        _ => Err(invalid("organizations.join_mechanism", value)),
-    }
-}
-
 fn parse_member_status(value: String) -> Result<MemberStatus, RepositoryError> {
     match value.to_lowercase().as_str() {
         "active" => Ok(MemberStatus::Active),
@@ -1952,7 +1704,6 @@ mod tests {
     fn persisted_enum_parsers_fail_closed() {
         assert!(parse_organization_type("unknown".to_owned()).is_err());
         assert!(parse_organization_status("enabled".to_owned()).is_err());
-        assert!(parse_join_mechanism("magic".to_owned()).is_err());
         assert!(parse_member_status("unknown".to_owned()).is_err());
         assert!(parse_api_key_status("disabled".to_owned()).is_err());
         assert!(parse_view_mode("owner".to_owned()).is_err());
