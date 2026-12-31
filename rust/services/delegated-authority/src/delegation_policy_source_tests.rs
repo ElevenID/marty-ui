@@ -7,8 +7,7 @@ use marty_organization::{
     delegation_use_policy::{DelegationUsePolicyInput, DelegationUsePolicyOwner},
     migration::migrate_organization_schema,
     postgres::PostgresOrganizationStore,
-    CedarPolicyDocument, ForwardedPrincipal, JoinMechanism, Organization, OrganizationCreate,
-    OrganizationType,
+    CedarPolicyDocument, ForwardedPrincipal, Organization, OrganizationCreate, OrganizationType,
 };
 use serde_json::json;
 use sqlx::{postgres::PgPoolOptions, AssertSqlSafe, PgPool};
@@ -44,9 +43,6 @@ impl Fixture {
             org_type: OrganizationType::Enterprise,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();

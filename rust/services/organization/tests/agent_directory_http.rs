@@ -10,8 +10,7 @@ use marty_organization::{
     catalog::seed_system_roles,
     migration::migrate_organization_schema,
     postgres::PostgresOrganizationStore,
-    JoinMechanism, MemberStatus, Organization, OrganizationCreate, OrganizationServiceConfig,
-    OrganizationType,
+    MemberStatus, Organization, OrganizationCreate, OrganizationServiceConfig, OrganizationType,
 };
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
@@ -222,9 +221,6 @@ async fn directory_http_persists_real_actor_owner_correlation_and_rechecks_revok
         org_type: OrganizationType::Enterprise,
         display_name: None,
         description: None,
-        join_mechanism: JoinMechanism::Invite,
-        requires_approval: false,
-        is_discoverable: false,
         now: OffsetDateTime::now_utc(),
     })
     .unwrap();

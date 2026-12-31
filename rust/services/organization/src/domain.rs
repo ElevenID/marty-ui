@@ -25,8 +25,6 @@ pub enum DomainError {
     InvalidOrganizationName,
     #[error("invalid organization type: {0}")]
     InvalidOrganizationType(String),
-    #[error("invalid join mechanism: {0}")]
-    InvalidJoinMechanism(String),
     #[error("invalid view mode: {0}")]
     InvalidViewMode(String),
 }
@@ -239,41 +237,6 @@ impl std::str::FromStr for ViewMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum JoinMechanism {
-    Open,
-    Code,
-    Invite,
-    Domain,
-}
-
-impl JoinMechanism {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Code => "code",
-            Self::Invite => "invite",
-            Self::Domain => "domain",
-        }
-    }
-}
-
-impl std::str::FromStr for JoinMechanism {
-    type Err = DomainError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "open" => Ok(Self::Open),
-            "code" => Ok(Self::Code),
-            "invite" => Ok(Self::Invite),
-            "domain" => Ok(Self::Domain),
-            _ => Err(DomainError::InvalidJoinMechanism(value.into())),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuditEvent {
     pub id: Uuid,
@@ -333,10 +296,6 @@ pub struct Organization {
     pub org_type: OrganizationType,
     pub status: OrganizationStatus,
     pub owner_id: String,
-    pub visibility: String,
-    pub join_mechanism: JoinMechanism,
-    pub requires_approval: bool,
-    pub is_discoverable: bool,
     pub contact_email: Option<String>,
     pub contact_phone: Option<String>,
     pub website: Option<String>,
@@ -357,9 +316,6 @@ pub struct OrganizationCreate {
     pub org_type: OrganizationType,
     pub display_name: Option<String>,
     pub description: Option<String>,
-    pub join_mechanism: JoinMechanism,
-    pub requires_approval: bool,
-    pub is_discoverable: bool,
     pub now: OffsetDateTime,
 }
 
@@ -371,9 +327,6 @@ impl Organization {
             org_type,
             display_name,
             description,
-            join_mechanism,
-            requires_approval,
-            is_discoverable,
             now,
         } = command;
         let slug = Self::generate_slug(&name)?;
@@ -386,10 +339,6 @@ impl Organization {
             org_type,
             status: OrganizationStatus::Active,
             owner_id: owner_id.clone(),
-            visibility: if is_discoverable { "PUBLIC" } else { "PRIVATE" }.to_owned(),
-            join_mechanism,
-            requires_approval,
-            is_discoverable,
             contact_email: None,
             contact_phone: None,
             website: None,

@@ -4,9 +4,9 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::domain::{
-    ApiKey, ApiKeyStatus, AuditEvent, AuditEventQuery, ConsoleContextPreference, JoinMechanism,
-    Member, MemberStatus, Organization, OrganizationStatus, OrganizationType, Permission,
-    PolicySet, PolicySetStatus, PolicySetType, Role, ViewMode,
+    ApiKey, ApiKeyStatus, AuditEvent, AuditEventQuery, ConsoleContextPreference, Member,
+    MemberStatus, Organization, OrganizationStatus, OrganizationType, Permission, PolicySet,
+    PolicySetStatus, PolicySetType, Role, ViewMode,
 };
 
 #[derive(Debug, Error)]
@@ -163,7 +163,6 @@ impl PostgresOrganizationStore {
         &self,
         search: Option<&str>,
         org_type: Option<OrganizationType>,
-        join_mechanism: Option<JoinMechanism>,
         limit: u32,
         offset: u32,
     ) -> Result<(Vec<Organization>, u64), RepositoryError> {
@@ -172,12 +171,10 @@ impl PostgresOrganizationStore {
              WHERE ($1::text IS NULL OR name ILIKE '%' || $1 || '%'
                     OR display_name ILIKE '%' || $1 || '%')
                AND ($2::text IS NULL OR org_type=$2)
-               AND ($3::text IS NULL OR join_mechanism=$3)
-             ORDER BY created_at DESC LIMIT $4 OFFSET $5",
+             ORDER BY created_at DESC LIMIT $3 OFFSET $4",
         )
         .bind(search)
         .bind(org_type.map(OrganizationType::as_str))
-        .bind(join_mechanism.map(JoinMechanism::as_str))
         .bind(i64::from(limit.min(1_000)))
         .bind(i64::from(offset))
         .fetch_all(&self.pool)
@@ -186,12 +183,10 @@ impl PostgresOrganizationStore {
             "SELECT COUNT(*) FROM organization_service.organizations
              WHERE ($1::text IS NULL OR name ILIKE '%' || $1 || '%'
                     OR display_name ILIKE '%' || $1 || '%')
-               AND ($2::text IS NULL OR org_type=$2)
-               AND ($3::text IS NULL OR join_mechanism=$3)",
+               AND ($2::text IS NULL OR org_type=$2)",
         )
         .bind(search)
         .bind(org_type.map(OrganizationType::as_str))
-        .bind(join_mechanism.map(JoinMechanism::as_str))
         .fetch_one(&self.pool)
         .await?;
         let total = u64::try_from(total).map_err(|_| RepositoryError::InvalidData {
@@ -1091,8 +1086,8 @@ pub(crate) async fn save_organization_on(
         "INSERT INTO organization_service.organizations (
             id,name,display_name,description,status,owner_id,slug,org_type,
             contact_email,contact_phone,website,settings,plan,plan_expires_at,
-            join_mechanism,requires_approval,is_discoverable,created_at,updated_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+            created_at,updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
          ON CONFLICT (id) DO UPDATE SET
             name=EXCLUDED.name,display_name=EXCLUDED.display_name,
             description=EXCLUDED.description,status=EXCLUDED.status,
@@ -1100,9 +1095,7 @@ pub(crate) async fn save_organization_on(
             contact_email=EXCLUDED.contact_email,contact_phone=EXCLUDED.contact_phone,
             website=EXCLUDED.website,settings=EXCLUDED.settings,plan=EXCLUDED.plan,
             plan_expires_at=EXCLUDED.plan_expires_at,
-            join_mechanism=EXCLUDED.join_mechanism,
-            requires_approval=EXCLUDED.requires_approval,
-            is_discoverable=EXCLUDED.is_discoverable,updated_at=EXCLUDED.updated_at WHERE $20",
+            updated_at=EXCLUDED.updated_at WHERE $17",
     )
     .bind(organization.id)
     .bind(&organization.name)
@@ -1118,9 +1111,6 @@ pub(crate) async fn save_organization_on(
     .bind(Value::Object(organization.settings.clone()))
     .bind(&organization.plan)
     .bind(organization.plan_expires_at)
-    .bind(organization.join_mechanism.as_str())
-    .bind(organization.requires_approval)
-    .bind(organization.is_discoverable)
     .bind(organization.created_at)
     .bind(organization.updated_at)
     .bind(allow_update)
@@ -1485,7 +1475,6 @@ fn organization_from_row(row: &PgRow) -> Result<Organization, RepositoryError> {
         .as_object()
         .cloned()
         .ok_or_else(|| invalid("organizations.settings", settings.to_string()))?;
-    let is_discoverable: bool = row.try_get("is_discoverable")?;
     Ok(Organization {
         id: row.try_get("id")?,
         name: row.try_get("name")?,
@@ -1497,10 +1486,6 @@ fn organization_from_row(row: &PgRow) -> Result<Organization, RepositoryError> {
         owner_id: row
             .try_get::<Option<String>, _>("owner_id")?
             .unwrap_or_default(),
-        visibility: if is_discoverable { "PUBLIC" } else { "PRIVATE" }.to_owned(),
-        join_mechanism: parse_join_mechanism(row.try_get("join_mechanism")?)?,
-        requires_approval: row.try_get("requires_approval")?,
-        is_discoverable,
         contact_email: row.try_get("contact_email")?,
         contact_phone: row.try_get("contact_phone")?,
         website: row.try_get("website")?,
@@ -1660,16 +1645,6 @@ fn parse_organization_status(value: String) -> Result<OrganizationStatus, Reposi
     }
 }
 
-fn parse_join_mechanism(value: String) -> Result<JoinMechanism, RepositoryError> {
-    match value.as_str() {
-        "open" => Ok(JoinMechanism::Open),
-        "code" => Ok(JoinMechanism::Code),
-        "invite" => Ok(JoinMechanism::Invite),
-        "domain" => Ok(JoinMechanism::Domain),
-        _ => Err(invalid("organizations.join_mechanism", value)),
-    }
-}
-
 fn parse_member_status(value: String) -> Result<MemberStatus, RepositoryError> {
     match value.to_lowercase().as_str() {
         "active" => Ok(MemberStatus::Active),
@@ -1729,7 +1704,6 @@ mod tests {
     fn persisted_enum_parsers_fail_closed() {
         assert!(parse_organization_type("unknown".to_owned()).is_err());
         assert!(parse_organization_status("enabled".to_owned()).is_err());
-        assert!(parse_join_mechanism("magic".to_owned()).is_err());
         assert!(parse_member_status("unknown".to_owned()).is_err());
         assert!(parse_api_key_status("disabled".to_owned()).is_err());
         assert!(parse_view_mode("owner".to_owned()).is_err());

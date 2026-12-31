@@ -6043,7 +6043,7 @@ async fn organization_requests_and_responses_use_strict_public_contract() {
                     .header("x-request-id", "11111111-1111-4111-8111-111111111111")
                     .header("content-type", "application/json")
                     .body(Body::from(
-                        br#"{"name":"example-issuer","display_name":"Example Issuer","org_type":"healthcare","visibility":"PUBLIC","join_mechanism":"open","requires_approval":true}"#.as_slice(),
+                        br#"{"name":"example-issuer","display_name":"Example Issuer","org_type":"healthcare","visibility":"PRIVATE","join_mechanism":"invite","requires_approval":false}"#.as_slice(),
                     ))
                     .expect("request"),
             )
@@ -6079,7 +6079,7 @@ async fn public_gateway_replaces_every_client_request_id() {
                     .header("content-type", "application/json")
                     .header("x-request-id", "client-chosen")
                     .body(Body::from(
-                        br#"{"name":"request-id-test","display_name":"Request ID Test","org_type":"healthcare","visibility":"PUBLIC","join_mechanism":"open","requires_approval":true}"#.as_slice(),
+                        br#"{"name":"request-id-test","display_name":"Request ID Test","org_type":"healthcare","visibility":"PRIVATE","join_mechanism":"invite","requires_approval":false}"#.as_slice(),
                     ))
                     .expect("request"),
             )

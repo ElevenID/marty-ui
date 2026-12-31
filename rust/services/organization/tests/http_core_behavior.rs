@@ -198,22 +198,30 @@ async fn untrusted_requests_and_malformed_bodies_fail_before_database_access() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(error["detail"], "ORGANIZATION.CREATION_DISABLED");
 
-    let invalid = router()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/organizations")
-                .header("content-type", "application/json")
-                .header("x-service-token", TOKEN)
-                .header("x-user-id", "user-1")
-                .body(Body::from(
-                    r#"{"name":"test-org","display_name":"Test","visibility":"PRIVATE","join_mechanism":"open"}"#,
-                ))
-                .unwrap(),
+    let app = router();
+    for retired in [
+        serde_json::json!({"visibility":"PUBLIC"}),
+        serde_json::json!({"visibility":"PUBLIC","join_mechanism":"open"}),
+        serde_json::json!({"visibility":"PRIVATE","join_mechanism":"open"}),
+        serde_json::json!({"join_mechanism":"code"}),
+        serde_json::json!({"join_mechanism":"domain"}),
+        serde_json::json!({"requires_approval":true}),
+    ] {
+        let mut input = serde_json::json!({"name":"test-org", "display_name":"Test"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(retired.as_object().unwrap().clone());
+        let (status, _) = request_json(
+            &app,
+            "POST",
+            "/v1/organizations",
+            Some("user-1"),
+            Some(input),
         )
-        .await
-        .unwrap();
-    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{retired}");
+    }
 
     let private = router()
         .oneshot(
@@ -435,6 +443,48 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
     let organization_id = create.1["id"].as_str().unwrap().to_owned();
     assert_eq!(create.1["membership"]["is_owner"], true);
     assert_eq!(create.1["owner_id"], user_id);
+    assert_eq!(create.1["visibility"], "PRIVATE");
+    assert_eq!(create.1["join_mechanism"], "invite");
+    assert_eq!(create.1["requires_approval"], false);
+    assert_eq!(create.1["is_discoverable"], false);
+
+    // A stale directory filter must not turn into a broader private lookup.
+    use marty_organization::organization_proto::{
+        organization_service_server::OrganizationService, ListOrganizationsRequest,
+    };
+    let grpc = marty_organization::OrganizationGrpcService::new(
+        application.clone(),
+        Some(TOKEN.into()),
+        true,
+    )
+    .unwrap();
+    for filter in ["open", "code", "domain", "invite", "", "unknown"] {
+        let mut request = tonic::Request::new(ListOrganizationsRequest {
+            search: create.1["name"].as_str().unwrap().to_owned(),
+            org_type: "startup".into(),
+            join_mechanism: filter.into(),
+            ..Default::default()
+        });
+        request
+            .metadata_mut()
+            .insert("x-service-token", TOKEN.parse().unwrap());
+        let result = grpc.list_organizations(request).await;
+        if filter == "unknown" {
+            assert_eq!(result.unwrap_err().code(), tonic::Code::InvalidArgument);
+            continue;
+        }
+        let page = result.unwrap().into_inner();
+        if matches!(filter, "" | "invite") {
+            assert_eq!(page.total, 1);
+            assert_eq!(page.organizations[0].id, organization_id);
+            assert_eq!(page.organizations[0].join_mechanism, "invite");
+            assert!(!page.organizations[0].is_discoverable);
+            assert!(!page.organizations[0].requires_approval);
+        } else {
+            assert_eq!(page.total, 0);
+            assert!(page.organizations.is_empty());
+        }
+    }
 
     let mine = request_json(
         &router,

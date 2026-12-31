@@ -5,8 +5,8 @@ use std::str::FromStr;
 
 use marty_organization::{
     catalog::seed_system_roles, machine_registry::*, migration::migrate_organization_schema,
-    postgres::PostgresOrganizationStore, ForwardedPrincipal, JoinMechanism, Member, MemberStatus,
-    Organization, OrganizationCreate, OrganizationType, Role,
+    postgres::PostgresOrganizationStore, ForwardedPrincipal, Member, MemberStatus, Organization,
+    OrganizationCreate, OrganizationType, Role,
 };
 use marty_principal_runtime_binding::{parse_thumbprint, ThumbprintEncoding};
 use serde_json::{json, Value};
@@ -133,9 +133,6 @@ impl Fixture {
             org_type: OrganizationType::Enterprise,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();

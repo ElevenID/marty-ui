@@ -8,8 +8,7 @@ use marty_organization::{
     machine_authorization::{MachineAuthorizationPolicyInput, MachineAuthorizationPolicyOwner},
     migration::migrate_organization_schema,
     postgres::PostgresOrganizationStore,
-    CedarPolicyDocument, ForwardedPrincipal, JoinMechanism, Organization, OrganizationCreate,
-    OrganizationType,
+    CedarPolicyDocument, ForwardedPrincipal, Organization, OrganizationCreate, OrganizationType,
 };
 use marty_principal_runtime_binding::{
     machine_policy::{
@@ -83,9 +82,6 @@ impl Fixture {
             org_type: OrganizationType::Enterprise,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();

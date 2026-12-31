@@ -16,7 +16,6 @@
   ],
   "required_compatibility_columns": [
     "organizations.owner_id",
-    "organizations.join_mechanism",
     "organizations.plan",
     "members.user_id",
     "api_keys.scope_type",

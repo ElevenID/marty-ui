@@ -7,23 +7,14 @@
     "display_name": null,
     "description": "Behavioral organization contract",
     "contact_email": "owner@example.com",
-    "visibility": "PUBLIC",
-    "join_mechanism": "open",
-    "requires_approval": true,
     "expected": {
       "display_name": "behavior-org",
       "slug_prefix": "behavior-org-",
       "status": "active",
       "plan": "free",
-      "is_discoverable": true,
       "owner_status": "active",
       "permission_count": 147,
       "required_permission_keys": ["application:manage-ownership", "external-observation:manage", "audit:ingest", "mdoc-certificate:issue-iaca", "mdoc-certificate:issue", "agent-identity:enroll", "delegation-grant:create", "delegation-grant:suspend", "delegation-grant:reinstate", "delegation-grant:revoke"]
     }
-  },
-  "invalid_admission": {
-    "visibility": "PRIVATE",
-    "join_mechanism": "open",
-    "error_code": "ORGANIZATION.APPLICATION_OPEN_JOIN_REQUIRES_PUBLIC_VISIBILITY"
   }
 }

@@ -18,8 +18,8 @@ use crate::catalog::{
     materialize_permission_catalog, materialize_system_roles, CatalogError, SeedError,
 };
 use crate::domain::{
-    DomainError, JoinMechanism, Member, MemberStatus, Organization, OrganizationCreate,
-    OrganizationType, Permission,
+    DomainError, Member, MemberStatus, Organization, OrganizationCreate, OrganizationType,
+    Permission,
 };
 use crate::events::{OrganizationEvent, OrganizationEventError, OrganizationEventKind};
 use crate::midpoint_mapping::{MidpointBindings, MidpointBootstrap};
@@ -38,9 +38,6 @@ pub struct CreateOrganizationCommand {
     pub display_name: Option<String>,
     pub description: Option<String>,
     pub contact_email: Option<String>,
-    pub visibility: String,
-    pub join_mechanism: JoinMechanism,
-    pub requires_approval: bool,
     pub now: OffsetDateTime,
 }
 
@@ -91,10 +88,6 @@ impl<T> MutationResult<T> {
 pub enum OrganizationApplicationError {
     #[error("ORGANIZATION.APPLICATION_INVALID_COMMAND: {0}")]
     InvalidCommand(&'static str),
-    #[error("ORGANIZATION.APPLICATION_INVALID_VISIBILITY: {0}")]
-    InvalidVisibility(String),
-    #[error("ORGANIZATION.APPLICATION_OPEN_JOIN_REQUIRES_PUBLIC_VISIBILITY")]
-    OpenJoinRequiresPublicVisibility,
     #[error("ORGANIZATION.APPLICATION_NOT_FOUND: {0}")]
     NotFound(Uuid),
     #[error("ORGANIZATION.APPLICATION_OWNER_ROLE_MISSING")]
@@ -382,13 +375,12 @@ impl OrganizationApplication {
         &self,
         search: Option<&str>,
         org_type: Option<OrganizationType>,
-        join_mechanism: Option<JoinMechanism>,
         limit: u32,
         offset: u32,
     ) -> Result<(Vec<Organization>, u64), OrganizationApplicationError> {
         Ok(self
             .store
-            .list_organizations_filtered(search, org_type, join_mechanism, limit, offset)
+            .list_organizations_filtered(search, org_type, limit, offset)
             .await?)
     }
 
@@ -645,17 +637,12 @@ pub fn plan_organization_creation(
 ) -> Result<OrganizationCreationPlan, OrganizationApplicationError> {
     require_non_empty(&command.name, "name is required")?;
     require_non_empty(&command.owner_id, "owner_id is required")?;
-    let is_discoverable = parse_visibility(&command.visibility)?;
-    validate_admission(command.join_mechanism, is_discoverable)?;
     let (mut organization, owner) = Organization::create(OrganizationCreate {
         name: command.name,
         owner_id: command.owner_id,
         org_type: command.org_type,
         display_name: command.display_name,
         description: command.description,
-        join_mechanism: command.join_mechanism,
-        requires_approval: command.requires_approval,
-        is_discoverable,
         now: command.now,
     })?;
     organization.contact_email = command.contact_email;
@@ -679,27 +666,6 @@ pub fn merge_organization_settings(
     }
     organization.update_settings(settings, now);
     Ok(())
-}
-
-fn parse_visibility(visibility: &str) -> Result<bool, OrganizationApplicationError> {
-    match visibility {
-        "PUBLIC" => Ok(true),
-        "PRIVATE" => Ok(false),
-        other => Err(OrganizationApplicationError::InvalidVisibility(
-            other.to_owned(),
-        )),
-    }
-}
-
-fn validate_admission(
-    join_mechanism: JoinMechanism,
-    is_discoverable: bool,
-) -> Result<(), OrganizationApplicationError> {
-    if join_mechanism == JoinMechanism::Open && !is_discoverable {
-        Err(OrganizationApplicationError::OpenJoinRequiresPublicVisibility)
-    } else {
-        Ok(())
-    }
 }
 
 fn require_non_empty(

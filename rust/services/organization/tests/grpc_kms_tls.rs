@@ -15,8 +15,8 @@ use marty_organization::{
         ResolveExternalOidcPrincipalRequest,
     },
     postgres::PostgresOrganizationStore,
-    require_auth_workload, CreateOrganizationCommand, JoinMechanism, OrganizationApplication,
-    OrganizationCache, OrganizationGrpcService, OrganizationType,
+    require_auth_workload, CreateOrganizationCommand, OrganizationApplication, OrganizationCache,
+    OrganizationGrpcService, OrganizationType,
 };
 use marty_service_runtime::{
     install_tls_crypto_provider, keyless_incoming, RemoteTlsIdentityFiles, TlsIdentityNames,
@@ -174,9 +174,6 @@ async fn seed_explicit_link(
             display_name: None,
             description: None,
             contact_email: None,
-            visibility: "PRIVATE".into(),
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
             now: OffsetDateTime::now_utc(),
         })
         .await

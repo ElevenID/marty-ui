@@ -41,9 +41,12 @@ pub fn canonicalize_request(
     value.entry("visibility").or_insert(json!("PRIVATE"));
     value.entry("join_mechanism").or_insert(json!("invite"));
     value.entry("requires_approval").or_insert(json!(false));
-    validate_enums(&value)?;
-    if value.get("join_mechanism").and_then(Value::as_str) == Some("open")
-        && value.get("visibility").and_then(Value::as_str) != Some("PUBLIC")
+    // Keep the wire defaults for technical bootstrap. Local admission is retired.
+    if value["visibility"] != "PRIVATE"
+        || value["join_mechanism"] != "invite"
+        || value["requires_approval"].as_bool() != Some(false)
+        || !value["org_type"].is_string()
+        || OrganizationType::deserialize(&value["org_type"]).is_err()
     {
         return Err(OrganizationContractError);
     }
@@ -219,38 +222,6 @@ fn validate_nonempty(
         Ok(())
     }
 }
-fn validate_enums(value: &Map<String, Value>) -> Result<(), OrganizationContractError> {
-    let sets = [
-        (
-            "org_type",
-            [
-                "enterprise",
-                "startup",
-                "individual",
-                "government",
-                "education",
-                "healthcare",
-                "financial",
-                "other",
-            ]
-            .as_slice(),
-        ),
-        ("visibility", ["PUBLIC", "PRIVATE"].as_slice()),
-        (
-            "join_mechanism",
-            ["open", "code", "invite", "domain"].as_slice(),
-        ),
-    ];
-    for (field, allowed) in sets {
-        if let Some(entry) = value.get(field).filter(|entry| !entry.is_null()) {
-            if entry.as_str().is_none_or(|entry| !allowed.contains(&entry)) {
-                return Err(OrganizationContractError);
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

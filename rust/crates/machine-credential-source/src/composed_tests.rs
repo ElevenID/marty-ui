@@ -31,8 +31,7 @@ use marty_organization::{
     },
     migration::migrate_organization_schema,
     postgres::PostgresOrganizationStore,
-    CedarPolicyDocument, ForwardedPrincipal, JoinMechanism, Organization, OrganizationCreate,
-    OrganizationType,
+    CedarPolicyDocument, ForwardedPrincipal, Organization, OrganizationCreate, OrganizationType,
 };
 use marty_principal_runtime_binding::{jwk_sha256_thumbprint, ThumbprintEncoding};
 use marty_service_contracts::utc_timestamp;
@@ -77,9 +76,6 @@ async fn all_owned_sources_actual_crypto_cedar_and_aggregate_audit() {
         org_type: OrganizationType::Enterprise,
         display_name: None,
         description: None,
-        join_mechanism: JoinMechanism::Invite,
-        requires_approval: false,
-        is_discoverable: false,
         now,
     })
     .unwrap();

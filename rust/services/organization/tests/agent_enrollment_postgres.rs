@@ -11,8 +11,8 @@ use marty_organization::{
     catalog::seed_system_roles,
     migration::{migrate_organization_schema, validate_organization_schema},
     postgres::PostgresOrganizationStore,
-    ForwardedPrincipal, JoinMechanism, Member, MemberStatus, Organization, OrganizationCreate,
-    OrganizationType, Role,
+    ForwardedPrincipal, Member, MemberStatus, Organization, OrganizationCreate, OrganizationType,
+    Role,
 };
 use marty_service_contracts::utc_timestamp;
 use serde_json::{json, Value};
@@ -81,9 +81,6 @@ impl Fixture {
             org_type: OrganizationType::Enterprise,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();

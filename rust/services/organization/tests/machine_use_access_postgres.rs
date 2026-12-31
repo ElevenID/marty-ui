@@ -3,7 +3,7 @@
 use marty_organization::{
     catalog::seed_system_roles, machine_registry::*, machine_use_access::*,
     migration::migrate_organization_schema, postgres::PostgresOrganizationStore,
-    ForwardedPrincipal, JoinMechanism, Organization, OrganizationCreate, OrganizationType,
+    ForwardedPrincipal, Organization, OrganizationCreate, OrganizationType,
 };
 use marty_principal_runtime_binding::{parse_thumbprint, ThumbprintEncoding};
 use marty_service_contracts::utc_timestamp;
@@ -152,9 +152,6 @@ impl Fixture {
             org_type: OrganizationType::Enterprise,
             display_name: None,
             description: None,
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
-            is_discoverable: false,
             now: OffsetDateTime::now_utc(),
         })
         .unwrap();

@@ -77,4 +77,13 @@ async fn live_postgres_migration_is_idempotent_when_configured() {
     validate_organization_schema(&pool)
         .await
         .expect("Organization schema validation must pass");
+    let retired: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_attribute
+         WHERE attrelid = 'organization_service.organizations'::regclass
+           AND NOT attisdropped AND attname IN ('join_mechanism','requires_approval','is_discoverable')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(retired, 0);
 }

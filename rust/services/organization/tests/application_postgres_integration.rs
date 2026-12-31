@@ -4,8 +4,8 @@ use marty_organization::postgres::PostgresOrganizationStore;
 use marty_organization::{
     ApiKeyScopeType, AuditQueryInput, CedarPolicyDocument, CreateApiKeyCommand,
     CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand, DeleteRoleCommand,
-    JoinMechanism, OrganizationApplication, OrganizationApplicationError, OrganizationCache,
-    OrganizationType, PolicySetStatus, PolicySetType, RemoveMemberCommand, RevokeApiKeyCommand,
+    OrganizationApplication, OrganizationApplicationError, OrganizationCache, OrganizationType,
+    PolicySetStatus, PolicySetType, RemoveMemberCommand, RevokeApiKeyCommand,
     UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdatePolicySetCommand,
     UpdatePolicySetPatch, ViewMode,
 };
@@ -60,9 +60,6 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
             display_name: Some("Rust Application Contract".into()),
             description: Some("transactional behavior".into()),
             contact_email: Some("owner@example.com".into()),
-            visibility: "PRIVATE".into(),
-            join_mechanism: JoinMechanism::Invite,
-            requires_approval: false,
             now,
         })
         .await

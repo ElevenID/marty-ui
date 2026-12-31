@@ -76,9 +76,9 @@ pub use cache::{OrganizationCache, OrganizationCacheError, OrganizationCacheKeys
 pub use config::*;
 pub use domain::{
     ApiKey, ApiKeySpec, ApiKeyStatus, AuditEvent, AuditEventQuery, ConsoleContextPreference,
-    DomainError, JoinMechanism, Member, MemberStatus, Organization, OrganizationCreate,
-    OrganizationStatus, OrganizationType, Permission, PolicySet, PolicySetSpec, PolicySetStatus,
-    PolicySetType, Role, ViewMode, APPLICANT_PERMISSION_KEYS,
+    DomainError, Member, MemberStatus, Organization, OrganizationCreate, OrganizationStatus,
+    OrganizationType, Permission, PolicySet, PolicySetSpec, PolicySetStatus, PolicySetType, Role,
+    ViewMode, APPLICANT_PERMISSION_KEYS,
 };
 pub use event_stream_transport::EventStreamTransport;
 pub use events::{
