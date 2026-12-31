@@ -258,6 +258,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
             {"@id":3,"targetRef":role(remote_a)},{"@id":4,"targetRef":role(remote_b)}
         ]
     }})));
+    let remote_trust = Uuid::new_v4();
     let observed = user.clone();
     let router = Router::new()
         .route("/midpoint/ws/rest/orgs/{id}", get(move |Path(id): Path<Uuid>| async move {
@@ -271,8 +272,8 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
             Json(json!({"org":org}))
         }))
         .route("/midpoint/ws/rest/roles/{id}", get(move |Path(id): Path<Uuid>| async move {
-            assert!(id == remote_a || id == remote_b);
-            let org = if id == remote_a { org_a } else { org_b };
+            assert!([remote_a, remote_b, remote_trust].contains(&id));
+            let org = if id == remote_b { org_b } else { org_a };
             Json(json!({"role":{"oid":id,"version":"1","activation":{"effectiveStatus":"enabled"},
                 "parentOrgRef":parent(org)}}))
         }))
@@ -582,6 +583,24 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     bindings.memberships.clear();
     isolated.delete_member(member_a).await.unwrap();
     let mut tx = isolated.begin_transaction().await.unwrap();
+    let trust = Role {
+        id: Uuid::new_v4(),
+        name: "trust_profile_reader".into(),
+        permissions: vec![isolated
+            .upsert_permission_in_transaction(&mut tx, &Permission::new("trust-profile", "view"))
+            .await
+            .unwrap()],
+        ..reader.roles[0].clone()
+    };
+    isolated
+        .save_role_in_transaction(&mut tx, &trust)
+        .await
+        .unwrap();
+    bindings.roles.push(MidpointRoleMapping {
+        role_id: trust.id,
+        remote_role: remote_trust,
+        ..bindings.roles[0]
+    });
     let targets = writer
         .pin_midpoint_directory(&mut tx, &bindings)
         .await
@@ -597,6 +616,38 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let added = isolated.member_by_id(member_a).await.unwrap().unwrap();
     assert_eq!(added.user_id, user_id);
     assert_eq!(added.roles[0].id, role_a);
+    // Exercise two independent, reviewed grants for the same tenant and member.
+    {
+        let mut snapshot = user.write().await;
+        let account = &mut snapshot["user"];
+        account["version"] = json!("4");
+        account["assignment"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"@id":5,"targetRef":role(remote_trust)}));
+        account["roleMembershipRef"]
+            .as_array_mut()
+            .unwrap()
+            .push(role(remote_trust));
+    }
+    assert!(target.reconcile().await.unwrap().value);
+    let projected = || isolated.member_by_id(member_a);
+    let both = projected().await.unwrap().unwrap();
+    assert_eq!(
+        both.effective_permissions(),
+        BTreeSet::from([
+            "compliance-profile:view".into(),
+            "trust-profile:view".into()
+        ])
+    );
+    // Withdrawing just trust leaves the compliance grant in place.
+    *user.write().await = active.clone();
+    assert!(target.reconcile().await.unwrap().value);
+    assert_eq!(
+        projected().await.unwrap().unwrap().effective_permissions(),
+        reader.effective_permissions()
+    );
+    assert!(!target.reconcile().await.unwrap().value);
     *user.write().await = revoked;
     assert!(target.reconcile().await.unwrap().value);
     assert!(isolated
@@ -664,8 +715,9 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     .fetch_one(&pool)
     .await
     .unwrap();
-    // Addition, role loss, role restoration, role loss and deactivation.
-    assert_eq!(counts, (5, 5));
+    // Member addition, trust grant and withdrawal, compliance loss and
+    // restoration, final role loss and deactivation.
+    assert_eq!(counts, (7, 7));
     PgTransactionManager::rollback(&mut pool.acquire().await.unwrap())
         .await
         .unwrap();

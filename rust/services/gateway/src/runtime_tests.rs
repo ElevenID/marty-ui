@@ -2217,7 +2217,11 @@ impl UpstreamClient for ActorRecordingUpstream {
             } else {
                 "active"
             });
-            value
+            if request.method == HttpMethod::Get && request.path == "/v1/trust-profiles" {
+                json!([value])
+            } else {
+                value
+            }
         });
         self.0
             .lock()
@@ -3841,33 +3845,50 @@ impl OrganizationMembershipProvider for SingleGrantMembership {
         )
     }
 }
+
+#[tokio::test]
+async fn profile_readers_only_reach_their_own_tenant_inventory() {
+    let trust = "trust-profile:view";
+    let compliance = "compliance-profile:view";
+    for (service, reader, other) in [
+        ("trust-profiles", trust, compliance),
+        ("compliance-profiles", compliance, trust),
+    ] {
+        for (org, permission, authenticated, expected) in [
+            ("org-1", reader, false, StatusCode::UNAUTHORIZED),
+            ("org-other", reader, true, StatusCode::FORBIDDEN),
+            ("org-1", "organization:view", true, StatusCode::FORBIDDEN),
+            ("org-1", other, true, StatusCode::FORBIDDEN),
+            ("org-1", reader, true, StatusCode::OK),
+        ] {
+            let recorder = Arc::new(ActorRecordingUpstream::default());
+            let mut state = runtime_state_with_upstream(Arc::new(NoOwner), recorder.clone());
+            Arc::get_mut(&mut state).unwrap().memberships =
+                Arc::new(SingleGrantMembership(permission));
+            let mut request =
+                Request::builder().uri(format!("/v1/{service}?organization_id={org}&limit=50"));
+            if authenticated {
+                request = request.header("cookie", "sessionId=valid");
+            }
+            let response = gateway_router(state)
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{service} {org} {permission}");
+            let calls = recorder.0.lock().unwrap();
+            assert_eq!(calls.len(), usize::from(expected == StatusCode::OK));
+            if expected == StatusCode::OK {
+                assert_eq!(calls[0].0, service);
+                assert_eq!(calls[0].1.header("x-user-id"), Some("user-1"));
+                assert_eq!(calls[0].1.query["organization_id"], vec![org]);
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn compliance_public_catalog_and_lifecycle_enforce_exact_tenant_action_before_proxy() {
     for (method, path, permission, owner, authenticated, expected) in [
-        (
-            "GET",
-            "/v1/compliance-profiles?organization_id=org-1&limit=50",
-            "compliance-profile:view",
-            "org-1",
-            true,
-            StatusCode::OK,
-        ),
-        (
-            "GET",
-            "/v1/compliance-profiles?organization_id=org-other&limit=50",
-            "compliance-profile:view",
-            "org-1",
-            true,
-            StatusCode::FORBIDDEN,
-        ),
-        (
-            "GET",
-            "/v1/compliance-profiles?organization_id=org-1&limit=50",
-            "organization:view",
-            "org-1",
-            true,
-            StatusCode::FORBIDDEN,
-        ),
         (
             "GET",
             "/v1/compliance-profiles/system/discoverable?organization_id=org-1",
@@ -6158,6 +6179,12 @@ async fn trust_lifecycle_requires_exact_action_tenant_and_machine_write_scope() 
         for (permission, owner, credential, expected) in [
             (exact, "org-1", "", StatusCode::UNAUTHORIZED),
             (exact, "org-1", "valid", StatusCode::OK),
+            (
+                "trust-profile:view",
+                "org-1",
+                "valid",
+                StatusCode::FORBIDDEN,
+            ),
             (
                 "trust-profile:create",
                 "org-1",
