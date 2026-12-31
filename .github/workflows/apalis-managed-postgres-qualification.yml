@@ -27,14 +27,15 @@ jobs:
         env:
           PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
         run: python3 .github/scripts/private-forks.py fetch --manifest-path rust/Cargo.toml --target host-tuple
-      - name: Find or install standard local PostgreSQL
+      - name: Use PostgreSQL 16 (existing external-observation catalog qualification major)
         run: |
           set -euo pipefail
-          if ! find /usr/lib/postgresql -name initdb -type f -print -quit 2>/dev/null | grep -q .; then
+          bin=/usr/lib/postgresql/16/bin
+          if [[ ! -x "$bin/initdb" ]]; then
             sudo apt-get update -qq
-            sudo apt-get install -y postgresql
+            sudo apt-get install -y postgresql-16
           fi
-          bin=$(find /usr/lib/postgresql -name initdb -type f | sort -V | tail -1 | xargs dirname)
+          test -x "$bin/initdb"
           "$bin/postgres" --version
           echo "MARTY_TEST_POSTGRES_BIN_DIR=$bin" >> "$GITHUB_ENV"
       - name: Qualify restricted role, native queue isolation and managed database migration
