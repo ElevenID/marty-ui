@@ -16,7 +16,9 @@ SOURCES = {
                       "6f86efc1579033e14ff2ad7d115ca0857e16a67f"),
     "isomdl-elevenid": ("1e7ab823e26559dfce2f7e0f1fdf2aa61a936b4f",),
     "marty-core": ("ffa24febcd0fb3fced15da7f28190af6d61ae0f9",),
-    "marty-microservices-framework": ("67e6121f233d3edbb07a35b9b3be2ae7e1462821",),
+    "marty-microservices-framework": ("d4c7d983695587f7a4e75bab1870bb36e0b840e2",),
+    "apalis": ("38ffda5253dba1383300c0cf47a14e2e50413393",),
+    "apalis-postgres": ("ea5eab08bed1e1c9d794c52612fcb4530c345b19",),
     "sd-jwt-rust": ("26bd9cb142a1ab17b11ba2f76c76b40a5ef0e60d",),
 }
 
@@ -152,7 +154,7 @@ def setup():
 
 def test_exact_original_lock_and_offline_cache_recipe():
     lock, sources, metadata, checkout, plan, receipt = setup()
-    assert len(sources) == 6
+    assert len(sources) == 8
     script = subject.render_fetch_script(hashlib.sha256(lock).hexdigest(), sources).decode()
     assert "CARGO_NET_OFFLINE=false cargo fetch --locked" in script
     assert "cargo fetch --offline --locked" in script

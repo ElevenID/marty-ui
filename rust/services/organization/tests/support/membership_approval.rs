@@ -140,9 +140,9 @@ async fn call_as_api_key(
 
 async fn approval_outbox_count(pool: &PgPool, organization_id: Uuid) -> i64 {
     sqlx::query_scalar(
-        "SELECT count(*) FROM mmf_messaging.outbox_messages
-        WHERE source_service='organization' AND tenant_id=$1
-        AND message->>'message_type'='member.approved.event'",
+        "SELECT count(*) FROM apalis.jobs
+        WHERE job_type='mmf.outbox/organization' AND metadata->>'tenant_id'=$1
+        AND metadata->>'message_type'='member.approved.event'",
     )
     .bind(organization_id.to_string())
     .fetch_one(pool)
@@ -287,8 +287,8 @@ async fn pending_approval_is_tenant_scoped_atomic_and_single_winner_when_configu
         Some(original.id.to_string().as_str())
     );
     let outbox: Value = sqlx::query_scalar(
-        "SELECT message FROM mmf_messaging.outbox_messages
-        WHERE tenant_id=$1 AND message->>'message_type'='member.approved.event'",
+        "SELECT convert_from(job,'UTF8')::jsonb FROM apalis.jobs
+        WHERE job_type='mmf.outbox/organization' AND metadata->>'tenant_id'=$1 AND metadata->>'message_type'='member.approved.event'",
     )
     .bind(organization_id.to_string())
     .fetch_one(&pool)
@@ -463,12 +463,12 @@ async fn pending_approval_is_tenant_scoped_atomic_and_single_winner_when_configu
     let constraint = format!("approval_outbox_{}", Uuid::new_v4().simple());
     // Audited dynamic DDL: the identifier is a fixed prefix plus generated UUID hex,
     // and the tenant literal is a typed UUID. Neither value is external SQL input.
-    sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE mmf_messaging.outbox_messages ADD CONSTRAINT {constraint}
-        CHECK (tenant_id <> '{organization_id}' OR message->>'message_type' <> 'member.approved.event') NOT VALID")))
+    sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE apalis.jobs ADD CONSTRAINT {constraint}
+        CHECK (job_type <> 'mmf.outbox/organization' OR metadata->>'tenant_id' <> '{organization_id}' OR metadata->>'message_type' <> 'member.approved.event') NOT VALID")))
         .execute(&pool).await.unwrap();
     let failed = application.approve_member(approval(&pending_a)).await;
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "ALTER TABLE mmf_messaging.outbox_messages DROP CONSTRAINT {constraint}"
+        "ALTER TABLE apalis.jobs DROP CONSTRAINT {constraint}"
     )))
     .execute(&pool)
     .await
@@ -550,7 +550,7 @@ async fn pending_approval_is_tenant_scoped_atomic_and_single_winner_when_configu
         .delete_organization(organization_id)
         .await
         .unwrap();
-    sqlx::query("DELETE FROM mmf_messaging.outbox_messages WHERE source_service='organization' AND tenant_id=$1")
+    sqlx::query("DELETE FROM apalis.jobs WHERE job_type='mmf.outbox/organization' AND metadata->>'tenant_id'=$1")
         .bind(organization_id.to_string()).execute(&pool).await.unwrap();
     pool.close().await;
 }

@@ -580,8 +580,8 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let counts: (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM organization_service.audit_events
                  WHERE organization_id=$1 AND actor_type='system' AND actor_id=$2),
-                (SELECT count(*) FROM mmf_messaging.outbox_messages
-                 WHERE source_service='organization' AND tenant_id=$3)",
+                (SELECT count(*) FROM apalis.jobs
+                 WHERE job_type='mmf.outbox/organization' AND metadata->>'tenant_id'=$3)",
     )
     .bind(a)
     .bind(format!("midpoint:{instance}"))
