@@ -4,7 +4,8 @@ Import the seven XML files in numeric order into an isolated midPoint
 4.11.2 repository. Check the fixed OIDs for collisions first. Create new
 objects, never overwrite existing grants. The [live lab](../lab/) imports
 these same files before adding its disposable assignments. The reusable
-objects contain no users or credentials. Leave the requester unassigned and the reader non-requestable until its independent approval rule is installed.
+objects contain no users or credentials. Leave the requester unassigned
+and the reader non-requestable until its independent approval rule is installed.
 
 | Object | What it enables | What to configure separately |
 | --- | --- | --- |
@@ -80,7 +81,8 @@ Start with one isolated tenant. Keep broad end-user grants off the test accounts
    PATCH to `systemConfigurations/00000000-0000-0000-0000-000000000001`.
    Read back the matching target and approver before proceeding.
 3. Mark only the reviewed reader role requestable. Assign the requester
-   only to eligible members. Check every other role for additional grant
+   only to ordinary members of the reader's one direct parent organization.
+   The subject must be self and the target must share that organization. Check every other role for additional grant
    authority. Test denial for a nonmember, another target and another user.
 4. Open **Request access** as the member. Confirm that a pending request
    confers no access. Reject it, then approve a new request. Verify the

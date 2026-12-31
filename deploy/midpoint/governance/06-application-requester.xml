@@ -22,6 +22,10 @@
                 . inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1002')
                 and parentOrgRef matches (oid = '00000000-0000-0000-0000-000000000000')
             </q:text></filter>
+            <orgRelation>
+                <subjectRelation>org:default</subjectRelation>
+                <scope>directDescendants</scope>
+            </orgRelation>
         </object>
         <item>name</item>
         <item>displayName</item>
@@ -31,11 +35,7 @@
     <authorization>
         <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#assign</action>
         <phase>request</phase>
-        <object>
-            <type>c:UserType</type>
-            <special>self</special>
-            <filter><q:text>parentOrgRef matches (oid = '00000000-0000-0000-0000-000000000000')</q:text></filter>
-        </object>
+        <object><special>self</special></object>
         <item>assignment/targetRef</item>
         <target>
             <type>c:RoleType</type>
@@ -44,6 +44,10 @@
                 and parentOrgRef matches (oid = '00000000-0000-0000-0000-000000000000')
                 and requestable = true
             </q:text></filter>
+            <orgRelation>
+                <subjectRelation>org:default</subjectRelation>
+                <scope>directDescendants</scope>
+            </orgRelation>
         </target>
         <relation>org:default</relation>
     </authorization>
