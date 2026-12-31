@@ -22,7 +22,6 @@ async fn console_preflight_admits_only_declared_auth_and_learner_operations_with
     ));
     for (path, method) in [
         ("/v1/auth/me", "GET"),
-        ("/v1/auth/me", "PATCH"),
         ("/v1/auth/me/organizations", "GET"),
         ("/v1/auth/provider", "GET"),
         ("/v1/auth/passkeys/enroll", "POST"),
@@ -73,6 +72,7 @@ async fn console_preflight_rejects_unallowed_origins_methods_headers_paths_and_a
             "content-type",
         ),
         console_preflight_request("/v1/auth/me", "DELETE", CONSOLE_ORIGIN, "content-type"),
+        console_preflight_request("/v1/auth/me", "PATCH", CONSOLE_ORIGIN, "content-type"),
         console_preflight_request("/v1/auth/callback", "POST", CONSOLE_ORIGIN, "content-type"),
         console_preflight_request("/v1/auth/unknown", "POST", CONSOLE_ORIGIN, "content-type"),
         console_preflight_request(
@@ -272,7 +272,7 @@ async fn console_preflight_http_boundary() {
         .build()
         .unwrap();
     let base = format!("http://127.0.0.1:{port}");
-    for (path, method) in [(CONSOLE_ASSOCIATION, "POST"), ("/v1/auth/me", "PATCH")] {
+    for (path, method) in [(CONSOLE_ASSOCIATION, "POST"), ("/v1/auth/me", "GET")] {
         let response = client
             .request(reqwest::Method::OPTIONS, format!("{base}{path}"))
             .header("origin", CONSOLE_ORIGIN)

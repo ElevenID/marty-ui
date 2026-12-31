@@ -16,11 +16,7 @@ import { useConsole } from '../../contexts/ConsoleContext';
 /**
  * My Organizations Page Component
  */
-export function MyOrganizationsPage({
-  managePath = '/organizations',
-  discoverPath = '/organizations/discover',
-  joinPath = '/organizations/join',
-}) {
+export function MyOrganizationsPage() {
   const beginAction = useAsyncActionScope();
   const { activeOrgId, setActiveOrgId } = useConsole();
   const { showError } = useNotifications();
@@ -44,9 +40,6 @@ export function MyOrganizationsPage({
       error={error}
       activeOrgId={activeOrgId}
       onSwitchToOrg={handleSwitchToOrg}
-      managePath={managePath}
-      discoverPath={discoverPath}
-      joinPath={joinPath}
     />
   );
 }

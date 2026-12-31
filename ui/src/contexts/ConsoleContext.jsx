@@ -43,7 +43,6 @@ import {
  * @property {function(string, Array=, Object=): Promise<void>} setActiveOrgId - Set active organization; navigate=false leaves routing to the caller
  * @property {function(): void} clearActiveOrg - Clear active org (triggers setup flow)
  * @property {function(): Promise<void>} refreshMemberships - Reload memberships from backend
- * @property {function(string, Object): void} reconcileOrganizationProfile - Apply a verified profile save to the current membership
  * @property {function(string): void} reconcileMembershipRemoval - Remove the current user's verified deleted membership
  */
 
@@ -63,7 +62,6 @@ const defaultContextValue = {
   setActiveOrgId: async () => {},
   clearActiveOrg: () => {},
   refreshMemberships: async () => {},
-  reconcileOrganizationProfile: () => {},
   reconcileMembershipRemoval: () => {},
   reloadConsoleState: async () => {},
 };
@@ -490,26 +488,6 @@ function ConsoleSessionProvider({ children }) {
     }
   }, [sessionReady, transitionTo]);
 
-  const reconcileOrganizationProfile = useCallback((organizationId, profile) => {
-    assertSession();
-    const current = selection.current;
-    if (current.activeOrgId !== organizationId || !current.memberships.some(org => org.id === organizationId)) {
-      throw obsoleteConsoleOperation();
-    }
-    // Only profile fields come from this response; membership roles and grants
-    // remain the authoritative values already held by the console.
-    if (typeof profile?.name !== 'string' || !profile.name.trim()
-      || typeof profile?.displayName !== 'string' || !profile.displayName.trim()) return;
-    operationGeneration.current += 1;
-    const updatedMemberships = current.memberships.map(org => org.id === organizationId
-      ? { ...org, name: profile.name, display_name: profile.displayName } : org);
-    selection.current = { ...current, memberships: updatedMemberships };
-    setMemberships(updatedMemberships);
-    setMembershipsLoaded(true);
-    setMembershipLoadError(null);
-    setIsLoading(false);
-  }, [assertSession]);
-
   const reconcileMembershipRemoval = useCallback((organizationId) => {
     assertSession();
     const current = selection.current;
@@ -604,7 +582,6 @@ function ConsoleSessionProvider({ children }) {
     setActiveOrgId,
     clearActiveOrg,
     refreshMemberships,
-    reconcileOrganizationProfile,
     reconcileMembershipRemoval,
     reloadConsoleState: loadState,
   }), [
@@ -622,7 +599,6 @@ function ConsoleSessionProvider({ children }) {
     setActiveOrgId,
     clearActiveOrg,
     refreshMemberships,
-    reconcileOrganizationProfile,
     reconcileMembershipRemoval,
     loadState,
   ]);

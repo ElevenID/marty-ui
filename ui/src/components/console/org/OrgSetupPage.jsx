@@ -1,11 +1,3 @@
-/**
- * Organization Setup Page
- * 
- * Blocking setup page for organization console.
- * User must select/join/create an organization before accessing org console.
- * Replaces the old public-only organizations hub as the org-console gate.
- */
-
 import { useAsyncData } from '../../../hooks/useAsyncData';
 import { useAsyncActionScope } from '../../../hooks/useAsyncActionScope';
 import { Container } from '@mui/material';
@@ -19,8 +11,6 @@ import OrgConsoleUnavailable from '../OrgConsoleUnavailable';
 import {
   getConsoleEligibleOrganizations,
 } from '../../../application/session/authSession';
-import { ENABLE_ORGANIZATION_CREATION } from '@ui-public-config';
-import { isOrganizationCreationEnabled } from '../../../utils/runtimeConfig';
 import { safeConsoleNavigationDestination } from '../../../application/routing/safeNavigation';
 
 function logOrgSetupError(message, error) {
@@ -35,7 +25,6 @@ function logOrgSetupError(message, error) {
 export function OrgSetupPage() {
   const beginAction = useAsyncActionScope();
   const { t } = useTranslation('console');
-  const organizationCreationEnabled = isOrganizationCreationEnabled(ENABLE_ORGANIZATION_CREATION);
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -51,17 +40,6 @@ export function OrgSetupPage() {
   const from = location.state?.from;
   const returnTo = safeConsoleNavigationDestination(searchParams.get('returnTo'))
     || safeConsoleNavigationDestination(from?.pathname ? `${from.pathname}${from.search || ''}${from.hash || ''}` : null);
-  const createOnlyMode = searchParams.get('intent') === 'create';
-  const continuationPath = (path, search = '') => {
-    const params = new URLSearchParams(search);
-    if (returnTo) params.set('returnTo', returnTo);
-    const query = params.toString();
-    return query ? `${path}?${query}` : path;
-  };
-  const createOrganizationPath = continuationPath('/console/organizations/create');
-  const discoverOrganizationsPath = continuationPath('/console/organizations/discover');
-  const joinOrganizationPath = continuationPath('/console/organizations/join', 'mode=code');
-  
   const { data: organizations = [], loading, error } = useAsyncData(
     () => getMyOrganizations(),
     []
@@ -72,10 +50,6 @@ export function OrgSetupPage() {
     : getConsoleEligibleOrganizations(memberships);
   if (membershipLoadError && isOrgBootstrapRequired) {
     return <OrgConsoleUnavailable error={membershipLoadError} onRetry={reloadConsoleState} />;
-  }
-
-  if (createOnlyMode && organizationCreationEnabled) {
-    return <Navigate to={createOrganizationPath} replace />;
   }
 
   if (membershipsLoaded && activeOrgId) {
@@ -108,18 +82,12 @@ export function OrgSetupPage() {
         error={error}
         activeOrgId={activeOrgId}
         onSwitchToOrg={handleSelectOrganization}
-        onNavigate={navigate}
-        createPath={createOrganizationPath}
-        discoverPath={discoverOrganizationsPath}
-        joinPath={joinOrganizationPath}
         title={hasMemberships
           ? t('org.setup.chooseTitle', 'Choose an Organization')
           : t('org.setup.accessTitle', 'Organization Console Access')}
         description={hasMemberships
           ? t('org.setup.chooseDescription', 'Select an organization to open its organization console.')
-          : organizationCreationEnabled
-            ? t('org.setup.accessDescriptionWithCreate', 'Join or create an organization with console access to continue.')
-            : t('org.setup.accessDescription', 'Join an organization with console access to continue.')}
+          : 'Access appears here after your approved membership is linked. Reload to check for access.'}
       />
     </Container>
   );

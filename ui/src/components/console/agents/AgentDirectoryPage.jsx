@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { Link as RouterLink } from 'react-router';
+import MidpointAccess from '../../MidpointAccess';
 import { useAuth } from '../../../hooks/useAuth';
 import { useConsole } from '../../../contexts/ConsoleContext';
 import { usePermissions } from '../../../hooks/usePermissions';
@@ -77,7 +78,9 @@ function Directory({ organizationId, can }) {
       <Typography variant="h4" component="h1">Agent identities</Typography>
       {can('agent-identity', 'create') && <Button variant="contained" disabled={busy || !stateVerified || uncertainMutation} onClick={() => open('register')}>Register identity</Button>}
     </Stack>
-    <Typography>Manage identity ownership, public keys and access eligibility. Runs, prompts and tasks are managed in the connected application.</Typography>
+    <MidpointAccess>
+      Review the service owner and organization in midPoint. Manage Marty registration, public keys and delegation eligibility here.
+    </MidpointAccess>
     <Alert severity="info">Enabled directory entries still require current authentication and authority checks. Managed entries await enrollment before they can be used.</Alert>
     {(loading || busy) && <CircularProgress size={24} aria-label="Loading agent identities" />}
     {error && !dialog && <Alert severity="error">{agentTrustErrorMessage(error)}</Alert>}

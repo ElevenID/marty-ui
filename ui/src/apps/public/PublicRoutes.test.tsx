@@ -67,15 +67,6 @@ vi.mock('../../components/pages/MyOrganizationsPage', () => ({
   default: () => <div data-testid="my-organizations">My organizations</div>,
 }));
 
-vi.mock('../../components/pages/DiscoverOrganizationsPage', () => ({
-  default: () => <div data-testid="discover-organizations">Discover organizations</div>,
-}));
-
-vi.mock('../../components/pages/JoinOrganizationPage', () => ({
-  default: () => <div data-testid="join-organization">Join organization</div>,
-}));
-
-
 vi.mock('../../components/BrowserRedirect', () => ({
   default: ({ to, preserveSearch }: { to: string; preserveSearch?: boolean }) => (
     <div data-testid="browser-redirect" data-preserve-search={String(Boolean(preserveSearch))}>

@@ -322,28 +322,10 @@ async fn static_console_account_changes_require_an_exact_allowed_browser_origin(
         if let Some(origin) = origin {
             headers.push(("origin", origin));
         }
-        let response = request(
-            &router,
-            Method::PATCH,
-            "/v1/auth/me",
-            &headers,
-            r#"{"picture":"data:image/png;base64,YQ=="}"#,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let response = request(&router, Method::POST, "/v1/auth/logout", &headers, "").await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
     assert_eq!(*app.logout_calls.lock().unwrap(), 0);
-    assert!(sessions
-        .0
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .user
-        .picture
-        .is_none());
     let headers = [
         ("host", "api.example"),
         ("origin", "https://secondary.example"),
@@ -358,19 +340,16 @@ async fn static_console_account_changes_require_an_exact_allowed_browser_origin(
         r#"{"picture":"data:image/png;base64,YQ=="}"#,
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        sessions
-            .0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .user
-            .picture
-            .as_deref(),
-        Some("data:image/png;base64,YQ==")
-    );
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(sessions
+        .0
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .user
+        .picture
+        .is_none());
     let response = request(
         &router,
         Method::POST,
@@ -918,38 +897,26 @@ async fn login_registration_preserve_redirect_auth_and_cookie_behavior() {
 }
 
 #[tokio::test]
-async fn profile_update_requires_shared_session_validation_even_when_cached() {
+async fn account_read_requires_shared_session_validation_even_when_cached() {
     let (router, app, sessions) = harness();
-    // Simulate the shared validator refusing an otherwise live cached session
-    // (e.g. its external identity link has been revoked).
     *app.session.lock().unwrap() = None;
     assert!(sessions.0.lock().unwrap().is_some());
     let response = request(
         &router,
-        Method::PATCH,
+        Method::GET,
         "/v1/auth/me",
-        &[
-            ("cookie", "sessionId=session-1"),
-            ("content-type", "application/json"),
-        ],
-        r#"{"picture":"https://images.example/revoked.png"}"#,
+        &[("cookie", "sessionId=session-1")],
+        "",
     )
     .await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert!(sessions
-        .0
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .user
-        .picture
-        .is_none());
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body, serde_json::json!({"authenticated": false}));
 }
 
 #[tokio::test]
-async fn callback_me_update_and_logout_preserve_browser_boundary_behavior() {
-    let (router, app, sessions) = harness();
+async fn callback_me_and_logout_preserve_browser_boundary_behavior() {
+    let (router, app, _) = harness();
     let missing = request(&router, Method::GET, "/v1/auth/callback", &[], "").await;
     assert!(missing.headers()[header::LOCATION]
         .to_str()
@@ -1025,43 +992,6 @@ async fn callback_me_update_and_logout_preserve_browser_boundary_behavior() {
         .get("passkey_management_url")
         .is_none());
     assert!(authenticated_body["user"].get("picture").is_none());
-
-    let invalid_picture = request(
-        &router,
-        Method::PATCH,
-        "/v1/auth/me",
-        &[
-            ("cookie", "sessionId=session-1"),
-            ("content-type", "application/json"),
-        ],
-        r#"{"picture":"http://insecure.example/picture"}"#,
-    )
-    .await;
-    assert_eq!(invalid_picture.status(), StatusCode::BAD_REQUEST);
-    let updated = request(
-        &router,
-        Method::PATCH,
-        "/v1/auth/me",
-        &[
-            ("cookie", "sessionId=session-1"),
-            ("content-type", "application/json"),
-        ],
-        r#"{"picture":"https://images.example/alice.png"}"#,
-    )
-    .await;
-    assert_eq!(updated.status(), StatusCode::OK);
-    assert_eq!(
-        sessions
-            .0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .user
-            .picture
-            .as_deref(),
-        Some("https://images.example/alice.png")
-    );
 
     let logout = request(
         &router,

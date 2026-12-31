@@ -334,7 +334,7 @@ describe('ConsoleHeaderBar', () => {
   })
 
   it.each([
-    { menu: 'organization', width: '280px', overflow: 'hidden', action: 'Search & Join Organizations' },
+    { menu: 'organization', width: '280px', overflow: 'hidden', action: 'Organization access in midPoint' },
     { menu: 'account', width: '200px', overflow: 'visible', action: 'Settings' },
   ])('applies $menu menu paper styles without leaking props and closes on selection', async ({ menu, width, overflow, action }) => {
     const errorSpy = vi.spyOn(console, 'error')

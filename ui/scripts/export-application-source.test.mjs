@@ -210,8 +210,16 @@ test('certificate policy and native console changes preserve both prior source m
     assert.equal(previous.inputs.length, 603);
     const beforeLogin = JSON.parse(readFileSync(path.join(ROOT,
       `contracts/application-source-export-history/before-managed-login-${variant}-v2.json`)));
-    assert.equal(current.inputs.length, 610);
-    assert.deepEqual(current.inputs.filter((row) => !AUTHENTICATION_UI_INPUTS.includes(row.source)), beforeLogin.inputs);
+    const original = JSON.parse(readFileSync(path.join(ROOT,
+      `contracts/application-source-export-history/before-native-governance-${variant}-v2.json`)));
+    assert.deepEqual(original.inputs.filter(row => !AUTHENTICATION_UI_INPUTS.includes(row.source)), beforeLogin.inputs);
+    const policyBefore = applicationSourcePackageTestPolicy({ schema: 'marty.application-source-package/v2',
+      contract: { sha256: digest(JSON.stringify(original, null, 2) + '\n') } });
+    assert.equal(policyBefore.generation, `before-native-governance-${variant}`);
+    assert.equal(policyBefore.expected_tests, 438);
+    assert.equal(current.inputs.length, 574);
+    assert.ok(current.inputs.some(row => row.source === 'ui/src/components/MidpointAccess.jsx'));
+    assert.ok(!current.inputs.some(row => /\/(onboarding|orgSettings)\/|\/(CreateOrganization|JoinOrganization|DiscoverOrganizations)/.test(row.source)));
     const loginPolicy = applicationSourcePackageTestPolicy({ schema: 'marty.application-source-package/v2',
       contract: { sha256: digest(JSON.stringify(beforeLogin, null, 2) + '\n') } });
     assert.equal(loginPolicy.generation, `before-managed-login-${variant}`);
@@ -432,7 +440,7 @@ test('the renamed exporter binds its exact committed contract and restores the s
     expectedArchiveSha256: receipt.archive.sha256, expectedManifestSha256: receipt.manifest.sha256 });
   assert.equal(receipt.status, 'fixture-passed');
   assert.deepEqual(restored.manifest, renamed.manifest);
-  assert.equal(validateApplicationSourceInventory({ destination, manifest: restored.manifest }).files, 610);
+  assert.equal(validateApplicationSourceInventory({ destination, manifest: restored.manifest }).files, 574);
   for (const source of AUTHENTICATION_UI_INPUTS) {
     assert.deepEqual(readFileSync(path.join(destination, source)), readFileSync(path.join(root, source)));
   }
@@ -477,7 +485,7 @@ test('the exact source map exports deterministically and restores a closed ordin
   assert.deepEqual(readFileSync(first.archivePath), readFileSync(second.archivePath));
   assert.deepEqual(readFileSync(first.manifestPath), readFileSync(second.manifestPath));
   const manifest = parseApplicationSourceJson(readFileSync(first.manifestPath));
-  assert.equal(manifest.files.length, 610);
+  assert.equal(manifest.files.length, 574);
   assert.equal(manifest.test_profile.assertions, 438);
   assert.equal(manifest.test_profile.files.length, 34);
   assert.ok(manifest.test_profile.files.includes('src/components/__tests__/AuthContinuationPage.test.tsx'));
@@ -490,7 +498,7 @@ test('the exact source map exports deterministically and restores a closed ordin
   assert.equal(existsSync(path.join(destination, 'ui/scripts/application-package-consumer.mjs')), false);
   assert.deepEqual(readFileSync(path.join(destination, 'ui/package.json')),
     readFileSync(path.join(root, 'ui/profiles/application/package.json')));
-  assert.equal(validateApplicationSourceInventory({ destination, manifest }).files, 610);
+  assert.equal(validateApplicationSourceInventory({ destination, manifest }).files, 574);
   for (const sharedInput of [
     ...AUTHENTICATION_UI_INPUTS,
     'ui/src/components/layouts/AppHeader.jsx',
@@ -614,7 +622,7 @@ test('the exact source map exports deterministically and restores a closed ordin
       assert.deepEqual(readFileSync(path.join(selected.root, 'ui/bun.lock')), lockBytes);
       assert.equal(lstatSync(path.join(selected.root, 'LICENSE')).mode & 0o777, 0o644);
       const plan = await planApplicationSourceExport({ repositoryRoot: selected.root });
-      assert.equal(plan.manifest.fixture, true); assert.equal(plan.manifest.files.length, 610);
+      assert.equal(plan.manifest.fixture, true); assert.equal(plan.manifest.files.length, 574);
       assert.equal(plan.plan.source.working_tree_dirty, false);
     } finally {
       writeFileSync(packagePath, packageBytes); writeFileSync(lockPath, lockBytes);
