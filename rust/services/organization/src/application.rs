@@ -372,6 +372,10 @@ impl OrganizationApplication {
             ))?;
         let (organization, updated_fields) =
             plan_organization_update(&current, command.patch, command.now)?;
+        // Native tenants retain only Marty-specific settings in this write path.
+        if updated_fields.iter().any(|field| field != "settings") {
+            self.require_local_directory(command.organization_id)?;
+        }
         let mut event_data = Map::new();
         event_data.insert(
             "updated_fields".into(),

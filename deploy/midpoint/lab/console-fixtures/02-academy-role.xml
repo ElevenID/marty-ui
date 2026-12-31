@@ -7,5 +7,11 @@
     <assignment>
         <targetRef oid="a72e1eea-0545-4be2-a723-aad6868b6891" type="c:OrgType"/>
     </assignment>
-    <displayName>Lab Academy Visible Role</displayName>
+    <displayName>Compliance Profile Reader</displayName>
+    <adminGuiConfiguration>
+        <additionalMenuLink>
+            <targetUrl>https://console.example.invalid/console/org/policies/compliance</targetUrl>
+            <label>Compliance Profiles</label>
+        </additionalMenuLink>
+    </adminGuiConfiguration>
 </role>

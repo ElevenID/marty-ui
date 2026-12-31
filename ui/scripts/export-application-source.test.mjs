@@ -311,6 +311,9 @@ test('historical source-map selection preserves its exact inventory and rejects 
   assert.equal(applicationSourceTestPolicy(prepared.manifest).assertions, 438);
   const originalInputs = new Map([...prepared.manifest.files, ...prepared.manifest.omission_policy.inputs]
     .map((row) => [row.source, row]));
+  const retired = new Set(JSON.parse(readFileSync(path.join(ROOT,
+    'contracts/application-source-export-history/before-native-governance-original-v2.json')))
+    .inputs.map(row => row.source).filter(source => !originalInputs.has(source)));
   for (const accepted of [
     { path: 'initial-v1.json', files: 575, assertions: 296,
       sha256: 'sha256:3b7fe6dfe7718c3d7bcc9d0fccf28c2e4d92a0bcdad1f592c86a51328669d8ad' },
@@ -350,7 +353,8 @@ test('historical source-map selection preserves its exact inventory and rejects 
     if (existing) return { ...existing, ...wanted };
     // This structural replay never substitutes its generated identity for
     // the original bytes stored in a historical published archive.
-    assert.ok(wanted.source === RETIRED_WEBSITE_ASSET || RETIRED_CONSOLE_INPUTS.has(wanted.source), wanted.source);
+    assert.ok(wanted.source === RETIRED_WEBSITE_ASSET || RETIRED_CONSOLE_INPUTS.has(wanted.source)
+      || retired.has(wanted.source), wanted.source);
     return { ...wanted, bytes: 0, sha256: digest(''), mode: 0o644, git_mode: '100644',
       blob_oid: createHash('sha1').update('blob 0\0').digest('hex') };
   });

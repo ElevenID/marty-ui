@@ -40,6 +40,37 @@ def local_page():
             browser.close()
 
 
+def sign_in(page, credentials):
+    page.goto(ROOT, wait_until="domcontentloaded")
+    page.locator('input[name="username"]:visible, input[type="text"]:visible').first.fill(credentials[0])
+    password = page.locator('input[type="password"]:visible')
+    password.fill(credentials[1])
+    password.press("Enter")
+    expect(page.locator(".sidebar-brand").first).to_be_visible(timeout=20000)
+
+
+def compliance_access(credentials, allowed):
+    with local_page() as page:
+        stage = "reader sign-in"
+        try:
+            sign_in(page, credentials)
+            stage = "reader menu after " + ("grant" if allowed else "revocation")
+            link = page.get_by_text("Compliance Profiles", exact=True)
+            if allowed:
+                # Wicket redirects on click. Catch the navigation before any
+                # external traffic can leave this loopback-only context.
+                expect(link.first).to_be_visible()
+                stage = "fixed Compliance Profiles destination"
+                with page.context.expect_event("request", predicate=lambda r: r.is_navigation_request()
+                                               and r.url == "https://console.example.invalid/console/org/policies/compliance"):
+                    link.first.click(no_wait_after=True)
+            else:
+                expect(link).to_have_count(0)
+            print("PASS: " + stage)
+        except Exception:
+            raise SystemExit("FAIL: native console " + stage) from None
+
+
 def qualify(credentials, observer, admin):
     # A shared user must be visible without revealing the other tenant's links.
     for collection, oid, key in (("users", PREFIX + "5", "user"),
@@ -92,20 +123,11 @@ def qualify(credentials, observer, admin):
     with local_page() as page:
         stage = "login"
         try:
-            page.goto(ROOT, wait_until="domcontentloaded")
-            page.locator('input[name="username"]:visible, input[type="text"]:visible').first.fill(credentials[0])
-            password = page.locator('input[type="password"]:visible')
-            password.fill(credentials[1])
-            password.press("Enter")
-            stage = "Compliance Profiles destination"
-            destination = "https://console.example.invalid/console/org/policies/compliance"
-            link = page.locator('a[href="' + destination + '"]')
-            expect(link.first).to_be_attached()
-            print("PASS: fixed Compliance Profiles link with no delegated credentials")
+            sign_in(page, credentials)
             for section, positive, negative in (
                 ("Users", r"marty-lab-academy-visible-member|Lab Academy Visible Member",
                  r"marty-lab-workforce-only|Lab Workforce Member"),
-                ("Roles", r"marty-lab-academy-visible-role|Lab Academy Visible Role",
+                ("Roles", r"marty-lab-academy-visible-role|Compliance Profile Reader",
                  r"marty-lab-workforce-hidden-role|Lab Workforce Hidden Role"),
             ):
                 stage = section + " navigation"
@@ -120,7 +142,9 @@ def qualify(credentials, observer, admin):
                 print("PASS: native " + section + " list is tenant scoped")
             stage = "agent service collection"
             page.get_by_text("Services", exact=True).first.click()
+            stage = "Marty agents menu"
             page.get_by_text("Marty agents", exact=True).first.click()
+            stage = "Marty agents list"
             expect(page.get_by_text(re.compile("marty-lab-academy-agent|Lab Academy Agent", re.I)).first).to_be_visible()
             expect(page.get_by_text(re.compile("marty-lab-workforce-agent|Lab Workforce Agent", re.I))).to_have_count(0)
             print("PASS: scoped agent collection and service ownership")

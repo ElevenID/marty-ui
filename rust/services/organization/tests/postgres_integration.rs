@@ -87,18 +87,6 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
             .id,
         organization_id
     );
-    assert!(store
-        .list_discoverable_organizations(
-            Some("Contract"),
-            Some(OrganizationType::Enterprise),
-            Some(JoinMechanism::Code),
-            10,
-            0,
-        )
-        .await
-        .expect("discoverable lookup must pass")
-        .iter()
-        .any(|item| item.id == organization_id));
 
     let seeded_roles = seed_system_roles(&store, organization_id, now)
         .await

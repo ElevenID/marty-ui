@@ -160,8 +160,9 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     use axum::{extract::Path, routing::get, Json, Router};
     use marty_organization::{
         midpoint_mapping::{MidpointBindings, MidpointRoleMapping},
-        OrganizationApplication, OrganizationCache, OrganizationEnvironment, Permission,
-        RemoveMemberCommand, Role,
+        OrganizationApplication, OrganizationApplicationError, OrganizationCache,
+        OrganizationEnvironment, Permission, RemoveMemberCommand, Role, UpdateOrganizationCommand,
+        UpdateOrganizationPatch,
     };
     use mmf_data::MemoryCache;
     use serde_json::json;
@@ -193,8 +194,18 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
             })
             .await
             .unwrap();
-        let permission = Permission::new(format!("test-{org}"), "view");
-        store.save_permission(&permission).await.unwrap();
+        // Map only the academy role to the Gateway's Compliance Profile Reader.
+        let resource = if org == a {
+            "compliance-profile".to_owned()
+        } else {
+            format!("test-{org}")
+        };
+        let mut tx = store.begin_transaction().await.unwrap();
+        let permission = store
+            .upsert_permission_in_transaction(&mut tx, &Permission::new(resource, "view"))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
         let mut role = Role {
             id: Uuid::new_v4(),
             organization_id: org,
@@ -301,6 +312,21 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         assert!(pilot(invalid).is_err());
     }
     let directory = pilot(vec![a, b]).unwrap();
+    // A mixed settings update must not write a native organization's profile.
+    assert!(matches!(
+        directory
+            .update_organization(UpdateOrganizationCommand {
+                organization_id: a,
+                patch: UpdateOrganizationPatch {
+                    name: Some("local override".into()),
+                    settings: Some(Default::default()),
+                    ..Default::default()
+                },
+                now,
+            })
+            .await,
+        Err(OrganizationApplicationError::ActionNotAuthorized)
+    ));
     // Exercise repeated startup and missing configuration without committing
     // these synthetic tenant bindings into the shared test database.
     let one = pilot(vec![a]).unwrap();
@@ -450,6 +476,12 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let actor = marty_organization::ForwardedPrincipal::User {
         user_id: user_id.clone(),
     };
+    assert!(matches!(
+        directory
+            .authorize_organization_action(b, actor.clone(), "compliance-profile:view", false)
+            .await,
+        Err(OrganizationApplicationError::ActionNotAuthorized)
+    ));
     directory
         .list_identity_links(b, member_b, &actor, 1, None)
         .await
@@ -530,6 +562,15 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let added = isolated.member_by_id(member_a).await.unwrap().unwrap();
     assert_eq!(added.user_id, user_id);
     assert_eq!(added.roles[0].id, role_a);
+    let read_profiles =
+        || writer.authorize_organization_action(a, actor.clone(), "compliance-profile:view", false);
+    read_profiles().await.unwrap();
+    assert!(matches!(
+        writer
+            .authorize_organization_action(a, actor.clone(), "compliance-profile:edit", false)
+            .await,
+        Err(OrganizationApplicationError::ActionNotAuthorized)
+    ));
     {
         let mut snapshot = user.write().await;
         snapshot["user"]["assignment"].as_array_mut().unwrap().pop();
@@ -538,6 +579,11 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
             .unwrap()
             .pop();
     }
+    // Fail closed immediately, before the next reconciliation touches local roles.
+    assert!(matches!(
+        read_profiles().await,
+        Err(OrganizationApplicationError::ActionNotAuthorized)
+    ));
     assert!(target.reconcile().await.unwrap().value);
     assert!(isolated
         .roles_for_member(member_a)
