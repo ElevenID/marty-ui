@@ -76,7 +76,7 @@ traffic. A production cutover or rollback was not performed by this branch.
 
 ## Workflow retirement and next callback cutover
 
-The follow-up dependency pins include [MMF #170](https://github.com/ElevenID/marty-microservices-framework/pull/170)
+The workflow-retirement dependency pins include [MMF #170](https://github.com/ElevenID/marty-microservices-framework/pull/170)
 and [Platform #111](https://github.com/ElevenID/platform/pull/111). Flow no
 longer depends on the custom MMF workflow crate. Its only reference was an
 unused duplicate retry calculation; the active callback retry is unchanged.
@@ -86,18 +86,56 @@ checkout; confirm no `mmf-workflow` package remains. Run the Flow behavior
 contract and PostgreSQL callback integration tests in addition to the Auth
 and Organization gates above.
 
-Future callback cutover: use a single fenced Apalis job per event, NOT a
-workflow graph. Keep the domain callback record as the authoritative owner
-of payload, destination, retention and delivery status, with a native job
-carrying only its opaque event ID. Enqueue in the same transaction as the
-terminal Flow state and nonce consumption. The delivery handler must check
-the current claim and expiration before signing/sending; fenced terminal
-acknowledgement and payload/destination scrubbing must be transactional.
-Preserve existing event ID, retry bounds, receiver idempotency, tenant
-authorization, and parent deletion semantics. Qualify crash-after-send,
-stale claim, expiry, retention, duplicate enqueue, and migration of pending,
-failed and delivered records before deleting the bespoke claim/retry SQL
-and worker scheduling. Do not introduce a second generic MMF scheduler.
+## Flow callback native queue cutover
+
+The follow-up branch replaces Flow's custom due polling, claim tokens, lease
+recovery and scheduling with native Apalis on the existing production outbox
+fork pins. It does not depend on the experimental workflow fork. The
+`flow.callbacks` job contains only a random native ID and JSON `null`.
+Webhook payload, destination, tenant, signing, event identity, and expiry
+remain in the Flow record. Native enqueue is in the existing finalization
+transaction; a fenced native ACK and callback status/success scrub are
+committed together. The native worker's automatic ACK is disabled for this
+handler because a separate ACK would break the transactional boundary.
+HTTP effects remain at-least-once, with the existing stable event ID.
+
+The callback retry limit is persisted when a job is admitted, and a new
+configuration may reduce but not extend that limit. Retry delays use the
+existing bounded outbox policy. The configured batch size now caps in-flight
+workers, while native fetches use one job at a time to avoid holding unstarted
+claims; request timeouts are capped below short claim leases. Existing
+allowlist, signature, CA and no-redirect requirements remain in force.
+A domain retention sweep runs even when delivery is disabled, projects
+exhausted jobs and scrubs expired callback records; native cleanup uses
+backend-owned terminal/expiry operations. A deleted parent leaves only a
+random, payload-free native record, which is stopped without delivery when
+claimed and removed by terminal retention.
+
+**Existing database migration:** stop all Flow writers AND delivery workers,
+take a verified backup, reconcile in-flight HTTP delivery with receivers,
+and prevent old binaries from restarting. Run the normal Flow schema migration
+with `FLOW_CALLBACK_APALIS_CUTOVER_CONFIRMED=true` only for that migration
+process. It refuses legacy schemas without confirmation. Migration preserves
+pending/retry/in-flight attempt counters, due time and expiry, marks exhausted
+records dead-lettered, scrubs expired records, and removes legacy lease columns
+and due index. It uses the configured max attempts for historical rows because
+the old record did not persist that limit. New-install migration is automatic;
+repeated migrations don't recreate native jobs or reset claims. Do not perform
+a mixed-version rollout: the legacy worker and producer fail closed against
+the new schema.
+
+Qualify in a disposable database before cutover, including
+`FLOW_CALLBACK_APALIS_TEST_URL` (localhost database named
+`flow_callback_native_test`, initially empty) and:
+```sh
+cargo test --locked -p marty-flow --lib native_callback_fencing_retry_and_retention_when_configured
+cargo test --locked -p marty-flow --test postgres_integration
+cargo test --locked -p marty-flow --test migration_behavior
+```
+The native callback regression verifies a stale claim cannot change Flow,
+rollback when the domain update fails, actual signed HTTP retry and success,
+and expiry scrubbing. The full Application lockfiles/qualification remain
+gated on authenticated dependency resolution. No production cutover performed.
 
 For genuine multi-step workflows, evaluate the matching claim-fenced
 Apalis core/workflow and PostgreSQL fork branches

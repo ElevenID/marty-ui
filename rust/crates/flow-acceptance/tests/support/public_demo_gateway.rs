@@ -571,9 +571,9 @@ mod oid4vcgo {
             sqlx::query(
                 "INSERT INTO flow_service.flow_callback_outbox
              (event_id,flow_instance_id,organization_id,destination_url,audience,
-              event_type,payload,next_attempt_at,created_at,expires_at)
+              event_type,payload,status,next_attempt_at,created_at,expires_at)
              VALUES ($1,$2,$3,'https://callbacks.example/test','fixture',
-                     'fixture','{}',now(),now(),now()+interval '5 minutes')",
+                     'fixture','{}','dead_letter',now(),now(),now()+interval '5 minutes')",
             )
             .bind(&sentinel)
             .bind(id)

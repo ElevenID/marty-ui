@@ -58,9 +58,24 @@ pub async fn run_public_verification_retention(
                 }
             }
         }
-        tokio::select! {
-            changed = shutdown.changed() => { if changed.is_err() || *shutdown.borrow() { return Ok(()); } },
-            () = tokio::time::sleep(std::time::Duration::from_secs(PUBLIC_VERIFICATION_SWEEP_SECONDS)) => {},
+        let public_sweep = tokio::time::sleep(std::time::Duration::from_secs(
+            PUBLIC_VERIFICATION_SWEEP_SECONDS,
+        ));
+        tokio::pin!(public_sweep);
+        // Keep expired callback data scrubbed even when webhook delivery has no
+        // configured secret. No polling/claiming of delivery jobs here.
+        let mut callbacks = tokio::time::interval(std::time::Duration::from_secs(1));
+        callbacks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                changed = shutdown.changed() => { if changed.is_err() || *shutdown.borrow() { return Ok(()); } },
+                () = &mut public_sweep => break,
+                _ = callbacks.tick() => {
+                    if crate::sweep_callback_retention(&repository).await.is_err() {
+                        tracing::error!("callback retention sweep failed; retry scheduled");
+                    }
+                }
+            }
         }
     }
 }
