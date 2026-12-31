@@ -113,7 +113,10 @@ if __name__ == "__main__":
     browser["request_catalog"](applicant)
     grant = native["ROLE_GRANT"]
     native["prepare_catalog"](ADMIN, requester, reader, applicant, member)
-    browser["request_catalog"](reader, application=True)
-    native["qualify"](ADMIN, REVIEWER, gate, reader, grant, OBSERVER)
-    browser["verify_role"](OBSERVER, grant.person, grant.target, probe["ACADEMY"])
-    browser["compliance_access"](reader, True)
+    try:
+        browser["request_catalog"](reader, application=True)
+    finally:
+        # Run the independent model checks even if the catalog did not render.
+        native["qualify"](ADMIN, REVIEWER, gate, reader, grant, OBSERVER)
+        browser["verify_role"](OBSERVER, grant.person, grant.target, probe["ACADEMY"])
+        browser["compliance_access"](reader, True)

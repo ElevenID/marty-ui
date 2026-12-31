@@ -31,6 +31,13 @@
         <item>displayName</item>
         <item>requestable</item>
     </authorization>
+    <!-- The wizard searches by the assigned role's organization. It does
+         not need to return the organization's reference in a role result. -->
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#searchBy</action>
+        <object><type>c:RoleType</type></object>
+        <item>parentOrgRef</item>
+    </authorization>
     <!-- Install the independent approval rule before enabling requests. -->
     <authorization>
         <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#assign</action>

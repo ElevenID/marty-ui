@@ -297,6 +297,8 @@ def prepare_catalog(admin, manager, reader, outsider, other_id):
     roles = one_or_many(json.loads(data)["object"].get("object", []))
     check([r["oid"] for r in roles] == [ROLE.target] and roles[0].get("requestable") is True,
           "application catalog scope mismatch")
+    check("parentOrgRef" not in roles[0] and "authorization" not in roles[0],
+          "catalog search exposed underlying role details")
     print("PASS: reader disabled by default, only the eligible member can request access")
 
 

@@ -67,8 +67,13 @@ def request_catalog(credentials, application=False):
             expect(page.get_by_text(re.compile(hidden, re.I))).to_have_count(0)
             print("PASS: native Request access " + stage)
         except Exception:
-            for name in ("Access denied", "No data", "Add to cart", "Request access", "All roles"):
-                print(f"Diagnostic: {name} visible={page.get_by_text(name, exact=True).first.is_visible()}")
+            # Report known categories only. Never print a page, username or error payload.
+            body = page.locator("body").inner_text().lower()
+            labels = ("access denied", "no data", "add to cart", "request access", "all roles",
+                      "not authorized", "not allowed", "search", "failed", "couldn't", "error",
+                      "parentorgref", "assignment", "requestable", "no results", "no objects",
+                      "no matching", "no records", "compliance", "next", "select relation")
+            print("Diagnostic: catalog labels", [label for label in labels if label in body])
             raise SystemExit("FAIL: native console " + stage) from None
 
 
