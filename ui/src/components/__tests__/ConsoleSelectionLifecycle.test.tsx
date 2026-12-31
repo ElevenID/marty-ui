@@ -5,13 +5,12 @@ import { OrgSwitcher } from '../navigation/OrgSwitcher';
 import SidebarNavigation from '../navigation/SidebarNavigation';
 import MyOrganizationsPage from '../pages/MyOrganizationsPage';
 import OrgSetupPage from '../console/org/OrgSetupPage';
-import OrganizationMembershipHub from '../organizations/OrganizationMembershipHub';
 
 const state = vi.hoisted(() => ({
   activeOrgId: 'org-a' as string | null,
   mobile: false,
   setActiveOrgId: vi.fn(), setMode: vi.fn(), showError: vi.fn(), navigate: vi.fn(),
-  memberships: [] as any[],
+  memberships: [] as any[], organizations: undefined as any[] | undefined,
 }));
 vi.mock('../../contexts/ConsoleContext', () => ({ useConsole: () => ({
   ...state, mode: 'org', membershipsLoaded: true, membershipLoadError: null,
@@ -51,9 +50,9 @@ function deferred<T>() {
 }
 
 type Caller = 'header organization' | 'header mode' | 'switcher' | 'sidebar expanded'
-  | 'sidebar collapsed' | 'profile hub' | 'my organizations' | 'setup';
+  | 'sidebar collapsed' | 'my organizations' | 'setup';
 const callers: Caller[] = ['header organization', 'header mode', 'switcher', 'sidebar expanded',
-  'sidebar collapsed', 'profile hub', 'my organizations', 'setup'];
+  'sidebar collapsed', 'my organizations', 'setup'];
 
 function renderCaller(caller: Caller, initialEntry = '/console/org') {
   state.mobile = caller.startsWith('header');
@@ -62,8 +61,6 @@ function renderCaller(caller: Caller, initialEntry = '/console/org') {
   const component = caller.startsWith('header') ? <ConsoleHeaderBar onMobileMenuToggle={vi.fn()} />
     : caller === 'switcher' ? <OrgSwitcher collapsed={false} variant="header" />
     : caller.startsWith('sidebar') ? <SidebarNavigation mobileOpen={false} onMobileClose={vi.fn()} />
-    : caller === 'profile hub' ? <OrganizationMembershipHub organizations={state.memberships}
-      activeOrgId="org-a" onSwitchToOrg={state.setActiveOrgId} />
     : caller === 'my organizations' ? <MyOrganizationsPage /> : <OrgSetupPage />;
   const view = renderWithRouter(component, { initialEntries: [initialEntry] });
   const trigger = async () => {
@@ -90,6 +87,7 @@ describe('console selection caller lifetimes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    state.organizations = undefined;
     state.activeOrgId = 'org-a';
     state.mobile = false;
     state.setActiveOrgId.mockReset().mockResolvedValue(undefined);
@@ -124,6 +122,20 @@ describe('console selection caller lifetimes', () => {
     await view.trigger();
     await waitFor(() => expect(logged.mock.calls.flat()).toContain(error));
     if (caller === 'my organizations') expect(state.showError).toHaveBeenCalledTimes(1);
+  });
+
+  it('never enables a listed organization excluded from console access', () => {
+    state.organizations = state.memberships;
+    state.memberships = [];
+    renderCaller('my organizations');
+    expect(screen.getByText('Beta Org')).toBeVisible();
+    const buttons = screen.getAllByRole('button', { name: 'Applicant Access Only' });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button).toBeDisabled();
+      button.click();
+    }
+    expect(state.setActiveOrgId).not.toHaveBeenCalled();
   });
 
   it('setup preserves its own returnTo query and hash after a current selection', async () => {
