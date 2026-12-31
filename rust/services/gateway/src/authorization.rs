@@ -506,11 +506,6 @@ static SPECIAL_RULES: LazyLock<Vec<RouteRule>> = LazyLock::new(|| {
             "role",
         ),
         rule(
-            r"^/v1/organizations/[a-f0-9\-]{36}/members/[^/]+/approve$",
-            &[("POST", "team:manage")],
-            "team",
-        ),
-        rule(
             r"^/v1/organizations/[a-f0-9\-]{36}/members$",
             &[("GET", "team:view")],
             "team",
@@ -885,10 +880,6 @@ static SKIP_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"^/v1/issued-credentials/mine$",
         r"^/v1/organizations$",
         r"^/v1/organizations/mine$",
-        r"^/v1/organizations/discover",
-        r"^/v1/organizations/join/",
-        r"^/v1/organizations/[^/]+/join$",
-        r"^/v1/organizations/invitations/",
         r"^/v1/organizations/[^/]+/revocation-profiles/[^/]+/status-lists/[^/]+/[^/]+$",
         r"^/health",
         r"^/(?:openapi\.json|docs|redoc)$",

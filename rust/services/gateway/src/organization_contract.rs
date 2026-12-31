@@ -200,21 +200,16 @@ pub fn project_response(value: Value, many: bool) -> Result<Value, OrganizationC
 }
 
 pub fn response_shape(method: &str, path: &str) -> Option<bool> {
-    if method == "GET"
-        && matches!(
-            path,
-            "/v1/organizations" | "/v1/organizations/discover" | "/v1/organizations/mine"
-        )
-    {
+    if method == "GET" && matches!(path, "/v1/organizations" | "/v1/organizations/mine") {
         return Some(true);
     }
     if method == "POST" && path == "/v1/organizations" {
         return Some(false);
     }
     if matches!(method, "GET" | "PATCH" | "PUT")
-        && path.strip_prefix("/v1/organizations/").is_some_and(|tail| {
-            !tail.is_empty() && !tail.contains('/') && !matches!(tail, "discover" | "mine")
-        })
+        && path
+            .strip_prefix("/v1/organizations/")
+            .is_some_and(|tail| !tail.is_empty() && !tail.contains('/') && tail != "mine")
     {
         return Some(false);
     }

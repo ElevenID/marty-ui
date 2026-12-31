@@ -61,12 +61,11 @@ pub use api_keys::{
     RevokeApiKeyCommand, MIP_API_KEY_SCOPES,
 };
 pub use application::{
-    evaluate_join_code, plan_organization_creation, plan_organization_update, ApplicationWarning,
-    ApplicationWarningCode, ApproveMemberCommand, CreateOrganizationCommand,
-    CreateScimMemberCommand, JoinByCodeCommand, JoinCodeEvaluation, JoinCodeState,
-    JoinCodeValidation, JoinOrganizationCommand, MutationResult, OrganizationApplication,
-    OrganizationApplicationError, OrganizationCreationPlan, RemoveMemberCommand,
-    UpdateOrganizationCommand, UpdateOrganizationPatch, UpdateScimMemberCommand,
+    plan_organization_creation, plan_organization_update, ApplicationWarning,
+    ApplicationWarningCode, CreateOrganizationCommand, CreateScimMemberCommand, MutationResult,
+    OrganizationApplication, OrganizationApplicationError, OrganizationCreationPlan,
+    RemoveMemberCommand, UpdateOrganizationCommand, UpdateOrganizationPatch,
+    UpdateScimMemberCommand,
 };
 pub use audit::{
     normalize_audit_query, normalize_pagination, start_from_time_range, AuditEventPage,
@@ -80,7 +79,7 @@ pub use cache::{OrganizationCache, OrganizationCacheError, OrganizationCacheKeys
 pub use config::*;
 pub use domain::{
     ApiKey, ApiKeySpec, ApiKeyStatus, AuditEvent, AuditEventQuery, ConsoleContextPreference,
-    DomainError, JoinCode, JoinMechanism, Member, MemberStatus, Organization, OrganizationCreate,
+    DomainError, JoinMechanism, Member, MemberStatus, Organization, OrganizationCreate,
     OrganizationStatus, OrganizationType, Permission, PolicySet, PolicySetSpec, PolicySetStatus,
     PolicySetType, Role, ViewMode, APPLICANT_PERMISSION_KEYS,
 };

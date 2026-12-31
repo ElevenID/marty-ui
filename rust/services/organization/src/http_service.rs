@@ -2,11 +2,10 @@ use marty_service_contracts::utc_timestamp;
 use std::sync::Arc;
 
 use axum::{
-    body::Bytes,
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch},
     Json, Router,
 };
 use marty_service_contracts::organization_defaults;
@@ -20,23 +19,20 @@ use uuid::Uuid;
 
 use crate::{
     authenticate_forwarded_http_request, authenticate_http_service, ApiKey, ApiKeyScopeType,
-    ApproveMemberCommand, CreateApiKeyCommand, CreateOrganizationCommand, DomainError,
-    ForwardedPrincipal, HttpTrustError, JoinByCodeCommand, JoinMechanism, JoinOrganizationCommand,
-    Member, MemberStatus, Organization, OrganizationApplication, OrganizationApplicationError,
-    OrganizationAuthorizationContext, OrganizationType, RevokeApiKeyCommand,
-    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdateOrganizationCommand,
-    UpdateOrganizationPatch, ViewMode,
+    CreateApiKeyCommand, CreateOrganizationCommand, ForwardedPrincipal, HttpTrustError,
+    JoinMechanism, Member, MemberStatus, Organization, OrganizationApplication,
+    OrganizationApplicationError, OrganizationAuthorizationContext, OrganizationType,
+    RevokeApiKeyCommand, UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch,
+    UpdateOrganizationCommand, UpdateOrganizationPatch, ViewMode,
 };
 
 pub const CORE_ORGANIZATION_HTTP_ROUTES: &[&str] = &[
-    "GET /api/onboarding/status",
     "GET /internal/v1/organizations/{org_id}/lifecycle",
     "PATCH /internal/v1/organizations/{org_id}/settings",
     "GET /v1/me/preferences",
     "PUT /v1/me/preferences",
     "GET /v1/organizations",
     "POST /v1/organizations",
-    "GET /v1/organizations/discover",
     "GET /v1/organizations/mine",
     "GET /v1/organizations/{org_id}",
     "PATCH /v1/organizations/{org_id}",
@@ -48,11 +44,7 @@ pub const CORE_ORGANIZATION_HTTP_ROUTES: &[&str] = &[
 ];
 
 pub const MEMBERSHIP_API_HTTP_ROUTES: &[&str] = &[
-    "POST /v1/organizations/join/code",
-    "GET /v1/organizations/join/code/validate",
-    "POST /v1/organizations/{org_id}/join",
     "GET /v1/organizations/{org_id}/members",
-    "POST /v1/organizations/{org_id}/members/{member_id}/approve",
     "GET /v1/organizations/{org_id}/api-keys",
     "POST /v1/organizations/{org_id}/api-keys",
     "DELETE /v1/organizations/{org_id}/api-keys/{key_id}",
@@ -71,7 +63,6 @@ pub fn organization_core_router(state: OrganizationHttpState) -> Router {
             "/v1/organizations",
             get(list_organizations).post(create_organization),
         )
-        .route("/v1/organizations/discover", get(discover_organizations))
         .route("/v1/organizations/mine", get(my_organizations))
         .route(
             "/v1/organizations/{organization_id}",
@@ -101,23 +92,9 @@ pub fn organization_core_router(state: OrganizationHttpState) -> Router {
             "/v1/me/preferences",
             get(get_preferences).put(update_preferences),
         )
-        .route("/api/onboarding/status", get(onboarding_status))
-        .route("/v1/organizations/join/code", post(join_by_code))
-        .route(
-            "/v1/organizations/join/code/validate",
-            get(validate_join_code),
-        )
-        .route(
-            "/v1/organizations/{organization_id}/join",
-            post(join_organization),
-        )
         .route(
             "/v1/organizations/{organization_id}/members",
             get(list_members),
-        )
-        .route(
-            "/v1/organizations/{organization_id}/members/{member_id}/approve",
-            post(approve_member),
         )
         .route(
             "/v1/organizations/{organization_id}/api-keys",
@@ -168,9 +145,6 @@ struct CreateOrganizationRequest {
 struct PaginationQuery {
     limit: Option<u32>,
     offset: Option<u32>,
-    search: Option<String>,
-    org_type: Option<String>,
-    join_mechanism: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -207,8 +181,6 @@ struct OrganizationResponse {
     display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    join_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     midpoint_managed: Option<bool>,
     visibility: String,
@@ -283,45 +255,6 @@ struct PreferencesResponse {
     last_view_mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_active_org_id: Option<String>,
-}
-
-#[derive(Serialize)]
-struct OnboardingStatusResponse {
-    needs_onboarding: bool,
-    user_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    organization_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    organization_name: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JoinByCodeRequest {
-    code: String,
-}
-
-#[derive(Deserialize)]
-struct ValidateJoinCodeQuery {
-    code: String,
-}
-
-#[derive(Serialize)]
-struct JoinResponse {
-    organization: OrganizationResponse,
-    membership: MemberResponse,
-}
-
-#[derive(Serialize)]
-struct ValidateJoinCodeResponse {
-    valid: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    organization_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    organization_name: Option<String>,
-    expired: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -434,43 +367,6 @@ async fn list_organizations(
     let organizations = state
         .application
         .list_organizations(limit(&query, 1_000), query.offset.unwrap_or_default())
-        .await
-        .map_err(application_error)?;
-    Ok(Json(
-        organizations
-            .iter()
-            .map(|organization| state.organization_response(organization, None))
-            .collect(),
-    ))
-}
-
-async fn discover_organizations(
-    State(state): State<OrganizationHttpState>,
-    headers: HeaderMap,
-    Query(query): Query<PaginationQuery>,
-) -> Result<Json<Vec<OrganizationResponse>>, OrganizationHttpError> {
-    authenticate_service(&state, &headers)?;
-    let org_type = query
-        .org_type
-        .as_deref()
-        .map(str::parse::<OrganizationType>)
-        .transpose()
-        .map_err(|_| invalid_request())?;
-    let join_mechanism = query
-        .join_mechanism
-        .as_deref()
-        .map(str::parse::<JoinMechanism>)
-        .transpose()
-        .map_err(|_| invalid_request())?;
-    let organizations = state
-        .application
-        .discover_organizations(
-            query.search.as_deref(),
-            org_type,
-            join_mechanism,
-            limit(&query, 1_000),
-            query.offset.unwrap_or_default(),
-        )
         .await
         .map_err(application_error)?;
     Ok(Json(
@@ -719,123 +615,6 @@ async fn update_preferences(
     Ok(Json(preferences_response(&preference)))
 }
 
-async fn onboarding_status(
-    State(state): State<OrganizationHttpState>,
-    headers: HeaderMap,
-) -> Result<Json<OnboardingStatusResponse>, OrganizationHttpError> {
-    authenticate_service(&state, &headers)?;
-    let context = headers
-        .get("x-user-context")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| serde_json::from_str::<Value>(value).ok());
-    let roles = context
-        .as_ref()
-        .and_then(|value| value.get("roles"))
-        .and_then(Value::as_array);
-    let has_role = |name: &str| {
-        roles.is_some_and(|roles| roles.iter().any(|role| role.as_str() == Some(name)))
-    };
-    let user_type = if has_role("administrator") || has_role("admin") {
-        "administrator"
-    } else if has_role("applicant") {
-        "applicant"
-    } else {
-        "vendor"
-    };
-    Ok(Json(OnboardingStatusResponse {
-        needs_onboarding: false,
-        user_type: user_type.into(),
-        organization_id: context
-            .as_ref()
-            .and_then(|value| value.get("organization_id"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        organization_name: context
-            .as_ref()
-            .and_then(|value| value.get("organization_name"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-    }))
-}
-
-async fn join_by_code(
-    State(state): State<OrganizationHttpState>,
-    headers: HeaderMap,
-    Json(input): Json<JoinByCodeRequest>,
-) -> Result<(StatusCode, Json<JoinResponse>), OrganizationHttpError> {
-    let user_id = authenticated_user_id(&state, &headers)?;
-    let email = authenticated_user_email(&headers)?;
-    let result = state
-        .application
-        .join_by_code(JoinByCodeCommand {
-            user_id,
-            code: input.code.to_ascii_uppercase(),
-            email,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(JoinResponse {
-            organization: state.organization_response(&result.value.0, None),
-            membership: member_response(&result.value.1),
-        }),
-    ))
-}
-
-async fn validate_join_code(
-    State(state): State<OrganizationHttpState>,
-    headers: HeaderMap,
-    Query(query): Query<ValidateJoinCodeQuery>,
-) -> Result<Json<ValidateJoinCodeResponse>, OrganizationHttpError> {
-    authenticate_service(&state, &headers)?;
-    let validation = state
-        .application
-        .validate_join_code(&query.code, OffsetDateTime::now_utc())
-        .await
-        .map_err(application_error)?;
-    Ok(Json(ValidateJoinCodeResponse {
-        valid: validation.is_valid,
-        organization_id: validation
-            .organization
-            .as_ref()
-            .map(|organization| organization.id.to_string()),
-        organization_name: validation
-            .organization
-            .as_ref()
-            .map(|organization| organization.name.clone()),
-        expired: validation.expired,
-        message: Some(validation.message),
-    }))
-}
-
-async fn join_organization(
-    State(state): State<OrganizationHttpState>,
-    Path(organization_id): Path<Uuid>,
-    headers: HeaderMap,
-) -> Result<(StatusCode, Json<JoinResponse>), OrganizationHttpError> {
-    let user_id = authenticated_user_id(&state, &headers)?;
-    let email = authenticated_user_email(&headers)?;
-    let result = state
-        .application
-        .join_organization(JoinOrganizationCommand {
-            user_id,
-            organization_id,
-            email,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(JoinResponse {
-            organization: state.organization_response(&result.value.0, None),
-            membership: member_response(&result.value.1),
-        }),
-    ))
-}
-
 async fn list_members(
     State(state): State<OrganizationHttpState>,
     Path(organization_id): Path<Uuid>,
@@ -869,30 +648,6 @@ async fn list_members(
             .map(member_response)
             .collect(),
     ))
-}
-
-async fn approve_member(
-    State(state): State<OrganizationHttpState>,
-    Path((organization_id, member_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<MemberResponse>, OrganizationHttpError> {
-    let context = authorize_action(&state, &headers, organization_id, "team:manage").await?;
-    if !body.is_empty() {
-        return Err(invalid_request());
-    }
-    let result = state
-        .application
-        .approve_member(ApproveMemberCommand {
-            organization_id,
-            member_id,
-            approved_by: context.principal_id,
-            approved_by_source: context.source,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .map_err(application_error)?;
-    Ok(Json(member_response(&result.value)))
 }
 
 async fn list_api_keys(
@@ -984,16 +739,6 @@ fn authenticated_user_id(
         ForwardedPrincipal::User { user_id } => Ok(user_id),
         ForwardedPrincipal::ApiKey { .. } => Err(forbidden("ORGANIZATION.USER_REQUIRED")),
     }
-}
-
-fn authenticated_user_email(headers: &HeaderMap) -> Result<String, OrganizationHttpError> {
-    headers
-        .get("x-user-email")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| valid_email(value))
-        .map(str::to_owned)
-        .ok_or_else(invalid_request)
 }
 
 pub(crate) async fn authorize_membership(
@@ -1258,11 +1003,6 @@ fn organization_response(
             .clone()
             .unwrap_or_else(|| organization.name.clone()),
         description: organization.description.clone(),
-        join_code: if midpoint_managed {
-            None
-        } else {
-            organization.join_code.clone()
-        },
         midpoint_managed: midpoint_managed.then_some(true),
         visibility: if organization.is_discoverable {
             "PUBLIC".into()
@@ -1522,12 +1262,6 @@ fn trust_error(error: HttpTrustError) -> OrganizationHttpError {
 
 pub(crate) fn application_error(error: OrganizationApplicationError) -> OrganizationHttpError {
     match error {
-        OrganizationApplicationError::Domain(DomainError::MembershipNotPending) => {
-            OrganizationHttpError {
-                status: StatusCode::CONFLICT,
-                detail: "ORGANIZATION.MEMBERSHIP_NOT_PENDING",
-            }
-        }
         OrganizationApplicationError::NotFound(_)
         | OrganizationApplicationError::MemberNotFound(_)
         | OrganizationApplicationError::RoleNotFound(_)
@@ -1616,9 +1350,8 @@ mod tests {
         let response =
             serde_json::to_value(organization_response(&organization, Some(&owner), false))
                 .unwrap();
-        let mut managed = organization.clone();
-        managed.join_code = Some("OBSOLETE".into());
-        let preview = serde_json::to_value(organization_response(&managed, None, true)).unwrap();
+        let preview =
+            serde_json::to_value(organization_response(&organization, None, true)).unwrap();
         assert_eq!(preview["midpoint_managed"], true);
         assert!(preview.get("join_code").is_none());
         let membership = &response["membership"];

@@ -160,7 +160,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     use axum::{extract::Path, routing::get, Json, Router};
     use marty_organization::{
         midpoint_mapping::{MidpointBindings, MidpointRoleMapping},
-        JoinCode, OrganizationApplication, OrganizationCache, OrganizationEnvironment, Permission,
+        OrganizationApplication, OrganizationCache, OrganizationEnvironment, Permission,
         RemoveMemberCommand, Role,
     };
     use mmf_data::MemoryCache;
@@ -402,26 +402,6 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         .unwrap()
         .unwrap();
     assert!(a_view.roles.is_empty());
-    let code = JoinCode::generate_code();
-    store
-        .save_join_code(&JoinCode {
-            id: Uuid::new_v4(),
-            organization_id: b,
-            code: code.clone(),
-            created_by: principal.to_string(),
-            expires_at: None,
-            max_uses: Some(1),
-            use_count: 0,
-            is_active: true,
-            created_at: now,
-            updated_at: now,
-        })
-        .await
-        .unwrap();
-    let visible = one.validate_join_code(&code, now).await.unwrap();
-    assert!(visible.is_valid);
-    let hidden = directory.validate_join_code(&code, now).await.unwrap();
-    assert!(!hidden.is_valid && hidden.organization.is_none());
     let before = directory.get_member(b, member_b).await.unwrap().unwrap();
     assert_eq!(before.roles[0].id, role_b);
     assert!(directory

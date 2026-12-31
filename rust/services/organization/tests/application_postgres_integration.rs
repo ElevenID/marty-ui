@@ -4,20 +4,16 @@ use marty_organization::postgres::PostgresOrganizationStore;
 use marty_organization::{
     ApiKeyScopeType, AuditQueryInput, CedarPolicyDocument, CreateApiKeyCommand,
     CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand, CreateScimMemberCommand,
-    DeleteRoleCommand, JoinByCodeCommand, JoinCode, JoinMechanism, JoinOrganizationCommand,
-    OrganizationApplication, OrganizationApplicationError, OrganizationCache, OrganizationType,
-    PolicySetStatus, PolicySetType, RemoveMemberCommand, RevokeApiKeyCommand,
-    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdateOrganizationCommand,
-    UpdateOrganizationPatch, UpdatePolicySetCommand, UpdatePolicySetPatch, UpdateScimMemberCommand,
-    ViewMode,
+    DeleteRoleCommand, JoinMechanism, OrganizationApplication, OrganizationApplicationError,
+    OrganizationCache, OrganizationType, PolicySetStatus, PolicySetType, RemoveMemberCommand,
+    RevokeApiKeyCommand, UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch,
+    UpdateOrganizationCommand, UpdateOrganizationPatch, UpdatePolicySetCommand,
+    UpdatePolicySetPatch, UpdateScimMemberCommand, ViewMode,
 };
 use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator};
 use sqlx::postgres::PgPoolOptions;
 use time::OffsetDateTime;
-
-#[path = "support/membership_approval.rs"]
-mod membership_approval;
 
 #[path = "support/midpoint_revocation.rs"]
 mod midpoint_revocation;
@@ -192,54 +188,6 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         OrganizationApplicationError::OwnerRoleRequired
     ));
 
-    let join_code = JoinCode {
-        id: uuid::Uuid::new_v4(),
-        organization_id,
-        code: format!("RUST{}", &organization_id.simple().to_string()[..4]).to_uppercase(),
-        created_by: "application-owner".into(),
-        expires_at: None,
-        max_uses: Some(2),
-        use_count: 0,
-        is_active: true,
-        created_at: OffsetDateTime::now_utc(),
-        updated_at: OffsetDateTime::now_utc(),
-    };
-    application
-        .store()
-        .save_join_code(&join_code)
-        .await
-        .expect("join-code seed must pass");
-    let joined_by_code = application
-        .join_by_code(JoinByCodeCommand {
-            user_id: "code-user".into(),
-            code: join_code.code.to_lowercase(),
-            email: "code@example.com".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("code join must commit");
-    assert!(joined_by_code.value.1.has_role(&["applicant"]));
-    assert_eq!(
-        application
-            .store()
-            .join_code_by_code(&join_code.code)
-            .await
-            .expect("join-code lookup must pass")
-            .expect("join code must exist")
-            .use_count,
-        1
-    );
-
-    let joined_directly = application
-        .join_organization(JoinOrganizationCommand {
-            user_id: "open-user".into(),
-            organization_id,
-            email: "open@example.com".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("open join must commit");
-    assert!(joined_directly.value.1.has_role(&["applicant"]));
     let provisioned = application
         .create_scim_member(CreateScimMemberCommand {
             organization_id,
@@ -570,7 +518,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .expect("cross-tenant audit detail lookup must pass")
         .is_none());
 
-    // Two organization events, five membership events, two API key events
+    // Two organization events, three membership events, two API key events
     // and two role events. Each operation must persist both records.
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -580,7 +528,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .fetch_one(&pool)
         .await
         .expect("final audit count must pass"),
-        11
+        9
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -591,7 +539,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .fetch_one(&pool)
         .await
         .expect("final outbox count must pass"),
-        11
+        9
     );
 
     application

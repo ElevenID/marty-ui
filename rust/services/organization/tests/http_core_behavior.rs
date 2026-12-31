@@ -21,67 +21,36 @@ use uuid::Uuid;
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 #[tokio::test]
-async fn membership_approval_requires_trusted_tenant_scoped_manage_permission() {
-    let organization_id = Uuid::from_u128(1);
-    let path = format!(
-        "/v1/organizations/{organization_id}/members/{}/approve",
-        Uuid::from_u128(2)
-    );
-    let response = router()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(&path)
-                .header("x-user-id", "forged-reviewer")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    for (principal_org, permission) in [
-        (Uuid::from_u128(3), "team:manage"),
-        (organization_id, "team:invite"),
-        (organization_id, "team:view"),
+async fn retired_admission_routes_reject_even_trusted_requests() {
+    let org = Uuid::new_v4();
+    for (method, path) in [
+        ("GET", "/api/onboarding/status".into()),
+        (
+            "GET",
+            "/v1/organizations/join/code/validate?code=obsolete".into(),
+        ),
+        ("POST", "/v1/organizations/join/code".into()),
+        ("POST", format!("/v1/organizations/{org}/join")),
+        (
+            "POST",
+            format!("/v1/organizations/{org}/members/{}/approve", Uuid::new_v4()),
+        ),
     ] {
         let response = router()
             .oneshot(
                 Request::builder()
-                    .method("POST")
-                    .uri(&path)
+                    .method(method)
+                    .uri(path.as_str())
                     .header("x-service-token", TOKEN)
-                    .header("x-user-id", "api_key:reviewer-key")
-                    .header("x-api-key-id", "reviewer-key")
-                    .header("x-organization-id", principal_org.to_string())
-                    .header("x-required-permission", permission)
-                    .body(Body::empty())
+                    .header("x-user-id", "owner")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"code":"obsolete"}"#))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
     }
-    let response = router()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(&path)
-                .header("x-service-token", TOKEN)
-                .header("x-user-id", "api_key:reviewer-key")
-                .header("x-api-key-id", "reviewer-key")
-                .header("x-organization-id", organization_id.to_string())
-                .header("x-required-permission", "team:manage")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"role_ids":["owner"],"status":"active"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        response.status(),
-        StatusCode::BAD_REQUEST,
-        "approval cannot accept role/status assignment payloads"
-    );
 }
 
 #[tokio::test]
@@ -244,21 +213,6 @@ async fn untrusted_requests_and_malformed_bodies_fail_before_database_access() {
         .unwrap();
     assert_eq!(private.status(), StatusCode::BAD_REQUEST);
 
-    let join_without_email = router()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/organizations/join/code")
-                .header("content-type", "application/json")
-                .header("x-service-token", TOKEN)
-                .header("x-user-id", "user-1")
-                .body(Body::from(r#"{"code":"ABC123"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(join_without_email.status(), StatusCode::BAD_REQUEST);
-
     let api_key_without_trust = router()
         .oneshot(
             Request::builder()
@@ -326,35 +280,6 @@ async fn defaults_reject_untrusted_forwarding_and_wrong_tenant_or_grant_before_s
             .unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
-}
-
-#[tokio::test]
-async fn onboarding_projection_preserves_the_public_behavior_without_storage() {
-    let response = router()
-        .oneshot(
-            Request::builder()
-                .uri("/api/onboarding/status")
-                .header("x-service-token", TOKEN)
-                .header(
-                    "x-user-context",
-                    r#"{"roles":["admin"],"organization_id":"org-1","organization_name":"Example"}"#,
-                )
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body: Value = serde_json::from_slice(
-        &to_bytes(response.into_body(), 16 * 1024)
-            .await
-            .expect("bounded response body"),
-    )
-    .expect("JSON response");
-    assert_eq!(body["needs_onboarding"], false);
-    assert_eq!(body["user_type"], "administrator");
-    assert_eq!(body["organization_id"], "org-1");
-    assert_eq!(body["organization_name"], "Example");
 }
 
 #[tokio::test]
@@ -542,18 +467,21 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
     assert_eq!(update.1["requires_approval"], false);
 
     let joined_user = format!("http-member-{}", &suffix[..8]);
-    let joined = request_json_with_email(
+    let provisioned = request_json(
         &router,
         "POST",
-        &format!("/v1/organizations/{organization_id}/join"),
-        Some(&joined_user),
-        Some("member@example.com"),
-        None,
+        &format!("/v1/organizations/{organization_id}/scim/v2/Users"),
+        Some(&user_id),
+        Some(serde_json::json!({
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "member@example.com",
+            "externalId": joined_user,
+            "active": true
+        })),
     )
     .await;
-    assert_eq!(joined.0, StatusCode::CREATED);
-    assert_eq!(joined.1["membership"]["status"], "active");
-    let joined_member_id = joined.1["membership"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(provisioned.0, StatusCode::CREATED);
+    let joined_member_id = provisioned.1["id"].as_str().unwrap().to_owned();
 
     // The privileged native call represents a gateway write whose resource
     // references were already validated by the gateway composition boundary.
@@ -1071,26 +999,12 @@ async fn request_json(
     user_id: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    request_json_with_email(router, method, uri, user_id, None, body).await
-}
-
-async fn request_json_with_email(
-    router: &axum::Router,
-    method: &str,
-    uri: &str,
-    user_id: Option<&str>,
-    user_email: Option<&str>,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
     let mut request = Request::builder()
         .method(method)
         .uri(uri)
         .header("x-service-token", TOKEN);
     if let Some(user_id) = user_id {
         request = request.header("x-user-id", user_id);
-    }
-    if let Some(user_email) = user_email {
-        request = request.header("x-user-email", user_email);
     }
     let body = if let Some(value) = body {
         request = request.header("content-type", "application/json");

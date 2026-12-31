@@ -130,7 +130,6 @@ pub fn default_marty_organization(id: Uuid, now: OffsetDateTime) -> Organization
         org_type: OrganizationType::Enterprise,
         status: OrganizationStatus::Active,
         owner_id: String::new(),
-        join_code: None,
         visibility: "PRIVATE".into(),
         join_mechanism: JoinMechanism::Invite,
         requires_approval: false,
