@@ -113,13 +113,14 @@ describe('ConsoleContext', () => {
     expect(screen.getByTestId('message-id')).toHaveTextContent('msg-503');
   });
 
-  it('preserves the selected fallback org while memberships refresh after org creation', async () => {
+  it('ignores a stale preference and auth snapshot after native revocation', async () => {
     window.localStorage.setItem('activeOrgId', 'org-new');
     vi.mocked(getMyOrganizations).mockResolvedValue([
       {
         id: 'org-old',
         name: 'Old Org',
         membership: {
+          status: 'active',
           roles: [{ name: 'owner' }],
           has_org_console_access: true,
         },
@@ -147,9 +148,9 @@ describe('ConsoleContext', () => {
     });
 
     expect(screen.getByTestId('loaded')).toHaveTextContent('loaded');
-    expect(screen.getByTestId('memberships')).toHaveTextContent('2');
+    expect(screen.getByTestId('memberships')).toHaveTextContent('1');
     expect(screen.getByTestId('mode')).toHaveTextContent('org');
-    expect(screen.getByTestId('active-org')).toHaveTextContent('org-new');
+    expect(screen.getByTestId('active-org')).toHaveTextContent('org-old');
   });
 
   it('does not mutate the applicant organization when no org-console membership is available', async () => {
@@ -267,7 +268,7 @@ const newAuth = {
   user: createEnrichedUser({ user_id: 'account-b', roles: ['applicant'] }, [], null),
   isAuthenticated: true, isLoading: false, hasCapability: () => false,
 };
-let oldSetter: null | ((id: string, memberships: any[]) => Promise<void>);
+let oldSetter: null | ((id: string) => Promise<void>);
 let currentConsole: ReturnType<typeof useConsole>;
 
 function PrincipalProbe() {
@@ -326,18 +327,18 @@ describe('ConsoleContext session and request lifetime', () => {
     expect(screen.getByTestId('selected')).toBeEmptyDOMElement();
   });
 
-  it('does not accept a prior account creation callback membership override', async () => {
+  it('does not accept a stale selection callback from a prior account', async () => {
     vi.mocked(getPreferences).mockResolvedValue({ last_view_mode: 'applicant', last_active_org_id: null });
     vi.mocked(getMyOrganizations).mockResolvedValue([]);
     const { rerender } = renderWithRouter(<App auth={oldAuth} />, { initialEntries: ['/console/org/setup'] });
     await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('ready'));
-    const capturedCreationSetter = oldSetter!;
+    const capturedSetter = oldSetter!;
     rerender(<App auth={newAuth} />);
     await waitFor(() => expect(getMyOrganizations).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('ready'));
 
     await act(async () => {
-      await expect(capturedCreationSetter(oldOrg.id, [oldOrg])).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(capturedSetter(oldOrg.id)).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     expect(screen.getByTestId('principal')).toHaveTextContent('account-b');
@@ -411,7 +412,7 @@ describe('ConsoleContext session and request lifetime', () => {
     await waitFor(() => expect(getMyOrganizations).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('ready'));
 
-    await expect(prior.setActiveOrgId(oldOrg.id, [oldOrg])).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(prior.setActiveOrgId(oldOrg.id)).rejects.toMatchObject({ name: 'AbortError' });
     await expect(prior.setMode('org')).rejects.toMatchObject({ name: 'AbortError' });
     await expect(prior.refreshMemberships()).rejects.toMatchObject({ name: 'AbortError' });
     await expect(prior.reloadConsoleState()).resolves.toBeUndefined();
@@ -432,7 +433,7 @@ describe('ConsoleContext session and request lifetime', () => {
     expect(screen.getByTestId('selected')).toBeEmptyDOMElement();
     expect(currentConsole.memberships).toEqual([]);
     expect(screen.queryByRole('heading', { name: 'Organization dashboard' })).not.toBeInTheDocument();
-    await expect(prior.setActiveOrgId(oldOrg.id, [oldOrg])).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(prior.setActiveOrgId(oldOrg.id)).rejects.toMatchObject({ name: 'AbortError' });
     await expect(prior.refreshMemberships()).rejects.toMatchObject({ name: 'AbortError' });
     expect(getMyOrganizations).toHaveBeenCalledTimes(1);
     expect(updatePreferences).not.toHaveBeenCalled();
@@ -458,7 +459,7 @@ describe('ConsoleContext session and request lifetime', () => {
     expect(screen.getByTestId('selected')).toBeEmptyDOMElement();
     expect(currentConsole.memberships).toEqual([]);
     expect(screen.queryByRole('heading', { name: 'Organization dashboard' })).not.toBeInTheDocument();
-    await expect(prior.setActiveOrgId(oldOrg.id, [oldOrg])).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(prior.setActiveOrgId(oldOrg.id)).rejects.toMatchObject({ name: 'AbortError' });
     await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('ready'));
     expect(currentConsole.isOrgConsoleAvailable).toBe(false);
     expect(screen.getByTestId('selected')).toBeEmptyDOMElement();
@@ -468,19 +469,18 @@ describe('ConsoleContext session and request lifetime', () => {
     let finishRead!: (organizations: any[]) => void;
     const read = new Promise<any[]>(resolve => { finishRead = resolve; });
     vi.mocked(getPreferences).mockResolvedValue({ last_view_mode: 'applicant', last_active_org_id: null });
-    if (operation === 'bootstrap') vi.mocked(getMyOrganizations).mockReturnValueOnce(read);
-    else vi.mocked(getMyOrganizations).mockResolvedValueOnce([]).mockReturnValueOnce(read);
+    vi.mocked(getMyOrganizations).mockResolvedValueOnce([oldOrg]).mockReturnValueOnce(read);
     renderWithRouter(<App auth={oldAuth} />, { initialEntries: ['/console/org/setup'] });
-    await waitFor(() => expect(getMyOrganizations).toHaveBeenCalledTimes(1));
-    let refreshOutcome: Promise<unknown> | null = null;
-    if (operation === 'refresh') {
-      await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('ready'));
-      await act(async () => { refreshOutcome = currentConsole.refreshMemberships().catch((error: Error) => error); });
-    }
-    await act(async () => currentConsole.setActiveOrgId(oldOrg.id, [oldOrg]));
+    await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('ready'));
+    let refreshOutcome!: Promise<unknown>;
+    await act(async () => {
+      const refresh = operation === 'bootstrap' ? currentConsole.reloadConsoleState : currentConsole.refreshMemberships;
+      refreshOutcome = refresh().catch((error: Error) => error);
+    });
+    await act(async () => currentConsole.setActiveOrgId(oldOrg.id));
     await act(async () => finishRead([]));
 
-    if (refreshOutcome) expect(await refreshOutcome).toMatchObject({ name: 'AbortError' });
+    if (operation === 'refresh') expect(await refreshOutcome).toMatchObject({ name: 'AbortError' });
     expect(screen.getByTestId('selected')).toHaveTextContent(oldOrg.id);
     expect(screen.getByTestId('path')).toHaveTextContent(/^\/console\/org$/);
     expect(window.localStorage.getItem('activeOrgId')).toBe(oldOrg.id);
@@ -512,12 +512,12 @@ describe('ConsoleContext session and request lifetime', () => {
     let finishPreference!: (value: any) => void;
     const preference = new Promise(resolve => { finishPreference = resolve; });
     vi.mocked(getPreferences).mockResolvedValue({ last_view_mode: 'applicant', last_active_org_id: null });
-    vi.mocked(getMyOrganizations).mockResolvedValue([]);
+    vi.mocked(getMyOrganizations).mockResolvedValueOnce([oldOrg]).mockResolvedValue([]);
     const { rerender } = renderWithRouter(<App auth={oldAuth} />, { initialEntries: ['/console/org/setup'] });
     await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('ready'));
     vi.mocked(updatePreferences).mockReturnValueOnce(preference);
     let outcome!: Promise<unknown>;
-    await act(async () => { outcome = currentConsole.setActiveOrgId(oldOrg.id, [oldOrg]).catch((error: Error) => error); });
+    await act(async () => { outcome = currentConsole.setActiveOrgId(oldOrg.id).catch((error: Error) => error); });
     rerender(<App auth={newAuth} />);
     await waitFor(() => expect(getMyOrganizations).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('ready'));
@@ -541,27 +541,6 @@ describe('ConsoleContext verified organization mutations', () => {
     vi.mocked(getMyOrganizations).mockReset().mockResolvedValue([oldOrg, nextOrg]);
   });
 
-  it('keeps verified profile fields and unchanged roles when an older membership refresh finishes', async () => {
-    renderWithRouter(<App auth={oldAuth} />, { initialEntries: ['/console/org'] });
-    await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent(oldOrg.id));
-    let finishRead!: (value: any[]) => void;
-    vi.mocked(getMyOrganizations).mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }));
-    let refresh!: Promise<unknown>;
-    await act(async () => { refresh = currentConsole.refreshMemberships().catch((error: Error) => error); });
-    await act(async () => currentConsole.reconcileOrganizationProfile(oldOrg.id, {
-      name: 'renamed-organization', displayName: 'Renamed organization',
-      membership: { roles: [] },
-    }));
-    await act(async () => finishRead([oldOrg, nextOrg]));
-    expect(await refresh).toMatchObject({ name: 'AbortError' });
-    expect(currentConsole.memberships).toEqual([
-      { ...oldOrg, name: 'renamed-organization', display_name: 'Renamed organization' }, nextOrg,
-    ]);
-    expect(currentConsole.activeOrgId).toBe(oldOrg.id);
-    expect(currentConsole.membershipsLoaded).toBe(true);
-    expect(currentConsole.membershipLoadError).toBeNull();
-  });
-
   it('does not resurrect a removed membership from an old request, auth snapshot, or stale preference', async () => {
     const auth = { ...oldAuth, user: { ...oldAuth.user, organizations: [oldOrg, nextOrg] } };
     renderWithRouter(<App auth={auth} />, { initialEntries: ['/console/org'] });
@@ -570,13 +549,13 @@ describe('ConsoleContext verified organization mutations', () => {
     vi.mocked(getMyOrganizations).mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }));
     let refresh!: Promise<unknown>;
     await act(async () => { refresh = currentConsole.refreshMemberships().catch((error: Error) => error); });
-    await act(async () => currentConsole.reconcileMembershipRemoval(oldOrg.id));
+    vi.mocked(getMyOrganizations).mockResolvedValue([nextOrg]);
+    await act(async () => currentConsole.refreshMemberships());
     expect(currentConsole.memberships).toEqual([nextOrg]);
     expect(currentConsole.activeOrgId).toBeNull();
     expect(screen.getByTestId('path')).toHaveTextContent('/console/org/setup');
     await act(async () => finishRead([oldOrg, nextOrg]));
     expect(await refresh).toMatchObject({ name: 'AbortError' });
-    vi.mocked(getMyOrganizations).mockResolvedValue([nextOrg]);
     vi.mocked(updatePreferences).mockRejectedValue(new Error('Preference persistence unavailable'));
     await act(async () => currentConsole.reloadConsoleState());
     expect(currentConsole.memberships).toEqual([nextOrg]);
@@ -584,32 +563,27 @@ describe('ConsoleContext verified organization mutations', () => {
     expect(currentConsole.membershipLoadError).toBeNull();
   });
 
-  it.each(['profile', 'removal'])('rejects an old-account %s callback even when the new account selects the same organization', async mutation => {
+  it('rejects an stale account refresh even when the new account selects the same organization', async () => {
     const { rerender } = renderWithRouter(<App auth={oldAuth} />, { initialEntries: ['/console/org'] });
     await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent(oldOrg.id));
     const prior = currentConsole;
-    const stale = () => mutation === 'profile'
-      ? prior.reconcileOrganizationProfile(oldOrg.id, { name: 'old-account-name', displayName: 'Old account name' })
-      : prior.reconcileMembershipRemoval(oldOrg.id);
-    // Computed no-membership access must allow recovery from fresh canonical memberships.
+    const stale = prior.refreshMemberships;
     rerender(<App auth={newAuth} />);
     await waitFor(() => expect(getMyOrganizations).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent(oldOrg.id));
-    expect(stale).toThrowError('The console session or selection changed.');
+    await expect(stale()).rejects.toMatchObject({ name: 'AbortError' });
     expect(currentConsole.memberships).toEqual([oldOrg, nextOrg]);
     expect(currentConsole.activeOrgId).toBe(oldOrg.id);
   });
 
-  it.each(['profile', 'removal'])('rejects a previous-organization %s callback without changing the new selection', async mutation => {
+  it('refuses to select a non-active membership from the latest server list', async () => {
+    vi.mocked(getMyOrganizations).mockResolvedValue([nextOrg, {
+      ...oldOrg, membership: { ...oldOrg.membership, status: 'deactivated' },
+    }]);
     renderWithRouter(<App auth={oldAuth} />, { initialEntries: ['/console/org'] });
-    await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent(oldOrg.id));
-    const prior = currentConsole;
-    await act(async () => currentConsole.setActiveOrgId(nextOrg.id));
-    const stale = () => mutation === 'profile'
-      ? prior.reconcileOrganizationProfile(oldOrg.id, { name: 'old-organization-name', displayName: 'Old organization name' })
-      : prior.reconcileMembershipRemoval(oldOrg.id);
-    expect(stale).toThrowError('The console session or selection changed.');
-    expect(currentConsole.memberships).toEqual([oldOrg, nextOrg]);
+    await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent(nextOrg.id));
+    await expect(currentConsole.setActiveOrgId(oldOrg.id)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(currentConsole.memberships).toEqual([nextOrg]);
     expect(currentConsole.activeOrgId).toBe(nextOrg.id);
   });
 });

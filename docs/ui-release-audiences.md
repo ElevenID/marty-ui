@@ -81,12 +81,11 @@ API origin. It is refused in CI; the default test always requires Docker.
 
 ### Organization creation and public telemetry
 
-`ORGANIZATION_CREATION_ENABLED` controls both the backend policy and the UI's
-organization creation/setup controls. The deployment default is `false`; select
-`true` explicitly in the installer's application settings or the independent
-Compose environment when onboarding is intended. Both audience startup hooks
-accept only `true` or `false`. The image audience still determines which pages
-exist, and Keycloak's user-registration setting is a separate policy.
+`ORGANIZATION_CREATION_ENABLED` controls technical tenant provisioning and
+defaults to `false`. Both hooks still publish the boolean for older images.
+The current UI uses [native administration](architecture/midpoint-integration.md)
+when the UI container receives a dedicated `UI_MIDPOINT_CONSOLE_ORIGIN`.
+Keycloak user registration remains independent.
 
 Both audience hooks load the existing `GOOGLE_ANALYTICS_MEASUREMENT_ID_FILE` and
 `GOOGLE_SITE_VERIFICATION_FILE` inputs. A nonempty analytics ID must use the GA4

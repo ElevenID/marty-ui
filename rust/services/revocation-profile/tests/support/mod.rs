@@ -1,10 +1,9 @@
 use marty_revocation_profile::organization_proto::{
     organization_service_server::{OrganizationService, OrganizationServiceServer},
-    CreateOrganizationRequest, GetMemberPermissionsRequest, GetMemberPermissionsResponse,
-    GetMemberRequest, GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse,
-    ListMembersRequest, ListMembersResponse, ListOrganizationsRequest, ListOrganizationsResponse,
-    MemberResponse, OrganizationResponse, UpdateOrganizationRequest, ValidateApiKeyRequest,
-    ValidateApiKeyResponse,
+    GetMemberPermissionsRequest, GetMemberPermissionsResponse, GetMemberRequest,
+    GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse, ListMembersRequest,
+    ListMembersResponse, ListOrganizationsRequest, ListOrganizationsResponse, MemberResponse,
+    OrganizationResponse, ValidateApiKeyRequest, ValidateApiKeyResponse,
 };
 use tokio::{net::TcpListener, sync::oneshot};
 use tokio_stream::wrappers::TcpListenerStream;
@@ -35,20 +34,6 @@ impl OrganizationService for FakeOrganizationService {
         _request: Request<GetOrganizationRequest>,
     ) -> Result<Response<OrganizationResponse>, Status> {
         Err(Status::unimplemented("get_organization"))
-    }
-
-    async fn create_organization(
-        &self,
-        _request: Request<CreateOrganizationRequest>,
-    ) -> Result<Response<OrganizationResponse>, Status> {
-        Err(Status::unimplemented("create_organization"))
-    }
-
-    async fn update_organization(
-        &self,
-        _request: Request<UpdateOrganizationRequest>,
-    ) -> Result<Response<OrganizationResponse>, Status> {
-        Err(Status::unimplemented("update_organization"))
     }
 
     async fn list_organizations(

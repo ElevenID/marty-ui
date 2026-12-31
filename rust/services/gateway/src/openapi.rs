@@ -209,10 +209,8 @@ pub fn describe_operation(operation: &mut Value, method: HttpMethod, path: &str,
         operation["responses"]["422"] =
             json!({"description":"Invalid issuance input or malformed/duplicate Idempotency-Key."});
     }
-    if (method == Get && path == "/v1/organizations/{org_id}/members")
-        || (method == Post && path == "/v1/organizations/{org_id}/members/{member_id}/approve")
-    {
-        describe_membership_review(operation, method, status);
+    if method == Get && path == "/v1/organizations/{org_id}/members" {
+        describe_membership_readback(operation, status);
         return;
     }
     if path == "/v1/organizations/{org_id}/defaults" {
@@ -511,51 +509,33 @@ pub fn describe_operation(operation: &mut Value, method: HttpMethod, path: &str,
             json!({"application/json":{"schema":response_schema}});
         operation["x-marty-response-schema-documented"] = json!(true);
     }
-    if method == Get
-        && matches!(
-            path,
-            "/v1/organizations" | "/v1/organizations/discover" | "/v1/organizations/mine"
-        )
-    {
+    if method == Get && matches!(path, "/v1/organizations" | "/v1/organizations/mine") {
         describe_organization_collection(operation, path, status);
     }
     describe_trust_readback(operation, method, path, status);
 }
 
-fn describe_membership_review(operation: &mut Value, method: HttpMethod, status: u16) {
+fn describe_membership_readback(operation: &mut Value, status: u16) {
     let member = json!({"$ref":"#/components/schemas/runtime__organization_member"});
-    let response = if method == HttpMethod::Get {
-        operation["summary"] = json!("List organization members");
-        operation["description"] = json!(
-            "Requires team:view. Optional status is applied before limit and offset. Returns a stable created_at/id ordered array without a total count. Pending means a join request awaiting approval; invited is a separate invitation state."
+    operation["summary"] = json!("List organization members");
+    operation["description"] = json!(
+            "Requires team:view. Optional status is applied before limit and offset. Returns a stable created_at/id ordered array without a total count. Use midPoint to review requests."
         );
-        let mut parameters = operation["parameters"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        parameters.extend([
+    let mut parameters = operation["parameters"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    parameters.extend([
             json!({"name":"status","in":"query","required":false,"schema":{"type":"string","enum":["active","pending","invited","deactivated"]}}),
             json!({"name":"limit","in":"query","required":false,"description":"Page size; zero is accepted and values above 500 are rejected.","schema":{"type":"integer","minimum":0,"maximum":500,"default":100}}),
             json!({"name":"offset","in":"query","required":false,"schema":{"type":"integer","minimum":0,"maximum":u32::MAX,"default":0}}),
         ]);
-        operation["parameters"] = json!(parameters);
-        json!({"type":"array","items":member})
-    } else {
-        operation["summary"] = json!("Approve a pending organization membership");
-        operation["description"] = json!(
-            "Requires team:manage in the selected organization. No request body or role assignment is accepted. Only a persisted pending membership can become active. Existing user, email and roles are preserved; joined_at records activation. The decision, reviewer-attributed audit and outbox event commit atomically. Repeated or non-pending approvals return 409 without another decision event. Invited and deactivated memberships cannot be activated through this operation."
-        );
-        operation
-            .as_object_mut()
-            .expect("operation")
-            .remove("requestBody");
-        operation["responses"]["409"] = json!({"description":"ORGANIZATION.MEMBERSHIP_NOT_PENDING: the membership is no longer pending."});
-        json!({"allOf":[member,{"type":"object","required":["joined_at"],"properties":{"status":{"const":"active"}}}]})
-    };
+    operation["parameters"] = json!(parameters);
+    let response = json!({"type":"array","items":member});
     operation["responses"][status.to_string()]["content"] =
         json!({"application/json":{"schema":response}});
     for (code, description) in [
-        (400, if method == HttpMethod::Get { "Invalid member status or pagination parameter." } else { "Approval request body must be empty." }),
+        (400, "Invalid member status or pagination parameter."),
         (401, "Authentication required."),
         (
             403,
@@ -565,10 +545,7 @@ fn describe_membership_review(operation: &mut Value, method: HttpMethod, status:
             404,
             "Membership does not exist in the selected organization.",
         ),
-        (
-            503,
-            "Organization storage or transactional audit/outbox is unavailable, or membership review is temporarily busy. Retry after contention clears.",
-        ),
+        (503, "Organization storage or directory unavailable."),
     ] {
         operation["responses"][code.to_string()] = json!({"description":description});
     }
@@ -583,8 +560,7 @@ fn describe_organization_collection(operation: &mut Value, path: &str, status: u
     operation["x-marty-response-schema-documented"] = json!(true);
     operation["description"] = json!(match path {
         "/v1/organizations/mine" => "Organizations with memberships for the authenticated user. Returns an array without a total count. This route does not accept pagination or bootstrap an unauthenticated operator.",
-        "/v1/organizations/discover" => "Active discoverable organizations, with optional discovery filters. Returns an array without a total count. Requires gateway authentication; this is not anonymous tenant bootstrap.",
-        _ => "Organization collection exposed through the authenticated gateway. Returns an array without a total count. Discovery filters apply only to /v1/organizations/discover; this route uses limit and offset only."
+        _ => "Authenticated organization collection with limit and offset. Returns an array without a total count."
     });
     if path == "/v1/organizations/mine" {
         return;
@@ -598,22 +574,6 @@ fn describe_organization_collection(operation: &mut Value, path: &str, status: u
             "name":name,"in":"query","required":false,"description":description,
             "schema":{"type":"integer","minimum":0,"maximum":u32::MAX,"default":default}
         }));
-    }
-    if path == "/v1/organizations/discover" {
-        let mut search = query_parameter("search", "Match organization name or display name.");
-        search["required"] = json!(false);
-        parameters.push(search);
-        for name in ["org_type", "join_mechanism"] {
-            parameters.push(json!({
-                "name":name,"in":"query","required":false,
-                "description": if name == "org_type" {
-                    "Organization type, trimmed and case-insensitive. Canonical values are shown as examples; vendor aliases enterprise and nonprofit aliases individual. Unknown values are rejected."
-                } else {
-                    "Join mechanism, trimmed and case-insensitive. Supported canonical values are shown as examples. Unknown values are rejected."
-                },
-                "schema":{"type":"string","examples": BUNDLE["schemas"]["schemas__organization"]["properties"][name]["enum"]}
-            }));
-        }
     }
     operation["parameters"] = json!(parameters);
 }
@@ -1124,7 +1084,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn membership_review_documents_pending_filter_and_scoped_transition() {
+    fn membership_readback_documents_scoped_status_filter() {
         let mut list = json!({"parameters":[{"name":"org_id","in":"path"}]});
         describe_operation(
             &mut list,
@@ -1149,29 +1109,6 @@ mod tests {
             .unwrap()
             .contains("before limit and offset"));
 
-        let mut approve = json!({"requestBody":{"content":{}}});
-        describe_operation(
-            &mut approve,
-            HttpMethod::Post,
-            "/v1/organizations/{org_id}/members/{member_id}/approve",
-            200,
-        );
-        assert!(approve.get("requestBody").is_none());
-        assert_eq!(approve["x-marty-request-schema-documented"], true);
-        assert_eq!(approve["x-marty-response-schema-documented"], true);
-        assert!(approve["description"]
-            .as_str()
-            .unwrap()
-            .contains("team:manage"));
-        assert!(approve["responses"]["409"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("MEMBERSHIP_NOT_PENDING"));
-        assert_eq!(
-            approve["responses"]["200"]["content"]["application/json"]["schema"]["allOf"][1]
-                ["properties"]["status"]["const"],
-            "active"
-        );
         let schema = schemas();
         let member = &schema["runtime__organization_member"];
         assert_eq!(member["additionalProperties"], false);
@@ -1195,11 +1132,7 @@ mod tests {
         let document = crate::contract::GatewayContract::load()
             .unwrap()
             .openapi_document("test");
-        for path in [
-            "/v1/organizations",
-            "/v1/organizations/discover",
-            "/v1/organizations/mine",
-        ] {
+        for path in ["/v1/organizations", "/v1/organizations/mine"] {
             assert_eq!(
                 crate::organization_contract::response_shape("GET", path),
                 Some(true)
@@ -1223,20 +1156,7 @@ mod tests {
                 assert!(parameters
                     .iter()
                     .all(|parameter| parameter["required"] == false));
-                assert_eq!(
-                    parameters.len(),
-                    if path.ends_with("/discover") { 5 } else { 2 }
-                );
-                if path.ends_with("/discover") {
-                    assert_eq!(
-                        parameters[3]["schema"]["examples"],
-                        schemas()["schemas__organization"]["properties"]["org_type"]["enum"]
-                    );
-                    assert_eq!(
-                        parameters[4]["schema"]["examples"],
-                        schemas()["schemas__organization"]["properties"]["join_mechanism"]["enum"]
-                    );
-                }
+                assert_eq!(parameters.len(), 2);
             }
         }
         let schema = schemas();

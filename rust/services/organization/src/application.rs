@@ -13,14 +13,13 @@ use thiserror::Error;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::authorization::PrincipalSource;
 use crate::cache::{OrganizationCache, OrganizationCacheError};
 use crate::catalog::{
     materialize_permission_catalog, materialize_system_roles, CatalogError, SeedError,
 };
 use crate::domain::{
-    DomainError, JoinCode, JoinMechanism, Member, MemberStatus, Organization, OrganizationCreate,
-    OrganizationType, Permission, Role,
+    DomainError, JoinMechanism, Member, MemberStatus, Organization, OrganizationCreate,
+    OrganizationType, Permission,
 };
 use crate::events::{OrganizationEvent, OrganizationEventError, OrganizationEventKind};
 use crate::midpoint_mapping::MidpointBindings;
@@ -85,82 +84,11 @@ pub struct UpdateOrganizationCommand {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ApproveMemberCommand {
-    pub organization_id: Uuid,
-    pub member_id: Uuid,
-    pub approved_by: String,
-    pub approved_by_source: PrincipalSource,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoveMemberCommand {
     pub organization_id: Uuid,
     pub member_id: Uuid,
     pub removed_by: String,
     pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CreateScimMemberCommand {
-    pub organization_id: Uuid,
-    pub user_id: String,
-    pub email: String,
-    pub active: bool,
-    pub role_ids: Option<Vec<Uuid>>,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UpdateScimMemberCommand {
-    pub organization_id: Uuid,
-    pub member_id: Uuid,
-    pub user_id: String,
-    pub email: String,
-    pub active: bool,
-    pub role_ids: Option<Vec<Uuid>>,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JoinByCodeCommand {
-    pub user_id: String,
-    pub code: String,
-    pub email: String,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JoinOrganizationCommand {
-    pub user_id: String,
-    pub organization_id: Uuid,
-    pub email: String,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct JoinCodeValidation {
-    pub is_valid: bool,
-    pub organization: Option<Organization>,
-    pub message: String,
-    pub expired: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum JoinCodeState {
-    Valid,
-    Inactive,
-    Expired,
-    Exhausted,
-    Invalid,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct JoinCodeEvaluation {
-    pub state: JoinCodeState,
-    pub message: &'static str,
-    pub expired: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -238,20 +166,8 @@ pub enum OrganizationApplicationError {
     MembershipInactive,
     #[error("ORGANIZATION.ACTION_NOT_AUTHORIZED")]
     ActionNotAuthorized,
-    #[error("ORGANIZATION.APPLICATION_MEMBER_CONFLICT: {0}")]
-    MemberConflict(String),
-    #[error("ORGANIZATION.APPLICATION_DEFAULT_ROLE_MISSING")]
-    DefaultRoleMissing,
-    #[error("ORGANIZATION.APPLICATION_OWNER_ROLE_REQUIRED")]
-    OwnerRoleRequired,
     #[error("ORGANIZATION.APPLICATION_OWNER_CANNOT_BE_REMOVED")]
     OwnerCannotBeRemoved,
-    #[error("ORGANIZATION.APPLICATION_JOIN_CODE_INVALID: {0}")]
-    InvalidJoinCode(&'static str),
-    #[error("ORGANIZATION.APPLICATION_DIRECT_JOIN_NOT_ALLOWED")]
-    DirectJoinNotAllowed,
-    #[error("ORGANIZATION.APPLICATION_JOIN_REQUEST_PENDING")]
-    JoinRequestPending,
     #[error("ORGANIZATION.APPLICATION_API_KEY_NOT_FOUND: {0}")]
     ApiKeyNotFound(Uuid),
     #[error("ORGANIZATION.APPLICATION_INVALID_API_KEY_SCOPE: {0}")]
@@ -429,6 +345,10 @@ impl OrganizationApplication {
             ))?;
         let (organization, updated_fields) =
             plan_organization_update(&current, command.patch, command.now)?;
+        // Native tenants retain only Marty-specific settings in this write path.
+        if updated_fields.iter().any(|field| field != "settings") {
+            self.require_local_directory(command.organization_id)?;
+        }
         let mut event_data = Map::new();
         event_data.insert(
             "updated_fields".into(),
@@ -478,20 +398,6 @@ impl OrganizationApplication {
             .await?)
     }
 
-    pub async fn discover_organizations(
-        &self,
-        search: Option<&str>,
-        org_type: Option<OrganizationType>,
-        join_mechanism: Option<JoinMechanism>,
-        limit: u32,
-        offset: u32,
-    ) -> Result<Vec<Organization>, OrganizationApplicationError> {
-        Ok(self
-            .store
-            .list_discoverable_organizations(search, org_type, join_mechanism, limit, offset)
-            .await?)
-    }
-
     pub async fn get_user_organizations_with_memberships(
         &self,
         user_id: &str,
@@ -530,57 +436,6 @@ impl OrganizationApplication {
             .into_iter()
             .map(|(organization, _)| organization)
             .collect())
-    }
-
-    pub async fn approve_member(
-        &self,
-        command: ApproveMemberCommand,
-    ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_non_empty(&command.approved_by, "approved_by is required")?;
-        let mut transaction = self.store.begin_transaction().await?;
-        // Read status only after the row lock, so concurrent decisions cannot both win.
-        let mut member = self
-            .scoped_member_for_update(&mut transaction, command.organization_id, command.member_id)
-            .await?;
-        // Invitations have no user_id; validate their non-Pending state first.
-        member.approve_membership(command.now)?;
-        require_non_empty(&member.user_id, "pending membership user_id is required")?;
-        let organization_exists = match self
-            .store
-            .lock_organization_for_member_review_in_transaction(
-                &mut transaction,
-                command.organization_id,
-            )
-            .await
-        {
-            Ok(exists) => exists,
-            Err(error) => {
-                // Join retries take organization -> member locks. Never wait on their
-                // parent lock while holding the member, including the later audit FK.
-                transaction
-                    .rollback()
-                    .await
-                    .map_err(RepositoryError::from)?;
-                return Err(error.into());
-            }
-        };
-        if !organization_exists {
-            return Err(OrganizationApplicationError::NotFound(
-                command.organization_id,
-            ));
-        }
-        self.store
-            .save_member_in_transaction(&mut transaction, &member)
-            .await?;
-        let event = member_approved_event(&member, &command)?;
-        let warnings = self
-            .commit_member_event(transaction, &member, &event)
-            .await?;
-        Ok(MutationResult {
-            value: member,
-            warnings,
-        })
     }
 
     pub async fn remove_member(
@@ -650,180 +505,6 @@ impl OrganizationApplication {
         }
     }
 
-    pub async fn create_scim_member(
-        &self,
-        command: CreateScimMemberCommand,
-    ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_non_empty(&command.user_id, "user_id is required")?;
-        require_non_empty(&command.email, "email is required")?;
-        let mut transaction = self.store.begin_transaction().await?;
-        self.store
-            .organization_by_id_for_update_in_transaction(&mut transaction, command.organization_id)
-            .await?
-            .ok_or(OrganizationApplicationError::NotFound(
-                command.organization_id,
-            ))?;
-        if self
-            .store
-            .member_by_email_and_organization_for_update_in_transaction(
-                &mut transaction,
-                &command.email,
-                command.organization_id,
-            )
-            .await?
-            .is_some()
-        {
-            return Err(OrganizationApplicationError::MemberConflict(
-                "userName already exists in this organization".into(),
-            ));
-        }
-        let roles = self
-            .scim_roles_in_transaction(
-                &mut transaction,
-                command.organization_id,
-                command.active,
-                command.role_ids.as_deref(),
-            )
-            .await?;
-        let mut member = Member::create(
-            command.organization_id,
-            command.user_id,
-            Some(command.email),
-            if command.active {
-                MemberStatus::Active
-            } else {
-                MemberStatus::Deactivated
-            },
-            command.now,
-        );
-        member.roles = roles;
-        self.save_member_with_roles(&mut transaction, &member)
-            .await?;
-        let event = member_added_event(&member, command.now)?;
-        let warnings = self
-            .commit_member_event(transaction, &member, &event)
-            .await?;
-        Ok(MutationResult {
-            value: member,
-            warnings,
-        })
-    }
-
-    pub async fn update_scim_member(
-        &self,
-        command: UpdateScimMemberCommand,
-    ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_non_empty(&command.email, "email is required")?;
-        let mut transaction = self.store.begin_transaction().await?;
-        let mut member = self
-            .scoped_member_for_update(&mut transaction, command.organization_id, command.member_id)
-            .await?;
-        let organization = self
-            .store
-            .organization_by_id_for_update_in_transaction(&mut transaction, command.organization_id)
-            .await?
-            .ok_or(OrganizationApplicationError::NotFound(
-                command.organization_id,
-            ))?;
-        if self
-            .store
-            .member_by_email_and_organization_for_update_in_transaction(
-                &mut transaction,
-                &command.email,
-                command.organization_id,
-            )
-            .await?
-            .is_some_and(|existing| existing.id != member.id)
-        {
-            return Err(OrganizationApplicationError::MemberConflict(
-                "userName already exists in this organization".into(),
-            ));
-        }
-        if member.user_id == organization.owner_id
-            && (!command.active || command.user_id != member.user_id)
-        {
-            return Err(OrganizationApplicationError::OwnerCannotBeRemoved);
-        }
-        let was_active = member.status == MemberStatus::Active;
-        let old_user_id = member.user_id.clone();
-        let roles = self
-            .scim_roles_in_transaction(
-                &mut transaction,
-                command.organization_id,
-                command.active,
-                command.role_ids.as_deref(),
-            )
-            .await?;
-        validate_owner_roles(&organization, &member.user_id, &roles)?;
-        member.user_id = command.user_id;
-        member.email = Some(command.email);
-        member.status = if command.active {
-            MemberStatus::Active
-        } else {
-            MemberStatus::Deactivated
-        };
-        member.roles = roles;
-        member.updated_at = command.now;
-        self.store
-            .save_member_in_transaction(&mut transaction, &member)
-            .await?;
-        self.store
-            .set_member_roles_in_transaction(
-                &mut transaction,
-                member.id,
-                &member.roles.iter().map(|role| role.id).collect::<Vec<_>>(),
-            )
-            .await?;
-        let transition_event = match (was_active, command.active) {
-            (true, false) => Some(member_removed_event(&member, command.now)?),
-            (false, true) => Some(member_added_event(&member, command.now)?),
-            _ => None,
-        };
-        if let Some(event) = transition_event {
-            self.persist_event_in_transaction(&mut transaction, &event)
-                .await?;
-        }
-        transaction.commit().await.map_err(RepositoryError::from)?;
-        let mut warnings = self
-            .invalidate_member_after_commit(&old_user_id, member.organization_id)
-            .await;
-        if member.user_id != old_user_id {
-            warnings.extend(
-                self.invalidate_member_after_commit(&member.user_id, member.organization_id)
-                    .await,
-            );
-        }
-        Ok(MutationResult {
-            value: member,
-            warnings,
-        })
-    }
-
-    async fn scim_roles_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-        active: bool,
-        role_ids: Option<&[Uuid]>,
-    ) -> Result<Vec<Role>, OrganizationApplicationError> {
-        if !active {
-            return Ok(Vec::new());
-        }
-        match role_ids {
-            Some([]) => Ok(Vec::new()),
-            Some(role_ids) => {
-                self.validated_roles_in_transaction(transaction, organization_id, role_ids)
-                    .await
-            }
-            None => {
-                self.default_roles_in_transaction(transaction, organization_id)
-                    .await
-            }
-        }
-    }
-
     pub async fn get_membership(
         &self,
         user_id: &str,
@@ -886,157 +567,6 @@ impl OrganizationApplication {
         })
     }
 
-    pub async fn join_by_code(
-        &self,
-        command: JoinByCodeCommand,
-    ) -> Result<MutationResult<(Organization, Member)>, OrganizationApplicationError> {
-        require_non_empty(&command.user_id, "user_id is required")?;
-        require_non_empty(&command.email, "email is required")?;
-        let code = normalize_join_code(&command.code)?;
-        let mut transaction = self.store.begin_transaction().await?;
-        let join_code = self
-            .store
-            .join_code_by_code_for_update_in_transaction(&mut transaction, &code)
-            .await?
-            .ok_or(OrganizationApplicationError::InvalidJoinCode("not found"))?;
-        self.require_local_directory(join_code.organization_id)?;
-        validate_join_code_state(&join_code, command.now)?;
-        let request = JoinOrganizationCommand {
-            organization_id: join_code.organization_id,
-            user_id: command.user_id,
-            email: command.email,
-            now: command.now,
-        };
-        self.join_local(transaction, request, Some(join_code)).await
-    }
-
-    pub async fn join_organization(
-        &self,
-        command: JoinOrganizationCommand,
-    ) -> Result<MutationResult<(Organization, Member)>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_non_empty(&command.user_id, "user_id is required")?;
-        require_non_empty(&command.email, "email is required")?;
-        let transaction = self.store.begin_transaction().await?;
-        self.join_local(transaction, command, None).await
-    }
-
-    async fn join_local(
-        &self,
-        mut transaction: Transaction<'_, Postgres>,
-        command: JoinOrganizationCommand,
-        mut code: Option<JoinCode>,
-    ) -> Result<MutationResult<(Organization, Member)>, OrganizationApplicationError> {
-        let organization = self
-            .store
-            .organization_by_id_for_update_in_transaction(&mut transaction, command.organization_id)
-            .await?
-            .ok_or(OrganizationApplicationError::NotFound(
-                command.organization_id,
-            ))?;
-        if code.is_none() && organization.join_mechanism != JoinMechanism::Open {
-            return Err(OrganizationApplicationError::DirectJoinNotAllowed);
-        }
-        if let Some(existing) = self
-            .store
-            .member_by_user_and_organization_for_update_in_transaction(
-                &mut transaction,
-                &command.user_id,
-                organization.id,
-            )
-            .await?
-        {
-            return if code.is_none() && existing.status == MemberStatus::Pending {
-                Err(OrganizationApplicationError::JoinRequestPending)
-            } else {
-                Err(OrganizationApplicationError::MemberConflict(
-                    "already a member of this organization".into(),
-                ))
-            };
-        }
-        let roles = self
-            .default_roles_in_transaction(&mut transaction, organization.id)
-            .await?;
-        let status = if organization.requires_approval {
-            MemberStatus::Pending
-        } else {
-            MemberStatus::Active
-        };
-        let mut member = Member::create(
-            organization.id,
-            command.user_id,
-            Some(command.email),
-            status,
-            command.now,
-        );
-        if let Some(code) = &mut code {
-            code.increment_usage(command.now)?;
-        }
-        member.roles = roles;
-        self.save_member_with_roles(&mut transaction, &member)
-            .await?;
-        if let Some(code) = &code {
-            self.store
-                .save_join_code_in_transaction(&mut transaction, code)
-                .await?;
-        }
-        let event = member_added_event(&member, command.now)?;
-        let warnings = self
-            .commit_member_event(transaction, &member, &event)
-            .await?;
-        Ok(MutationResult {
-            value: (organization, member),
-            warnings,
-        })
-    }
-
-    pub async fn validate_join_code(
-        &self,
-        code: &str,
-        now: OffsetDateTime,
-    ) -> Result<JoinCodeValidation, OrganizationApplicationError> {
-        let code = match normalize_join_code(code) {
-            Ok(code) => code,
-            Err(_) => {
-                return Ok(invalid_join_code_validation("Join code is required", false));
-            }
-        };
-        let Some(join_code) = self
-            .store
-            .join_code_by_code(&code)
-            .await?
-            .filter(|code| self.native_directory(code.organization_id).is_none())
-        else {
-            return Ok(invalid_join_code_validation(
-                "Invitation code not found",
-                false,
-            ));
-        };
-        let evaluation = evaluate_join_code(&join_code, now);
-        if evaluation.state != JoinCodeState::Valid {
-            return Ok(invalid_join_code_validation(
-                evaluation.message,
-                evaluation.expired,
-            ));
-        }
-        let Some(organization) = self
-            .store
-            .organization_by_id(join_code.organization_id)
-            .await?
-        else {
-            return Ok(invalid_join_code_validation(
-                "Organization not found",
-                false,
-            ));
-        };
-        Ok(JoinCodeValidation {
-            is_valid: true,
-            message: format!("Valid invitation to join {}", organization.name),
-            organization: Some(organization),
-            expired: false,
-        })
-    }
-
     pub(crate) async fn scoped_member_for_update(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
@@ -1077,52 +607,6 @@ impl OrganizationApplication {
         Ok(self
             .invalidate_member_after_commit(&member.user_id, member.organization_id)
             .await)
-    }
-
-    async fn validated_roles_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-        role_ids: &[Uuid],
-    ) -> Result<Vec<Role>, OrganizationApplicationError> {
-        let unique_role_ids = deduplicate_ids(role_ids);
-        if unique_role_ids.is_empty() {
-            return Err(OrganizationApplicationError::InvalidCommand(
-                "a member must have at least one role",
-            ));
-        }
-        let roles = self
-            .store
-            .roles_by_ids_for_organization_in_transaction(
-                transaction,
-                organization_id,
-                &unique_role_ids,
-            )
-            .await?;
-        let found = role_id_set(&roles);
-        if let Some(missing) = unique_role_ids
-            .into_iter()
-            .find(|role_id| !found.contains(role_id))
-        {
-            return Err(OrganizationApplicationError::RoleNotFound(missing));
-        }
-        Ok(roles)
-    }
-
-    async fn default_roles_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-    ) -> Result<Vec<Role>, OrganizationApplicationError> {
-        let roles = self
-            .store
-            .default_roles_for_organization_in_transaction(transaction, organization_id)
-            .await?;
-        if roles.is_empty() {
-            Err(OrganizationApplicationError::DefaultRoleMissing)
-        } else {
-            Ok(roles)
-        }
     }
 
     pub(crate) async fn invalidate_member_after_commit(
@@ -1303,34 +787,6 @@ fn cache_warning(error: OrganizationCacheError) -> ApplicationWarning {
     }
 }
 
-fn deduplicate_ids(role_ids: &[Uuid]) -> Vec<Uuid> {
-    let mut seen = BTreeSet::new();
-    role_ids
-        .iter()
-        .copied()
-        .filter(|role_id| seen.insert(*role_id))
-        .collect()
-}
-
-fn role_id_set(roles: &[Role]) -> BTreeSet<Uuid> {
-    roles.iter().map(|role| role.id).collect()
-}
-
-fn validate_owner_roles(
-    organization: &Organization,
-    user_id: &str,
-    roles: &[Role],
-) -> Result<(), OrganizationApplicationError> {
-    if !organization.owner_id.is_empty()
-        && organization.owner_id == user_id
-        && !roles.iter().any(|role| role.name == "owner")
-    {
-        Err(OrganizationApplicationError::OwnerRoleRequired)
-    } else {
-        Ok(())
-    }
-}
-
 pub(crate) fn member_added_event(
     member: &Member,
     now: OffsetDateTime,
@@ -1356,28 +812,6 @@ pub(crate) fn member_added_event(
     )
 }
 
-fn member_approved_event(
-    member: &Member,
-    command: &ApproveMemberCommand,
-) -> Result<OrganizationEvent, OrganizationEventError> {
-    let data = serde_json::json!({
-        "member_id": member.id.to_string(),
-        "user_id": member.user_id,
-        "roles": member.role_names(),
-        "approved_by": command.approved_by,
-        "approved_by_type": match command.approved_by_source {
-            PrincipalSource::Session => "user",
-            PrincipalSource::ApiKey => "api_key",
-        },
-    });
-    OrganizationEvent::new(
-        OrganizationEventKind::MemberApproved,
-        member.organization_id,
-        data.as_object().expect("approval event object").clone(),
-        command.now,
-    )
-}
-
 pub(crate) fn member_removed_event(
     member: &Member,
     now: OffsetDateTime,
@@ -1391,82 +825,4 @@ pub(crate) fn member_removed_event(
         data,
         now,
     )
-}
-
-fn normalize_join_code(code: &str) -> Result<String, OrganizationApplicationError> {
-    let code = code.trim().to_uppercase();
-    if code.is_empty() {
-        Err(OrganizationApplicationError::InvalidCommand(
-            "join code is required",
-        ))
-    } else {
-        Ok(code)
-    }
-}
-
-fn validate_join_code_state(
-    join_code: &JoinCode,
-    now: OffsetDateTime,
-) -> Result<(), OrganizationApplicationError> {
-    match evaluate_join_code(join_code, now).state {
-        JoinCodeState::Valid => Ok(()),
-        JoinCodeState::Inactive => Err(OrganizationApplicationError::InvalidJoinCode(
-            "no longer active",
-        )),
-        JoinCodeState::Expired => Err(OrganizationApplicationError::InvalidJoinCode("expired")),
-        JoinCodeState::Exhausted => Err(OrganizationApplicationError::InvalidJoinCode(
-            "maximum uses reached",
-        )),
-        JoinCodeState::Invalid => Err(OrganizationApplicationError::InvalidJoinCode("invalid")),
-    }
-}
-
-#[must_use]
-pub fn evaluate_join_code(join_code: &JoinCode, now: OffsetDateTime) -> JoinCodeEvaluation {
-    if join_code.is_valid_at(now) {
-        JoinCodeEvaluation {
-            state: JoinCodeState::Valid,
-            message: "valid",
-            expired: false,
-        }
-    } else if !join_code.is_active {
-        JoinCodeEvaluation {
-            state: JoinCodeState::Inactive,
-            message: "This invitation is no longer active",
-            expired: false,
-        }
-    } else if join_code
-        .expires_at
-        .is_some_and(|expires_at| now > expires_at)
-    {
-        JoinCodeEvaluation {
-            state: JoinCodeState::Expired,
-            message: "This invitation has expired",
-            expired: true,
-        }
-    } else if join_code
-        .max_uses
-        .is_some_and(|max_uses| join_code.use_count >= max_uses)
-    {
-        JoinCodeEvaluation {
-            state: JoinCodeState::Exhausted,
-            message: "This invitation has reached its maximum uses",
-            expired: false,
-        }
-    } else {
-        JoinCodeEvaluation {
-            state: JoinCodeState::Invalid,
-            message: "Invalid invitation code",
-            expired: false,
-        }
-    }
-}
-
-fn invalid_join_code_validation(message: &str, expired: bool) -> JoinCodeValidation {
-    JoinCodeValidation {
-        is_valid: false,
-        organization: None,
-        message: message.to_owned(),
-        expired,
-    }
 }

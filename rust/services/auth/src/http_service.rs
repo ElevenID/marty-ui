@@ -37,7 +37,6 @@ pub const AUTH_CORE_HTTP_ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/auth/callback"),
     ("POST", "/v1/auth/logout"),
     ("GET", "/v1/auth/me"),
-    ("PATCH", "/v1/auth/me"),
     ("GET", "/v1/auth/continuation"),
     ("POST", "/v1/auth/continuation/advance"),
     ("POST", "/v1/auth/continuation/finish"),
@@ -362,7 +361,7 @@ pub fn auth_core_router(state: AuthHttpState) -> Result<Router, PortError> {
                 .layer(middleware::map_response(credential_login_no_store)),
         )
         .route("/v1/auth/logout", post(logout))
-        .route("/v1/auth/me", get(me).patch(update_me))
+        .route("/v1/auth/me", get(me))
         .route(
             "/v1/auth/credential-login/assets/styles.css",
             get(credential_login_styles),
@@ -849,49 +848,6 @@ async fn me(State(state): State<AuthHttpState>, headers: HeaderMap) -> Response 
         .as_ref()
         .is_some_and(|session| state.application.passkey_enrollment_available(session));
     auth_status(session.as_ref().map(|session| &session.user), available)
-}
-
-#[derive(Deserialize)]
-struct UpdateMeRequest {
-    picture: Option<String>,
-}
-
-async fn update_me(
-    State(state): State<AuthHttpState>,
-    headers: HeaderMap,
-    Json(body): Json<UpdateMeRequest>,
-) -> Response {
-    if state.origins.requires_browser_origin() && !browser_origin_allowed(&state.origins, &headers)
-    {
-        return detail(
-            StatusCode::FORBIDDEN,
-            "Account changes require an allowed application origin",
-        );
-    }
-    let Some(session_id) = cookie(&headers, &state.cookie.name) else {
-        return detail(StatusCode::UNAUTHORIZED, "Not authenticated");
-    };
-    let mut session = match state.application.validate_session(session_id).await {
-        Ok(Some(session)) => session,
-        Ok(None) => return detail(StatusCode::UNAUTHORIZED, "Session not found or expired"),
-        Err(_) => return detail(StatusCode::SERVICE_UNAVAILABLE, "Session store unavailable"),
-    };
-    if let Some(picture) = body.picture {
-        if !picture.starts_with("data:image/") && !picture.starts_with("https://") {
-            return detail(
-                StatusCode::BAD_REQUEST,
-                "picture must be an image data URL or https URL",
-            );
-        }
-        session.user.picture = Some(picture);
-        if state.sessions.save(&session).await.is_err() {
-            return detail(StatusCode::SERVICE_UNAVAILABLE, "Session store unavailable");
-        }
-    }
-    auth_status(
-        Some(&session.user),
-        state.application.passkey_enrollment_available(&session),
-    )
 }
 
 fn browser_origin_allowed(origins: &UiOriginPolicy, headers: &HeaderMap) -> bool {

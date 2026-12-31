@@ -1,5 +1,5 @@
 /**
- * Authentication & Onboarding Fixtures
+ * Authentication and wallet fixtures
  * 
  * Reusable Playwright fixtures for authenticated user sessions using
  * split-screen recording layout to capture both Marty UI and Wallet UI.
@@ -7,7 +7,7 @@
 const { test: base, expect } = require('@playwright/test');
 const path = require('path');
 const fs = require('fs');
-const { AuthHelpers, WalletBridge, SEEDED_USERS } = require('../utils/test-helpers');
+const { AuthHelpers, WalletBridge, SEEDED_USERS, readVendorOrganization } = require('../utils/test-helpers');
 
 const STORAGE_DIR = path.join(__dirname, '..', '.auth-state');
 
@@ -162,9 +162,6 @@ const test = base.extend({
     await martyFrame.locator('body').waitFor();
     const auth = new AuthHelpers(page).withFrame(martyFrame);
 
-    let organizationId = null;
-    let organizationName = null;
-
     // Perform login (always fresh in this frame context unless we share context cookies?)
     // Note: Frames share the BrowserContext of the page!
     // So if we set storageState on the context, the frame should pick it up.
@@ -187,23 +184,10 @@ const test = base.extend({
     
     // Check auth
     if (!await auth.isAuthenticated()) {
-      await auth.loginAsSeededUser('vendor', { uiOnboarding: true });
-      const result = await auth.detectAndCompleteOnboarding('vendor');
-      organizationId = result.organizationId;
-      organizationName = result.organizationName;
-      
-      // Save state
+      await auth.loginAsSeededUser('vendor');
       await page.context().storageState({ path: statePath });
-    } else {
-       // Fetch org info
-       // We can use request context with cookies
-       // But frame requests need cookies
     }
-
-    if (!organizationId) {
-       // fallback fetch
-       // Need to make request from frame context or share cookies
-    }
+    const { organizationId, organizationName } = await readVendorOrganization(page);
 
     await updateStatus(testInfo.title, `Vendor: ${organizationName || 'Ready'} | Wallet: Ready`);
 
@@ -237,8 +221,7 @@ const test = base.extend({
     
     await page.goto('/');
     if (!await auth.isAuthenticated()) {
-      await auth.loginAsSeededUser('vendor', { uiOnboarding: true });
-      await auth.detectAndCompleteOnboarding('vendor');
+      await auth.loginAsSeededUser('vendor');
       await page.context().storageState({ path: statePath });
     }
     
@@ -302,8 +285,7 @@ const test = base.extend({
     // Authenticate in Marty frame
     const auth = new AuthHelpers(page).withFrame(martyFrame);
     if (!await auth.isAuthenticated()) {
-      await auth.loginAsSeededUser('vendor', { uiOnboarding: true });
-      await auth.detectAndCompleteOnboarding('vendor');
+      await auth.loginAsSeededUser('vendor');
       await context.storageState({ path: statePath });
     }
 

@@ -101,25 +101,6 @@ CREATE TABLE IF NOT EXISTS organization_service.console_context_preferences (
     updated_at timestamptz NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS organization_service.join_codes (
-    id uuid PRIMARY KEY,
-    organization_id uuid NOT NULL REFERENCES organization_service.organizations(id) ON DELETE CASCADE,
-    code varchar(8) NOT NULL UNIQUE,
-    created_by varchar(255) NOT NULL,
-    expires_at timestamptz,
-    max_uses integer,
-    use_count integer NOT NULL DEFAULT 0,
-    is_active boolean NOT NULL DEFAULT true,
-    created_at timestamptz NOT NULL,
-    updated_at timestamptz NOT NULL,
-    CONSTRAINT ck_organization_join_code_length CHECK (char_length(code) = 8),
-    CONSTRAINT ck_organization_join_code_use_count CHECK (use_count >= 0),
-    CONSTRAINT ck_organization_join_code_max_uses CHECK (max_uses IS NULL OR max_uses >= 0)
-);
-
-CREATE INDEX IF NOT EXISTS ix_organization_service_join_codes_organization_id
-    ON organization_service.join_codes(organization_id);
-
 CREATE TABLE IF NOT EXISTS organization_service.permissions (
     id uuid PRIMARY KEY,
     resource varchar(100) NOT NULL,

@@ -155,9 +155,7 @@ http_expectation("auth-http-authenticated", 200, cache=HTTP_NO_STORE, body={
 http_expectation("auth-http-logout", 302, cache=HTTP_NO_STORE, location="https://identity.probe.invalid/logout", cookies=(
     "Max-Age=0;Path=/;SameSite=Lax;Secure",
 ))
-http_expectation("auth-http-invalid-picture", 400, body={"detail": "picture must be an image data URL or https URL"})
-for case_id in ("auth-http-session-get-failure", "auth-http-profile-save-failure"):
-    http_expectation(case_id, 503, body={"detail": "Session store unavailable"})
+http_expectation("auth-http-session-get-failure", 503, body={"detail": "Session store unavailable"})
 
 
 def assert_expected_probe_output(raw: bytes) -> None:

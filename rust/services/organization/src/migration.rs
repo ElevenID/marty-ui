@@ -70,6 +70,7 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
         include_str!("../migrations/0015_midpoint_native_case_binding.sql"),
         include_str!("../migrations/0016_midpoint_role_mapping.sql"),
         include_str!("../migrations/0017_midpoint_directory_bindings.sql"),
+        include_str!("../migrations/0018_retire_join_codes.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&mut *transaction).await?;
     }
@@ -104,7 +105,6 @@ pub(crate) async fn validate_connection(
         "oidc_ownership_evidence",
         "api_keys",
         "console_context_preferences",
-        "join_codes",
         "permissions",
         "roles",
         "role_permissions",

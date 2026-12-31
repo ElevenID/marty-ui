@@ -89,7 +89,6 @@ fn existing_organization() -> Organization {
         org_type: OrganizationType::Startup,
         status: OrganizationStatus::Active,
         owner_id: "owner-subject".into(),
-        join_code: None,
         visibility: "PRIVATE".into(),
         join_mechanism: JoinMechanism::Invite,
         requires_approval: false,

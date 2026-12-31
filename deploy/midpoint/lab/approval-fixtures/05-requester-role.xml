@@ -54,7 +54,7 @@
     <item>assignment/targetRef</item>
     <target>
       <type>c:RoleType</type>
-      <filter><q:equal><q:path>name</q:path><q:value>marty-lab-academy-visible-role</q:value></q:equal></filter>
+      <filter><q:equal><q:path>name</q:path><q:value>marty-compliance-profile-reader</q:value></q:equal></filter>
       <orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation>
     </target>
     <relation>org:default</relation>

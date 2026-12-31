@@ -485,7 +485,7 @@ export function ConsoleHeaderBar({ onMobileMenuToggle }) {
               <ListItemIcon>
                 <SearchIcon fontSize="small" />
               </ListItemIcon>
-              <ListItemText>Search &amp; Join Organizations</ListItemText>
+              <ListItemText>Organization access in midPoint</ListItemText>
             </MenuItem>
           </Menu>
 

@@ -18,7 +18,6 @@ import {
   isAuthenticated,
   getUserOrganizations,
   startPasskeyEnrollment,
-  updateProfilePicture,
 } from '../authApi'
 import { redirectBrowser } from '../../application/routing/appHandoff'
 import { navigateToAuthApi, navigateToPasskeyProvider } from '../authApiOrigin'
@@ -176,32 +175,6 @@ describe('authApi', () => {
     })
   })
 
-  describe('updateProfilePicture', () => {
-    it('sends the encoded picture in a cookie-bearing JSON PATCH', async () => {
-      const fetchSpy = vi.spyOn(window, 'fetch')
-      const picture = 'data:image/png;base64,bmV3IHBpY3R1cmU='
-      let payload: unknown
-      server.use(http.patch('/v1/auth/me', async ({ request }) => {
-        expect(request.headers.get('content-type')).toBe('application/json')
-        payload = await request.json()
-        return HttpResponse.json({ ok: true })
-      }))
-      await expect(updateProfilePicture(picture)).resolves.toEqual({ success: true })
-      expect(payload).toEqual({ picture })
-      expect(fetchSpy).toHaveBeenCalledWith('/v1/auth/me', expect.objectContaining({
-        method: 'PATCH', credentials: 'include', body: JSON.stringify({ picture }),
-      }))
-    })
-
-    it('refuses an oversized serialized picture before dispatching a PATCH', async () => {
-      const fetchSpy = vi.spyOn(window, 'fetch')
-      vi.spyOn(console, 'error').mockImplementation(() => {})
-      await expect(updateProfilePicture(`data:image/png;base64,${'A'.repeat(2 * 1024 * 1024)}`))
-        .resolves.toEqual({ success: false, error: 'Image must be 1.5 MB or smaller.' })
-      expect(fetchSpy).not.toHaveBeenCalled()
-    })
-  })
-
   describe('isAuthenticated', () => {
     it('should return true when user is authenticated', async () => {
       server.use(
@@ -289,20 +262,17 @@ describe('authApi', () => {
     const api = 'https://api.elevenid.test'
     beforeEach(() => vi.stubEnv('VITE_API_URL', `${api}/`))
 
-    it('sends session, organization and profile requests to the API with cookies', async () => {
+    it('sends session and organization requests to the API with cookies', async () => {
       const fetchSpy = vi.spyOn(window, 'fetch')
         .mockRejectedValue(new Error('Unexpected authentication transport request'))
         .mockResolvedValueOnce(HttpResponse.json({ authenticated: true, user: mockUsers.admin }))
         .mockResolvedValueOnce(HttpResponse.json({ organizations: [mockOrganization] }))
-        .mockResolvedValueOnce(HttpResponse.json({ ok: true }))
       expect((await getCurrentUser()).authenticated).toBe(true)
       expect(await getUserOrganizations()).toHaveLength(1)
-      expect(await updateProfilePicture('data:image/png;base64,YQ==')).toEqual({ success: true })
-      expect(fetchSpy).toHaveBeenCalledTimes(3)
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
       for (const path of ['/me', '/me/organizations']) {
         expect(fetchSpy).toHaveBeenCalledWith(`${api}/v1/auth${path}`, expect.objectContaining({ credentials: 'include' }))
       }
-      expect(fetchSpy).toHaveBeenCalledWith(`${api}/v1/auth/me`, expect.objectContaining({ method: 'PATCH', credentials: 'include' }))
     })
 
     it('preserves the intended UI return and locale on login', () => {

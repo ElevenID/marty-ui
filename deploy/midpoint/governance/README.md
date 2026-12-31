@@ -1,0 +1,45 @@
+# Native governance objects for development
+
+Import these four XML files in numeric order into an isolated midPoint
+4.11.2 repository. Check the fixed OIDs for collisions first. Create new
+objects, never overwrite existing grants. The [live lab](../lab/) imports
+these same files before adding its disposable assignments. The reusable
+objects contain no users, tenant bindings, credentials or approval bypass.
+
+| Object | What it enables | What to configure separately |
+| --- | --- | --- |
+| Marty agent | A service archetype with a native user owner relation | Assign the service to one organization and select its owner in midPoint. Never store a Marty key or a delegation grant here. |
+| Organization reader | Read-only Users, Roles and Marty agents views and scoped REST reads | Assign to reviewed managers. Scope follows direct descendants of organizations they manage. Check other assigned roles for additional access. |
+| Compliance Profile Reader | A fixed menu entry for the existing Marty inventory | Set the trusted origin, assign the role to one organization and bind that role's OID to the matching Marty permission as described below. |
+| Self service | Own profile, own language preference and the Request access wizard for ordinary organization membership | Configure the permitted request targets and approval policy separately. The role alone cannot assign a membership. |
+
+## Configure one reader role per organization
+
+1. Replace the inert `https://console.example.invalid` origin in the reader
+   XML with the trusted HTTPS origin of the Marty UI. Keep the path fixed.
+   For another tenant use a distinct name and OID. Never add query parameters.
+2. In midPoint assign the role to its parent organization. Verify exactly
+   one ordinary organization reference. Configure the approver and test a
+   rejection before granting access. A menu item alone cannot authorize a user.
+3. Review a non-system Marty role with only `compliance-profile:view`.
+   Follow [directory enrollment](../../../docs/architecture/midpoint-integration.md)
+   to bind the role, tenant and person. Keep the provider's issuer and subject
+   binding independent. Use the same organization in the signed-in Marty session.
+4. Check that the reader can list profiles, cannot edit or activate one,
+   and loses permission when the assignment is revoked. Check independently
+   that a new midPoint session no longer shows the menu.
+
+## Configure self-service safely
+
+Only offer requestable organizations within the approved catalog. Limit
+discovery and assignment authorization at the model layer as well as in the
+wizard. Require a separate approver before allowing membership requests.
+The lab supplies these rights only for one synthetic organization and uses
+redirected mail. Keep its requester, REST test accounts and administrative
+policy out of shared installations.
+
+Use [native Request access configuration](https://docs.evolveum.com/midpoint/reference/support-4.11/admin-gui/request-access/configuration/)
+for the target, relation and catalog. The UI selects self and the default
+membership relation. Check effective authorizations after combining roles.
+Supabase or Keycloak login, protocol execution and all resource writes
+continue through the organization's managed Marty flows and Gateway.

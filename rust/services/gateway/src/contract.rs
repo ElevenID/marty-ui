@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 
 use crate::issuance_native;
 
-pub const EXPECTED_ROUTE_COUNT: usize = 390;
+pub const EXPECTED_ROUTE_COUNT: usize = 375;
 const MDOC_CERTIFICATE_PATHS: [&str; 2] = [
     "/v1/signing-keys/issuer-identities/mdoc-iaca-self-signed-certificate",
     "/v1/signing-keys/issuer-identities/mdoc-dsc-certificate",
@@ -1046,8 +1046,6 @@ pub fn requires_issuance_service_auth(path: &str) -> bool {
 }
 
 const SERVICE_PREFIXES: &[(&str, &str)] = &[
-    ("/v1/organizations/invitations/validate", "auth"),
-    ("/v1/organizations/join/code/validate", "organizations"),
     ("/v1/issuance/deferred-credential", "issuance"),
     ("/v1/issuance/didcomm/deliver", "issuance"),
     ("/v1/presentation-policies", "presentation-policies"),
@@ -1186,8 +1184,6 @@ fn public_route(path: &str) -> bool {
         || path == "/v1/devices/holder-credential-rotations"
         || path == "/v1/devices/wallet-issuer-keys"
         || path == "/v1/devices/wallet-verifier-authority"
-        || path == "/v1/organizations/invitations/validate"
-        || path == "/v1/organizations/join/code/validate"
         || path == "/v1/passport/webhooks/personalization"
         || path.starts_with("/v1/trust-registry")
         || APPENDED_DISCOVERY_PUBLIC.is_match(path)
@@ -1521,6 +1517,14 @@ mod tests {
             .upstream_service,
             "organizations"
         );
+        for method in [
+            HttpMethod::Post,
+            HttpMethod::Put,
+            HttpMethod::Patch,
+            HttpMethod::Delete,
+        ] {
+            assert!(route_for(&table, method, "/v1/organizations/org-1/scim/v2/Users").is_err());
+        }
     }
 
     #[test]

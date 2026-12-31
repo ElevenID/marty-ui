@@ -16,9 +16,6 @@ import CredentialCatalog from '../../components/applicant/CredentialCatalog';
 import { AuthenticatedLayout } from '../../components/layouts';
 import ErrorState from '../../components/common/ErrorState';
 import MyOrganizationsPage from '../../components/pages/MyOrganizationsPage';
-import DiscoverOrganizationsPage from '../../components/pages/DiscoverOrganizationsPage';
-import JoinOrganizationPage from '../../components/pages/JoinOrganizationPage';
-import CreateOrganizationPage from '../../components/organizations/CreateOrganizationPage';
 import OrgConsoleUnavailable from '../../components/console/OrgConsoleUnavailable';
 import PresentationPolicyPage from '../../components/console/policies/PresentationPolicyPage';
 import AgentDirectoryPage from '../../components/console/agents/AgentDirectoryPage';
@@ -309,22 +306,10 @@ function ConsoleRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route
-          index
-          element={
-            <MyOrganizationsPage
-              managePath="/console/organizations"
-              discoverPath="/console/organizations/discover"
-              joinPath="/console/organizations/join"
-            />
-          }
-        />
-        <Route path="discover" element={<DiscoverOrganizationsPage joinPath="/console/organizations/join" />} />
-        <Route
-          path="join"
-          element={<JoinOrganizationPage managePath="/console/organizations" discoverPath="/console/organizations/discover" />}
-        />
-        <Route path="create" element={<CreateOrganizationPage />} />
+        <Route index element={<MyOrganizationsPage />} />
+        {['create', 'discover', 'join'].map(path => (
+          <Route key={path} path={path} element={<Navigate to="/console/organizations" replace />} />
+        ))}
       </Route>
 
       <Route

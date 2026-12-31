@@ -21,6 +21,16 @@ escape_sed_replacement() {
     printf '%s' "$1" | sed -e 's/[\\/&|]/\\&/g'
 }
 
+midpoint_origin="${UI_MIDPOINT_CONSOLE_ORIGIN:-}"
+case "$midpoint_origin" in
+    *'
+'*) echo 'Invalid midPoint console origin' >&2; exit 1 ;;
+esac
+if [ -n "$midpoint_origin" ] && ! printf '%s' "$midpoint_origin" | LC_ALL=C grep -Eq '^https://[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?/?$'; then
+    echo 'Invalid midPoint console origin' >&2
+    exit 1
+fi
+
 ga_measurement_id="${GOOGLE_ANALYTICS_MEASUREMENT_ID:-}"
 site_verification="${GOOGLE_SITE_VERIFICATION:-}"
 canonical_origin="${UI_CANONICAL_ORIGIN:-}"
@@ -94,6 +104,9 @@ window.__MARTY_RUNTIME_CONFIG__ = Object.assign({}, window.__MARTY_RUNTIME_CONFI
   }
 });
 EOF
+if [ -n "$midpoint_origin" ]; then
+    printf "window.__MARTY_RUNTIME_CONFIG__.midpointConsoleOrigin = '%s';\n" "$midpoint_origin" >> "${RUNTIME_CONFIG_FILE}"
+fi
 
 if [ -n "${site_verification}" ]; then
     site_verification_meta="<meta name=\"google-site-verification\" content=\"$(escape_html_attr "${site_verification}")\" />"

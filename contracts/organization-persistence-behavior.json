@@ -7,7 +7,6 @@
     "members",
     "api_keys",
     "console_context_preferences",
-    "join_codes",
     "permissions",
     "roles",
     "role_permissions",
@@ -33,7 +32,6 @@
     "member CRUD by id, tenant, user, and case-insensitive email",
     "API-key CRUD by id, tenant, and hash including MIP scope metadata",
     "console-context preference upsert by user",
-    "join-code CRUD by code and tenant",
     "permission lookup and role CRUD",
     "atomic member-role replacement and idempotent assignment",
     "tenant-bound policy-set CRUD and status filtering",
@@ -43,7 +41,6 @@
     "organization slugs are unique",
     "one non-empty membership exists per organization and user identifier",
     "API key hashes are unique SHA-256 hex values",
-    "join codes are unique eight-character values with non-negative counters",
     "role and policy-set names are unique within an organization",
     "tenant-owned children cascade when an organization is deleted",
     "migration execution is advisory-locked and idempotent"

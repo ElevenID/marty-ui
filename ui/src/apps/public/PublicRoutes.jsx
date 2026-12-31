@@ -11,8 +11,7 @@ import ApplyPage from '../../components/ApplyPage';
 import PublicVerificationPage from '../../components/pages/PublicVerificationPage';
 import ApiDocumentation from '../../components/ApiDocumentation';
 import MyOrganizationsPage from '../../components/pages/MyOrganizationsPage';
-import DiscoverOrganizationsPage from '../../components/pages/DiscoverOrganizationsPage';
-import JoinOrganizationPage from '../../components/pages/JoinOrganizationPage';
+import MidpointAccess from '../../components/MidpointAccess';
 import BrowserRedirect from '../../components/BrowserRedirect';
 import { getPublicLoginFallback, renderPublicRoot, renderMarketingRoutes } from '@ui-public-routes';
 import { IS_SELFHOST_UI } from '@ui-public-config';
@@ -100,8 +99,8 @@ function PublicRoutes() {
         <Route path="/docs" element={<ApiDocumentation />} />
         <Route path="/docs/quickstart" element={<Navigate to="/docs" replace />} />
         <Route path="/organizations" element={<MyOrganizationsPage />} />
-        <Route path="/organizations/discover" element={<DiscoverOrganizationsPage />} />
-        <Route path="/organizations/join" element={<JoinOrganizationPage />} />
+        <Route path="/organizations/discover" element={<MidpointAccess />} />
+        <Route path="/organizations/join" element={<Navigate to="/organizations/discover" replace />} />
         <Route
           path="/console-handoff/org/setup"
           element={<BrowserRedirect to="/console/org/setup" preserveSearch message="Opening console setup..." />}

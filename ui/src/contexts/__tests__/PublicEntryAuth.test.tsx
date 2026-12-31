@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AuthContext, AuthProvider } from '../AuthContext';
-import { getCurrentUser, getUserOrganizations, initiateLogin, initiateLogout, updateProfilePicture } from '../../services/authApi';
+import { getCurrentUser, getUserOrganizations, initiateLogin, initiateLogout } from '../../services/authApi';
 import * as handoff from '../../application/routing/appHandoff';
 
 const alias = 'https://203.0.113.10:8443';
@@ -41,7 +41,6 @@ describe('public entry authentication', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     expect(await getCurrentUser()).toEqual({ authenticated: false, user: null });
     expect(await getUserOrganizations()).toEqual([]);
-    expect((await updateProfilePicture('data:image/png;base64,AQ==')).success).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
   });
 

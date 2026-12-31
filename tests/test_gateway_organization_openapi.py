@@ -41,8 +41,9 @@ def fixture():
 
 def test_accepts_native_projector_readbacks_and_empty_collections():
     document, behavior = fixture()
+    assert MODULE.COLLECTIONS == ("/v1/organizations", "/v1/organizations/mine")
     assert MODULE.validate(document, behavior) == {
-        "organization_collections": 3, "readback_cases": 4
+        "organization_collections": 2, "readback_cases": 4
     }
 
 

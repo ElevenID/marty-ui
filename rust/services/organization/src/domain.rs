@@ -21,12 +21,8 @@ pub const APPLICANT_PERMISSION_KEYS: &[&str] = &[
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum DomainError {
-    #[error("can only approve pending membership requests")]
-    MembershipNotPending,
     #[error("organization name does not contain a slug-safe character")]
     InvalidOrganizationName,
-    #[error("join-code usage counter overflow")]
-    JoinCodeUsageOverflow,
     #[error("invalid organization type: {0}")]
     InvalidOrganizationType(String),
     #[error("invalid join mechanism: {0}")]
@@ -327,56 +323,6 @@ pub struct ConsoleContextPreference {
     pub updated_at: OffsetDateTime,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JoinCode {
-    pub id: Uuid,
-    pub organization_id: Uuid,
-    pub code: String,
-    pub created_by: String,
-    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
-    pub expires_at: Option<OffsetDateTime>,
-    pub max_uses: Option<u32>,
-    pub use_count: u32,
-    pub is_active: bool,
-    #[serde(with = "marty_service_contracts::utc_timestamp")]
-    pub created_at: OffsetDateTime,
-    #[serde(with = "marty_service_contracts::utc_timestamp")]
-    pub updated_at: OffsetDateTime,
-}
-
-impl JoinCode {
-    const ALPHABET: &'static [u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
-    #[must_use]
-    pub fn generate_code() -> String {
-        let mut random = rand::rng();
-        (0..8)
-            .map(|_| {
-                let index = random.random_range(0..Self::ALPHABET.len());
-                char::from(Self::ALPHABET[index])
-            })
-            .collect()
-    }
-
-    #[must_use]
-    pub fn is_valid_at(&self, now: OffsetDateTime) -> bool {
-        self.is_active
-            && self.expires_at.is_none_or(|expires_at| now <= expires_at)
-            && self
-                .max_uses
-                .is_none_or(|max_uses| self.use_count < max_uses)
-    }
-
-    pub fn increment_usage(&mut self, now: OffsetDateTime) -> Result<(), DomainError> {
-        self.use_count = self
-            .use_count
-            .checked_add(1)
-            .ok_or(DomainError::JoinCodeUsageOverflow)?;
-        self.updated_at = now;
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Organization {
     pub id: Uuid,
@@ -387,7 +333,6 @@ pub struct Organization {
     pub org_type: OrganizationType,
     pub status: OrganizationStatus,
     pub owner_id: String,
-    pub join_code: Option<String>,
     pub visibility: String,
     pub join_mechanism: JoinMechanism,
     pub requires_approval: bool,
@@ -441,7 +386,6 @@ impl Organization {
             org_type,
             status: OrganizationStatus::Active,
             owner_id: owner_id.clone(),
-            join_code: None,
             visibility: if is_discoverable { "PUBLIC" } else { "PRIVATE" }.to_owned(),
             join_mechanism,
             requires_approval,
@@ -536,16 +480,6 @@ impl Member {
     pub fn deactivate(&mut self, now: OffsetDateTime) {
         self.status = MemberStatus::Deactivated;
         self.updated_at = now;
-    }
-
-    pub fn approve_membership(&mut self, now: OffsetDateTime) -> Result<(), DomainError> {
-        if self.status != MemberStatus::Pending {
-            return Err(DomainError::MembershipNotPending);
-        }
-        self.status = MemberStatus::Active;
-        self.joined_at = Some(now);
-        self.updated_at = now;
-        Ok(())
     }
 
     #[must_use]

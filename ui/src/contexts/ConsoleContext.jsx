@@ -40,17 +40,17 @@ import {
  * @property {boolean} isOrgConsoleAvailable - Whether org console should be shown
  * @property {boolean} isOrgBlocked - Whether org console is blocked (no org selected)
  * @property {function(ConsoleMode): Promise<void>} setMode - Change console mode
- * @property {function(string, Array=, Object=): Promise<void>} setActiveOrgId - Set active organization; navigate=false leaves routing to the caller
+ * @property {function(string, Object=): Promise<void>} setActiveOrgId - Set active organization; navigate=false leaves routing to the caller
  * @property {function(): void} clearActiveOrg - Clear active org (triggers setup flow)
+ * @property {Array} organizations - All memberships from the current session
  * @property {function(): Promise<void>} refreshMemberships - Reload memberships from backend
- * @property {function(string, Object): void} reconcileOrganizationProfile - Apply a verified profile save to the current membership
- * @property {function(string): void} reconcileMembershipRemoval - Remove the current user's verified deleted membership
  */
 
 const defaultContextValue = {
   mode: 'applicant',
   activeOrgId: null,
   memberships: [],
+  organizations: [],
   membershipsLoaded: false,
   membershipLoadError: null,
   orgLoadError: null,
@@ -63,8 +63,6 @@ const defaultContextValue = {
   setActiveOrgId: async () => {},
   clearActiveOrg: () => {},
   refreshMemberships: async () => {},
-  reconcileOrganizationProfile: () => {},
-  reconcileMembershipRemoval: () => {},
   reloadConsoleState: async () => {},
 };
 
@@ -126,7 +124,7 @@ function normalizeMembershipLoadError(error) {
   };
 }
 
-function userNeedsOrgBootstrap(user, fallbackMemberships = []) {
+function userNeedsOrgBootstrap(user) {
   if (!user) {
     return false;
   }
@@ -134,24 +132,8 @@ function userNeedsOrgBootstrap(user, fallbackMemberships = []) {
   const roles = Array.isArray(user.roles) ? user.roles : [];
   return Boolean(user.capabilities?.['org:view'])
     || getConsoleEligibleOrganizations(user.organizations).length > 0
-    || fallbackMemberships.length > 0
     || roles.some((role) => ORG_BOOTSTRAP_ROLES.has(role))
     || ['administrator', 'vendor'].includes(user.user_type);
-}
-
-function mergePreferredFallbackMembership(fetchedMemberships, fallbackMemberships, preferredOrgId) {
-  const safeFetchedMemberships = Array.isArray(fetchedMemberships) ? fetchedMemberships : [];
-  if (
-    !preferredOrgId
-    || safeFetchedMemberships.some((organization) => organization.id === preferredOrgId)
-  ) {
-    return safeFetchedMemberships;
-  }
-
-  const preferredFallback = (fallbackMemberships || []).find((organization) => organization.id === preferredOrgId);
-  return preferredFallback
-    ? [...safeFetchedMemberships, preferredFallback]
-    : safeFetchedMemberships;
 }
 
 /**
@@ -214,27 +196,26 @@ function ConsoleSessionProvider({ children }) {
   
   const [mode, setModeState] = useState('applicant');
   const [activeOrgId, setActiveOrgIdState] = useState(null);
-  const [memberships, setMemberships] = useState([]);
+  const [organizations, setOrganizations] = useState([]);
   const [membershipsLoaded, setMembershipsLoaded] = useState(false);
   const [membershipLoadError, setMembershipLoadError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
-  const selection = useRef({ mode, activeOrgId, memberships });
-  selection.current = { mode, activeOrgId, memberships };
-  // A stale auth snapshot or stored preference cannot restore a membership
-  // that this session has successfully removed.
-  const removedFallbackMemberships = useRef(new Set());
-  const fallbackMemberships = useMemo(
-    () => getConsoleEligibleOrganizations(user?.organizations),
-    [user?.organizations]
-  );
   const isApplicantOnlyUser = useMemo(
     () => user?.organization_access_restricted === true,
     [user?.organization_access_restricted]
   );
   const isOrgBootstrapRequired = useMemo(
-    () => !isApplicantOnlyUser && userNeedsOrgBootstrap(user, fallbackMemberships),
-    [fallbackMemberships, isApplicantOnlyUser, user]
+    () => !isApplicantOnlyUser && userNeedsOrgBootstrap(user),
+    [isApplicantOnlyUser, user]
   );
+  // Only the current membership response can supply selectable organizations.
+  const eligible = useCallback(orgs => isApplicantOnlyUser
+    ? []
+    : getConsoleEligibleOrganizations(orgs).filter(org => org?.id && org.membership?.status === 'active'),
+    [isApplicantOnlyUser]);
+  const memberships = useMemo(() => eligible(organizations), [eligible, organizations]);
+  const selection = useRef({ mode, activeOrgId, memberships });
+  selection.current = { mode, activeOrgId, memberships };
 
   const transitionTo = useCallback((destination, options = {}) => {
     if (!destination) {
@@ -256,11 +237,10 @@ function ConsoleSessionProvider({ children }) {
     if (!active.current) return;
     const generation = ++operationGeneration.current;
     const applies = () => operationIsCurrent(generation);
-    const currentFallbacks = fallbackMemberships.filter(org => !removedFallbackMemberships.current.has(org.id));
     if (!sessionReady) {
       selection.current = { mode: 'applicant', activeOrgId: null, memberships: [] };
       setMembershipLoadError(null);
-      setMemberships([]);
+      setOrganizations([]);
       setMembershipsLoaded(false);
       setIsLoading(Boolean(authLoading));
       return;
@@ -285,9 +265,9 @@ function ConsoleSessionProvider({ children }) {
 
       if (organizationsResult.status === 'rejected') {
         const normalizedError = normalizeMembershipLoadError(organizationsResult.reason);
-        selection.current = { mode: 'applicant', activeOrgId: null, memberships: currentFallbacks };
+        selection.current = { mode: 'applicant', activeOrgId: null, memberships: [] };
         setMembershipLoadError(normalizedError);
-        setMemberships(currentFallbacks);
+        setOrganizations([]);
         setMembershipsLoaded(false);
         setModeState('applicant');
         setActiveOrgIdState(null);
@@ -299,12 +279,8 @@ function ConsoleSessionProvider({ children }) {
       setMembershipLoadError(null);
 
       const localStoredOrgId = window.localStorage.getItem('activeOrgId');
-      const preferredOrgId = localStoredOrgId || prefs?.last_active_org_id || null;
-      const fetchedMemberships = getConsoleEligibleOrganizations(orgs);
-      const resolvedMemberships = !isApplicantOnlyUser
-        ? mergePreferredFallbackMembership(fetchedMemberships, currentFallbacks, preferredOrgId)
-        : [];
-      setMemberships(resolvedMemberships);
+      const resolvedMemberships = eligible(orgs);
+      setOrganizations(orgs);
       setMembershipsLoaded(true);
 
       // Restore last mode and org (fallback to localStorage when backend prefs are stale/unavailable)
@@ -337,12 +313,12 @@ function ConsoleSessionProvider({ children }) {
       }
     } catch (error) {
       if (!applies()) return;
-      selection.current = { mode: 'applicant', activeOrgId: null, memberships: currentFallbacks };
+      selection.current = { mode: 'applicant', activeOrgId: null, memberships: [] };
       logConsoleContextError('[ConsoleContext] Failed to load state:', error);
       setMembershipLoadError(normalizeMembershipLoadError(error));
       setModeState('applicant');
       setActiveOrgIdState(null);
-      setMemberships(currentFallbacks);
+      setOrganizations([]);
       setMembershipsLoaded(false);
     } finally {
       if (applies()) setIsLoading(false);
@@ -351,8 +327,7 @@ function ConsoleSessionProvider({ children }) {
     authLoading,
     sessionReady,
     operationIsCurrent,
-    fallbackMemberships,
-    isApplicantOnlyUser,
+    eligible,
   ]);
 
   /**
@@ -406,47 +381,30 @@ function ConsoleSessionProvider({ children }) {
   /**
    * Set active organization
    */
-  const setActiveOrgId = useCallback(async (orgId, membershipOverride = null, options = {}) => {
+  const setActiveOrgId = useCallback(async (orgId, options = {}) => {
     assertSession();
     const current = selection.current;
     if (orgId === current.activeOrgId) return;
-    const membershipsForSelection = isApplicantOnlyUser
-      ? []
-      : Array.isArray(membershipOverride)
-        ? getConsoleEligibleOrganizations(membershipOverride)
-        : current.memberships;
-
     const nextSelection = resolveActiveOrgSelection({
       orgId,
       currentMode: current.mode,
-      memberships: membershipsForSelection,
+      memberships: current.memberships,
     });
 
     // Validate org exists in memberships
     if (!nextSelection.valid) {
-      logConsoleContextWarning('[ConsoleContext] Attempted to set invalid org ID:', orgId);
-      return;
+      throw obsoleteConsoleOperation();
     }
     const generation = ++operationGeneration.current;
     selection.current = {
       mode: nextSelection.mode,
       activeOrgId: nextSelection.activeOrgId,
-      memberships: membershipsForSelection,
+      memberships: current.memberships,
     };
     const originLocation = currentLocation.current;
 
-    // Organization creation returns the creator's membership before a list
-    // refresh is necessarily current. Retain that verified selection for route
-    // guards, the organization header, and native permission loading.
-    if (Array.isArray(membershipOverride)) {
-      setMemberships(membershipsForSelection);
-      setMembershipsLoaded(true);
-      setMembershipLoadError(null);
-    }
-
     // Optimistically update UI
     setIsLoading(false);
-    setActiveOrgIdState(orgId);
     if (orgId) {
       window.localStorage.setItem('activeOrgId', orgId);
     } else {
@@ -469,7 +427,7 @@ function ConsoleSessionProvider({ children }) {
     // Reject obsolete callers too: setup/join flows may navigate after awaiting us.
     if (!operationIsCurrent(generation) || currentLocation.current !== originLocation) throw obsoleteConsoleOperation();
     if (nextSelection.destination && options.navigate !== false) transitionTo(nextSelection.destination);
-  }, [assertSession, operationIsCurrent, isApplicantOnlyUser, transitionTo]);
+  }, [assertSession, operationIsCurrent, transitionTo]);
 
   /**
    * Clear active org (triggers setup flow)
@@ -490,42 +448,6 @@ function ConsoleSessionProvider({ children }) {
     }
   }, [sessionReady, transitionTo]);
 
-  const reconcileOrganizationProfile = useCallback((organizationId, profile) => {
-    assertSession();
-    const current = selection.current;
-    if (current.activeOrgId !== organizationId || !current.memberships.some(org => org.id === organizationId)) {
-      throw obsoleteConsoleOperation();
-    }
-    // Only profile fields come from this response; membership roles and grants
-    // remain the authoritative values already held by the console.
-    if (typeof profile?.name !== 'string' || !profile.name.trim()
-      || typeof profile?.displayName !== 'string' || !profile.displayName.trim()) return;
-    operationGeneration.current += 1;
-    const updatedMemberships = current.memberships.map(org => org.id === organizationId
-      ? { ...org, name: profile.name, display_name: profile.displayName } : org);
-    selection.current = { ...current, memberships: updatedMemberships };
-    setMemberships(updatedMemberships);
-    setMembershipsLoaded(true);
-    setMembershipLoadError(null);
-    setIsLoading(false);
-  }, [assertSession]);
-
-  const reconcileMembershipRemoval = useCallback((organizationId) => {
-    assertSession();
-    const current = selection.current;
-    if (current.activeOrgId !== organizationId || !current.memberships.some(org => org.id === organizationId)) {
-      throw obsoleteConsoleOperation();
-    }
-    operationGeneration.current += 1;
-    removedFallbackMemberships.current.add(organizationId);
-    const remainingMemberships = current.memberships.filter(org => org.id !== organizationId);
-    selection.current = { ...current, memberships: remainingMemberships };
-    setMemberships(remainingMemberships);
-    setMembershipsLoaded(true);
-    setMembershipLoadError(null);
-    clearActiveOrg();
-  }, [assertSession, clearActiveOrg]);
-
   /**
    * Refresh memberships from backend
    */
@@ -536,13 +458,11 @@ function ConsoleSessionProvider({ children }) {
     try {
       const orgs = await getMyOrganizations();
       if (!applies()) throw obsoleteConsoleOperation();
-      const resolvedMemberships = !isApplicantOnlyUser && Array.isArray(orgs)
-        ? getConsoleEligibleOrganizations(orgs)
-        : [];
+      const resolvedMemberships = eligible(orgs);
       selection.current = { ...selection.current, memberships: resolvedMemberships };
 
       setMembershipLoadError(null);
-      setMemberships(resolvedMemberships);
+      setOrganizations(Array.isArray(orgs) ? orgs : []);
       setMembershipsLoaded(true);
       setIsLoading(false);
 
@@ -562,7 +482,7 @@ function ConsoleSessionProvider({ children }) {
     } finally {
       if (applies()) setIsLoading(false);
     }
-  }, [assertSession, operationIsCurrent, clearActiveOrg, isApplicantOnlyUser]);
+  }, [assertSession, operationIsCurrent, clearActiveOrg, eligible]);
 
   /**
    * Computed: Is org console available?
@@ -592,6 +512,7 @@ function ConsoleSessionProvider({ children }) {
     mode,
     activeOrgId,
     memberships,
+    organizations,
     membershipsLoaded,
     membershipLoadError,
     orgLoadError: membershipLoadError,
@@ -604,13 +525,12 @@ function ConsoleSessionProvider({ children }) {
     setActiveOrgId,
     clearActiveOrg,
     refreshMemberships,
-    reconcileOrganizationProfile,
-    reconcileMembershipRemoval,
     reloadConsoleState: loadState,
   }), [
     mode,
     activeOrgId,
     memberships,
+    organizations,
     membershipsLoaded,
     membershipLoadError,
     isLoading,
@@ -622,8 +542,6 @@ function ConsoleSessionProvider({ children }) {
     setActiveOrgId,
     clearActiveOrg,
     refreshMemberships,
-    reconcileOrganizationProfile,
-    reconcileMembershipRemoval,
     loadState,
   ]);
 

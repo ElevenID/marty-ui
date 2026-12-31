@@ -5,7 +5,6 @@ use thiserror::Error;
 
 pub const LIST_RESPONSE_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 pub const ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
-pub const PATCH_OP_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
 pub const SERVICE_PROVIDER_SCHEMA: &str =
     "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig";
 pub const USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
@@ -124,28 +123,4 @@ pub fn parse_group_filter(filter: &str) -> Result<EqualityFilter, ScimError> {
     } else {
         Err(ScimError::UnsupportedFilterAttribute(parsed.attribute))
     }
-}
-
-#[must_use]
-pub fn slugify_role_name(display_name: &str) -> String {
-    let pattern = Regex::new("[^a-z0-9]+").expect("static regex is valid");
-    let lowercase = display_name.trim().to_lowercase();
-    let slug = pattern
-        .replace_all(&lowercase, "-")
-        .trim_matches('-')
-        .to_owned();
-    if slug.is_empty() {
-        "role".to_owned()
-    } else {
-        slug
-    }
-}
-
-#[must_use]
-pub fn group_member_remove_id(path: &str) -> Option<String> {
-    let pattern =
-        Regex::new(r#"^members\[value eq \"([^\"]+)\"\]$"#).expect("static regex is valid");
-    pattern
-        .captures(path)
-        .map(|captures| captures[1].to_owned())
 }

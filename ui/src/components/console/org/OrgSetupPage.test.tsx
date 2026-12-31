@@ -11,13 +11,11 @@ const {
   mockSearchParams,
   mockUseConsole,
   mockUseAuth,
-  mockGetMyOrganizations,
 } = vi.hoisted(() => ({
   mockNavigate: vi.fn(),
   mockSearchParams: vi.fn(),
   mockUseConsole: vi.fn(),
   mockUseAuth: vi.fn(),
-  mockGetMyOrganizations: vi.fn(),
 }));
 
 vi.mock('react-router', async () => {
@@ -37,9 +35,10 @@ vi.mock('../../../hooks/useAuth', () => ({
   useAuth: () => mockUseAuth(),
 }));
 
-vi.mock('../../../services/organizationsApi', () => ({
-  getMyOrganizations: (...args: unknown[]) => mockGetMyOrganizations(...args),
-}));
+const eligibleOrg = {
+  id: 'marty-org', display_name: 'Marty Identity Platform',
+  membership: { status: 'active', has_org_console_access: true, roles: [{ name: 'admin' }] },
+};
 
 describe('OrgSetupPage', () => {
   beforeEach(() => {
@@ -60,18 +59,6 @@ describe('OrgSetupPage', () => {
       organizations: [],
       setActiveOrganizationId: vi.fn(),
     });
-    mockGetMyOrganizations.mockResolvedValue([
-      {
-        id: 'marty-org',
-        name: 'Marty',
-        display_name: 'Marty',
-        membership: {
-          status: 'active',
-          has_org_console_access: false,
-          roles: [{ id: 'role-applicant', name: 'applicant', display_name: 'Applicant' }],
-        },
-      },
-    ]);
   });
 
   it('excludes applicant-only memberships from organization-console selection', async () => {
@@ -79,15 +66,19 @@ describe('OrgSetupPage', () => {
 
     mockUseConsole.mockReturnValue({
       activeOrgId: null,
-      memberships: [],
+      memberships: [{
+        id: 'marty-org', display_name: 'Marty',
+        membership: { status: 'active', has_org_console_access: false, roles: [{ name: 'applicant' }] },
+      }],
       membershipsLoaded: true,
       refreshMemberships: vi.fn().mockResolvedValue(undefined),
       setActiveOrgId,
       setMode: vi.fn().mockResolvedValue(undefined),
     });
 
-    render(<OrgSetupPage />);
-
+    const { user } = render(<OrgSetupPage />);
+    await user.click(screen.getByRole('button', { name: 'Refresh access' }));
+    expect(mockUseConsole().refreshMemberships).toHaveBeenCalledOnce();
     expect(await screen.findByText('No Console Memberships Yet')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Organization Console Access' })).toBeInTheDocument();
     expect(screen.queryByText('No Organizations Yet')).not.toBeInTheDocument();
@@ -98,7 +89,6 @@ describe('OrgSetupPage', () => {
 
   it('applies eligibility and explicit active-status checks to cached setup memberships', async () => {
     const setActiveOrgId = vi.fn().mockResolvedValue(undefined);
-    mockGetMyOrganizations.mockResolvedValue([]);
     mockUseConsole.mockReturnValue({
       activeOrgId: null,
       membershipsLoaded: true,
@@ -117,58 +107,14 @@ describe('OrgSetupPage', () => {
     expect(setActiveOrgId).not.toHaveBeenCalled();
   });
 
-  it('restores discover and join entry points in the empty setup state', async () => {
-    mockGetMyOrganizations.mockResolvedValue([]);
-    mockUseAuth.mockReturnValue({
-      organizationId: null,
-      organizations: [],
-      setActiveOrganizationId: vi.fn(),
-    });
-
-    const { user } = render(<OrgSetupPage />);
-
-    expect(await screen.findByText('No Console Memberships Yet')).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'Create Organization' }));
-    expect(mockNavigate).toHaveBeenCalledWith('/console/organizations/create');
-
-    await user.click(screen.getByRole('button', { name: 'Discover Organizations' }));
-    expect(mockNavigate).toHaveBeenCalledWith('/console/organizations/discover');
-
-    await user.click(screen.getByRole('button', { name: 'Use Join Code' }));
-    expect(mockNavigate).toHaveBeenCalledWith('/console/organizations/join?mode=code');
-  });
-
-  it('preserves returnTo when routing to the standalone create page', async () => {
-    mockSearchParams.mockReturnValue(new URLSearchParams('returnTo=/console/org/settings'));
-    mockGetMyOrganizations.mockResolvedValue([]);
-
-    const { user } = render(<OrgSetupPage />);
-
-    expect(await screen.findByText('No Console Memberships Yet')).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'Create Organization' }));
-
-    expect(mockNavigate).toHaveBeenCalledWith('/console/organizations/create?returnTo=%2Fconsole%2Forg%2Fsettings');
-  });
-
   it('asks existing eligible members to choose an organization and retains the console action', async () => {
     const setActiveOrgId = vi.fn().mockResolvedValue(undefined);
     mockUseConsole.mockReturnValue({
       activeOrgId: null,
-      memberships: [],
+      memberships: [eligibleOrg],
       membershipsLoaded: true,
       setActiveOrgId,
     });
-    mockGetMyOrganizations.mockResolvedValue([{
-      id: 'marty-org',
-      display_name: 'Marty Identity Platform',
-      membership: {
-        status: 'active',
-        has_org_console_access: true,
-        roles: [{ name: 'admin', display_name: 'Administrator' }],
-      },
-    }]);
     const { user } = render(<OrgSetupPage />);
 
     expect(await screen.findByRole('heading', { name: 'Choose an Organization' })).toBeInTheDocument();
@@ -177,7 +123,7 @@ describe('OrgSetupPage', () => {
     expect(screen.queryByText(/access credentials and start applying/i)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Open Org Console' }));
 
-    expect(setActiveOrgId).toHaveBeenCalledWith('marty-org', null, { navigate: false });
+    expect(setActiveOrgId).toHaveBeenCalledWith('marty-org', { navigate: false });
     expect(mockNavigate).toHaveBeenCalledWith('/console/org');
   });
 
@@ -187,22 +133,13 @@ describe('OrgSetupPage', () => {
     const setActiveOrgId = vi.fn().mockReturnValue(selection);
     mockUseConsole.mockReturnValue({
       activeOrgId: null,
-      memberships: [],
+      memberships: [eligibleOrg],
       membershipsLoaded: true,
       setActiveOrgId,
     });
-    mockGetMyOrganizations.mockResolvedValue([{
-      id: 'marty-org',
-      display_name: 'Marty Identity Platform',
-      membership: {
-        status: 'active',
-        has_org_console_access: true,
-        roles: [{ name: 'admin', display_name: 'Administrator' }],
-      },
-    }]);
     const { user, unmount } = render(<OrgSetupPage />);
     await user.click(await screen.findByRole('button', { name: 'Open Org Console' }));
-    expect(setActiveOrgId).toHaveBeenCalledWith('marty-org', null, { navigate: false });
+    expect(setActiveOrgId).toHaveBeenCalledWith('marty-org', { navigate: false });
 
     // The awaited scope helper resumes first; the view then unmounts before its
     // caller's continuation. Navigation must check the view at its own boundary.
@@ -220,10 +157,7 @@ describe('OrgSetupPage', () => {
 
   function renderFromProtectedDestination() {
     mockUseAuth.mockReturnValue({ isAuthenticated: true, isLoading: false, user: { user_id: 'owner-a' } });
-    mockGetMyOrganizations.mockResolvedValue([{
-      id: 'marty-org', display_name: 'Marty',
-      membership: { status: 'active', has_org_console_access: true, roles: [{ name: 'owner' }] },
-    }]);
+    mockUseConsole.mockReturnValue({ ...mockUseConsole(), memberships: [eligibleOrg] });
     return renderWithoutRouter(
       <MemoryRouter initialEntries={[approvalDestination]}>
         <Routes>
@@ -240,16 +174,16 @@ describe('OrgSetupPage', () => {
     expect(mockNavigate).toHaveBeenCalledExactlyOnceWith(approvalDestination);
   });
 
-  it.each([
-    ['Create Organization', '/console/organizations/create', ''],
-    ['Discover Organizations', '/console/organizations/discover', ''],
-    ['Use Join Code', '/console/organizations/join', 'mode=code'],
-  ])('carries the guarded approval destination through %s', async (label, path, search) => {
-    const { user } = renderFromProtectedDestination();
-    await user.click(await screen.findByRole('button', { name: label }));
-    const params = new URLSearchParams(search);
-    params.set('returnTo', approvalDestination);
-    expect(mockNavigate).toHaveBeenCalledExactlyOnceWith(`${path}?${params}`);
+  it('keeps the protected destination in Marty when requesting native access', async () => {
+    (window as any).__MARTY_RUNTIME_CONFIG__ = { midpointConsoleOrigin: 'https://governance.test' };
+    try {
+      renderFromProtectedDestination();
+      expect(await screen.findByRole('link', { name: 'Open midPoint' }))
+        .toHaveAttribute('href', 'https://governance.test/midpoint/');
+      expect(mockNavigate).not.toHaveBeenCalled();
+    } finally {
+      delete (window as any).__MARTY_RUNTIME_CONFIG__;
+    }
   });
 
   it.each([

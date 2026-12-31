@@ -70,22 +70,29 @@ bash run-qualification.sh
 ```
 
 The runner creates a unique Compose project with fresh credentials and
-removes its own volumes on exit. It imports nine base, eight approval and
-five console fixtures in order. Never import the lab policy or grant its
+removes its own volumes on exit. It imports nine base fixtures, four
+[reusable governance objects](../governance/), eight approval fixtures
+and five console fixtures. It binds the reader to Academy only in the lab. Never import the lab policy or grant its
 execution privileges to a deployed account.
 
 - The reviewer sees only allowed fields of shared people. The technical
   observer verifies organization links, role ownership and assignments.
-- A separate Academy manager signs in to the stock GUI. Users and Roles
-  must show Academy entries and exclude Workforce-only entries. The manager
-  cannot modify them. Playwright traffic stays on the loopback origin.
+- A separate Academy manager signs in to the stock GUI. Users, Roles
+  and the Marty agents collection must show Academy entries and exclude
+  Workforce-only entries. Verify native service ownership and deny writes.
+  The collection requires `servicesView`. The data scope is enforced by
+  the model independently of menu visibility.
 - A new applicant registers through the stock form. The runner follows
   one native confirmation link from redirected mail in a fresh browser.
   The account must be disabled before confirmation and enabled after it.
   Neither step may grant an organization, assignment or effective role.
   The runner separately grants the test request permission and a Workforce
   membership for the original cross-tenant case.
-- That applicant requests membership in the governed organization.
+- The applicant can discover only the governed organization and update
+  their own language preference. The native Request access wizard defaults
+  to organizations, the current person and the ordinary membership relation.
+  The lab checks the catalog after revocation and exercises decisions via
+  native REST.
   Its single first-order inducement gives ordinary members
   a default role. A separate requester submits the removal. The observer
   checks the default becomes effective on admission and disappears on
@@ -98,9 +105,12 @@ execution privileges to a deployed account.
   the count for the synthetic recipient is checked. No external SMTP server
   receives mail. A scoped native recomputation then replaces the invitee's
   default role without modifying any direct assignment.
-- The requester also removes and grants a role in Academy. For each change
+- The requester removes and grants Compliance Profile Reader in Academy. For each change
   the runner verifies the pending case, rejection, approval and a replay
-  of the opposite decision on a closed case. The approver is separate from the requester.
+  of the opposite decision on a closed case. A fresh reader session must
+  lose the menu on revocation and regain it on grant. Playwright intercepts
+  the exact redirect to the inert Marty URL. Only loopback traffic is
+  allowed. This checks menu visibility separately from Gateway authority.
 
 The path-filtered `midPoint Live Lab` workflow also applies the Organization
 schema and midPoint migrations twice to a fresh PostgreSQL cluster. This

@@ -160,8 +160,9 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     use axum::{extract::Path, routing::get, Json, Router};
     use marty_organization::{
         midpoint_mapping::{MidpointBindings, MidpointRoleMapping},
-        JoinCode, OrganizationApplication, OrganizationCache, OrganizationEnvironment, Permission,
-        RemoveMemberCommand, Role,
+        OrganizationApplication, OrganizationApplicationError, OrganizationCache,
+        OrganizationEnvironment, Permission, RemoveMemberCommand, Role, UpdateOrganizationCommand,
+        UpdateOrganizationPatch,
     };
     use mmf_data::MemoryCache;
     use serde_json::json;
@@ -193,8 +194,18 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
             })
             .await
             .unwrap();
-        let permission = Permission::new(format!("test-{org}"), "view");
-        store.save_permission(&permission).await.unwrap();
+        // Map only the academy role to the Gateway's Compliance Profile Reader.
+        let resource = if org == a {
+            "compliance-profile".to_owned()
+        } else {
+            format!("test-{org}")
+        };
+        let mut tx = store.begin_transaction().await.unwrap();
+        let permission = store
+            .upsert_permission_in_transaction(&mut tx, &Permission::new(resource, "view"))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
         let mut role = Role {
             id: Uuid::new_v4(),
             organization_id: org,
@@ -301,6 +312,21 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         assert!(pilot(invalid).is_err());
     }
     let directory = pilot(vec![a, b]).unwrap();
+    // A mixed settings update must not write a native organization's profile.
+    assert!(matches!(
+        directory
+            .update_organization(UpdateOrganizationCommand {
+                organization_id: a,
+                patch: UpdateOrganizationPatch {
+                    name: Some("local override".into()),
+                    settings: Some(Default::default()),
+                    ..Default::default()
+                },
+                now,
+            })
+            .await,
+        Err(OrganizationApplicationError::ActionNotAuthorized)
+    ));
     // Exercise repeated startup and missing configuration without committing
     // these synthetic tenant bindings into the shared test database.
     let one = pilot(vec![a]).unwrap();
@@ -402,26 +428,6 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         .unwrap()
         .unwrap();
     assert!(a_view.roles.is_empty());
-    let code = JoinCode::generate_code();
-    store
-        .save_join_code(&JoinCode {
-            id: Uuid::new_v4(),
-            organization_id: b,
-            code: code.clone(),
-            created_by: principal.to_string(),
-            expires_at: None,
-            max_uses: Some(1),
-            use_count: 0,
-            is_active: true,
-            created_at: now,
-            updated_at: now,
-        })
-        .await
-        .unwrap();
-    let visible = one.validate_join_code(&code, now).await.unwrap();
-    assert!(visible.is_valid);
-    let hidden = directory.validate_join_code(&code, now).await.unwrap();
-    assert!(!hidden.is_valid && hidden.organization.is_none());
     let before = directory.get_member(b, member_b).await.unwrap().unwrap();
     assert_eq!(before.roles[0].id, role_b);
     assert!(directory
@@ -470,6 +476,12 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let actor = marty_organization::ForwardedPrincipal::User {
         user_id: user_id.clone(),
     };
+    assert!(matches!(
+        directory
+            .authorize_organization_action(b, actor.clone(), "compliance-profile:view", false)
+            .await,
+        Err(OrganizationApplicationError::ActionNotAuthorized)
+    ));
     directory
         .list_identity_links(b, member_b, &actor, 1, None)
         .await
@@ -507,6 +519,39 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         compare(a, member_a).await.unwrap().projected_roles,
         first.projected_roles
     );
+    // Authorization starts its own REPEATABLE READ transaction. Exercise it
+    // on the regular pool before opening the rollback-only provisioning fixture.
+    store.add_member_role(member_a, role_a).await.unwrap();
+    let active = user.read().await.clone();
+    let read_profiles = || {
+        directory.authorize_organization_action(a, actor.clone(), "compliance-profile:view", false)
+    };
+    read_profiles().await.unwrap();
+    assert!(matches!(
+        directory
+            .authorize_organization_action(a, actor.clone(), "compliance-profile:edit", false)
+            .await,
+        Err(OrganizationApplicationError::ActionNotAuthorized)
+    ));
+    {
+        let mut snapshot = user.write().await;
+        snapshot["user"]["assignment"].as_array_mut().unwrap().pop();
+        snapshot["user"]["roleMembershipRef"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+    }
+    // Fail closed immediately, before the next reconciliation touches local roles.
+    assert!(matches!(
+        read_profiles().await,
+        Err(OrganizationApplicationError::ActionNotAuthorized)
+    ));
+    assert_eq!(
+        store.roles_for_member(member_a).await.unwrap()[0].id,
+        role_a
+    );
+    let revoked = user.read().await.clone();
+    *user.write().await = active.clone();
     // Keep the immutable pilot pin local to this test. All reconciliation
     // transactions on this single connection run as nested savepoints.
     let pool = PgPoolOptions::new()
@@ -540,7 +585,6 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         .unwrap();
     tx.commit().await.unwrap();
     let target = &targets[0];
-    let active = user.read().await.clone();
     user.write().await["user"]["roleMembershipRef"] = json!([parent(org_a)]);
     assert!(target.reconcile().await.is_err());
     assert!(isolated.member_by_id(member_a).await.unwrap().is_none());
@@ -550,14 +594,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let added = isolated.member_by_id(member_a).await.unwrap().unwrap();
     assert_eq!(added.user_id, user_id);
     assert_eq!(added.roles[0].id, role_a);
-    {
-        let mut snapshot = user.write().await;
-        snapshot["user"]["assignment"].as_array_mut().unwrap().pop();
-        snapshot["user"]["roleMembershipRef"]
-            .as_array_mut()
-            .unwrap()
-            .pop();
-    }
+    *user.write().await = revoked;
     assert!(target.reconcile().await.unwrap().value);
     assert!(isolated
         .roles_for_member(member_a)

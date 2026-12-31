@@ -2,9 +2,9 @@ use marty_organization::{
     catalog::seed_system_roles,
     migration::migrate_organization_schema,
     postgres::{PostgresOrganizationStore, RepositoryError},
-    ApiKey, ApiKeySpec, AuditEvent, AuditEventQuery, ConsoleContextPreference, JoinCode,
-    JoinMechanism, Member, MemberStatus, Organization, OrganizationStatus, OrganizationType,
-    Permission, PolicySet, PolicySetSpec, PolicySetStatus, PolicySetType, Role, ViewMode,
+    ApiKey, ApiKeySpec, AuditEvent, AuditEventQuery, ConsoleContextPreference, JoinMechanism,
+    Member, MemberStatus, Organization, OrganizationStatus, OrganizationType, Permission,
+    PolicySet, PolicySetSpec, PolicySetStatus, PolicySetType, Role, ViewMode,
 };
 use serde_json::{json, Map};
 use sqlx::postgres::PgPoolOptions;
@@ -43,7 +43,6 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
         org_type: OrganizationType::Enterprise,
         status: OrganizationStatus::Active,
         owner_id: "owner-subject".to_owned(),
-        join_code: None,
         visibility: "PUBLIC".to_owned(),
         join_mechanism: JoinMechanism::Code,
         requires_approval: true,
@@ -88,18 +87,6 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
             .id,
         organization_id
     );
-    assert!(store
-        .list_discoverable_organizations(
-            Some("Contract"),
-            Some(OrganizationType::Enterprise),
-            Some(JoinMechanism::Code),
-            10,
-            0,
-        )
-        .await
-        .expect("discoverable lookup must pass")
-        .iter()
-        .any(|item| item.id == organization_id));
 
     let seeded_roles = seed_system_roles(&store, organization_id, now)
         .await
@@ -270,29 +257,6 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
             .last_view_mode,
         ViewMode::OrgAdmin
     );
-
-    let join_code = JoinCode {
-        id: Uuid::new_v5(&organization_id, b"join-code"),
-        organization_id,
-        code: "RUST2345".to_owned(),
-        created_by: "owner-subject".to_owned(),
-        expires_at: Some(now + Duration::hours(1)),
-        max_uses: Some(2),
-        use_count: 1,
-        is_active: true,
-        created_at: now,
-        updated_at: now,
-    };
-    store
-        .save_join_code(&join_code)
-        .await
-        .expect("join-code save must pass");
-    assert!(store
-        .join_code_by_code(&join_code.code)
-        .await
-        .expect("join-code lookup must pass")
-        .expect("join code must exist")
-        .is_valid_at(now));
 
     let policy_set = PolicySet::create(PolicySetSpec {
         organization_id,

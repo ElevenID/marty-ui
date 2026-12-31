@@ -40,14 +40,64 @@ def local_page():
             browser.close()
 
 
-def qualify(credentials, observer):
+def sign_in(page, credentials):
+    page.goto(ROOT, wait_until="domcontentloaded")
+    page.locator('input[name="username"]:visible, input[type="text"]:visible').first.fill(credentials[0])
+    password = page.locator('input[type="password"]:visible')
+    password.fill(credentials[1])
+    password.press("Enter")
+    expect(page.locator(".sidebar-brand").first).to_be_visible(timeout=20000)
+
+
+def request_catalog(credentials):
+    with local_page() as page:
+        stage = "applicant sign-in"
+        try:
+            sign_in(page, credentials)
+            stage = "self-service request catalog"
+            page.goto(ROOT + "self/requestAccess", wait_until="domcontentloaded")
+            expect(page.get_by_text("marty-lab-governed-org", exact=True).first).to_be_visible(timeout=20000)
+            expect(page.get_by_text(re.compile("marty-lab-(academy|workforce)", re.I))).to_have_count(0)
+            print("PASS: applicant sees the governed organization in Request access")
+        except Exception:
+            raise SystemExit("FAIL: native console " + stage) from None
+
+
+def compliance_access(credentials, allowed):
+    with local_page() as page:
+        stage = "reader sign-in"
+        try:
+            sign_in(page, credentials)
+            stage = "reader menu after " + ("grant" if allowed else "revocation")
+            link = page.get_by_text("Compliance Profiles", exact=True)
+            if allowed:
+                # Wicket redirects on click. Catch the navigation before any
+                # external traffic can leave this loopback-only context.
+                expect(link.first).to_be_visible()
+                stage = "fixed Compliance Profiles destination"
+                with page.context.expect_event("request", predicate=lambda r: r.is_navigation_request()
+                                               and r.url == "https://console.example.invalid/console/org/policies/compliance"):
+                    link.first.click(no_wait_after=True)
+            else:
+                expect(link).to_have_count(0)
+            print("PASS: " + stage)
+        except Exception:
+            raise SystemExit("FAIL: native console " + stage) from None
+
+
+def qualify(credentials, observer, admin):
     # A shared user must be visible without revealing the other tenant's links.
     for collection, oid, key in (("users", PREFIX + "5", "user"),
-                                 ("roles", PREFIX + "2", "role")):
+                                 ("roles", PREFIX + "2", "role"),
+                                 ("services", PREFIX + "7", "service")):
         obj = probe["get_object"](credentials, collection, oid, key)
-        probe["check"](set(obj) <= {"oid", "@version", "@type", "@ns", "version",
-                                    "name", "fullName" if key == "user" else "displayName"},
-                       "tenant reader received private lifecycle fields")
+        allowed = {"oid", "@version", "@type", "@ns", "version", "name",
+                   "fullName" if key == "user" else "displayName"}
+        if key == "service":
+            allowed.add("archetypeRef")
+            archetypes = probe["one_or_many"](obj.get("archetypeRef", []))
+            probe["check"]([r["oid"] for r in archetypes] == [PREFIX + "6"], "agent archetype mismatch")
+        probe["check"](set(obj) <= allowed, "tenant reader received private lifecycle fields")
     shared = probe["get_object"](observer, "users", PREFIX + "5", "user")
     refs = probe["one_or_many"]
     for index, org in (("2", probe["ACADEMY"]), ("3", probe["WORKFORCE"])):
@@ -73,7 +123,14 @@ def qualify(credentials, observer):
     print("PASS: two native roles, distinct tenant ownership and effective assignments")
     probe["denied"](credentials, "users/" + probe["EXCLUSIVE"])
     probe["denied"](credentials, "roles/" + PREFIX + "3")
-    for collection, oid in (("users", PREFIX + "5"), ("roles", PREFIX + "2")):
+    probe["denied"](credentials, "services/" + PREFIX + "8")
+    manager = probe["get_object"](admin, "users", PREFIX + "4", "user")
+    owners = [a["targetRef"] for a in refs(manager["assignment"])
+              if a.get("targetRef", {}).get("oid") == PREFIX + "7"]
+    probe["check"](len(owners) == 1 and owners[0].get("relation") in ("org:owner", "owner"),
+                   "service ownership must use the native owner relation")
+    for collection, oid in (("users", PREFIX + "5"), ("roles", PREFIX + "2"),
+                            ("services", PREFIX + "7")):
         probe["denied"](credentials, collection + "/" + oid, {
             "objectModification": {"itemDelta": {
                 "modificationType": "replace", "path": "name",
@@ -84,15 +141,11 @@ def qualify(credentials, observer):
     with local_page() as page:
         stage = "login"
         try:
-            page.goto(ROOT, wait_until="domcontentloaded")
-            page.locator('input[name="username"]:visible, input[type="text"]:visible').first.fill(credentials[0])
-            password = page.locator('input[type="password"]:visible')
-            password.fill(credentials[1])
-            password.press("Enter")
+            sign_in(page, credentials)
             for section, positive, negative in (
                 ("Users", r"marty-lab-academy-visible-member|Lab Academy Visible Member",
                  r"marty-lab-workforce-only|Lab Workforce Member"),
-                ("Roles", r"marty-lab-academy-visible-role|Lab Academy Visible Role",
+                ("Roles", r"marty-compliance-profile-reader|Compliance Profile Reader",
                  r"marty-lab-workforce-hidden-role|Lab Workforce Hidden Role"),
             ):
                 stage = section + " navigation"
@@ -105,6 +158,16 @@ def qualify(credentials, observer):
                 expect(page.get_by_text(re.compile(positive, re.I)).first).to_be_visible(timeout=20000)
                 expect(page.get_by_text(re.compile(negative, re.I))).to_have_count(0)
                 print("PASS: native " + section + " list is tenant scoped")
+            stage = "agent service collection"
+            page.get_by_text("Services", exact=True).first.click()
+            stage = "Marty agents menu"
+            page.get_by_text("Marty agents", exact=True).first.click()
+            stage = "Marty agents list"
+            expect(page.get_by_text(re.compile("marty-lab-academy-agent|Lab Academy Agent", re.I))
+                   .first).to_be_visible(timeout=20000)
+            stage = "agent list tenant isolation"
+            expect(page.get_by_text(re.compile("marty-lab-workforce-agent|Lab Workforce Agent", re.I))).to_have_count(0)
+            print("PASS: scoped agent collection and service ownership")
         except Exception:
-            # Avoid publishing form values, screenshots or browser trace artifacts.
+            # Never publish page contents, form values or trace artifacts.
             raise SystemExit("FAIL: native console " + stage) from None

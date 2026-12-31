@@ -1,8 +1,6 @@
-use marty_organization::{
-    scim, ApiKey, ApiKeySpec, DomainError, JoinCode, Member, MemberStatus, Permission, Role,
-};
+use marty_organization::{scim, ApiKey, ApiKeySpec, Member, MemberStatus, Permission, Role};
 use serde_json::Value;
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 fn fixture() -> Value {
@@ -63,55 +61,6 @@ fn slug_behavior_matches_shared_vectors() {
             case["name"]
         );
         assert_eq!(slug.len(), slug.rfind('-').expect("slug has suffix") + 9);
-    }
-}
-
-#[test]
-fn join_code_generation_and_validity_match_shared_vectors() {
-    let fixture = fixture();
-    let join_code_fixture = &fixture["join_code"];
-    let alphabet = join_code_fixture["alphabet"]
-        .as_str()
-        .expect("join-code alphabet must be a string");
-    for _ in 0..64 {
-        let code = JoinCode::generate_code();
-        assert_eq!(
-            code.len(),
-            join_code_fixture["length"]
-                .as_u64()
-                .expect("join-code length must be numeric") as usize
-        );
-        assert!(code.chars().all(|character| alphabet.contains(character)));
-    }
-
-    let now = fixed_now();
-    for case in join_code_fixture["validity_cases"]
-        .as_array()
-        .expect("validity cases must be an array")
-    {
-        let expires_at = case["expires_offset_seconds"]
-            .as_i64()
-            .map(|offset| now + Duration::seconds(offset));
-        let join_code = JoinCode {
-            id: Uuid::new_v4(),
-            organization_id: Uuid::new_v4(),
-            code: "ABCDEFGH".to_owned(),
-            created_by: "creator".to_owned(),
-            expires_at,
-            max_uses: case["max_uses"].as_u64().map(|value| value as u32),
-            use_count: case["use_count"]
-                .as_u64()
-                .expect("use count must be numeric") as u32,
-            is_active: case["active"].as_bool().expect("active must be boolean"),
-            created_at: now,
-            updated_at: now,
-        };
-        assert_eq!(
-            join_code.is_valid_at(now),
-            case["valid"].as_bool().expect("valid must be boolean"),
-            "join-code case {}",
-            case["name"]
-        );
     }
 }
 
@@ -241,17 +190,6 @@ fn scim_helpers_match_shared_vectors() {
             scim::parse_user_filter(filter.as_str().expect("filter must be a string")).is_err()
         );
     }
-    for case in fixture["scim"]["role_slugs"]
-        .as_array()
-        .expect("role slugs must be an array")
-    {
-        assert_eq!(
-            scim::slugify_role_name(case["input"].as_str().expect("input must be a string")),
-            case["expected"]
-                .as_str()
-                .expect("expected slug must be a string")
-        );
-    }
 }
 
 #[test]
@@ -268,17 +206,17 @@ fn frozen_surface_is_unique_and_complete() {
         .iter()
         .map(|route| route.as_str().expect("route must be a string"))
         .collect();
-    assert_eq!(routes.len(), 56);
+    assert_eq!(routes.len(), 42);
     assert_eq!(unique_routes.len(), routes.len());
     assert!(unique_routes.contains("GET /v1/organizations/{org_id}/defaults"));
     assert!(unique_routes.contains("PATCH /v1/organizations/{org_id}/defaults"));
-    assert!(unique_routes.contains("POST /v1/organizations/{org_id}/members/{member_id}/approve"));
+    assert!(!unique_routes.contains("POST /v1/organizations/{org_id}/members/{member_id}/approve"));
     assert_eq!(
         fixture["grpc_methods"]
             .as_array()
             .expect("gRPC methods must be an array")
             .len(),
-        11
+        9
     );
     let grpc_methods = fixture["grpc_methods"]
         .as_array()
@@ -292,54 +230,6 @@ fn frozen_surface_is_unique_and_complete() {
             .as_array()
             .expect("legacy gap must be an array")
             .len(),
-        3
+        1
     );
-}
-
-#[test]
-fn approval_activates_only_pending_members_and_preserves_identity_and_roles() {
-    let created_at = fixed_now();
-    let approved_at = created_at + Duration::hours(2);
-    let mut member = Member::create(
-        Uuid::new_v4(),
-        "applicant-1",
-        Some("applicant@example.test".into()),
-        MemberStatus::Pending,
-        created_at,
-    );
-    member.roles = vec![role(
-        "viewer",
-        &[serde_json::json!("organization:view")],
-        created_at,
-    )];
-    let original = member.clone();
-    member.approve_membership(approved_at).unwrap();
-    assert_eq!(member.status, MemberStatus::Active);
-    assert_eq!(member.joined_at, Some(approved_at));
-    assert_eq!(member.updated_at, approved_at);
-    member.status = original.status;
-    member.joined_at = original.joined_at;
-    member.updated_at = original.updated_at;
-    assert_eq!(
-        member, original,
-        "approval must not replace identity or role assignments"
-    );
-
-    for status in [
-        MemberStatus::Active,
-        MemberStatus::Invited,
-        MemberStatus::Deactivated,
-    ] {
-        let mut member = original.clone();
-        member.status = status;
-        let before = member.clone();
-        assert_eq!(
-            member.approve_membership(approved_at),
-            Err(DomainError::MembershipNotPending)
-        );
-        assert_eq!(
-            member, before,
-            "rejected approval must leave every field unchanged"
-        );
-    }
 }

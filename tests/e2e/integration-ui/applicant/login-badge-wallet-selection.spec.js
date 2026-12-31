@@ -12,6 +12,7 @@ const martyOrg = {
   name: 'Marty Identity Platform',
   display_name: 'Marty Identity Platform',
   membership: {
+    status: 'active',
     roles: [],
   },
 };

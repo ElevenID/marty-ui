@@ -4,8 +4,8 @@ use marty_organization::{
     midpoint_mapping::MidpointMembershipMapping,
     midpoint_revocation::{MidpointRevocationError, StageMidpointRevocation},
     postgres::PostgresOrganizationStore,
-    CreateOrganizationCommand, CreateScimMemberCommand, ForwardedPrincipal, JoinMechanism,
-    MemberStatus, OrganizationApplication, OrganizationCache, OrganizationType,
+    CreateOrganizationCommand, ForwardedPrincipal, JoinMechanism, Member, MemberStatus,
+    OrganizationApplication, OrganizationCache, OrganizationType,
 };
 use mmf_data::MemoryCache;
 use sqlx::postgres::PgPoolOptions;
@@ -59,18 +59,22 @@ async fn staged_revocation_is_atomic_idempotent_and_tenant_bound_when_configured
     let remote_person = Uuid::new_v4();
     let mut members = Vec::new();
     for organization_id in [a, b] {
-        let member = application
-            .create_scim_member(CreateScimMemberCommand {
-                organization_id,
-                user_id: principal.to_string(),
-                email: format!("{principal}@example.invalid"),
-                active: true,
-                role_ids: None,
-                now: OffsetDateTime::now_utc(),
-            })
+        let store = application.store();
+        let mut member = Member::create(
+            organization_id,
+            principal.to_string(),
+            Some(format!("{principal}@example.invalid")),
+            MemberStatus::Active,
+            OffsetDateTime::now_utc(),
+        );
+        let role = store
+            .role_by_name(organization_id, "applicant")
             .await
             .unwrap()
-            .value;
+            .unwrap();
+        store.save_member(&member).await.unwrap();
+        store.add_member_role(member.id, role.id).await.unwrap();
+        member.roles.push(role);
         application
             .store()
             .record_midpoint_membership_mapping(MidpointMembershipMapping {

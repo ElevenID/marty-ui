@@ -8,24 +8,20 @@ use uuid::Uuid;
 
 use crate::{
     organization_proto::{
-        organization_service_server::OrganizationService, CreateOrganizationRequest,
-        GetMemberPermissionsRequest, GetMemberPermissionsResponse, GetMemberRequest,
-        GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse, ListMembersRequest,
-        ListMembersResponse, ListOrganizationsRequest, ListOrganizationsResponse, MemberResponse,
-        OrganizationResponse, RecordExternalOidcOwnershipEvidenceRequest,
-        RecordExternalOidcOwnershipEvidenceResponse, ResolveExternalOidcPrincipalRequest,
-        ResolveExternalOidcPrincipalResponse, RoleSummary, UpdateOrganizationRequest,
+        organization_service_server::OrganizationService, GetMemberPermissionsRequest,
+        GetMemberPermissionsResponse, GetMemberRequest, GetOrganizationRequest, HealthCheckRequest,
+        HealthCheckResponse, ListMembersRequest, ListMembersResponse, ListOrganizationsRequest,
+        ListOrganizationsResponse, MemberResponse, OrganizationResponse,
+        RecordExternalOidcOwnershipEvidenceRequest, RecordExternalOidcOwnershipEvidenceResponse,
+        ResolveExternalOidcPrincipalRequest, ResolveExternalOidcPrincipalResponse, RoleSummary,
         ValidateApiKeyRequest, ValidateApiKeyResponse,
     },
-    CreateOrganizationCommand, JoinMechanism, Member, Organization, OrganizationApplication,
-    OrganizationApplicationError, OrganizationType, UpdateOrganizationCommand,
-    UpdateOrganizationPatch,
+    JoinMechanism, Member, Organization, OrganizationApplication, OrganizationApplicationError,
+    OrganizationType,
 };
 
 pub const ORGANIZATION_GRPC_METHODS: &[&str] = &[
     "GetOrganization",
-    "CreateOrganization",
-    "UpdateOrganization",
     "ListOrganizations",
     "GetMember",
     "ResolveExternalOidcPrincipal",
@@ -177,68 +173,6 @@ impl OrganizationService for OrganizationGrpcService {
             .map_err(application_status)?
             .ok_or_else(|| Status::not_found("ORGANIZATION.NOT_FOUND"))?;
         Ok(Response::new(organization_response(&organization)))
-    }
-
-    async fn create_organization(
-        &self,
-        request: Request<CreateOrganizationRequest>,
-    ) -> Result<Response<OrganizationResponse>, Status> {
-        self.authenticate(&request)?;
-        let input = request.into_inner();
-        let result = self
-            .application
-            .create_organization(CreateOrganizationCommand {
-                name: input.name,
-                owner_id: input.creator_user_id,
-                org_type: parse_organization_type(default_value(&input.org_type, "startup"))?,
-                display_name: optional_text(input.display_name),
-                description: optional_text(input.description),
-                contact_email: optional_text(input.contact_email),
-                visibility: "PRIVATE".into(),
-                join_mechanism: JoinMechanism::Invite,
-                requires_approval: false,
-                now: OffsetDateTime::now_utc(),
-            })
-            .await
-            .map_err(application_status)?;
-        Ok(Response::new(organization_response(&result.value)))
-    }
-
-    async fn update_organization(
-        &self,
-        request: Request<UpdateOrganizationRequest>,
-    ) -> Result<Response<OrganizationResponse>, Status> {
-        self.authenticate(&request)?;
-        let input = request.into_inner();
-        let organization_id = parse_uuid(&input.organization_id, "organization_id")?;
-        let patch = UpdateOrganizationPatch {
-            display_name: optional_text(input.display_name),
-            description: optional_nullable_text(input.description),
-            contact_email: optional_nullable_text(input.contact_email),
-            contact_phone: optional_nullable_text(input.contact_phone),
-            website: optional_nullable_text(input.website),
-            visibility: Some(if input.is_discoverable {
-                "PUBLIC".into()
-            } else {
-                "PRIVATE".into()
-            }),
-            join_mechanism: optional_text(input.join_mechanism)
-                .as_deref()
-                .map(parse_join_mechanism)
-                .transpose()?,
-            requires_approval: Some(input.requires_approval),
-            ..UpdateOrganizationPatch::default()
-        };
-        let result = self
-            .application
-            .update_organization(UpdateOrganizationCommand {
-                organization_id,
-                patch,
-                now: OffsetDateTime::now_utc(),
-            })
-            .await
-            .map_err(application_status)?;
-        Ok(Response::new(organization_response(&result.value)))
     }
 
     async fn list_organizations(
@@ -511,18 +445,6 @@ fn optional_text(value: String) -> Option<String> {
     (!value.trim().is_empty()).then_some(value)
 }
 
-fn optional_nullable_text(value: String) -> Option<Option<String>> {
-    optional_text(value).map(Some)
-}
-
-fn default_value<'a>(value: &'a str, default: &'a str) -> &'a str {
-    if value.trim().is_empty() {
-        default
-    } else {
-        value
-    }
-}
-
 fn identity_lifecycle_status(error: crate::identity_lifecycle::IdentityLifecycleError) -> Status {
     use crate::identity_lifecycle::IdentityLifecycleError;
     match error {
@@ -569,7 +491,6 @@ fn application_status(error: OrganizationApplicationError) -> Status {
         | OrganizationApplicationError::MembershipInactive
         | OrganizationApplicationError::ActionNotAuthorized
         | OrganizationApplicationError::OwnerCannotBeRemoved
-        | OrganizationApplicationError::OwnerRoleRequired
         | OrganizationApplicationError::SystemRoleDeleteForbidden => {
             Status::permission_denied("ORGANIZATION.ACTION_NOT_AUTHORIZED")
         }

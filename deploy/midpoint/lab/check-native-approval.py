@@ -31,8 +31,9 @@ class AssignmentChange(NamedTuple):
     approver: str = GATE
 
 
+SELF_SERVICE = CONSOLE + "9"
 ROLE = AssignmentChange(CONSOLE + "5", CONSOLE + "2", CONSOLE + "3", "RoleType",
-               "marty-lab-academy-visible-member", "marty-lab-academy-visible-role")
+               "marty-lab-academy-visible-member", "marty-compliance-profile-reader")
 
 INVITATION = AssignmentChange(INVITEE, ORG, OTHER, "OrgType", "marty-lab-invitee",
                               "marty-lab-governed-org", operation="add", approver=INVITEE)
@@ -235,6 +236,27 @@ def replace_default(admin, observer):
     print("PASS: native recomputation replaced the default and preserved all direct assignments")
 
 
+def self_service(applicant, member):
+    # The unfiltered catalog query must still exclude other organizations,
+    # including one to which this user has an unrelated membership.
+    status, body = post(applicant, "orgs/search", {"query": {"paging": {"maxSize": 30}}})
+    check(status == 200, f"applicant catalog HTTP {status}")
+    orgs = one_or_many(json.loads(body)["object"].get("object", []))
+    check([org["oid"] for org in orgs] == [ORG] and "name" in orgs[0]
+          and orgs[0].get("requestable") is True, "unexpected request catalog")
+    probe["denied"](applicant, "orgs/" + OTHER)
+    preference = {"objectModification": {"itemDelta": {
+        "modificationType": "replace", "path": "preferredLanguage", "value": "en"
+    }}}
+    probe["denied"](applicant, "users/" + probe["EXCLUSIVE"], preference)
+    status, _ = probe["request"](*applicant, "users/" + member, preference)
+    check(status == 204, f"native profile preference HTTP {status}")
+    profile = probe["get_object"](applicant, "users", member, "user")
+    check(profile.get("preferredLanguage") == "en" and "credentials" not in profile,
+          "native profile preference readback")
+    print("PASS: scoped native organization discovery and self-service profile")
+
+
 def qualify(admin, reviewer, gate, requester, scope, observer):
     install_policy(admin, scope)
     path = f"users/{scope.person}"
@@ -243,7 +265,7 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
     if scope.kind == "RoleType":
         expected_targets.update([probe["ACADEMY"], probe["WORKFORCE"]])
     else:
-        expected_targets.add(CASE_ROLE if scope == INVITATION else APPLICANT)
+        expected_targets.update({CASE_ROLE} if scope == INVITATION else {APPLICANT, SELF_SERVICE})
     if scope.operation == "add":
         expected_targets.remove(scope.target)
     check(set(original) == expected_targets, "unexpected governed member fixture")
