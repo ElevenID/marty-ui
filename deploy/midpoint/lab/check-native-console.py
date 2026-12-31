@@ -210,11 +210,25 @@ def agent_profile(admin, manager, assignment_change):
     original = probe["get_object"](admin, "services", service, "service")
     status, _ = probe["request"](*manager, path, change)
     probe["check"](status == 204, f"scoped agent label and description HTTP {status}")
+    def profile_matches(obj, source):
+        matches = []
+        for delta in change["objectModification"]["itemDelta"]:
+            field, expected = delta["path"], delta["value"]
+            value = obj.get(field)
+            if isinstance(value, dict) and "@value" in value:
+                value = value["@value"]
+            if field == "displayName" and isinstance(value, dict):
+                value = value.get("orig")
+            matches.append(value == expected)
+            if value != expected:
+                raw = obj.get(field)
+                shape = sorted(raw) if isinstance(raw, dict) else type(raw).__name__
+                print(f"Diagnostic: {source} {field} shape={shape} unchanged={raw == original.get(field)}")
+        return all(matches)
+
     current = probe["get_object"](manager, "services", service, "service")
-    name = current.get("displayName")
-    probe["check"]((name.get("orig") if isinstance(name, dict) else name) == "Academy inventory helper"
-                   and current.get("description") == "Reviewed lab service", "agent profile readback")
     updated = probe["get_object"](admin, "services", service, "service")
+    observed = [profile_matches(current, "manager"), profile_matches(updated, "service")]
     for field in ("name", "archetypeRef", "parentOrgRef", "assignment"):
         probe["check"](original[field] == updated[field], "agent binding changed")
     # Read the exact native fields in a fresh GUI session with the editor.
@@ -227,13 +241,18 @@ def agent_profile(admin, manager, assignment_change):
             page.get_by_text("Marty agents", exact=True).first.click()
             stage = "agent service details"
             page.get_by_text(re.compile("marty-lab-academy-agent|Academy inventory helper", re.I)).first.click()
-            stage = "editable native display name"
-            expect(page.locator('input[value="Academy inventory helper"]:visible').first).to_be_editable()
-            stage = "editable native description"
-            expect(page.locator("textarea:visible").filter(has_text="Reviewed lab service").first).to_be_editable()
+            stage = "editable native profile"
+            page.wait_for_function("""values => values.every(value =>
+                Array.from(document.querySelectorAll("input,textarea")).some(el =>
+                    el.value === value && el.offsetWidth && !el.disabled && !el.readOnly))""",
+                arg=["Academy inventory helper", "Reviewed lab service"], timeout=20000)
             print("PASS: native agent profile fields are editable in the service console")
         except Exception:
+            controls = page.locator("input:visible,textarea:visible")
+            editable = controls.evaluate_all("els => els.filter(e => !e.disabled && !e.readOnly).length")
+            print(f"Diagnostic: visible fields={controls.count()} editable={editable}")
             raise SystemExit("FAIL: native console " + stage) from None
+    probe["check"](all(observed), "agent profile readback")
     user = probe["get_object"](admin, "users", manager_id, "user")
     ids = [a["@id"] for a in probe["one_or_many"](user["assignment"]) if a["targetRef"]["oid"] == editor]
     probe["check"](len(ids) == 1, "expected one temporary agent editor grant")
