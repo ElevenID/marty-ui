@@ -49,6 +49,20 @@ def sign_in(page, credentials):
     expect(page.locator(".sidebar-brand").first).to_be_visible(timeout=20000)
 
 
+def request_catalog(credentials):
+    with local_page() as page:
+        stage = "applicant sign-in"
+        try:
+            sign_in(page, credentials)
+            stage = "self-service request catalog"
+            page.goto(ROOT + "self/requestAccess", wait_until="domcontentloaded")
+            expect(page.get_by_text("marty-lab-governed-org", exact=True).first).to_be_visible(timeout=20000)
+            expect(page.get_by_text(re.compile("marty-lab-(academy|workforce)", re.I))).to_have_count(0)
+            print("PASS: applicant sees the governed organization in Request access")
+        except Exception:
+            raise SystemExit("FAIL: native console " + stage) from None
+
+
 def compliance_access(credentials, allowed):
     with local_page() as page:
         stage = "reader sign-in"
@@ -77,9 +91,13 @@ def qualify(credentials, observer, admin):
                                  ("roles", PREFIX + "2", "role"),
                                  ("services", PREFIX + "7", "service")):
         obj = probe["get_object"](credentials, collection, oid, key)
-        probe["check"](set(obj) <= {"oid", "@version", "@type", "@ns", "version",
-                                    "name", "fullName" if key == "user" else "displayName"},
-                       "tenant reader received private lifecycle fields")
+        allowed = {"oid", "@version", "@type", "@ns", "version", "name",
+                   "fullName" if key == "user" else "displayName"}
+        if key == "service":
+            allowed.add("archetypeRef")
+            archetypes = probe["one_or_many"](obj.get("archetypeRef", []))
+            probe["check"]([r["oid"] for r in archetypes] == [PREFIX + "6"], "agent archetype mismatch")
+        probe["check"](set(obj) <= allowed, "tenant reader received private lifecycle fields")
     shared = probe["get_object"](observer, "users", PREFIX + "5", "user")
     refs = probe["one_or_many"]
     for index, org in (("2", probe["ACADEMY"]), ("3", probe["WORKFORCE"])):
@@ -145,9 +163,16 @@ def qualify(credentials, observer, admin):
             stage = "Marty agents menu"
             page.get_by_text("Marty agents", exact=True).first.click()
             stage = "Marty agents list"
-            expect(page.get_by_text(re.compile("marty-lab-academy-agent|Lab Academy Agent", re.I)).first).to_be_visible()
+            expect(page.get_by_text(re.compile("marty-lab-academy-agent|Lab Academy Agent", re.I))
+                   .first).to_be_visible(timeout=20000)
+            stage = "agent list tenant isolation"
             expect(page.get_by_text(re.compile("marty-lab-workforce-agent|Lab Workforce Agent", re.I))).to_have_count(0)
             print("PASS: scoped agent collection and service ownership")
         except Exception:
-            # Avoid publishing form values, screenshots or browser trace artifacts.
+            # Never publish page contents, form values or trace artifacts.
+            if stage == "Marty agents list" and not page.is_closed():
+                print("Agent list diagnostics:",
+                      "service page", "/admin/services" in urlsplit(page.url).path,
+                      "table rows", page.locator("table tbody tr:visible").count(),
+                      "feedback", page.locator(".alert-danger:visible").count())
             raise SystemExit("FAIL: native console " + stage) from None

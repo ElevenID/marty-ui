@@ -27,7 +27,10 @@ function uniqueProfileName(prefix) {
 }
 
 async function bootstrapVendorSession(page) {
-  const organization = { id: 'org-playwright', name: 'Playwright Org' };
+  const organization = {
+    id: 'org-playwright', name: 'Playwright Org',
+    membership: { status: 'active', roles: [{ name: 'vendor' }], has_org_console_access: true },
+  };
 
   await page.addInitScript((orgId) => {
     window.localStorage.setItem('activeOrgId', orgId);

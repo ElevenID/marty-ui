@@ -90,7 +90,7 @@ describe('account readback with the real session providers', () => {
   it('discards the previous account and console before loading a replacement discovered by background readback', async () => {
     const memberships = deferred();
     const replacement = { ...principal, user_id: 'replacement-owner', name: 'Replacement Owner' };
-    const oldOrganization = { id: 'private-old-org', name: 'Old Organization', membership: { roles: [{ name: 'owner' }], has_org_console_access: true } };
+    const oldOrganization = { id: 'private-old-org', name: 'Old Organization', membership: { status: 'active', roles: [{ name: 'owner' }], has_org_console_access: true } };
     let changed = false;
     let replacementOrganizationsStarted = false;
     server.use(
@@ -149,7 +149,7 @@ describe('account readback with the real session providers', () => {
 
   it.each(['roles', 'capabilities', 'impersonation'])('invalidates existing grants before deferred enrichment when same-account %s change', async field => {
     const enrichment = deferred();
-    const organization = { id: 'private-org', name: 'Private Organization', membership: { roles: [{ name: 'owner' }], has_org_console_access: true } };
+    const organization = { id: 'private-org', name: 'Private Organization', membership: { status: 'active', roles: [{ name: 'owner' }], has_org_console_access: true } };
     const previous = { ...principal, roles: ['owner'], capabilities: { 'org:manage': true }, impersonation: null };
     const replacement = {
       ...previous,
@@ -189,8 +189,8 @@ describe('account readback with the real session providers', () => {
 
   it.each(['changed role', 'removed membership'])('uses one strict identity refresh when readback confirms %s', async change => {
     const strictRead = deferred();
-    const organization = { id: 'private-org', name: 'Private Organization', membership: { roles: [{ name: 'owner' }], has_org_console_access: true } };
-    const replacementOrganization = { ...organization, membership: { roles: [{ name: 'viewer' }], has_org_console_access: true } };
+    const organization = { id: 'private-org', name: 'Private Organization', membership: { status: 'active', roles: [{ name: 'owner' }], has_org_console_access: true } };
+    const replacementOrganization = { ...organization, membership: { status: 'active', roles: [{ name: 'viewer' }], has_org_console_access: true } };
     let changed = false;
     let reads = 0;
     server.use(
@@ -228,7 +228,7 @@ describe('account readback with the real session providers', () => {
     { status: 403, claimed: true },
   ])('withholds old membership grants when organization enrichment is denied with $status (raw claim fallback: $claimed)', async ({ status, claimed }) => {
     const strictRead = deferred();
-    const organization = { id: 'private-org', name: 'Private Organization', display_name: 'Private Organization', membership: { roles: [{ name: 'owner' }], has_org_console_access: true } };
+    const organization = { id: 'private-org', name: 'Private Organization', display_name: 'Private Organization', membership: { status: 'active', roles: [{ name: 'owner' }], has_org_console_access: true } };
     const currentPrincipal = claimed ? { ...principal, organizations: [organization] } : principal;
     let changed = false;
     let reads = 0;
@@ -275,7 +275,7 @@ describe('account readback with the real session providers', () => {
 
   it.each([401, 403])('ignores a late organization %s after a replacement account wins', async status => {
     const oldEnrichment = deferred();
-    const organization = { id: 'private-old-org', name: 'Old Organization', membership: { roles: [{ name: 'owner' }], has_org_console_access: true } };
+    const organization = { id: 'private-old-org', name: 'Old Organization', membership: { status: 'active', roles: [{ name: 'owner' }], has_org_console_access: true } };
     const replacement = { ...principal, user_id: 'replacement-owner', name: 'Replacement Owner' };
     let changed = false;
     let replaced = false;

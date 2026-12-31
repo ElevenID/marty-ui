@@ -241,7 +241,8 @@ def self_service(applicant, member):
     status, body = post(applicant, "orgs/search", {"query": {"paging": {"maxSize": 30}}})
     check(status == 200, f"applicant catalog HTTP {status}")
     orgs = one_or_many(json.loads(body)["object"].get("object", []))
-    check([org["oid"] for org in orgs] == [ORG] and "name" in orgs[0], "unexpected request catalog")
+    check([org["oid"] for org in orgs] == [ORG] and "name" in orgs[0]
+          and orgs[0].get("requestable") is True, "unexpected request catalog")
     probe["denied"](applicant, "orgs/" + OTHER)
     preference = {"objectModification": {"itemDelta": {
         "modificationType": "replace", "path": "preferredLanguage", "value": "en"

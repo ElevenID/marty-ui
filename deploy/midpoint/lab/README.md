@@ -88,7 +88,10 @@ execution privileges to a deployed account.
   The runner separately grants the test request permission and a Workforce
   membership for the original cross-tenant case.
 - The applicant can discover only the governed organization and update
-  their own language preference. They request membership there.
+  their own language preference. The native Request access wizard defaults
+  to organizations, the current person and the ordinary membership relation.
+  The lab checks the catalog after revocation and exercises decisions via
+  native REST.
   Its single first-order inducement gives ordinary members
   a default role. A separate requester submits the removal. The observer
   checks the default becomes effective on admission and disappears on

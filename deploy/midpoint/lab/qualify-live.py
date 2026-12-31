@@ -91,3 +91,4 @@ if __name__ == "__main__":
     for scope in (native["ROLE"], native["ROLE_GRANT"]):
         native["qualify"](ADMIN, REVIEWER, gate, requester, scope, OBSERVER)
         browser["compliance_access"](reader, scope.operation == "add")
+    browser["request_catalog"](applicant)

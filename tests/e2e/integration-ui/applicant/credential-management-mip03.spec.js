@@ -24,7 +24,8 @@ async function installReviewerMocks(page) {
     name: 'Marty Identity Platform',
     display_name: 'Marty Identity Platform',
     membership: {
-      roles: ['reviewer'],
+      status: 'active',
+      roles: [{ name: 'reviewer' }],
       permissions: ['application:review', 'application:approve', 'application:reject', 'issuance:initiate'],
     },
   };

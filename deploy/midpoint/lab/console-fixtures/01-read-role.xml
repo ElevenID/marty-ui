@@ -42,6 +42,7 @@
         <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>
         <object>
             <type>c:ServiceType</type>
+            <archetypeRef oid="b5d89432-0ac7-45a5-9977-1d761ccf1006"/>
             <orgRelation>
                 <subjectRelation>org:manager</subjectRelation>
                 <scope>directDescendants</scope>
@@ -49,6 +50,7 @@
         </object>
         <item>name</item>
         <item>displayName</item>
+        <item>archetypeRef</item>
     </authorization>
     <authorization>
         <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>

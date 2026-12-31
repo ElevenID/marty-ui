@@ -51,5 +51,26 @@
       <filter><q:equal><q:path>name</q:path><q:value>marty-lab-governed-org</q:value></q:equal></filter>
     </object>
     <item>name</item>
+    <item>requestable</item>
   </authorization>
+  <adminGuiConfiguration>
+    <accessRequest>
+      <targetSelection>
+        <allowRequestForMyself>true</allowRequestForMyself>
+        <allowRequestForOthers>false</allowRequestForOthers>
+      </targetSelection>
+      <relationSelection>
+        <defaultRelation>org:default</defaultRelation>
+        <allowOtherRelations>false</allowOtherRelations>
+      </relationSelection>
+      <roleCatalog>
+        <showRolesOfTeammate>false</showRolesOfTeammate>
+        <collection>
+          <identifier>allOrgs</identifier>
+          <default>true</default>
+          <collectionIdentifier>allOrgs</collectionIdentifier>
+        </collection>
+      </roleCatalog>
+    </accessRequest>
+  </adminGuiConfiguration>
 </role>
