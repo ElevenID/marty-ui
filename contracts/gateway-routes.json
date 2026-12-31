@@ -21,7 +21,7 @@
       "MIPVersionMiddleware"
     ]
   },
-  "route_count": 379,
+  "route_count": 375,
   "routes": [
     {
       "include_in_schema": true,
@@ -1363,31 +1363,7 @@
     },
     {
       "include_in_schema": true,
-      "method": "DELETE",
-      "path": "/v1/organizations/{org_id}/scim/v2/{scim_path:path}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
       "method": "GET",
-      "path": "/v1/organizations/{org_id}/scim/v2/{scim_path:path}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "PATCH",
-      "path": "/v1/organizations/{org_id}/scim/v2/{scim_path:path}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "POST",
-      "path": "/v1/organizations/{org_id}/scim/v2/{scim_path:path}",
-      "status_code": 200
-    },
-    {
-      "include_in_schema": true,
-      "method": "PUT",
       "path": "/v1/organizations/{org_id}/scim/v2/{scim_path:path}",
       "status_code": 200
     },

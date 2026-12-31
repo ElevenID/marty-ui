@@ -1276,7 +1276,6 @@ pub(crate) fn application_error(error: OrganizationApplicationError) -> Organiza
         | OrganizationApplicationError::MembershipInactive
         | OrganizationApplicationError::ActionNotAuthorized
         | OrganizationApplicationError::OwnerCannotBeRemoved
-        | OrganizationApplicationError::OwnerRoleRequired
         | OrganizationApplicationError::SystemRoleDeleteForbidden => {
             forbidden("ORGANIZATION.ACTION_NOT_AUTHORIZED")
         }

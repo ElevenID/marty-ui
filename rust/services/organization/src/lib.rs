@@ -62,10 +62,9 @@ pub use api_keys::{
 };
 pub use application::{
     plan_organization_creation, plan_organization_update, ApplicationWarning,
-    ApplicationWarningCode, CreateOrganizationCommand, CreateScimMemberCommand, MutationResult,
-    OrganizationApplication, OrganizationApplicationError, OrganizationCreationPlan,
-    RemoveMemberCommand, UpdateOrganizationCommand, UpdateOrganizationPatch,
-    UpdateScimMemberCommand,
+    ApplicationWarningCode, CreateOrganizationCommand, MutationResult, OrganizationApplication,
+    OrganizationApplicationError, OrganizationCreationPlan, RemoveMemberCommand,
+    UpdateOrganizationCommand, UpdateOrganizationPatch,
 };
 pub use audit::{
     normalize_audit_query, normalize_pagination, start_from_time_range, AuditEventPage,
@@ -102,10 +101,7 @@ pub use preferences::{
     apply_console_preference_patch, UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch,
 };
 pub use rbac_http::*;
-pub use roles::{
-    resolve_replacement_role, CreateRoleCommand, CreateScimGroupCommand, DeleteRoleCommand,
-    UpdateScimGroupCommand,
-};
+pub use roles::{resolve_replacement_role, CreateRoleCommand, DeleteRoleCommand};
 pub use runtime::*;
 pub use scim_http::*;
 pub use startup::*;

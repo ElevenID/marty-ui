@@ -687,22 +687,6 @@ impl PostgresOrganizationStore {
         hydrate_roles_in_transaction(transaction, rows).await
     }
 
-    pub async fn default_roles_for_organization_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-    ) -> Result<Vec<Role>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT * FROM organization_service.roles
-             WHERE organization_id=$1 AND is_default_for_new_members=true
-             ORDER BY is_system DESC,name",
-        )
-        .bind(organization_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-        hydrate_roles_in_transaction(transaction, rows).await
-    }
-
     pub async fn role_by_name_for_update_in_transaction(
         &self,
         transaction: &mut Transaction<'_, Postgres>,

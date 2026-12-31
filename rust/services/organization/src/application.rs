@@ -19,7 +19,7 @@ use crate::catalog::{
 };
 use crate::domain::{
     DomainError, JoinMechanism, Member, MemberStatus, Organization, OrganizationCreate,
-    OrganizationType, Permission, Role,
+    OrganizationType, Permission,
 };
 use crate::events::{OrganizationEvent, OrganizationEventError, OrganizationEventKind};
 use crate::midpoint_mapping::MidpointBindings;
@@ -88,27 +88,6 @@ pub struct RemoveMemberCommand {
     pub organization_id: Uuid,
     pub member_id: Uuid,
     pub removed_by: String,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CreateScimMemberCommand {
-    pub organization_id: Uuid,
-    pub user_id: String,
-    pub email: String,
-    pub active: bool,
-    pub role_ids: Option<Vec<Uuid>>,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UpdateScimMemberCommand {
-    pub organization_id: Uuid,
-    pub member_id: Uuid,
-    pub user_id: String,
-    pub email: String,
-    pub active: bool,
-    pub role_ids: Option<Vec<Uuid>>,
     pub now: OffsetDateTime,
 }
 
@@ -187,12 +166,6 @@ pub enum OrganizationApplicationError {
     MembershipInactive,
     #[error("ORGANIZATION.ACTION_NOT_AUTHORIZED")]
     ActionNotAuthorized,
-    #[error("ORGANIZATION.APPLICATION_MEMBER_CONFLICT: {0}")]
-    MemberConflict(String),
-    #[error("ORGANIZATION.APPLICATION_DEFAULT_ROLE_MISSING")]
-    DefaultRoleMissing,
-    #[error("ORGANIZATION.APPLICATION_OWNER_ROLE_REQUIRED")]
-    OwnerRoleRequired,
     #[error("ORGANIZATION.APPLICATION_OWNER_CANNOT_BE_REMOVED")]
     OwnerCannotBeRemoved,
     #[error("ORGANIZATION.APPLICATION_API_KEY_NOT_FOUND: {0}")]
@@ -532,180 +505,6 @@ impl OrganizationApplication {
         }
     }
 
-    pub async fn create_scim_member(
-        &self,
-        command: CreateScimMemberCommand,
-    ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_non_empty(&command.user_id, "user_id is required")?;
-        require_non_empty(&command.email, "email is required")?;
-        let mut transaction = self.store.begin_transaction().await?;
-        self.store
-            .organization_by_id_for_update_in_transaction(&mut transaction, command.organization_id)
-            .await?
-            .ok_or(OrganizationApplicationError::NotFound(
-                command.organization_id,
-            ))?;
-        if self
-            .store
-            .member_by_email_and_organization_for_update_in_transaction(
-                &mut transaction,
-                &command.email,
-                command.organization_id,
-            )
-            .await?
-            .is_some()
-        {
-            return Err(OrganizationApplicationError::MemberConflict(
-                "userName already exists in this organization".into(),
-            ));
-        }
-        let roles = self
-            .scim_roles_in_transaction(
-                &mut transaction,
-                command.organization_id,
-                command.active,
-                command.role_ids.as_deref(),
-            )
-            .await?;
-        let mut member = Member::create(
-            command.organization_id,
-            command.user_id,
-            Some(command.email),
-            if command.active {
-                MemberStatus::Active
-            } else {
-                MemberStatus::Deactivated
-            },
-            command.now,
-        );
-        member.roles = roles;
-        self.save_member_with_roles(&mut transaction, &member)
-            .await?;
-        let event = member_added_event(&member, command.now)?;
-        let warnings = self
-            .commit_member_event(transaction, &member, &event)
-            .await?;
-        Ok(MutationResult {
-            value: member,
-            warnings,
-        })
-    }
-
-    pub async fn update_scim_member(
-        &self,
-        command: UpdateScimMemberCommand,
-    ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_non_empty(&command.email, "email is required")?;
-        let mut transaction = self.store.begin_transaction().await?;
-        let mut member = self
-            .scoped_member_for_update(&mut transaction, command.organization_id, command.member_id)
-            .await?;
-        let organization = self
-            .store
-            .organization_by_id_for_update_in_transaction(&mut transaction, command.organization_id)
-            .await?
-            .ok_or(OrganizationApplicationError::NotFound(
-                command.organization_id,
-            ))?;
-        if self
-            .store
-            .member_by_email_and_organization_for_update_in_transaction(
-                &mut transaction,
-                &command.email,
-                command.organization_id,
-            )
-            .await?
-            .is_some_and(|existing| existing.id != member.id)
-        {
-            return Err(OrganizationApplicationError::MemberConflict(
-                "userName already exists in this organization".into(),
-            ));
-        }
-        if member.user_id == organization.owner_id
-            && (!command.active || command.user_id != member.user_id)
-        {
-            return Err(OrganizationApplicationError::OwnerCannotBeRemoved);
-        }
-        let was_active = member.status == MemberStatus::Active;
-        let old_user_id = member.user_id.clone();
-        let roles = self
-            .scim_roles_in_transaction(
-                &mut transaction,
-                command.organization_id,
-                command.active,
-                command.role_ids.as_deref(),
-            )
-            .await?;
-        validate_owner_roles(&organization, &member.user_id, &roles)?;
-        member.user_id = command.user_id;
-        member.email = Some(command.email);
-        member.status = if command.active {
-            MemberStatus::Active
-        } else {
-            MemberStatus::Deactivated
-        };
-        member.roles = roles;
-        member.updated_at = command.now;
-        self.store
-            .save_member_in_transaction(&mut transaction, &member)
-            .await?;
-        self.store
-            .set_member_roles_in_transaction(
-                &mut transaction,
-                member.id,
-                &member.roles.iter().map(|role| role.id).collect::<Vec<_>>(),
-            )
-            .await?;
-        let transition_event = match (was_active, command.active) {
-            (true, false) => Some(member_removed_event(&member, command.now)?),
-            (false, true) => Some(member_added_event(&member, command.now)?),
-            _ => None,
-        };
-        if let Some(event) = transition_event {
-            self.persist_event_in_transaction(&mut transaction, &event)
-                .await?;
-        }
-        transaction.commit().await.map_err(RepositoryError::from)?;
-        let mut warnings = self
-            .invalidate_member_after_commit(&old_user_id, member.organization_id)
-            .await;
-        if member.user_id != old_user_id {
-            warnings.extend(
-                self.invalidate_member_after_commit(&member.user_id, member.organization_id)
-                    .await,
-            );
-        }
-        Ok(MutationResult {
-            value: member,
-            warnings,
-        })
-    }
-
-    async fn scim_roles_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-        active: bool,
-        role_ids: Option<&[Uuid]>,
-    ) -> Result<Vec<Role>, OrganizationApplicationError> {
-        if !active {
-            return Ok(Vec::new());
-        }
-        match role_ids {
-            Some([]) => Ok(Vec::new()),
-            Some(role_ids) => {
-                self.validated_roles_in_transaction(transaction, organization_id, role_ids)
-                    .await
-            }
-            None => {
-                self.default_roles_in_transaction(transaction, organization_id)
-                    .await
-            }
-        }
-    }
-
     pub async fn get_membership(
         &self,
         user_id: &str,
@@ -808,52 +607,6 @@ impl OrganizationApplication {
         Ok(self
             .invalidate_member_after_commit(&member.user_id, member.organization_id)
             .await)
-    }
-
-    async fn validated_roles_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-        role_ids: &[Uuid],
-    ) -> Result<Vec<Role>, OrganizationApplicationError> {
-        let unique_role_ids = deduplicate_ids(role_ids);
-        if unique_role_ids.is_empty() {
-            return Err(OrganizationApplicationError::InvalidCommand(
-                "a member must have at least one role",
-            ));
-        }
-        let roles = self
-            .store
-            .roles_by_ids_for_organization_in_transaction(
-                transaction,
-                organization_id,
-                &unique_role_ids,
-            )
-            .await?;
-        let found = role_id_set(&roles);
-        if let Some(missing) = unique_role_ids
-            .into_iter()
-            .find(|role_id| !found.contains(role_id))
-        {
-            return Err(OrganizationApplicationError::RoleNotFound(missing));
-        }
-        Ok(roles)
-    }
-
-    async fn default_roles_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-    ) -> Result<Vec<Role>, OrganizationApplicationError> {
-        let roles = self
-            .store
-            .default_roles_for_organization_in_transaction(transaction, organization_id)
-            .await?;
-        if roles.is_empty() {
-            Err(OrganizationApplicationError::DefaultRoleMissing)
-        } else {
-            Ok(roles)
-        }
     }
 
     pub(crate) async fn invalidate_member_after_commit(
@@ -1031,34 +784,6 @@ fn cache_warning(error: OrganizationCacheError) -> ApplicationWarning {
     ApplicationWarning {
         code: ApplicationWarningCode::PlanCacheSynchronizationFailed,
         message: error.to_string(),
-    }
-}
-
-fn deduplicate_ids(role_ids: &[Uuid]) -> Vec<Uuid> {
-    let mut seen = BTreeSet::new();
-    role_ids
-        .iter()
-        .copied()
-        .filter(|role_id| seen.insert(*role_id))
-        .collect()
-}
-
-fn role_id_set(roles: &[Role]) -> BTreeSet<Uuid> {
-    roles.iter().map(|role| role.id).collect()
-}
-
-fn validate_owner_roles(
-    organization: &Organization,
-    user_id: &str,
-    roles: &[Role],
-) -> Result<(), OrganizationApplicationError> {
-    if !organization.owner_id.is_empty()
-        && organization.owner_id == user_id
-        && !roles.iter().any(|role| role.name == "owner")
-    {
-        Err(OrganizationApplicationError::OwnerRoleRequired)
-    } else {
-        Ok(())
     }
 }
 

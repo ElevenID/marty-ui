@@ -33,172 +33,13 @@ pub struct DeleteRoleCommand {
     pub now: OffsetDateTime,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CreateScimGroupCommand {
-    pub organization_id: Uuid,
-    pub name: String,
-    pub display_name: String,
-    pub description: Option<String>,
-    pub permission_ids: Vec<Uuid>,
-    pub member_ids: Vec<Uuid>,
-    pub created_by: String,
-    pub now: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UpdateScimGroupCommand {
-    pub organization_id: Uuid,
-    pub role_id: Uuid,
-    pub display_name: String,
-    pub description: Option<String>,
-    pub permission_ids: Vec<Uuid>,
-    pub member_ids: Vec<Uuid>,
-    pub updated_by: String,
-    pub now: OffsetDateTime,
-}
-
 impl OrganizationApplication {
-    pub async fn create_scim_group(
-        &self,
-        command: CreateScimGroupCommand,
-    ) -> Result<MutationResult<(Role, Vec<Member>)>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_text(&command.name, "role name is required")?;
-        require_text(&command.display_name, "display_name is required")?;
-        self.create_role_with_members(
-            CreateRoleCommand {
-                organization_id: command.organization_id,
-                name: command.name,
-                created_by: command.created_by,
-                display_name: Some(command.display_name),
-                description: command.description,
-                permission_ids: command.permission_ids,
-                is_default_for_new_members: false,
-                now: command.now,
-            },
-            &command.member_ids,
-        )
-        .await
-    }
-
-    pub async fn update_scim_group(
-        &self,
-        command: UpdateScimGroupCommand,
-    ) -> Result<MutationResult<(Role, Vec<Member>)>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_text(&command.display_name, "display_name is required")?;
-        require_text(&command.updated_by, "updated_by is required")?;
-        let mut transaction = self.store.begin_transaction().await?;
-        let mut role = self
-            .store
-            .role_by_id_for_update_in_transaction(&mut transaction, command.role_id)
-            .await?
-            .filter(|role| role.organization_id == command.organization_id)
-            .ok_or(OrganizationApplicationError::RoleNotFound(command.role_id))?;
-        if role.is_system {
-            return Err(OrganizationApplicationError::SystemRoleDeleteForbidden);
-        }
-        let permissions = self
-            .permissions_in_transaction(&mut transaction, &command.permission_ids)
-            .await?;
-        let desired_members = self
-            .scim_members_in_transaction(
-                &mut transaction,
-                command.organization_id,
-                &command.member_ids,
-            )
-            .await?;
-        let existing_ids = self
-            .store
-            .member_ids_with_role_in_transaction(&mut transaction, role.id)
-            .await?
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        let desired_ids = desired_members
-            .iter()
-            .map(|member| member.id)
-            .collect::<BTreeSet<_>>();
-        role.display_name = Some(command.display_name);
-        role.description = command.description;
-        role.permissions = permissions;
-        role.updated_at = command.now;
-        self.store
-            .save_role_in_transaction(&mut transaction, &role)
-            .await?;
-        for member_id in desired_ids.difference(&existing_ids) {
-            self.store
-                .add_member_role_in_transaction(&mut transaction, *member_id, role.id)
-                .await?;
-        }
-        for member_id in existing_ids.difference(&desired_ids) {
-            self.store
-                .remove_member_role_in_transaction(&mut transaction, *member_id, role.id)
-                .await?;
-        }
-        let event = role_event(
-            OrganizationEventKind::RoleUpdated,
-            &role,
-            "updated_by",
-            &command.updated_by,
-            command.now,
-        )?;
-        self.persist_event_in_transaction(&mut transaction, &event)
-            .await?;
-        let mut affected = desired_members.clone();
-        for member_id in existing_ids.difference(&desired_ids) {
-            if let Some(member) = self
-                .store
-                .member_by_id_for_update_in_transaction(&mut transaction, *member_id)
-                .await?
-            {
-                affected.push(member);
-            }
-        }
-        transaction.commit().await.map_err(RepositoryError::from)?;
-        let warnings = self.invalidate_members_after_commit(&affected).await;
-        Ok(MutationResult {
-            value: (role, desired_members),
-            warnings,
-        })
-    }
-
-    async fn scim_members_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-        member_ids: &[Uuid],
-    ) -> Result<Vec<Member>, OrganizationApplicationError> {
-        let mut members = Vec::new();
-        for member_id in deduplicate_ids(member_ids) {
-            let member = self
-                .store
-                .member_by_id_for_update_in_transaction(transaction, member_id)
-                .await?
-                .filter(|member| member.organization_id == organization_id)
-                .ok_or(OrganizationApplicationError::MemberNotFound(member_id))?;
-            members.push(member);
-        }
-        Ok(members)
-    }
-
     pub async fn create_role(
         &self,
         command: CreateRoleCommand,
     ) -> Result<MutationResult<Role>, OrganizationApplicationError> {
         self.require_local_directory(command.organization_id)?;
         require_text(&command.name, "role name is required")?;
-        let result = self.create_role_with_members(command, &[]).await?;
-        Ok(MutationResult {
-            value: result.value.0,
-            warnings: result.warnings,
-        })
-    }
-
-    async fn create_role_with_members(
-        &self,
-        command: CreateRoleCommand,
-        member_ids: &[Uuid],
-    ) -> Result<MutationResult<(Role, Vec<Member>)>, OrganizationApplicationError> {
         require_text(&command.created_by, "created_by is required")?;
         let mut transaction = self.store.begin_transaction().await?;
         self.store
@@ -221,9 +62,6 @@ impl OrganizationApplication {
         }
         let permissions = self
             .permissions_in_transaction(&mut transaction, &command.permission_ids)
-            .await?;
-        let members = self
-            .scim_members_in_transaction(&mut transaction, command.organization_id, member_ids)
             .await?;
         if command.is_default_for_new_members {
             self.clear_default_roles_in_transaction(
@@ -249,11 +87,6 @@ impl OrganizationApplication {
         self.store
             .save_role_in_transaction(&mut transaction, &role)
             .await?;
-        for member in &members {
-            self.store
-                .add_member_role_in_transaction(&mut transaction, member.id, role.id)
-                .await?;
-        }
         let event = role_event(
             OrganizationEventKind::RoleCreated,
             &role,
@@ -264,10 +97,9 @@ impl OrganizationApplication {
         self.persist_event_in_transaction(&mut transaction, &event)
             .await?;
         transaction.commit().await.map_err(RepositoryError::from)?;
-        let warnings = self.invalidate_members_after_commit(&members).await;
         Ok(MutationResult {
-            value: (role, members),
-            warnings,
+            value: role,
+            warnings: Vec::new(),
         })
     }
 

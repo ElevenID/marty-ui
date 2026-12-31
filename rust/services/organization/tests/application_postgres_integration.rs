@@ -3,12 +3,11 @@ use std::sync::Arc;
 use marty_organization::postgres::PostgresOrganizationStore;
 use marty_organization::{
     ApiKeyScopeType, AuditQueryInput, CedarPolicyDocument, CreateApiKeyCommand,
-    CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand, CreateScimMemberCommand,
-    DeleteRoleCommand, JoinMechanism, OrganizationApplication, OrganizationApplicationError,
-    OrganizationCache, OrganizationType, PolicySetStatus, PolicySetType, RemoveMemberCommand,
-    RevokeApiKeyCommand, UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch,
-    UpdateOrganizationCommand, UpdateOrganizationPatch, UpdatePolicySetCommand,
-    UpdatePolicySetPatch, UpdateScimMemberCommand, ViewMode,
+    CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand, DeleteRoleCommand,
+    JoinMechanism, OrganizationApplication, OrganizationApplicationError, OrganizationCache,
+    OrganizationType, PolicySetStatus, PolicySetType, RemoveMemberCommand, RevokeApiKeyCommand,
+    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdateOrganizationCommand,
+    UpdateOrganizationPatch, UpdatePolicySetCommand, UpdatePolicySetPatch, ViewMode,
 };
 use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator};
@@ -171,35 +170,19 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .expect("reviewer role")
         .clone();
 
-    let owner_role_error = application
-        .update_scim_member(UpdateScimMemberCommand {
+    let owner_error = application
+        .remove_member(RemoveMemberCommand {
+            organization_id,
             member_id: owner.id,
-            organization_id,
-            user_id: owner.user_id.clone(),
-            email: "owner@example.com".into(),
-            role_ids: Some(vec![applicant_role.id]),
-            active: true,
+            removed_by: owner.user_id.clone(),
             now: OffsetDateTime::now_utc(),
         })
         .await
-        .expect_err("owner role removal must fail closed");
+        .expect_err("primary owner must remain active");
     assert!(matches!(
-        owner_role_error,
-        OrganizationApplicationError::OwnerRoleRequired
+        owner_error,
+        OrganizationApplicationError::OwnerCannotBeRemoved
     ));
-
-    let provisioned = application
-        .create_scim_member(CreateScimMemberCommand {
-            organization_id,
-            user_id: "provisioned-user".into(),
-            email: "provisioned@example.com".into(),
-            active: true,
-            role_ids: Some(vec![reviewer_role.id]),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("SCIM provisioning must commit");
-    assert!(provisioned.value.has_role(&["reviewer"]));
 
     let created_key = application
         .create_api_key(CreateApiKeyCommand {
@@ -518,7 +501,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .expect("cross-tenant audit detail lookup must pass")
         .is_none());
 
-    // Two organization events, three membership events, two API key events
+    // Two organization events, two membership events, two API key events
     // and two role events. Each operation must persist both records.
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -528,7 +511,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .fetch_one(&pool)
         .await
         .expect("final audit count must pass"),
-        9
+        8
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -539,7 +522,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .fetch_one(&pool)
         .await
         .expect("final outbox count must pass"),
-        9
+        8
     );
 
     application

@@ -38,26 +38,16 @@
     "GET /v1/organizations/{organization_id}/roles",
     "GET /v1/organizations/{organization_id}/roles/{role_id}",
     "GET /v1/organizations/{organization_id}/scim/v2/Groups",
-    "POST /v1/organizations/{organization_id}/scim/v2/Groups",
-    "DELETE /v1/organizations/{organization_id}/scim/v2/Groups/{role_id}",
     "GET /v1/organizations/{organization_id}/scim/v2/Groups/{role_id}",
-    "PATCH /v1/organizations/{organization_id}/scim/v2/Groups/{role_id}",
-    "PUT /v1/organizations/{organization_id}/scim/v2/Groups/{role_id}",
     "GET /v1/organizations/{organization_id}/scim/v2/ResourceTypes",
     "GET /v1/organizations/{organization_id}/scim/v2/Schemas",
     "GET /v1/organizations/{organization_id}/scim/v2/ServiceProviderConfig",
     "GET /v1/organizations/{organization_id}/scim/v2/Users",
-    "POST /v1/organizations/{organization_id}/scim/v2/Users",
-    "DELETE /v1/organizations/{organization_id}/scim/v2/Users/{member_id}",
-    "GET /v1/organizations/{organization_id}/scim/v2/Users/{member_id}",
-    "PATCH /v1/organizations/{organization_id}/scim/v2/Users/{member_id}",
-    "PUT /v1/organizations/{organization_id}/scim/v2/Users/{member_id}"
+    "GET /v1/organizations/{organization_id}/scim/v2/Users/{member_id}"
   ],
   "grpc_service": "marty.ui.organization.v1.OrganizationService",
   "grpc_methods": [
     "GetOrganization",
-    "CreateOrganization",
-    "UpdateOrganization",
     "ListOrganizations",
     "GetMember",
     "ResolveExternalOidcPrincipal",
@@ -68,8 +58,6 @@
     "HealthCheck"
   ],
   "legacy_python_grpc_gap": [
-    "CreateOrganization",
-    "UpdateOrganization",
     "ListOrganizations"
   ],
   "required_domain_events": [

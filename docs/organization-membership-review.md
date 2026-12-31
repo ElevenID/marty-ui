@@ -17,6 +17,9 @@ Historical pending and invited rows are inactive. Reissue any outstanding
 invitations through midPoint. Migration 0018 permanently invalidates old
 join codes. It does not convert pending rows to grants or erase audit history.
 
-Unenrolled development tenants can still use authorized SCIM provisioning.
-For enrolled tenants SCIM is read-only. There is no local join, invitation
-redemption or membership approval API in either mode.
+SCIM is read-only for every tenant. Stop clients that provision Users or
+Groups through the Gateway before upgrading. Move those assignments to
+midPoint and enroll their tenants. Existing local memberships stay in place.
+Readers need the same tenant's `team:view` or `role:view` permission for the
+corresponding resource. There is no local join, invitation redemption or
+membership approval API.

@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 
 use crate::issuance_native;
 
-pub const EXPECTED_ROUTE_COUNT: usize = 379;
+pub const EXPECTED_ROUTE_COUNT: usize = 375;
 const MDOC_CERTIFICATE_PATHS: [&str; 2] = [
     "/v1/signing-keys/issuer-identities/mdoc-iaca-self-signed-certificate",
     "/v1/signing-keys/issuer-identities/mdoc-dsc-certificate",
@@ -1517,6 +1517,14 @@ mod tests {
             .upstream_service,
             "organizations"
         );
+        for method in [
+            HttpMethod::Post,
+            HttpMethod::Put,
+            HttpMethod::Patch,
+            HttpMethod::Delete,
+        ] {
+            assert!(route_for(&table, method, "/v1/organizations/org-1/scim/v2/Users").is_err());
+        }
     }
 
     #[test]

@@ -190,17 +190,6 @@ fn scim_helpers_match_shared_vectors() {
             scim::parse_user_filter(filter.as_str().expect("filter must be a string")).is_err()
         );
     }
-    for case in fixture["scim"]["role_slugs"]
-        .as_array()
-        .expect("role slugs must be an array")
-    {
-        assert_eq!(
-            scim::slugify_role_name(case["input"].as_str().expect("input must be a string")),
-            case["expected"]
-                .as_str()
-                .expect("expected slug must be a string")
-        );
-    }
 }
 
 #[test]
@@ -217,7 +206,7 @@ fn frozen_surface_is_unique_and_complete() {
         .iter()
         .map(|route| route.as_str().expect("route must be a string"))
         .collect();
-    assert_eq!(routes.len(), 50);
+    assert_eq!(routes.len(), 42);
     assert_eq!(unique_routes.len(), routes.len());
     assert!(unique_routes.contains("GET /v1/organizations/{org_id}/defaults"));
     assert!(unique_routes.contains("PATCH /v1/organizations/{org_id}/defaults"));
@@ -227,7 +216,7 @@ fn frozen_surface_is_unique_and_complete() {
             .as_array()
             .expect("gRPC methods must be an array")
             .len(),
-        11
+        9
     );
     let grpc_methods = fixture["grpc_methods"]
         .as_array()
@@ -241,6 +230,6 @@ fn frozen_surface_is_unique_and_complete() {
             .as_array()
             .expect("legacy gap must be an array")
             .len(),
-        3
+        1
     );
 }

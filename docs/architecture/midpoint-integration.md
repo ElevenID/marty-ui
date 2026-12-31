@@ -2,7 +2,7 @@
 
 Use the stock midPoint 4.11.2 console for organization and identity governance.
 The [team and role cutover](https://github.com/ElevenID/marty-ui/pull/2444)
-is complete. The [next cutover](https://github.com/ElevenID/marty-ui/pull/2450)
+is complete. The [onboarding cutover](https://github.com/ElevenID/marty-ui/pull/2450)
 retires local onboarding, invitation codes and profile editing. Directory
 enrollment remains limited to disposable development and test installations.
 
@@ -35,8 +35,9 @@ from `GET /v1/organizations/mine` can enter the organization console. An
 old identity snapshot, preference or caller-supplied list cannot restore it.
 
 Administrators create and edit the organization in midPoint. Creating an
-`OrgType` alone does not allocate a Marty tenant. For now provision the
-technical tenant and owner separately, then review its immutable mapping.
+`OrgType` alone does not allocate a Marty tenant. Use the
+[restricted bootstrap](#restricted-tenant-bootstrap) to bind the technical
+tenant and its independently authenticated owner.
 The HTTP creation switch `ORGANIZATION_CREATION_ENABLED` defaults to false.
 Limit explicit enablement to technical provisioning. The setting cannot
 restore the former UI. For enrolled tenants, the Organization application
@@ -131,10 +132,11 @@ before migration 0018. It permanently drops join codes. Reissue outstanding
 invitations in midPoint. Existing inactive members stay inactive and audit
 history remains available. See [membership review](../organization-membership-review.md).
 
-The Organization gRPC service has retired `AddMember`, `UpdateMember` and
-`RemoveMember` and their HTTP annotations. Regenerate clients against the
-current proto. Use midPoint for enrolled tenants and SCIM for provisioning
-outside the pilot. Member lookup, permissions and sign-in identity review
+The Organization gRPC service has retired `CreateOrganization`,
+`UpdateOrganization`, `AddMember`, `UpdateMember` and `RemoveMember` and
+their HTTP annotations. Regenerate clients against the current proto.
+The separate Gateway HTTP API still supports restricted technical creation
+and Marty settings. Member lookup, permissions and sign-in identity review
 remain available. Auth resolves an existing linked membership. It cannot
 assign admin access from an email supplied during login.
 
@@ -143,17 +145,48 @@ The disposable passport operator uses a local service principal derived
 from an active API key and a single custom role in the same organization.
 The service blocks these local provisioning calls for enrolled tenants.
 
-For an enrolled organization, configure SCIM clients as readers. Discovery
-reports PATCH as unsupported and marks the user and group attributes as
-read-only. Authorized callers get a SCIM 403 response for POST, PUT, PATCH
-and DELETE. Send changes through native midPoint administration. Unenrolled
-tenants retain the existing write contract.
+Use SCIM only for reads, including for tenants awaiting enrollment. The
+Gateway proxies GET. The service exposes seven discovery and read endpoints.
+Discovery advertises no PATCH support and declares all attributes read-only.
+Both layers require `team:view` for Users and `role:view` for Groups in the
+selected tenant. Stop write clients before upgrade. The Gateway no longer
+routes POST, PUT, PATCH or DELETE for SCIM. Move their assignments to midPoint.
+No existing membership or provider binding is converted by this change.
 
 An enrolled organization's HTTP representation includes `midpoint_managed`
 and all tenants omit join codes. No identity, token or organization ID
 is sent with the link. A native decision
 alone cannot create a Marty login. Only explicitly reviewed memberships
 can receive new local authorization from native decisions.
+
+### Restricted tenant bootstrap
+
+For a new development tenant only, use an isolated installation with traffic
+restricted to the approved owner. The creation switch enables creation for
+signed-in users who can reach the service. It does not identify the owner
+in advance or authorize an administrator to impersonate anyone.
+
+1. Create the organization in midPoint. Check its OID, status, approved
+   administrator and ordinary membership in the intended repository.
+   Verify the owner's Marty principal separately through the managed login.
+2. Temporarily enable `ORGANIZATION_CREATION_ENABLED` for the isolated
+   Organization service. As the reviewed owner, use the existing authenticated
+   Gateway `POST /v1/organizations` with a technical name, display name,
+   `PRIVATE` visibility and `invite` join mechanism. Supply no owner ID.
+   Match the response's `owner_id` to the signed-in principal and verify
+   `membership.is_owner`. On a lost response, inspect `GET /v1/organizations/mine`
+   before retrying. Never correlate accounts by display name or email.
+3. Close the creation window even if the request failed. Stop the service
+   replicas and set the switch back to false. Using the new organization ID
+   and its authorized member readback, review the principal and member UUIDs
+   against the intended midPoint OIDs. Follow directory enrollment below.
+   Stage custom roles before enrollment. A system role cannot be mapped.
+4. Verify `midpoint_managed` and owner access after restart. Exercise an
+   ordinary user's grant, denial in a different tenant and revocation before
+   allowing other users into this test installation. Keep unverified pairs
+   out of the bindings file.
+
+### Directory enrollment
 
 In development or test, one trusted observer can cover multiple explicitly
 selected organizations in the same midPoint repository. The platform
@@ -224,8 +257,7 @@ These reads feed the organization picker, identity review, SCIM membership,
 role counts, HTTP membership checks and gRPC membership and permission
 responses. An unverified active member is excluded from directory results
 and denied membership authorization. Unavailable dependencies return errors.
-Join codes for enrolled organizations validate as unknown and cannot
-enroll members. Other tenants retain their existing membership directory.
+Unenrolled tenants retain their existing membership directory for reads.
 
 Migration 0017 records the selected organization and instance pairs at
 service startup, under the schema migration lock. Each must reference a
@@ -365,7 +397,7 @@ on a new default. Neither path establishes a verified Marty login.
 
 Use [service objects](https://docs.evolveum.com/midpoint/features/current/nhi/)
 for non-human identity inventory. The [reusable governance objects](../../deploy/midpoint/governance/)
-defines a `ServiceType` archetype, an `org:owner` relation, a tenant-scoped
+define a `ServiceType` archetype, an `org:owner` relation, a tenant-scoped
 reader for names, display names and service archetype references and a **Marty agents** collection view.
 The view filters the display. Model authorization independently restricts the
 read to the manager's direct organization. Ownership grants no right to act
@@ -418,12 +450,12 @@ privileged script or new proxy is required by this pilot.
 
 ## Replacement order
 
-1. Connect reviewed organization creation to restricted tenant bootstrap.
-   Qualify the complete native discovery, self-service request and invitation
-   journey with a real managed provider and tenant administrator.
+1. Qualify the restricted bootstrap, native discovery, access request and
+   invitation journey with a real managed provider and tenant administrator.
+   Automate allocation only with reviewed owner proof and idempotent creation.
 2. Move workforce application access and provisioning clients to native
-   assignments, work items and resource connectors. Remove unenrolled SCIM
-   writers and legacy admission metadata after the last client migrates.
+   assignments, work items and resource connectors. Retire the remaining
+   admission metadata once bootstrap and read clients no longer need it.
    Credential applications still require Marty evidence and issuer decisions.
 3. Correlate service records with exact Marty principal IDs and qualify
    owner changes, suspension and deprovisioning. Keep every delegation

@@ -411,7 +411,7 @@
       "api_paths": ["/v1/organizations/{org_id}/scim/v2/{scim_path:path}"],
       "ui_paths": [],
       "schema_refs": [],
-      "limitations": ["The gateway exposes an organization-scoped SCIM proxy; no full SCIM editor is claimed."]
+      "limitations": ["Only organization-scoped discovery and user and group reads are supported. Manage assignments in midPoint."]
     },
     {
       "id": "notification-target",
