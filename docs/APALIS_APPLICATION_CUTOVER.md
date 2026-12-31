@@ -20,13 +20,15 @@ to public/auth/storage (no extension installation). The native 16-test
 suite, 7 MMF unit tests and 5 live adapter/qualification tests passed.
 Platform's two affected crates passed `cargo check --locked`.
 
-The Application full dependency resolution is blocked in the current
-environment by private `ElevenID/ssi-elevenid` Git authentication.
-The isolated public MMF dependency graph resolves after updating the
-AWS SDK constraints: MMF 0.2.0 also carries newer exact AWS pins.
-The Application lockfile is intentionally not fabricated from a partial
-graph. **This draft is not build/merge-ready until the authentic full
-workspace lockfile is regenerated and qualified.**
+The full Application and standalone feature-regression lockfiles were refreshed
+with the repository's existing restricted private-fork credential helper on
+[the lockfile qualification branch](https://github.com/ElevenID/marty-ui/actions/runs/53036960804).
+Both passed offline `cargo metadata --locked` with the exact Apalis core and
+PostgreSQL fork revisions, one MMF revision, no `mmf-workflow`, and unchanged
+private cryptographic fork revisions. The standalone probe mirrors the production
+patch table. The Flow manifest constrains the selected core/backend versions so
+Cargo cannot silently fall back to an unfenced registry version. Full service
+compilation and runtime qualification remain required.
 
 From an authorized Application checkout, preserving the current lockfile
 as the seed, run:
@@ -80,9 +82,8 @@ The workflow-retirement dependency pins include [MMF #170](https://github.com/El
 and [Platform #111](https://github.com/ElevenID/platform/pull/111). Flow no
 longer depends on the custom MMF workflow crate. Its only reference was an
 unused duplicate retry calculation; the active callback retry is unchanged.
-Regenerate both `rust/Cargo.lock` and
-`.github/feature-regression/rust-probe/Cargo.lock` from an authenticated
-checkout; confirm no `mmf-workflow` package remains. Run the Flow behavior
+Both `rust/Cargo.lock` and `.github/feature-regression/rust-probe/Cargo.lock`
+are now resolved with no `mmf-workflow` package. Run the Flow behavior
 contract and PostgreSQL callback integration tests in addition to the Auth
 and Organization gates above.
 
@@ -140,8 +141,8 @@ cargo test --locked -p marty-flow --test migration_behavior
 ```
 The native callback regression verifies a stale claim cannot change Flow,
 rollback when the domain update fails, actual signed HTTP retry and success,
-and expiry scrubbing. The full Application lockfiles/qualification remain
-gated on authenticated dependency resolution. No production cutover performed.
+and expiry scrubbing. The refreshed lockfiles pass exact-source and offline metadata qualification;
+full Application runtime qualification remains outstanding. No production cutover performed.
 
 For genuine multi-step workflows, evaluate the matching claim-fenced
 Apalis core/workflow and PostgreSQL fork branches
