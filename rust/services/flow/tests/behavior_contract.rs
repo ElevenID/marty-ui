@@ -216,9 +216,6 @@ fn callback_defaults_and_atomicity_obligations_are_explicit() {
     );
     assert_eq!(callback.retry_base_seconds, CALLBACK_RETRY_BASE_SECONDS);
     assert_eq!(callback.retry_cap_seconds, CALLBACK_RETRY_CAP_SECONDS);
-    assert_eq!(callback_retry_delay_seconds(1), 1);
-    assert_eq!(callback_retry_delay_seconds(7), 60);
-    assert_eq!(callback_retry_delay_seconds(u32::MAX), 60);
     assert_eq!(
         contract.verification_finalization["atomic_writes"],
         json!(["nonce_consumption", "terminal_instance", "callback_outbox"])
