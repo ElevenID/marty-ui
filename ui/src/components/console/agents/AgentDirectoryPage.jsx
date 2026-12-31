@@ -75,9 +75,7 @@ function Directory({ organizationId, can }) {
       <Typography variant="h4" component="h1">Agent identities</Typography>
       {can('agent-identity', 'create') && <Button variant="contained" disabled={busy || !stateVerified || uncertainMutation} onClick={() => open('register')}>Register identity</Button>}
     </Stack>
-    <MidpointAccess>
-      Edit service display names and descriptions in midPoint. This directory shows registration details and current Marty access.
-    </MidpointAccess>
+    <MidpointAccess purpose="agents" />
     <Alert severity="info">Enabled directory entries still require current authentication and authority checks. Managed entries await enrollment before they can be used.</Alert>
     {(loading || busy) && <CircularProgress size={24} aria-label="Loading agent identities" />}
     {error && !dialog && <Alert severity="error">{agentTrustErrorMessage(error)}</Alert>}

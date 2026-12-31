@@ -1,20 +1,4 @@
 {
-  "membershipReview": {
-    "pending": "Pending",
-    "description": "Review pending memberships and approve access with the roles already assigned.",
-    "signIn": "Sign in to review membership requests.",
-    "selectOrganization": "Select an organization to review membership requests.",
-    "permissionsLoading": "Checking membership permissions",
-    "readDenied": "You do not have permission to view pending memberships for this organization.",
-    "approvalOnly": "You can approve pending memberships here. Rejection is not available.",
-    "viewOnly": "You can view requests, but you do not have permission to approve them.",
-    "applicant": "Applicant",
-    "roles": "Assigned roles",
-    "account": "Account {{id}}",
-    "noRoles": "No roles assigned",
-    "approvalFailed": "Failed to approve membership request.",
-    "loadFailed": "Failed to load membership requests."
-  },
   "dashboard": {
     "title": "Dashboard",
     "welcome": "Welcome back",
@@ -109,24 +93,6 @@
       "activeDeployments": "Active Deployments",
       "activeFlows": "Active Flows",
       "setupWarning": "⚠️ Complete setup by configuring all required resources to make this organization operational."
-    },
-    "team": {
-      "title": "Team",
-      "member": "member",
-      "members": "members",
-      "pendingInvite": "pending invite",
-      "pendingInvites": "pending invites",
-      "invite": "Invite",
-      "manage": "Manage",
-      "admin": "Admin",
-      "developer": "Developer",
-      "operator": "Operator",
-      "moreMembers": "+{{count}} more",
-      "pendingInvitationsCount": "{{count}} pending invitation",
-      "pendingInvitationsCount_plural": "{{count}} pending invitations",
-      "review": "Review",
-      "noMembersYet": "No team members yet. Invite users to collaborate.",
-      "inviteTeamMember": "Invite Team Member"
     },
     "criticalEvents": {
       "title": "Critical Signals (24h)",
@@ -2468,215 +2434,7 @@
     }
   },
   "org": {
-    "setup": {
-      "chooseTitle": "Choose an Organization",
-      "chooseDescription": "Select an organization to open its organization console.",
-      "accessTitle": "Organization Console Access",
-      "accessDescriptionWithCreate": "Join or create an organization with console access to continue.",
-      "accessDescription": "Join an organization with console access to continue.",
-      "noMembershipsTitle": "No Console Memberships Yet"
-    },
     "title": "Organization",
-    "settings": {
-      "title": "Organization Settings",
-      "description": "Manage your organization profile and settings.",
-      "successMessage": "Organization settings saved successfully.",
-      "errorLoading": "Failed to load organization details",
-      "errorSaving": "Failed to save organization settings",
-      "editMode": "Edit",
-      "saving": "Saving...",
-      "saveChanges": "Save Changes",
-      "defaultName": "My Organization",
-      "defaultDescription": "Digital identity services provider",
-      "organizationId": "Organization ID",
-      "organizationRequired": "Select an organization to view its settings.",
-      "loading": "Loading organization details",
-      "profile": {
-        "title": "Basic Information",
-        "name": "Organization Name",
-        "nameHelp": "Use 2–64 lowercase letters, numbers, or hyphens. Start and end with a letter or number.",
-        "displayName": "Display Name",
-        "description": "Description",
-        "contactInfo": "Contact Information",
-        "website": "Website",
-        "contactEmail": "Contact Email",
-        "contactPhone": "Contact Phone",
-        "address": "Address",
-        "country": "Country"
-      },
-      "admission": {
-        "title": "Organization Membership",
-        "description": "Choose who can find your organization and how new members join.",
-        "visibility": "Visibility",
-        "private": "Private",
-        "public": "Public",
-        "visibilityHelp": "Public organizations appear in the organization directory.",
-        "joinMethod": "Join Method",
-        "invite": "Invitation",
-        "code": "Join code (existing configuration only)",
-        "open": "Open enrollment",
-        "domain": "Email domain (unavailable)",
-        "requiresApproval": "Require approval for join requests",
-        "openRequiresPublic": "Open enrollment requires public visibility. Choose public visibility or another join method."
-      },
-      "membership": {
-        "title": "Email Domain-Based Membership",
-        "description": "Allow users with specific email domains to automatically discover and join your organization.",
-        "discoverable": "Make organization discoverable",
-        "discoverableHelp": "When enabled, users can find your organization in the directory.",
-        "domains": "Allowed Email Domains",
-        "domainPlaceholder": "e.g., example.com",
-        "addDomain": "Add Domain",
-        "domainsHelp": "Users with these email domains can discover your organization.",
-        "joinPolicy": "Domain Join Policy",
-        "modes": {
-          "auto": "Auto-join (instant access)",
-          "approval": "Requires approval",
-          "closed": "Closed (no new members)"
-        },
-        "joinPolicies": {
-          "auto": "Users are automatically added as members",
-          "approval": "Join requests must be approved by admin",
-          "closed": "Domain matching is disabled"
-        },
-        "defaultRole": "Default Role",
-        "defaultRoleHelp": "Role assigned to users who join via email domain",
-        "roles": {
-          "member": "Member",
-          "admin": "Admin",
-          "owner": "Owner"
-        }
-      },
-      "devices": {
-        "title": "Device Security",
-        "description": "Configure device registration and push notification settings for credential holders.",
-        "requireRegistration": "Require Device Registration",
-        "requireRegistrationHelp": "When enabled, users must register their mobile device before they can receive or use credentials.",
-        "allowPushNotifications": "Allow Push Notifications",
-        "pushNotificationsHelp": "Enable push notifications for credential updates, verification requests, and other time-sensitive events.",
-        "registrationPrompt": "Device Registration Prompt",
-        "prompts": {
-          "onboarding": "During onboarding",
-          "firstAction": "Before first credential action",
-          "never": "Never (optional)"
-        },
-        "promptHelp": {
-          "onboarding": "Users prompted to register device immediately after account creation",
-          "firstAction": "Users prompted when they first apply for or use a credential",
-          "never": "Device registration is optional unless required above"
-        }
-      },
-      "danger": {
-        "title": "Danger Zone",
-        "description": "Deleting your organization will permanently remove all data including credentials, templates, policies, and team members. This action cannot be undone.",
-        "deleteOrganization": "Delete Organization"
-      }
-    },
-    "team": {
-      "access": {
-        "rolesTitle": "Roles",
-        "signIn": "Sign in to view the team.",
-        "selectOrganization": "Select an organization to view its team.",
-        "readDenied": "You do not have permission to view this team.",
-        "rolesLoadFailed": "Available roles could not be loaded. Try again to invite members or change roles.",
-        "rolesReadRequired": "Viewing available roles is required to invite members or change their roles. Ask an organization administrator for access."
-      },
-      "title": "Team",
-      "subtitle": "Manage team members, roles, and invitations",
-      "memberships": {
-        "title": "Membership Status",
-        "status": "Status",
-        "pending": "Pending approval",
-        "deactivated": "Deactivated",
-        "unknown": "Status unavailable",
-        "reviewRequests": "View membership requests"
-      },
-      "members": {
-        "title": "Current Members",
-        "count": "{{count}} team member",
-        "count_other": "{{count}} team members",
-        "empty": {
-          "title": "No team members yet",
-          "description": "Invite team members to collaborate on your organization."
-        },
-        "tableHeaders": {
-          "name": "Name",
-          "email": "Email",
-          "role": "Role",
-          "joined": "Joined",
-          "actions": "Actions"
-        },
-        "actions": {
-          "invite": "Invite Member",
-          "changeRole": "Change Role",
-          "remove": "Remove Member",
-          "confirmRemove": "Remove {{email}} from the team? They will lose access immediately."
-        }
-      },
-      "invites": {
-        "title": "Pending Invitations",
-        "count": "{{count}} pending invitation",
-        "count_other": "{{count}} pending invitations",
-        "tableHeaders": {
-          "email": "Email",
-          "role": "Role",
-          "invited": "Invited",
-          "expires": "Expires",
-          "actions": "Actions"
-        },
-        "actions": {
-          "resend": "Resend invitation",
-          "revoke": "Revoke invitation",
-          "confirmRevoke": "Revoke this invitation?"
-        }
-      },
-      "dialog": {
-        "invite": {
-          "title": "Invite Team Member",
-          "info": "An invitation email will be sent to the provided address. The invite will expire in 7 days.",
-          "emailLabel": "Email Address",
-          "roleLabel": "Role",
-          "send": "Send Invitation",
-          "success": "Invitation sent successfully",
-          "error": "Failed to send invitation"
-        },
-        "changeRole": {
-          "title": "Change Member Role",
-          "warning": "Changing a member's role will affect their access to resources immediately.",
-          "changingFor": "Change role for: {{email}}",
-          "newRoleLabel": "New Role",
-          "update": "Update Role",
-          "success": "Member role updated",
-          "error": "Failed to update member role"
-        },
-        "resendSuccess": "Invitation resent",
-        "resendError": "Failed to resend invitation",
-        "revokeSuccess": "Invitation revoked",
-        "revokeError": "Failed to revoke invitation",
-        "removeSuccess": "Member removed from team",
-        "removeError": "Failed to remove member"
-      },
-      "roles": {
-        "admin": {
-          "label": "Admin",
-          "description": "Full access to all resources"
-        },
-        "developer": {
-          "label": "Developer",
-          "description": "Can create and manage resources"
-        },
-        "operator": {
-          "label": "Operator",
-          "description": "Read-only access"
-        },
-        "owner": {
-          "label": "Owner"
-        },
-        "member": {
-          "label": "Member"
-        }
-      }
-    },
     "webhooks": {
       "title": "Webhooks",
       "description": "Configure webhook endpoints to receive real-time event notifications.",
@@ -2722,8 +2480,7 @@
       "organization": "Organization",
       "team": "Team",
       "webhooks": "Webhooks",
-      "notifications": "Notifications",
-      "membershipRequests": "Membership Requests"
+      "notifications": "Notifications"
     },
     "breadcrumbs": {
       "console": "Console",
@@ -2731,8 +2488,7 @@
       "organization": "Organization",
       "settings": "Settings",
       "team": "Team",
-      "webhooks": "Webhooks",
-      "membershipRequests": "Membership Requests"
+      "webhooks": "Webhooks"
     },
     "notifications": {
       "title": "Notifications",
@@ -2851,72 +2607,6 @@
         "error": "Failed to update preferences"
       }
     },
-    "membership": {
-      "title": "Membership Requests",
-      "description": "Review and approve membership requests from users wanting to join your organization.",
-      "pendingRequests": "Pending Requests ({{count}})",
-      "refresh": "Refresh",
-      "tableHeaders": {
-        "userEmail": "User Email",
-        "message": "Message",
-        "requested": "Requested",
-        "status": "Status",
-        "actions": "Actions"
-      },
-      "noMessage": "No message",
-      "actions": {
-        "approve": "Approve",
-        "reject": "Reject"
-      },
-      "empty": {
-        "title": "No Pending Requests",
-        "description": "When users request to join your organization, they will appear here for review."
-      },
-      "dialog": {
-        "title": "Reject Membership Request",
-        "message": "Are you sure you want to reject the membership request from",
-        "reasonLabel": "Reason for rejection (optional)",
-        "reasonPlaceholder": "Provide a reason that will be visible to the applicant...",
-        "reject": "Reject Request",
-        "rejecting": "Rejecting..."
-      },
-      "success": {
-        "approved": "{{email}} has been approved",
-        "rejected": "Request from {{email}} has been rejected"
-      }
-    },
-    "roleEscalation": {
-      "unavailable": "Role change requests are not available in this console.",
-      "management": "Users with permission to assign roles can update members' roles in Team. The Roles page lists the available roles and their permissions.",
-      "teamLink": "View team",
-      "rolesLink": "View roles",
-      "title": "Role Escalation Requests",
-      "subtitle": "Review and manage role change requests from organization members",
-      "tableHeaders": {
-        "user": "User",
-        "currentRole": "Current Role",
-        "requestedRole": "Requested Role",
-        "message": "Message",
-        "requestedAt": "Requested At",
-        "actions": "Actions"
-      },
-      "actions": {
-        "approve": "Approve request",
-        "reject": "Reject request"
-      },
-      "empty": "No pending role escalation requests",
-      "loading": "Loading requests...",
-      "userId": "ID: {{id}}",
-      "dialog": {
-        "title": "Reject Role Request",
-        "message": "You are rejecting the role escalation request from",
-        "messageToBecome": "to become",
-        "reasonLabel": "Rejection Reason (Optional)",
-        "reasonPlaceholder": "Provide a reason for rejecting this request...",
-        "reject": "Reject Request",
-        "rejecting": "Rejecting..."
-      }
-    },
     "defaultsSection": {
       "title": "Organization Defaults",
       "description": "Set default resources that will be automatically selected when creating new flows and configurations.",
@@ -2944,12 +2634,5 @@
         "catalogPermissionRequired": "Some resource details are hidden because you do not have permission to view their catalogs."
       }
     }
-  },
-  "organizationCreation": {
-    "createAction": "Create Organization",
-    "emptyDescription": "You're not a member of any organizations. Create an organization, discover public organizations, or join one with a code.",
-    "discoveryRequired": "Organizations with open or approval-based membership are always discoverable in public organization search.",
-    "discoveryPublic": "This organization can appear in public organization search.",
-    "discoveryPrivate": "This organization does not appear in public organization search."
   }
 }

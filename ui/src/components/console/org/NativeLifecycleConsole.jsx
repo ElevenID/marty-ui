@@ -23,9 +23,7 @@ export default function NativeLifecycleConsole({ resource, title, children }) {
 
   return (
     <ResourcePage title={title}>
-      <MidpointAccess>
-        Select your organization in midPoint to manage its profile, members, roles and access requests. Your midPoint permissions apply there.
-      </MidpointAccess>
+      <MidpointAccess purpose="administration" />
       {children?.({ can, roles })}
     </ResourcePage>
   );

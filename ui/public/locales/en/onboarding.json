@@ -1,98 +1,23 @@
 {
-  "welcome": {
-    "title": "Welcome to {{appName}}",
-    "subtitle": "Let's get you set up",
-    "getStarted": "Get Started"
-  },
-  "roleSelection": {
-    "title": "Choose Your Role",
-    "subtitle": "What brings you here?",
-    "promptTitle": "Choose the option that best describes you",
-    "administrator": "Administrator",
-    "administratorDesc": "Manage the platform and trust infrastructure",
-    "vendor": "Vendor / Organization",
-    "vendorDesc": "I'm issuing documents for my organization",
-    "vendorFeatures": [
-      "Issue digital travel documents",
-      "Manage applicants and applications",
-      "Access API for integrations",
-      "Configure webhooks and automations"
-    ],
-    "applicant": "Applicant",
-    "applicantDesc": "I'm applying for digital travel documents",
-    "applicantFeatures": [
-      "Apply for digital travel documents",
-      "Store credentials in your wallet",
-      "Share documents securely",
-      "Track application status"
-    ]
-  },
-  "organization": {
-    "title": "Join Organization",
-    "subtitle": "Enter your organization details",
-    "organizationName": "Organization Name",
-    "organizationCode": "Organization Code",
-    "createNew": "Create New Organization",
-    "joinExisting": "Join Existing Organization"
-  },
-  "profile": {
-    "title": "Your Profile",
-    "subtitle": "Tell us about yourself",
-    "firstName": "First Name",
-    "lastName": "Last Name",
-    "email": "Email",
-    "phone": "Phone Number"
-  },
-  "trustSetup": {
-    "title": "Trust Profile",
-    "subtitle": "Define which credential issuers you trust",
-    "addIssuers": "Add Trusted Issuers",
-    "configurePolicies": "Configure Policies"
-  },
-  "completion": {
-    "title": "All Set!",
-    "subtitle": "Your account is ready to use",
-    "goToDashboard": "Go to Dashboard"
-  },
-  "steps": {
-    "role": "Role",
-    "organization": "Organization",
-    "profile": "Profile",
-    "trust": "Trust",
-    "complete": "Complete"
-  },
-  "domainMatch": {
-    "title": "Organizations Found for Your Email Domain",
-    "info": "We found {{count}} organization that accept users from the",
-    "info_other": "We found {{count}} organizations that accept users from the",
-    "domain": "<strong>{{domain}}</strong> domain.",
-    "policies": {
-      "auto": "Instant Access",
-      "approval": "Requires Approval",
-      "closed": "Closed"
-    },
-    "autoDescription": "You will be automatically added as a <strong>{{role}}</strong>",
-    "approvalDescription": "Your request will be reviewed by an administrator. You will be notified once approved.",
-    "buttons": {
-      "joinNow": "Join Now",
-      "requestToJoin": "Request to Join",
-      "closed": "Closed",
-      "processing": "Processing..."
-    },
-    "skipWarning": "You can also skip this step and join organizations manually later using an invite code.",
-    "skipButton": "Skip for Now"
-  },
-  "confirmOrg": {
-    "title": "Confirm Organization Selection",
-    "warning": "Please verify that you want to join the following organization:",
-    "approvalInfo": "This organization requires approval. Your request will be reviewed by an administrator.",
-    "cancel": "Cancel",
-    "confirm": "Confirm & Join",
-    "processing": "Processing..."
-  },
-  "membershipMode": {
-    "inviteOnly": "Invite Only",
-    "approval": "Request to Join",
-    "open": "Open"
-  }
+  "chooseTitle": "Choose an Organization",
+  "chooseDescription": "Select an organization to open its organization console.",
+  "accessTitle": "Organization Console Access",
+  "noMembershipsTitle": "No Console Memberships Yet",
+  "menu": "Organization access in midPoint",
+  "open": "Open midPoint",
+  "unconfigured": "Native organization management is not configured for this deployment. Contact your administrator for access.",
+  "discovery": "Find your organization, request access or review invitations in midPoint. Administrators can also create organizations there.",
+  "account": "Manage your profile, request access and review assignments in midPoint.",
+  "administration": "Select your organization in midPoint to manage its profile, members, roles and access requests. Your midPoint permissions apply there.",
+  "agents": "Edit service display names and descriptions in midPoint. This directory shows registration details and current Marty access.",
+  "myOrganizations": "My Organizations",
+  "accessDescription": "After your approved membership is linked, refresh access to see your organization here.",
+  "empty": "No Organizations Yet",
+  "loading": "Loading memberships",
+  "loadError": "Could not load your memberships. Refresh access to try again.",
+  "applicantOnly": "Applicant Access Only",
+  "current": "Current Organization",
+  "openConsole": "Open Org Console",
+  "refresh": "Refresh access",
+  "switchError": "Failed to switch organization. Please try again."
 }

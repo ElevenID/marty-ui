@@ -44,22 +44,6 @@
       }
     }
   },
-  "team": {
-    "title": "Team",
-    "description": "Beheer teamleden, stuur uitnodigingen, configureer API-sleutels en stel webhooks in voor gebeurtenismeldingen.",
-    "tabs": {
-      "members": "Leden",
-      "invitations": "Uitnodigingen",
-      "apiKeys": "API-sleutels",
-      "webhooks": "Webhooks"
-    },
-    "members": {
-      "comingSoon": "Teamledbeheer komt binnenkort. U kunt teamleden met verschillende rollen (Eigenaar, Beheerder, Lid, Kijker) toevoegen en hun rechten beheren.",
-      "emptyTitle": "Nog geen teamleden",
-      "emptyDescription": "Nodig teamleden uit om samen te werken aan referentie-uitgifte en aanvraagbeoordeling.",
-      "inviteButton": "Teamlid uitnodigen"
-    }
-  },
   "flowPublishDialog": {
     "title": "Flow publiceren",
     "titlePublished": "Flow gepubliceerd",
@@ -143,38 +127,6 @@
         "title": "Vertrouwde uitgevers",
         "description": "Beheer een lijst met vertrouwde referentie-uitgevers waarvan u referenties accepteert."
       }
-    }
-  },
-  "organizationSettings": {
-    "title": "Organisatie-instellingen",
-    "description": "Beheer uw organisatieprofiel en bekijk abonnementsdetails",
-    "loading": "Laden...",
-    "nameRequired": "Organisatienaam is verplicht",
-    "updateSuccess": "Organisatie-instellingen succesvol bijgewerkt",
-    "details": {
-      "title": "Organisatiedetails",
-      "nameLabel": "Organisatienaam",
-      "nameHelper": "De weergavenaam voor uw organisatie",
-      "slugLabel": "Slug",
-      "slugHelper": "Organisatie-identificatie (kan niet worden gewijzigd)",
-      "logoUrlLabel": "Logo-URL",
-      "logoUrlPlaceholder": "https://example.com/logo.png",
-      "logoUrlHelper": "URL naar de logo-afbeelding van uw organisatie",
-      "websiteUrlLabel": "Website-URL",
-      "websiteUrlPlaceholder": "https://example.com",
-      "websiteUrlHelper": "Uw website",
-      "contactEmailLabel": "Contact-e-mail",
-      "contactEmailPlaceholder": "contact@example.com",
-      "contactEmailHelper": "Primair contact-e-mailadres voor uw organisatie",
-      "cancelButton": "Annuleren",
-      "saveButton": "Wijzigingen opslaan",
-      "saving": "Opslaan..."
-    },
-    "info": {
-      "title": "Organisatie-informatie",
-      "created": "Aangemaakt",
-      "organizationId": "Organisatie-ID",
-      "notAvailable": "N.v.t."
     }
   },
   "laneManager": {

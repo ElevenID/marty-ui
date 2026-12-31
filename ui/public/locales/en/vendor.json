@@ -44,22 +44,6 @@
       }
     }
   },
-  "team": {
-    "title": "Team",
-    "description": "Manage team members, send invitations, configure API keys, and set up webhooks for event notifications.",
-    "tabs": {
-      "members": "Members",
-      "invitations": "Invitations",
-      "apiKeys": "API Keys",
-      "webhooks": "Webhooks"
-    },
-    "members": {
-      "comingSoon": "Team member management coming soon. You'll be able to add team members with different roles (Owner, Admin, Member, Viewer) and manage their permissions.",
-      "emptyTitle": "No Team Members Yet",
-      "emptyDescription": "Invite team members to collaborate on credential issuance and application review.",
-      "inviteButton": "Invite Team Member"
-    }
-  },
   "flowPublishDialog": {
     "title": "Publish Flow",
     "titlePublished": "Flow Published",
@@ -143,38 +127,6 @@
         "title": "Trusted Issuers",
         "description": "Manage a list of trusted credential issuers whose credentials you'll accept."
       }
-    }
-  },
-  "organizationSettings": {
-    "title": "Organization Settings",
-    "description": "Manage your organization profile and view subscription details",
-    "loading": "Loading...",
-    "nameRequired": "Organization name is required",
-    "updateSuccess": "Organization settings updated successfully",
-    "details": {
-      "title": "Organization Details",
-      "nameLabel": "Organization Name",
-      "nameHelper": "The display name for your organization",
-      "slugLabel": "Slug",
-      "slugHelper": "Organization identifier (cannot be changed)",
-      "logoUrlLabel": "Logo URL",
-      "logoUrlPlaceholder": "https://example.com/logo.png",
-      "logoUrlHelper": "URL to your organization's logo image",
-      "websiteUrlLabel": "Website URL",
-      "websiteUrlPlaceholder": "https://example.com",
-      "websiteUrlHelper": "Your organization's website",
-      "contactEmailLabel": "Contact Email",
-      "contactEmailPlaceholder": "contact@example.com",
-      "contactEmailHelper": "Primary contact email for your organization",
-      "cancelButton": "Cancel",
-      "saveButton": "Save Changes",
-      "saving": "Saving..."
-    },
-    "info": {
-      "title": "Organization Info",
-      "created": "Created",
-      "organizationId": "Organization ID",
-      "notAvailable": "N/A"
     }
   },
   "laneManager": {

@@ -39,7 +39,7 @@ export default function ProfilePage() {
     <Container maxWidth="md" sx={{ py: 4 }}>
       <Stack spacing={2} key={id || user.email}>
         <Typography variant="h4" component="h1">{name || user.username || user.preferred_username || user.email || 'My account'}</Typography>
-        <MidpointAccess>Manage your profile, request access and review assignments in midPoint.</MidpointAccess>
+        <MidpointAccess purpose="account" />
         <Typography variant="h6" component="h2">Marty sign-in</Typography>
         {id && <Typography>Account reference: {pickOfficialReference({ rawId: id, kind: 'account' })}</Typography>}
         {user.applicant_id && <Typography>Applicant reference: {pickOfficialReference({ rawId: user.applicant_id, kind: 'applicant' })}</Typography>}

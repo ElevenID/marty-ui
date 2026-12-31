@@ -149,22 +149,6 @@
       "viewCredentialTemplates": "Voir les modèles d’attestations"
     }
   },
-  "membershipReview": {
-    "pending": "En attente",
-    "description": "Examinez les adhésions en attente et approuvez l’accès avec les rôles déjà attribués.",
-    "signIn": "Connectez-vous pour examiner les demandes d’adhésion.",
-    "selectOrganization": "Sélectionnez une organisation pour examiner les demandes d’adhésion.",
-    "permissionsLoading": "Vérification des autorisations d’adhésion",
-    "readDenied": "Vous n’avez pas l’autorisation de consulter les adhésions en attente de cette organisation.",
-    "approvalOnly": "Vous pouvez approuver les adhésions en attente ici. Le refus n’est pas disponible.",
-    "viewOnly": "Vous pouvez consulter les demandes, mais vous n’avez pas l’autorisation de les approuver.",
-    "applicant": "Demandeur",
-    "roles": "Rôles attribués",
-    "account": "Compte {{id}}",
-    "noRoles": "Aucun rôle attribué",
-    "approvalFailed": "Impossible d’approuver la demande d’adhésion.",
-    "loadFailed": "Impossible de charger les demandes d’adhésion."
-  },
 	"dashboard": {
 		"developerQuickStart": {
 			"loading": "Chargement des métadonnées d’intégration..."
@@ -540,41 +524,6 @@
 		}
 	},
 	"org": {
-		"roleEscalation": {
-			"title": "Demandes de changement de rôle",
-			"unavailable": "Les demandes de changement de rôle ne sont pas disponibles dans cette console.",
-			"management": "Les utilisateurs autorisés à attribuer des rôles peuvent modifier les rôles des membres dans Équipe. La page Rôles présente les rôles disponibles et leurs autorisations.",
-			"teamLink": "Voir l’équipe",
-			"rolesLink": "Voir les rôles"
-		},
-		"setup": {
-			"chooseTitle": "Choisir une organisation",
-			"chooseDescription": "Sélectionnez une organisation pour ouvrir sa console.",
-			"accessTitle": "Accès à la console de l’organisation",
-			"accessDescriptionWithCreate": "Rejoignez ou créez une organisation avec un accès à la console pour continuer.",
-			"accessDescription": "Rejoignez une organisation avec un accès à la console pour continuer.",
-			"noMembershipsTitle": "Aucune adhésion avec accès à la console pour le moment"
-		},
-		"team": {
-			"access": {
-				"rolesTitle": "Rôles",
-				"signIn": "Connectez-vous pour consulter l’équipe.",
-				"selectOrganization": "Sélectionnez une organisation pour consulter son équipe.",
-				"readDenied": "Vous n’avez pas l’autorisation de consulter cette équipe.",
-				"rolesLoadFailed": "Les rôles disponibles n’ont pas pu être chargés. Réessayez pour inviter des membres ou modifier leurs rôles.",
-				"rolesReadRequired": "Pour inviter des membres ou modifier leurs rôles, vous devez pouvoir consulter les rôles disponibles. Demandez l’accès à un administrateur de l’organisation."
-			},
-			"memberships": {
-				"title": "Statut des adhésions",
-				"status": "Statut",
-				"pending": "En attente d’approbation",
-				"deactivated": "Désactivée",
-				"unknown": "Statut indisponible",
-				"reviewRequests": "Voir les demandes d’adhésion"
-			},
-			"title": "Équipe",
-			"subtitle": "Gérez les membres, rôles et invitations"
-		},
 		"defaultsSection": {
 			"title": "Valeurs par défaut de l'organisation",
 			"description": "Définissez des ressources par défaut sélectionnées automatiquement lors de la création de nouveaux flux et configurations.",
@@ -605,13 +554,6 @@
 	},
 	"policies": {
 		"verificationSessions": "Sessions de vérification"
-	},
-	"organizationCreation": {
-		"createAction": "Créer une organisation",
-		"emptyDescription": "Vous ne faites encore partie d’aucune organisation. Créez une organisation, découvrez des organisations publiques ou rejoignez-en une à l’aide d’un code.",
-		"discoveryRequired": "Les organisations proposant une adhésion ouverte ou soumise à approbation sont toujours visibles dans la recherche publique d’organisations.",
-		"discoveryPublic": "Cette organisation peut apparaître dans la recherche publique d’organisations.",
-		"discoveryPrivate": "Cette organisation n’apparaît pas dans la recherche publique d’organisations."
 	},
 	"applicationTemplatesPage": {
 		"validation": {

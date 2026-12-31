@@ -6,6 +6,7 @@
  */
 
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   Box,
   IconButton,
@@ -125,6 +126,7 @@ export function getAccountAvatarInitial(user) {
  * Console Header Bar Component
  */
 export function ConsoleHeaderBar({ onMobileMenuToggle }) {
+  const { t } = useTranslation('onboarding');
   const beginAction = useAsyncActionScope();
   const navigate = useNavigate();
   const theme = useTheme();
@@ -485,7 +487,7 @@ export function ConsoleHeaderBar({ onMobileMenuToggle }) {
               <ListItemIcon>
                 <SearchIcon fontSize="small" />
               </ListItemIcon>
-              <ListItemText>Organization access in midPoint</ListItemText>
+              <ListItemText>{t('menu')}</ListItemText>
             </MenuItem>
           </Menu>
 

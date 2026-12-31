@@ -149,22 +149,6 @@
       "viewCredentialTemplates": "Ver plantillas de credenciales"
     }
   },
-  "membershipReview": {
-    "pending": "Pendiente",
-    "description": "Revisa las membresías pendientes y aprueba el acceso con los roles ya asignados.",
-    "signIn": "Inicia sesión para revisar las solicitudes de membresía.",
-    "selectOrganization": "Selecciona una organización para revisar las solicitudes de membresía.",
-    "permissionsLoading": "Comprobando permisos de membresía",
-    "readDenied": "No tienes permiso para ver las membresías pendientes de esta organización.",
-    "approvalOnly": "Aquí puedes aprobar las membresías pendientes. El rechazo no está disponible.",
-    "viewOnly": "Puedes ver las solicitudes, pero no tienes permiso para aprobarlas.",
-    "applicant": "Solicitante",
-    "roles": "Roles asignados",
-    "account": "Cuenta {{id}}",
-    "noRoles": "Sin roles asignados",
-    "approvalFailed": "No se pudo aprobar la solicitud de membresía.",
-    "loadFailed": "No se pudieron cargar las solicitudes de membresía."
-  },
 	"dashboard": {
 		"developerQuickStart": {
 			"loading": "Cargando metadatos de integración..."
@@ -540,41 +524,6 @@
 		}
 	},
 	"org": {
-		"roleEscalation": {
-			"title": "Solicitudes de cambio de rol",
-			"unavailable": "Las solicitudes de cambio de rol no están disponibles en esta consola.",
-			"management": "Los usuarios con permiso para asignar roles pueden cambiar los roles de los miembros en Equipo. La página Roles muestra los roles disponibles y sus permisos.",
-			"teamLink": "Ver equipo",
-			"rolesLink": "Ver roles"
-		},
-		"setup": {
-			"chooseTitle": "Elige una organización",
-			"chooseDescription": "Selecciona una organización para abrir su consola.",
-			"accessTitle": "Acceso a la consola de la organización",
-			"accessDescriptionWithCreate": "Únete a una organización con acceso a la consola o crea una para continuar.",
-			"accessDescription": "Únete a una organización con acceso a la consola para continuar.",
-			"noMembershipsTitle": "Aún no tienes membresías con acceso a la consola"
-		},
-		"team": {
-			"access": {
-				"rolesTitle": "Roles",
-				"signIn": "Inicia sesión para ver el equipo.",
-				"selectOrganization": "Selecciona una organización para ver su equipo.",
-				"readDenied": "No tienes permiso para ver este equipo.",
-				"rolesLoadFailed": "No se pudieron cargar los roles disponibles. Vuelve a intentarlo para invitar miembros o cambiar roles.",
-				"rolesReadRequired": "Para invitar miembros o cambiar sus roles necesitas acceso a los roles disponibles. Solicita acceso a un administrador de la organización."
-			},
-			"memberships": {
-				"title": "Estado de las membresías",
-				"status": "Estado",
-				"pending": "Pendiente de aprobación",
-				"deactivated": "Desactivada",
-				"unknown": "Estado no disponible",
-				"reviewRequests": "Ver solicitudes de membresía"
-			},
-			"title": "Equipo",
-			"subtitle": "Gestiona miembros, roles e invitaciones"
-		},
 		"defaultsSection": {
 			"title": "Valores predeterminados de la organización",
 			"description": "Define recursos predeterminados que se seleccionarán automáticamente al crear nuevos flujos y configuraciones.",
@@ -605,13 +554,6 @@
 	},
 	"policies": {
 		"verificationSessions": "Sesiones de verificación"
-	},
-	"organizationCreation": {
-		"createAction": "Crear organización",
-		"emptyDescription": "Aún no eres miembro de ninguna organización. Crea una organización, descubre organizaciones públicas o únete a una con un código.",
-		"discoveryRequired": "Las organizaciones con acceso abierto o sujeto a aprobación siempre se pueden encontrar en la búsqueda pública de organizaciones.",
-		"discoveryPublic": "Esta organización puede aparecer en la búsqueda pública de organizaciones.",
-		"discoveryPrivate": "Esta organización no aparece en la búsqueda pública de organizaciones."
 	},
 	"applicationTemplatesPage": {
 		"validation": {
