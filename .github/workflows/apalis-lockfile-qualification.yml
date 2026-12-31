@@ -31,6 +31,18 @@ jobs:
         run: |
           cargo metadata --offline --locked --format-version 1 --manifest-path rust/Cargo.toml --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" > /dev/null
           cargo metadata --offline --locked --format-version 1 --manifest-path .github/feature-regression/rust-probe/Cargo.toml --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" > /dev/null
+          python3 - <<'PY'
+          import tomllib
+          for lock in ("rust/Cargo.lock", ".github/feature-regression/rust-probe/Cargo.lock"):
+              with open(lock, "rb") as f:
+                  packages = tomllib.load(f)["package"]
+              for name, repo, rev in (
+                  ("apalis-core", "apalis", "38ffda5253dba1383300c0cf47a14e2e50413393"),
+                  ("apalis-postgres", "apalis-postgres", "ea5eab08bed1e1c9d794c52612fcb4530c345b19"),
+              ):
+                  matches = [p for p in packages if p["name"] == name]
+                  assert len(matches) == 1 and matches[0]["source"] == f"git+https://github.com/ElevenID/{repo}?rev={rev}#{rev}", (lock, name, matches)
+          PY
           if grep -q '^name = "mmf-workflow"$' rust/Cargo.lock .github/feature-regression/rust-probe/Cargo.lock; then exit 1; fi
       - name: Export only refreshed lockfiles
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
