@@ -4,18 +4,18 @@ import { useAsyncActionScope } from '../../hooks/useAsyncActionScope';
 import MidpointAccess from '../MidpointAccess';
 
 export default function OrganizationMembershipHub({
-  organizations, loading, error, activeOrgId, onSwitchToOrg, setupMode,
+  organizations, loading, error, activeOrgId, onSwitchToOrg, onRefresh, setupMode,
   title = 'My Organizations', description = 'Select an organization to open its console.',
 }) {
   const beginAction = useAsyncActionScope();
   const items = Array.isArray(organizations) ? organizations : [];
-  const select = async id => {
+  const run = async (operation, ...args) => {
     const action = beginAction();
     try {
-      await action.run(onSwitchToOrg, id);
+      await action.run(operation, ...args);
     } catch (failure) {
       if (action.isCurrent() && failure?.name !== 'AbortError') {
-        console.error('Could not switch organizations', failure);
+        console.error('Could not update organization access', failure);
       }
     }
   };
@@ -38,7 +38,7 @@ export default function OrganizationMembershipHub({
               <Button
                 variant={current ? 'outlined' : 'contained'}
                 disabled={!eligible || !org.id || org.membership?.status !== 'active' || !onSwitchToOrg}
-                onClick={() => select(org.id)}
+                onClick={() => run(onSwitchToOrg, org.id)}
               >
                 {!eligible ? 'Applicant Access Only' : current ? 'Current Organization' : 'Open Org Console'}
               </Button>
@@ -47,6 +47,7 @@ export default function OrganizationMembershipHub({
         );
       })}
       <MidpointAccess />
+      {onRefresh && <Button disabled={loading} onClick={() => run(onRefresh)}>Refresh access</Button>}
     </Stack>
   );
 }

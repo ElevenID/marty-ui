@@ -130,7 +130,7 @@ describe('console selection caller lifetimes', () => {
     const target = '/console/org/settings?tab=trust#keys';
     const view = renderCaller('setup', '/console/org/setup?returnTo=' + encodeURIComponent(target));
     await view.trigger();
-    expect(state.setActiveOrgId).toHaveBeenCalledWith('org-a', null, { navigate: false });
+    expect(state.setActiveOrgId).toHaveBeenCalledWith('org-a', { navigate: false });
     expect(state.navigate).toHaveBeenCalledExactlyOnceWith(target);
   });
 

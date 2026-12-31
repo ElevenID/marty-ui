@@ -54,7 +54,7 @@ function ContextProbe({ controls = false }: { controls?: boolean }) {
     <output data-testid="selected-org">{context.activeOrgId || ''}</output>
     <output data-testid="memberships">{JSON.stringify(context.memberships)}</output>
     <output data-testid="location">{location.pathname}</output>
-    {controls && <><button onClick={() => context.setActiveOrgId(otherOrganization.id, null, { navigate: false })}>Switch organization</button><button onClick={() => context.reconcileMembershipRemoval(organization.id)}>Observe membership removal</button></>}
+    {controls && <><button onClick={() => context.setActiveOrgId(otherOrganization.id, { navigate: false })}>Switch organization</button><button onClick={() => context.refreshMemberships()}>Observe membership removal</button></>}
   </>;
 }
 
@@ -177,10 +177,10 @@ describe('organization mutations and permission recovery with real console state
     expect(api.getMyPermissions).toHaveBeenLastCalledWith(owner === 'organization' ? otherOrganization.id : organization.id);
   });
 
-  it('leaves the removed current membership immediately even if a subsequent inventory or preference request would fail', async () => {
+  it('leaves the revoked organization on refresh even when preference persistence fails', async () => {
     const { user } = renderWithRouter(<App controls />, { initialEntries: ['/console/org/team'] });
     await screen.findByRole('link', { name: 'Open midPoint' });
-    api.getMyOrganizations.mockRejectedValue(new Error('Inventory temporarily unavailable'));
+    api.getMyOrganizations.mockResolvedValueOnce([otherOrganization]);
     api.updatePreferences.mockRejectedValue(new Error('Preferences temporarily unavailable'));
     await user.click(screen.getByRole('button', { name: 'Observe membership removal' }));
     expect(await screen.findByRole('heading', { name: 'Choose an organization' })).toBeInTheDocument();
@@ -188,8 +188,7 @@ describe('organization mutations and permission recovery with real console state
     expect(JSON.parse(screen.getByTestId('memberships').textContent!)).toEqual([otherOrganization]);
     expect(window.localStorage.getItem('activeOrgId')).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
-    expect(api.getMyOrganizations).toHaveBeenCalledOnce();
-    // Native projection must ultimately invoke this same local reconciliation path.
+    expect(api.getMyOrganizations).toHaveBeenCalledTimes(2);
   });
 
   it('keeps authorized settings on the same native console as membership governance', async () => {

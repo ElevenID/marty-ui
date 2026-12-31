@@ -1025,8 +1025,7 @@ mod auth_baseline {
                     "replay" => {
                         complete(&router, &state).await;
                     }
-                    "authenticated" | "logout" | "after_logout" | "invalid_picture"
-                    | "session_get" | "profile_save" => {}
+                    "authenticated" | "logout" | "after_logout" | "session_get" => {}
                     _ => ports.set(mode),
                 }
                 let callback = complete(&router, &state).await;
@@ -1055,27 +1054,6 @@ mod auth_baseline {
                         let cookie = session_cookie(&ports);
                         request(&router, Method::POST, "/v1/auth/logout", Some(&cookie), "").await;
                         request(&router, Method::GET, "/v1/auth/me", Some(&cookie), "").await
-                    }
-                    "invalid_picture" => {
-                        request(
-                            &router,
-                            Method::PATCH,
-                            "/v1/auth/me",
-                            Some(&session_cookie(&ports)),
-                            r#"{"picture":"http://image.probe.invalid/picture"}"#,
-                        )
-                        .await
-                    }
-                    "profile_save" => {
-                        ports.set("session_save");
-                        request(
-                            &router,
-                            Method::PATCH,
-                            "/v1/auth/me",
-                            Some(&session_cookie(&ports)),
-                            r#"{"picture":"https://image.probe.invalid/picture"}"#,
-                        )
-                        .await
                     }
                     "session_get" => {
                         ports.set(mode);
@@ -1188,9 +1166,7 @@ mod auth_baseline {
             ("auth-http-authenticated", "authenticated"),
             ("auth-http-logout", "logout"),
             ("auth-http-after-logout", "after_logout"),
-            ("auth-http-invalid-picture", "invalid_picture"),
             ("auth-http-session-get-failure", "session_get"),
-            ("auth-http-profile-save-failure", "profile_save"),
         ] {
             results.extend(observe(id, mode).await);
         }

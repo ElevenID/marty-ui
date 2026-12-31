@@ -9,7 +9,7 @@
         <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#home</action>
         <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#users</action>
         <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#roles</action>
-        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#services</action>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#servicesView</action>
     </authorization>
     <authorization>
         <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-rest-3#getObject</action>

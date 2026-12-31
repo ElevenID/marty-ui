@@ -76,6 +76,7 @@ if __name__ == "__main__":
         status, _ = probe["request"](*ADMIN, "users/" + member,
                                     native["assignment_change"](target, kind))
         probe["check"](status == 204, f"independent fixture assignment HTTP {status}")
+    native["self_service"](applicant, member)
     native["configure_default"](ADMIN, OBSERVER)
     native["qualify"](ADMIN, REVIEWER, gate, applicant, admission, OBSERVER)
     native["qualify"](ADMIN, REVIEWER, gate, requester, membership, OBSERVER)

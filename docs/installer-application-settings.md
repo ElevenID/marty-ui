@@ -27,9 +27,10 @@ Explicit `KEYCLOAK_USER_REGISTRATION_ENABLED: false` remains supported.
 Email verification and password reset default to disabled until an operator
 supplies real Keycloak SMTP configuration and explicitly enables the desired
 features. Google login and external integrations remain opt-in. Organization
-creation defaults to `false`, matching `.env.selfhost.production.example`;
-`ORGANIZATION_CREATION_ENABLED: true` enables the supported backend policy and
-its UI runtime flag together.
+creation defaults to `false`, matching `.env.selfhost.production.example`.
+`ORGANIZATION_CREATION_ENABLED: true` enables the technical creation API.
+Use [midPoint](architecture/midpoint-integration.md) for administration.
+The compatibility flag no longer selects an onboarding editor.
 
 Keycloak SMTP supplies **Keycloak registration-verification and password-reset
 email**. Application notification email has a separate, opt-in Resend HTTPS
@@ -116,7 +117,7 @@ settings are excluded from the supported registry.
 | `KEYCLOAK_ORGANIZATION_IDENTITY_FIRST_ENABLED=false` | Typed boolean, default `false`; requested enablement configures the Keycloak organization realm feature and browser-flow execution. This is separate from ElevenID organization creation. |
 | `KEYCLOAK_PASSKEYS_ENABLED`, `KEYCLOAK_PASSKEY_RP_ID` | Optional boolean and lowercase RP hostname. Omission preserves policy; enabling requires the explicit RP ID and qualified Keycloak 26.8.x. Password, Google and Open Badge remain available. See [passkey setup](keycloak-passkeys.md). |
 | `KEYCLOAK_SMTP_SSL=false`, `KEYCLOAK_SMTP_STARTTLS=false` | Explicit SMTP transport booleans; defaults are SSL `false`, STARTTLS `true`. Configured mail requires exactly one secure transport. |
-| `ORGANIZATION_CREATION_ENABLED=false` | Typed boolean, default `false`, shared by backend and UI. |
+| `ORGANIZATION_CREATION_ENABLED=false` | Technical creation API. Defaults to `false`. |
 | `DID_PUBLIC_FALLBACK_ENABLED=false` | Opt-in with an explicit `DID_WEB_ALLOWED_HOSTS` array. |
 | `DIDCOMM_ALLOW_PRIVATE_ENDPOINTS=false` | Historical unused name; accepted only as `false`. Actual `DIDCOMM_ALLOW_PRIVATE_IPS` remains a fixed false production policy. |
 | `UI_ADDITIONAL_BASE_URLS=` | Typed exact HTTPS-origin array. Extends browser origin policy without changing the canonical issuer identity. The operator must separately own DNS, routing and certificates for additional frontends. |

@@ -1,16 +1,7 @@
-/**
- * My Organizations Page
- *
- * Displays all organizations the current user belongs to with membership details.
- * Allows switching to an organization or managing memberships.
- */
-
-import { useAsyncData } from '../../hooks/useAsyncData';
 import { useNotifications } from '../../hooks/useNotifications';
 import { useAsyncActionScope } from '../../hooks/useAsyncActionScope';
 
 import OrganizationMembershipHub from '../organizations/OrganizationMembershipHub';
-import { getMyOrganizations } from '../../services/organizationsApi';
 import { useConsole } from '../../contexts/ConsoleContext';
 
 /**
@@ -18,9 +9,10 @@ import { useConsole } from '../../contexts/ConsoleContext';
  */
 export function MyOrganizationsPage() {
   const beginAction = useAsyncActionScope();
-  const { activeOrgId, setActiveOrgId } = useConsole();
+  const {
+    activeOrgId, setActiveOrgId, organizations, memberships, isLoading, membershipLoadError, refreshMemberships,
+  } = useConsole();
   const { showError } = useNotifications();
-  const { data: organizations = [], loading, error } = useAsyncData(() => getMyOrganizations(), []);
 
   const handleSwitchToOrg = async (orgId) => {
     const action = beginAction();
@@ -35,9 +27,10 @@ export function MyOrganizationsPage() {
 
   return (
     <OrganizationMembershipHub
-      organizations={organizations}
-      loading={loading}
-      error={error}
+      organizations={organizations ?? memberships}
+      loading={isLoading}
+      error={membershipLoadError}
+      onRefresh={refreshMemberships}
       activeOrgId={activeOrgId}
       onSwitchToOrg={handleSwitchToOrg}
     />
