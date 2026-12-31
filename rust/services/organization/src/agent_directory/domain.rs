@@ -117,15 +117,6 @@ impl std::fmt::Debug for RegisterAgentRequest {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateAgentMetadataRequest {
-    pub expected_revision: u64,
-    pub display_name: String,
-    pub description: Option<String>,
-    pub logical_application_ref: String,
-}
-
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RotateAgentKeyRequest {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { changeAgentIdentity, confirmDelegation, listAgentIdentities, registerAgentIdentity, reviewDelegation, updateAgentIdentity, withdrawDelegation } from '../agentTrustApi';
+import { changeAgentIdentity, confirmDelegation, listAgentIdentities, registerAgentIdentity, reviewDelegation, withdrawDelegation } from '../agentTrustApi';
 
 const org = 'c87326bc-7be2-4bf4-a3b6-70a36dac6394';
 const otherOrg = 'ea407c6d-6ee2-4925-ab3b-9b1d9fa0453d';
@@ -48,9 +48,9 @@ describe('agent trust Gateway client bindings and retry policy', () => {
     transport.mockResolvedValue(response({ items: [{ ...identity, organization_id: otherOrg }], total: 1 }));
     await expect(listAgentIdentities(org)).rejects.toMatchObject({ code: 'invalid_response' });
   });
-  it('refuses a different identity returned from a metadata update', async () => {
+  it('refuses a different identity returned from an access change', async () => {
     transport.mockResolvedValue(response({ ...identity, id: grant.id }));
-    await expect(updateAgentIdentity(org, identity, { display_name: 'Updated' })).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(changeAgentIdentity(org, identity, 'suspend')).rejects.toMatchObject({ code: 'invalid_response' });
   });
   it('does not retry a write after a transport failure or ambiguous 503', async () => {
     transport.mockRejectedValueOnce(new Error('Connection reset'));

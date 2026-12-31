@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify the stock GUI with a non-admin, read-only synthetic principal."""
+"""Qualify the stock GUI with scoped synthetic principals."""
 
 from contextlib import contextmanager
 import re
@@ -180,3 +180,65 @@ def qualify(credentials, observer, admin):
         except Exception:
             # Never publish page contents, form values or trace artifacts.
             raise SystemExit("FAIL: native console " + stage) from None
+
+
+def agent_profile(admin, manager, assignment_change):
+    """Exercise the two writable service items with a separate, removable grant."""
+    service, editor = PREFIX + "7", "b5d89432-0ac7-45a5-9977-1d761ccf1011"
+    second = "b5d89432-0ac7-45a5-9977-1d761ccf1012"
+    manager_id = PREFIX + "4"
+    path = "services/" + service
+    change = {"objectModification": {"itemDelta": [
+        {"modificationType": "replace", "path": "displayName", "value": "Academy inventory helper"},
+        {"modificationType": "replace", "path": "description", "value": "Reviewed lab service"},
+    ]}}
+    probe["denied"](manager, path, change)
+    status, _ = probe["request"](*admin, "users/" + manager_id, assignment_change(editor, "RoleType"))
+    probe["check"](status == 204, f"agent editor assignment HTTP {status}")
+    probe["get_object"](manager, "services", second, "service")
+    for other in (second, PREFIX + "8"):
+        probe["denied"](manager, "services/" + other, change)
+    probe["denied"](manager, path + "?options=raw", change)
+    for field, value in (("name", "new-id"), ("activation/administrativeStatus", "disabled")):
+        probe["denied"](manager, path, {"objectModification": {"itemDelta": {
+            "modificationType": "replace", "path": field, "value": value,
+        }}})
+    probe["denied"](manager, path, assignment_change(probe["WORKFORCE"]))
+    owner = assignment_change(service, "ServiceType")
+    owner["objectModification"]["itemDelta"]["value"]["targetRef"]["relation"] = "org:owner"
+    probe["denied"](manager, "users/" + PREFIX + "5", owner)
+    original = probe["get_object"](admin, "services", service, "service")
+    status, _ = probe["request"](*manager, path, change)
+    probe["check"](status == 204, f"scoped agent label and description HTTP {status}")
+    current = probe["get_object"](manager, "services", service, "service")
+    name = current.get("displayName")
+    probe["check"]((name.get("orig") if isinstance(name, dict) else name) == "Academy inventory helper"
+                   and current.get("description") == "Reviewed lab service", "agent profile readback")
+    updated = probe["get_object"](admin, "services", service, "service")
+    for field in ("name", "archetypeRef", "parentOrgRef", "assignment"):
+        probe["check"](original[field] == updated[field], "agent binding changed")
+    # Read the exact native fields in a fresh GUI session with the editor.
+    with local_page() as page:
+        stage = "agent editor sign-in"
+        try:
+            sign_in(page, manager)
+            stage = "agent editor collection"
+            page.get_by_text("Services", exact=True).first.click()
+            page.get_by_text("Marty agents", exact=True).first.click()
+            stage = "agent service details"
+            page.get_by_text(re.compile("marty-lab-academy-agent|Academy inventory helper", re.I)).first.click()
+            stage = "editable native display name"
+            expect(page.locator('input[value="Academy inventory helper"]:visible').first).to_be_editable()
+            stage = "editable native description"
+            expect(page.locator("textarea:visible").filter(has_text="Reviewed lab service").first).to_be_editable()
+            print("PASS: native agent profile fields are editable in the service console")
+        except Exception:
+            raise SystemExit("FAIL: native console " + stage) from None
+    user = probe["get_object"](admin, "users", manager_id, "user")
+    ids = [a["@id"] for a in probe["one_or_many"](user["assignment"]) if a["targetRef"]["oid"] == editor]
+    probe["check"](len(ids) == 1, "expected one temporary agent editor grant")
+    status, _ = probe["request"](*admin, "users/" + manager_id, assignment_change(editor, "RoleType", ids[0]))
+    probe["check"](status == 204, f"agent editor revocation HTTP {status}")
+    change["objectModification"]["itemDelta"][0]["value"] = "Revoked change"
+    probe["denied"](manager, path, change)
+    print("PASS: two native agent fields, same-tenant and cross-tenant exclusions, and revoked access")

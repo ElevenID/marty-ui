@@ -9,7 +9,8 @@ use marty_organization::{
 fn shared_permission_catalog_is_unique_and_complete() {
     let catalog = permission_catalog().expect("shared permission catalog must parse");
     let keys: BTreeSet<_> = catalog.iter().map(|permission| permission.key()).collect();
-    assert_eq!(catalog.len(), 148);
+    assert_eq!(catalog.len(), 147);
+    assert!(!keys.contains("agent-identity:update"));
     assert_eq!(keys.len(), catalog.len());
     assert!(keys.contains("external-observation:manage"));
     assert!(keys.contains("application:manage-ownership"));
@@ -26,7 +27,6 @@ fn shared_permission_catalog_is_unique_and_complete() {
     for action in [
         "view",
         "create",
-        "update",
         "suspend",
         "revoke",
         "retire",
@@ -132,14 +132,7 @@ fn system_role_templates_preserve_intended_entitlements() {
             "unexpected representation authority for {}",
             template.name
         );
-        for action in [
-            "create",
-            "update",
-            "suspend",
-            "revoke",
-            "retire",
-            "rotate-key",
-        ] {
+        for action in ["create", "suspend", "revoke", "retire", "rotate-key"] {
             assert_eq!(
                 template
                     .permission_keys

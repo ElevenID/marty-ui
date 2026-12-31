@@ -13,11 +13,6 @@
     },
     {
       "resource": "agent-identity",
-      "action": "update",
-      "description": "Update descriptive agent identity metadata without changing identity or authority"
-    },
-    {
-      "resource": "agent-identity",
       "action": "suspend",
       "description": "Suspend an agent identity's eligibility for new access"
     },

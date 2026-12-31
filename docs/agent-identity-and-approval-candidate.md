@@ -48,8 +48,12 @@ flag. The optional enrollment follow-on verifies the registered key against a
 retained challenge before changing eligibility. Both kinds retain
 `authority_status: NOT_ASSESSED`.
 
-Only descriptive metadata can be edited. Tenant, principal, original owner,
-source issuer/subject and runtime instance references are immutable. Each
+Manage the current display name and description on the
+[reviewed midPoint service](architecture/midpoint-integration.md#native-governance-of-agents-and-marty-access).
+Marty retains the registration snapshot, including the logical application
+reference. Earlier metadata events remain in history. The agent PATCH route
+and permission are retired. Tenant, principal, original owner, source
+issuer/subject and runtime instance references remain immutable. Each
 mutation uses an expected revision, current membership and permission checks,
 row locks, a new immutable historical snapshot and an attributed Organization
 audit event in one transaction. The service rechecks authorization after lock
@@ -83,7 +87,6 @@ human session and current membership in the path organization.
 | `GET /agents` | `agent-identity:view` |
 | `POST /agents` | `agent-identity:create` |
 | `GET /agents/{agent_id}` | `agent-identity:view` |
-| `PATCH /agents/{agent_id}` | `agent-identity:update` |
 | `GET /agents/{agent_id}/history` | `agent-identity:view` |
 | `POST /agents/{agent_id}/suspend` | `agent-identity:suspend` |
 | `POST /agents/{agent_id}/revoke` | `agent-identity:revoke` |
@@ -94,7 +97,7 @@ List/history accept bounded `limit` and `offset` only. Mutations reject unknown
 or duplicated JSON fields; lifecycle operations accept `expected_revision`.
 Registration accepts `kind`, `display_name`, optional `description`,
 `logical_application_ref`, declared `issuer`/`subject`, `runtime_instance_ref`
-and `public_key_jwk`. Metadata updates cannot change the identity's source.
+and `public_key_jwk`. Treat the logical application reference as fixed at registration.
 
 Owner/admin roles receive all new permissions. Access Administrator receives
 agent directory administration, but not delegated grant approval. Viewer

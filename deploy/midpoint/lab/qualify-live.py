@@ -41,6 +41,9 @@ def import_fixtures(directory="fixtures", count=9, extra_passwords=None):
         raise SystemExit("FAIL: unexpected fixture inventory")
     for path in files:
         source = path.read_text(encoding="utf-8")
+        if path.name == "05-agent-profile-editor.xml":
+            source = source.replace("00000000-0000-0000-0000-000000000000",
+                                    "b5d89432-0ac7-45a5-9977-1d761ccf1007")
         root = ET.fromstring(source)
         password = passwords.get(root.findtext(NS + "name"))
         if password and root.tag == NS + "user":
@@ -66,7 +69,7 @@ if __name__ == "__main__":
     gate = ("marty-lab-fence-approver", os.environ["MIDPOINT_LAB_GATE_PASSWORD"])
     requester = ("marty-lab-org-removal-requester", os.environ["MIDPOINT_LAB_REQUESTER_PASSWORD"])
     invitee = ("marty-lab-invitee", "Aa1!" + secrets.token_hex(24))
-    import_fixtures("../governance", 5)
+    import_fixtures("../governance", 6)
     bootstrap = native["BOOTSTRAP"]
     for scope in (native["ROLE"], bootstrap):
         status, _ = probe["request"](*ADMIN, "roles/" + scope.target,
@@ -92,9 +95,10 @@ if __name__ == "__main__":
     native["replace_default"](ADMIN, OBSERVER)
     console = ("marty-lab-console-manager", os.environ["MIDPOINT_LAB_CONSOLE_PASSWORD"])
     reader = ("marty-lab-academy-visible-member", "Aa1!" + secrets.token_hex(24))
-    import_fixtures("console-fixtures", 5, dict([console, reader]))
+    import_fixtures("console-fixtures", 6, dict([console, reader]))
     browser = runpy.run_path(str(LAB / "check-native-console.py"))
     browser["qualify"](console, OBSERVER, ADMIN)
+    browser["agent_profile"](ADMIN, console, native["assignment_change"])
     for scope in (native["ROLE"], bootstrap, bootstrap._replace(operation="delete"), native["ROLE_GRANT"]):
         native["qualify"](ADMIN, REVIEWER, gate, requester, scope, OBSERVER)
         if scope == bootstrap:

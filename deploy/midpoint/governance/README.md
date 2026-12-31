@@ -1,6 +1,6 @@
 # Native governance objects for development
 
-Import these five XML files in numeric order into an isolated midPoint
+Import these six XML files in numeric order into an isolated midPoint
 4.11.2 repository. Check the fixed OIDs for collisions first. Create new
 objects, never overwrite existing grants. The [live lab](../lab/) imports
 these same files before adding its disposable assignments. The reusable
@@ -13,6 +13,24 @@ objects contain no users, tenant bindings, credentials or approval bypass.
 | Compliance Profile Reader | A fixed menu entry for the existing Marty inventory | Set the trusted origin, assign the role to one organization and bind that role's OID to the matching Marty permission as described below. |
 | Self service | Own profile, own language preference and the Request access wizard for ordinary organization membership | Configure the permitted request targets and approval policy separately. The role alone cannot assign a membership. |
 | Tenant bootstrap | A dedicated role with no midPoint permissions | Scope to one organization and review grants through a separate approver. |
+| Agent profile editor | Service details and two editable descriptive fields | Select exact service OIDs and combine with the scoped reader only for approved managers. |
+
+## Bind an agent profile
+
+1. Use the authenticated Marty directory to verify the registration UUID,
+   current tenant and original owner. Inspect the key binding separately.
+   Create or select a service with the Marty agent archetype in exactly
+   that organization. Use a stable technical name such as
+   `marty-agent-<registration UUID>`. Verify both IDs independently and
+   retain the pair in the access review. Recheck it after a transfer.
+2. Replace the all-zero ID in `05-agent-profile-editor.xml` with the
+   reviewed **midPoint service OID**. Never derive it from a display name.
+   Keep the archetype and direct organization conditions. Leave the role
+   unassigned until the manager's combined access has been reviewed.
+3. Grant the scoped reader and the editor. Verify the manager can update
+   display name and description, cannot change assignments or activation,
+   and cannot edit another service. Withdraw the editor and check denial.
+   Use only the authorized Marty Gateway for key or access changes.
 
 ## Configure one bootstrap role per organization
 

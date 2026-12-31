@@ -173,19 +173,24 @@ async fn directory_http_rejects_ambiguous_owned_fields_and_unsupported_activatio
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
-    let response = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            &path.replace("revoke", "activate"),
-            ORG,
-            USER,
-            "agent-identity:update",
-            r#"{"expected_revision":1}"#,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    for (method, target) in [
+        ("POST", path.replace("revoke", "activate")),
+        ("PATCH", format!("/v1/organizations/{ORG}/agents/{AGENT}")),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request(
+                method,
+                &target,
+                ORG,
+                USER,
+                "agent-identity:update",
+                r#"{"expected_revision":1}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
     let path = format!("/v1/organizations/{ORG}/agents?limit=1&limit=2");
     assert_eq!(
         app.oneshot(request("GET", &path, ORG, USER, "agent-identity:view", ""))

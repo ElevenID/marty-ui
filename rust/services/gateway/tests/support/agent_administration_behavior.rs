@@ -77,7 +77,6 @@ impl OrganizationMembershipProvider for AgentAdminProvider {
                 BTreeSet::from([
                     "agent-identity:view".into(),
                     "agent-identity:create".into(),
-                    "agent-identity:update".into(),
                     "agent-identity:suspend".into(),
                     "agent-identity:revoke".into(),
                     "agent-identity:retire".into(),

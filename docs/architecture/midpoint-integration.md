@@ -430,6 +430,21 @@ read to the manager's direct organization. Ownership grants no right to act
 as the agent. Marty retains the registered principal, public-key binding,
 credential status, delegation terms, revocation, audit and execution checks.
 
+The [agent profile editor](../../deploy/midpoint/governance/05-agent-profile-editor.xml)
+allows a manager to change `displayName` and `description` only for explicitly
+selected service OIDs in their direct scope. The technical name, archetype,
+assignments and activation are outside that grant. Use a separately reviewed
+binding between the tenant, Marty registration UUID and native service OID.
+A label, provider subject or owner relation cannot establish that binding.
+
+Stop calling `PATCH /v1/organizations/{organization_id}/agents/{agent_id}`.
+The register, inspect, history, key and lifecycle APIs remain available.
+Marty displays the last recorded registration details, including any earlier
+edits, and preserves the existing audit history. Native display changes stay
+in midPoint. The logical application reference stays fixed. Suspending a
+service in midPoint alone does not suspend Marty access. Follow the authorized
+Marty lifecycle path for enforcement until cross-system readback is qualified.
+
 **First resource — Compliance Profiles.** The lab grants and revokes a
 tenant-owned Compliance Profile Reader role through approved work items.
 It contributes a fixed GUI menu destination. The example uses the inert

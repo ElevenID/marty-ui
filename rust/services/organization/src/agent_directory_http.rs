@@ -19,7 +19,6 @@ use crate::{
         decode_agent_request, AgentDirectoryError, AgentDirectoryService, AgentEnrollmentSession,
         AgentLifecycleAction, AgentLifecycleRequest, CompleteAgentEnrollment,
         CreateAgentEnrollmentChallenge, RegisterAgentRequest, RotateAgentKeyRequest,
-        UpdateAgentMetadataRequest,
     },
     authenticate_forwarded_http_request, ForwardedPrincipal,
 };
@@ -103,7 +102,6 @@ enum Operation {
     Register,
     Inspect,
     History,
-    Update,
     Rotate,
     Transition(AgentLifecycleAction),
     EnrollmentCreate,
@@ -118,7 +116,6 @@ impl Operation {
             }
             Self::EnrollmentCreate | Self::EnrollmentComplete(_) => "agent-identity:enroll",
             Self::Register => "agent-identity:create",
-            Self::Update => "agent-identity:update",
             Self::Rotate => "agent-identity:rotate-key",
             Self::Transition(AgentLifecycleAction::Suspend) => "agent-identity:suspend",
             Self::Transition(AgentLifecycleAction::Revoke) => "agent-identity:revoke",
@@ -154,7 +151,6 @@ fn route(method: &str, path: &str) -> Option<(Uuid, Option<Uuid>, Operation)> {
         ("GET", 5, _) => Operation::List,
         ("POST", 5, _) => Operation::Register,
         ("GET", 6, _) => Operation::Inspect,
-        ("PATCH", 6, _) => Operation::Update,
         ("GET", 7, Some("history")) => Operation::History,
         ("POST", 7, Some("rotate-key")) => Operation::Rotate,
         ("POST", 7, Some("suspend")) => Operation::Transition(AgentLifecycleAction::Suspend),
@@ -332,16 +328,6 @@ async fn handle(State(state): State<AgentDirectoryHttpState>, request: Request) 
                         org,
                         &principal,
                         decode_agent_request::<RegisterAgentRequest>(&body)?,
-                    )
-                    .await?,
-            ),
-            Operation::Update => serde_json::to_value(
-                service
-                    .update_metadata(
-                        org,
-                        &principal,
-                        id.expect("item route"),
-                        decode_agent_request::<UpdateAgentMetadataRequest>(&body)?,
                     )
                     .await?,
             ),
