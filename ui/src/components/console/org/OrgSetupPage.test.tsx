@@ -101,9 +101,10 @@ describe('OrgSetupPage', () => {
       ],
     });
     render(<OrgSetupPage />);
-    expect(await screen.findByText('Unconfirmed Membership')).toBeInTheDocument();
+    expect(await screen.findByText('No Console Memberships Yet')).toBeInTheDocument();
+    expect(screen.queryByText('Unconfirmed Membership')).not.toBeInTheDocument();
     expect(screen.queryByText('Applicant Organization')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Open Org Console' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Open Org Console' })).not.toBeInTheDocument();
     expect(setActiveOrgId).not.toHaveBeenCalled();
   });
 

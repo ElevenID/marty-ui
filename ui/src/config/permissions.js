@@ -3,7 +3,7 @@
  * 
  * Organization-scoped Role-Based Access Control (RBAC).
  * 
- * Permissions are loaded from the backend via GET /v1/organizations/{id}/members/me/permissions
+ * Permissions come from the selected member's live Gateway projection
  * and stored as a flat set of "resource:action" keys (e.g. "credential-template:create").
  * 
  * This module provides helpers for checking permissions against the loaded set.

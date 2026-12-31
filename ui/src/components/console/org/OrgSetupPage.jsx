@@ -27,6 +27,7 @@ export function OrgSetupPage() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const {
+    mode,
     activeOrgId,
     setActiveOrgId,
     memberships = [],
@@ -45,7 +46,7 @@ export function OrgSetupPage() {
     return <OrgConsoleUnavailable error={membershipLoadError} onRetry={reloadConsoleState} />;
   }
 
-  if (membershipsLoaded && activeOrgId) {
+  if (mode === 'org' && membershipsLoaded && resolvedOrganizations.some(org => org.id === activeOrgId)) {
     return <Navigate to={returnTo || '/console/org'} replace />;
   }
 
@@ -74,7 +75,7 @@ export function OrgSetupPage() {
         loading={isLoading}
         error={membershipLoadError}
         onRefresh={refreshMemberships}
-        activeOrgId={activeOrgId}
+        activeOrgId={mode === 'org' ? activeOrgId : null}
         onSwitchToOrg={handleSelectOrganization}
         title={hasMemberships
           ? t('org.setup.chooseTitle', 'Choose an Organization')

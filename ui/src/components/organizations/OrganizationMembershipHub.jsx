@@ -37,7 +37,7 @@ export default function OrganizationMembershipHub({
               <Typography variant="h6" sx={{ overflowWrap: 'anywhere' }}>{org.display_name || org.name || org.id}</Typography>
               <Button
                 variant={current ? 'outlined' : 'contained'}
-                disabled={!eligible || !org.id || org.membership?.status !== 'active' || !onSwitchToOrg}
+                disabled={!eligible || !org.id || !onSwitchToOrg}
                 onClick={() => run(onSwitchToOrg, org.id)}
               >
                 {!eligible ? 'Applicant Access Only' : current ? 'Current Organization' : 'Open Org Console'}

@@ -446,13 +446,27 @@ must already have or establish its own Marty session through a managed flow.
 
 Bind that role's exact OID to a reviewed custom Marty role containing only
 `compliance-profile:view` in the same organization. The GUI link conveys no
-entitlement. The page lists profiles through the normal authenticated
+entitlement. The console uses the active membership and access flags from
+the Gateway. It never promotes provider groups, remembered organizations
+or role names into tenant permissions. An applicant-mode session selects
+an organization before resuming the requested page, even when a previous
+selection is stored.
+
+The scoped permissions endpoint requires `organization:view`. Do not
+add that grant to a reader. For a narrower membership, the console reads
+`GET /v1/organizations/mine` again and requires a single active, eligible
+match for the selected tenant. The earlier list only chooses the endpoint.
+A missing, ambiguous or revoked grant cannot load the inventory. A
+membership refresh invalidates page permissions even if the user and
+tenant stay the same. The page lists profiles through the authenticated
 Gateway `GET /v1/compliance-profiles?organization_id=…`. The Gateway and
 owning service retain scope checks and validation for every operation.
 The [live lab](https://github.com/ElevenID/marty-ui/actions/runs/52881946437),
 Organization PostgreSQL test, Gateway authorization tests and
-browser HTTP contract exercise separate boundaries. An end-to-end provider
-session spanning both installations remains a release gate.
+console callback test exercise separate boundaries. The console test uses
+simulated HTTP responses through login, tenant selection, inventory and
+revocation. An end-to-end provider session spanning both installations
+remains a release gate.
 
 | Resource | Next native responsibility | Authority retained in Marty |
 | --- | --- | --- |

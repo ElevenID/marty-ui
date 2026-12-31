@@ -12,12 +12,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from './useAuth';
 import { useConsole } from '../contexts/ConsoleContext';
 import { getMyPermissions } from '../services/rbacApi';
+import { getMyOrganizations } from '../services/organizationsApi';
+import { membershipHasOrgConsoleAccess } from '../application/session/authSession';
 import {
   hasPermission,
   hasAnyPermission,
   hasAllPermissions,
   getPermissionDeniedMessage,
 } from '../config/permissions';
+
+async function readOwnMembership(organizationId) {
+  const organizations = await getMyOrganizations();
+  const matches = organizations.filter(org => org?.id === organizationId);
+  if (matches.length !== 1 || !membershipHasOrgConsoleAccess(matches[0])) return {};
+  return matches[0].membership;
+}
 
 /**
  * @typedef {Object} UsePermissionsReturn
@@ -40,17 +49,19 @@ import {
 export function usePermissions() {
   const { isAuthenticated, user } = useAuth();
   const { activeOrgId, memberships, membershipsLoaded, mode } = useConsole();
-  // Require an actual selected membership, including for the default organization.
-  // The backend remains authoritative for that member's grants; an organization
-  // ID alone cannot establish either membership or a permission denial.
-  const hasSelectedMembership = membershipsLoaded && Array.isArray(memberships)
-    && memberships.some((membership) => membership.id === activeOrgId);
-  const effectiveOrganizationId = mode === 'org' && hasSelectedMembership
-    ? activeOrgId
+  const selected = mode === 'org' && membershipsLoaded && Array.isArray(memberships)
+    ? memberships.find(org => org.id === activeOrgId)
     : null;
+  const organizationId = selected?.id || null;
   const principalId = user?.user_id || user?.sub || user?.id || null;
-  const scope = useMemo(() => ({ organizationId: effectiveOrganizationId, principalId, isAuthenticated }),
-    [effectiveOrganizationId, principalId, isAuthenticated]);
+  // The scoped permissions endpoint requires organization:view. Use the live
+  // self projection for narrower roles. The earlier list selects a read path
+  // only and cannot supply permissions after a withdrawal.
+  const membership = selected?.membership;
+  const scope = useMemo(() => ({
+    organizationId, principalId, isAuthenticated,
+    selfRead: Array.isArray(membership?.permissions) && !membership.permissions.includes('organization:view'),
+  }), [organizationId, principalId, isAuthenticated, membership]);
   const currentScope = useRef(scope);
   currentScope.current = scope;
   const generation = useRef(0);
@@ -69,9 +80,10 @@ export function usePermissions() {
     }
     setState({ scope, permissions: new Set(), roles: [], loading: true, error: null });
     // A hook-local request cannot reuse grants from an earlier login session.
-    const request = getMyPermissions(scope.organizationId);
     try {
-      const data = await request;
+      const data = scope.selfRead
+        ? await readOwnMembership(scope.organizationId)
+        : await getMyPermissions(scope.organizationId);
       if (applies()) setState({ scope, permissions: new Set(data.permissions || []), roles: data.roles || [], loading: false, error: null });
     } catch (err) {
       if (applies()) {

@@ -511,6 +511,20 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         directory.authorize_organization_action(a, actor.clone(), "compliance-profile:view", false)
     };
     read_profiles().await.unwrap();
+    // This is the projection behind GET /v1/organizations/mine. A reader
+    // must be able to enter the console without organization:view.
+    let mine = || directory.get_user_organizations_with_memberships(&user_id);
+    let (_, reader) = mine()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|(org, _)| org.id == a)
+        .unwrap();
+    assert!(reader.has_org_console_access());
+    assert_eq!(
+        reader.effective_permissions(),
+        BTreeSet::from(["compliance-profile:view".to_owned()])
+    );
     assert!(matches!(
         directory
             .authorize_organization_action(a, actor.clone(), "compliance-profile:edit", false)
@@ -534,6 +548,11 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         store.roles_for_member(member_a).await.unwrap()[0].id,
         role_a
     );
+    assert!(mine()
+        .await
+        .unwrap()
+        .iter()
+        .all(|(org, member)| { org.id != a || !member.has_org_console_access() }));
     let revoked = user.read().await.clone();
     *user.write().await = active.clone();
     // Keep the immutable pilot pin local to this test. All reconciliation

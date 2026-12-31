@@ -30,8 +30,7 @@ import {
 } from '../session/consoleSession';
 import {
   createEnrichedUser,
-  parseOrganizationClaim,
-  normalizeCapabilities,
+  getConsoleEligibleOrganizations,
 } from '../session/authSession';
 
 describe('Auth Callback → Session Bootstrap → Route Guard', () => {
@@ -62,18 +61,16 @@ describe('Auth Callback → Session Bootstrap → Route Guard', () => {
     expect(result.error).toBeNull();
     expect(result.redirectTo).toBe('/console/org');
 
-    // ── Step 3: Parse token claims → bootstrap session ──────
-    const orgClaim = { 'org-1': { name: 'Acme Corp' }, 'org-2': { name: 'Beta' } };
-    const parsed = parseOrganizationClaim(orgClaim);
-    expect(parsed.organizations).toHaveLength(2);
-
-    const caps = normalizeCapabilities(['org:view', 'org:manage', 'org:issue']);
-    expect(caps['org:view']).toBe(true);
-    expect(caps['org:manage']).toBe(true);
+    // The signed-in user still needs an active Gateway membership.
+    const projection = {
+      id: 'org-1', name: 'Acme Corp',
+      membership: { status: 'active', has_org_console_access: true, permissions: ['compliance-profile:view'] },
+    };
+    const user = createEnrichedUser({ user_id: 'user-1' }, [projection], null);
 
     const consoleBootstrap = resolveConsoleBootstrap({
       preferences: { last_view_mode: 'org', last_active_org_id: 'org-1' },
-      memberships: parsed.organizations,
+      memberships: getConsoleEligibleOrganizations(user.organizations),
       localStoredOrgId: null,
     });
     expect(consoleBootstrap.mode).toBe('org');
@@ -83,7 +80,7 @@ describe('Auth Callback → Session Bootstrap → Route Guard', () => {
     const guardResult = evaluateProtectedRoutePolicy({
       isLoading: false,
       isAuthenticated: true,
-      user: { capabilities: caps },
+      user,
       requiredCapabilities: ['org:view'],
     });
     expect(guardResult.kind).toBe('allow');
@@ -130,52 +127,21 @@ describe('Auth Callback → Session Bootstrap → Route Guard', () => {
     expect(evaluateProtectedRoutePolicy({ isLoading: true, isAuthenticated: false })).toEqual({ kind: 'loading' });
   });
 
-  it('preserves the recovered Marty org through auth enrichment, console bootstrap, and org guard evaluation', () => {
-    const rawUser = {
-      user_id: 'user-1',
-      roles: ['administrator'],
-      organization: {
-        'marty-org': { name: 'Marty Identity Platform' },
-        'org-2': { name: 'Beta Org' },
-      },
-    };
-
-    const enrichedUser = createEnrichedUser(rawUser, [], 'marty-org');
-
-    expect(enrichedUser.organization_id).toBe('marty-org');
-    expect(enrichedUser.organization_name).toBe('Marty Identity Platform');
-    expect(enrichedUser.organizations).toEqual([
-      { id: 'marty-org', name: 'Marty Identity Platform', display_name: 'Marty Identity Platform' },
-      { id: 'org-2', name: 'Beta Org', display_name: 'Beta Org' },
-    ]);
-
-    const consoleBootstrap = resolveConsoleBootstrap({
+  it('requires setup after native withdrawal despite a remembered org and a Keycloak admin claim', () => {
+    const user = createEnrichedUser({
+      user_id: 'user-1', roles: ['administrator'], organization: { 'marty-org': { name: 'Marty' } },
+    }, [], 'marty-org');
+    const state = resolveConsoleBootstrap({
       preferences: { last_view_mode: 'org', last_active_org_id: 'marty-org' },
-      memberships: enrichedUser.organizations,
+      memberships: getConsoleEligibleOrganizations(user.organizations),
       localStoredOrgId: 'marty-org',
     });
-
-    expect(consoleBootstrap).toEqual({
-      mode: 'org',
-      activeOrgId: 'marty-org',
+    expect(evaluateOrgConsolePolicy({ ...state, consoleLoading: false })).toMatchObject({
+      kind: 'redirect', destination: '/console/org/setup',
     });
-
-    expect(
-      evaluateOrgConsolePolicy({
-        consoleLoading: false,
-        mode: consoleBootstrap.mode,
-        activeOrgId: consoleBootstrap.activeOrgId,
-      })
-    ).toEqual({ kind: 'allow' });
-
-    expect(
-      evaluateProtectedRoutePolicy({
-        isLoading: false,
-        isAuthenticated: true,
-        user: enrichedUser,
-        requiredCapabilities: ['org:view'],
-      })
-    ).toEqual({ kind: 'allow' });
+    expect(evaluateProtectedRoutePolicy({
+      isLoading: false, isAuthenticated: true, user, requiredCapabilities: ['org:view'],
+    })).toMatchObject({ kind: 'redirect', reason: 'unauthorized' });
   });
 });
 
