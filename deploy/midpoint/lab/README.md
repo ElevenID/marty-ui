@@ -83,8 +83,9 @@ execution privileges to a deployed account.
   Workforce-only entries. Verify native service ownership and deny writes.
   The collection requires `servicesView`. The data scope is enforced by
   the model independently of menu visibility.
-- A temporary manager grant selects one Academy agent. The lab changes its
-  display name and description using midPoint's native REST model. A fresh GUI
+- A temporary manager grant selects one Academy agent. A separate native
+  service owner rejects and then approves the proposed display name and
+  description. Recheck both fields after each decision. A fresh GUI
   session checks that both fields are editable. The lab tests
   same-tenant and other-tenant exclusions, protected fields, membership and
   loss of edit rights after revocation. No request goes to a Marty instance.

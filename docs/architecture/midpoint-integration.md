@@ -436,6 +436,9 @@ selected service OIDs in their direct scope. The technical name, archetype,
 assignments and activation are outside that grant. Use a separately reviewed
 binding between the tenant, Marty registration UUID and native service OID.
 A label, provider subject or owner relation cannot establish that binding.
+Keep the requester and service owner separate. Confirm the native owner
+decision and fresh service values before considering an edit complete.
+An HTTP success can mean the request is awaiting approval.
 
 Stop calling `PATCH /v1/organizations/{organization_id}/agents/{agent_id}`.
 The register, inspect, history, key and lifecycle APIs remain available.

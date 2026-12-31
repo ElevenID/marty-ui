@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 import runpy
 import shutil
+import time
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright, expect
@@ -113,7 +114,7 @@ def verify_role(observer, person, oid, org):
                        "observer missing an ordinary direct and effective " + kind)
 
 
-def qualify(credentials, observer, admin):
+def qualify(credentials, observer, admin, owner_id):
     # A shared user must be visible without revealing the other tenant's links.
     for collection, oid, key in (("users", PREFIX + "5", "user"),
                                  ("roles", PREFIX + "2", "role"),
@@ -133,8 +134,8 @@ def qualify(credentials, observer, admin):
     probe["denied"](credentials, "users/" + probe["EXCLUSIVE"])
     probe["denied"](credentials, "roles/" + PREFIX + "3")
     probe["denied"](credentials, "services/" + PREFIX + "8")
-    manager = probe["get_object"](admin, "users", PREFIX + "4", "user")
-    owners = [a["targetRef"] for a in refs(manager["assignment"])
+    owner = probe["get_object"](admin, "users", owner_id, "user")
+    owners = [a["targetRef"] for a in refs(owner["assignment"])
               if a.get("targetRef", {}).get("oid") == PREFIX + "7"]
     probe["check"](len(owners) == 1 and owners[0].get("relation") in ("org:owner", "owner"),
                    "service ownership must use the native owner relation")
@@ -182,8 +183,9 @@ def qualify(credentials, observer, admin):
             raise SystemExit("FAIL: native console " + stage) from None
 
 
-def agent_profile(admin, manager, assignment_change):
+def agent_profile(admin, manager, native, owner_credentials):
     """Exercise the two writable service items with a separate, removable grant."""
+    assignment_change = native["assignment_change"]
     service, editor = PREFIX + "7", "b5d89432-0ac7-45a5-9977-1d761ccf1011"
     second = "b5d89432-0ac7-45a5-9977-1d761ccf1012"
     manager_id = PREFIX + "4"
@@ -207,28 +209,50 @@ def agent_profile(admin, manager, assignment_change):
     owner = assignment_change(service, "ServiceType")
     owner["objectModification"]["itemDelta"]["value"]["targetRef"]["relation"] = "org:owner"
     probe["denied"](manager, "users/" + PREFIX + "5", owner)
-    original = probe["get_object"](admin, "services", service, "service")
-    status, _ = probe["request"](*manager, path, change)
-    probe["check"](status == 204, f"scoped agent label and description HTTP {status}")
-    def profile_matches(obj, source):
-        matches = []
-        for delta in change["objectModification"]["itemDelta"]:
-            field, expected = delta["path"], delta["value"]
-            value = obj.get(field)
-            if isinstance(value, dict) and "@value" in value:
-                value = value["@value"]
-            if field == "displayName" and isinstance(value, dict):
-                value = value.get("orig")
-            matches.append(value == expected)
-            if value != expected:
-                raw = obj.get(field)
-                shape = sorted(raw) if isinstance(raw, dict) else type(raw).__name__
-                print(f"Diagnostic: {source} {field} shape={shape} unchanged={raw == original.get(field)}")
-        return all(matches)
+    def read(credentials):
+        obj = probe["get_object"](credentials, "services", service, "service")
+        name = obj.get("displayName")
+        return (name.get("orig") if isinstance(name, dict) else name), obj.get("description")
 
-    current = probe["get_object"](manager, "services", service, "service")
+    def verify(case):
+        probe["check"](case.get("requestorRef", {}).get("oid") == manager_id, "unexpected service requester")
+        changes = case["approvalContext"]["deltasToApprove"]
+        delta = changes.get("focusPrimaryDelta", {})
+        probe["check"](set(changes) == {"focusPrimaryDelta"} and delta.get("oid") == service
+                       and delta.get("objectType") in ("ServiceType", "c:ServiceType")
+                       and delta.get("changeType") == "modify", "unexpected service approval delta")
+        items = probe["one_or_many"](delta["itemDelta"])
+        paths = [d["path"].removeprefix("c:") for d in items]
+        probe["check"](sorted(paths) == ["description", "displayName"]
+                       and all(d["modificationType"] == "replace" for d in items), "unexpected service fields")
+
+    def pending():
+        return native["pending_items"](admin, service, native["GATE"], verify)
+
+    original = probe["get_object"](admin, "services", service, "service")
+    before = read(manager)
+    after = ("Academy inventory helper", "Reviewed lab service")
+    for outcome, expected in (("reject", before), ("approve", after)):
+        status, _ = probe["request"](*manager, path, change)
+        probe["check"](status == 204, f"scoped agent label and description HTTP {status}")
+        for _ in range(30):
+            items = pending()
+            if items:
+                break
+            time.sleep(1)
+        probe["check"](len(items) == 1 and read(admin) == before, "service edit requires one owner decision")
+        probe["check"](native["complete"](manager, items[0], "approve") in (403, 404),
+                       "service editor could approve their own request")
+        status = native["complete"](owner_credentials, items[0], outcome)
+        probe["check"](status == 204, f"service owner decision HTTP {status}")
+        for _ in range(30):
+            if not pending() and read(admin) == expected and read(manager) == expected:
+                break
+            time.sleep(1)
+        else:
+            raise SystemExit(f"FAIL: service owner {outcome} readback")
+        print(f"PASS: independent native service owner {outcome} and profile readback")
     updated = probe["get_object"](admin, "services", service, "service")
-    observed = [profile_matches(current, "manager"), profile_matches(updated, "service")]
     for field in ("name", "archetypeRef", "parentOrgRef", "assignment"):
         probe["check"](original[field] == updated[field], "agent binding changed")
     # Read the exact native fields in a fresh GUI session with the editor.
@@ -252,7 +276,6 @@ def agent_profile(admin, manager, assignment_change):
             editable = controls.evaluate_all("els => els.filter(e => !e.disabled && !e.readOnly).length")
             print(f"Diagnostic: visible fields={controls.count()} editable={editable}")
             raise SystemExit("FAIL: native console " + stage) from None
-    probe["check"](all(observed), "agent profile readback")
     user = probe["get_object"](admin, "users", manager_id, "user")
     ids = [a["@id"] for a in probe["one_or_many"](user["assignment"]) if a["targetRef"]["oid"] == editor]
     probe["check"](len(ids) == 1, "expected one temporary agent editor grant")

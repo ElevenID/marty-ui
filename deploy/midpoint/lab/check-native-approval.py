@@ -102,8 +102,16 @@ def check_case_delta(case, assignment_id, scope):
 
 
 def open_items(admin, assignment_id, scope):
+    def verify(case):
+        check(case["targetRef"]["oid"] == scope.target, "unexpected native approval target")
+        check_case_delta(case, assignment_id, scope)
+
+    return pending_items(admin, scope.person, scope.approver, verify)
+
+
+def pending_items(admin, subject, approver, verify):
     status, data = post(admin, "cases/search", {"query": {"filter": {
-        "text": f"objectRef matches (oid = '{scope.person}') AND state = 'open'"
+        "text": f"objectRef matches (oid = '{subject}') AND state = 'open'"
     }}})
     check(status == 200, f"native case search HTTP {status}")
     result = json.loads(data)["object"].get("object", [])
@@ -111,15 +119,14 @@ def open_items(admin, assignment_id, scope):
     for case in one_or_many(result):
         if not case.get("workItem"):
             continue
-        check(case["objectRef"]["oid"] == scope.person and case["targetRef"]["oid"] == scope.target,
-              "unexpected native approval target")
+        check(case["objectRef"]["oid"] == subject, "unexpected native approval subject")
         cid = str(uuid.UUID(case["oid"]))
-        check_case_delta(case, assignment_id, scope)
+        verify(case)
         for item in one_or_many(case["workItem"]):
             if item.get("closeTimestamp"):
                 continue
             assignees = {ref["oid"] for ref in one_or_many(item["assigneeRef"])}
-            check(assignees == {scope.approver}, "unexpected approval assignee")
+            check(assignees == {approver}, "unexpected approval assignee")
             wid = item["@id"]
             check(type(wid) is int and wid > 0, "invalid work item identifier")
             items.append((cid, wid))

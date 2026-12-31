@@ -27,9 +27,13 @@ objects contain no users, tenant bindings, credentials or approval bypass.
    reviewed **midPoint service OID**. Never derive it from a display name.
    Keep the archetype and direct organization conditions. Leave the role
    unassigned until the manager's combined access has been reviewed.
-3. Grant the scoped reader and the editor. Verify the manager can update
-   display name and description, cannot change assignments or activation,
-   and cannot edit another service. Withdraw the editor and check denial.
+3. Assign an independent service owner with permission to decide assigned
+   work items. Grant the scoped reader and the editor to the manager.
+   Require owner approval and verify a pending request leaves stored values
+   unchanged. Exercise rejection, approval and fresh readback of display
+   name and description. Check that the manager cannot approve, change
+   assignments or activation, or edit another service. Withdraw the editor
+   and check denial.
    Use only the authorized Marty Gateway for key or access changes.
 
 ## Configure one bootstrap role per organization

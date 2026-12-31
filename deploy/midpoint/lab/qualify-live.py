@@ -97,8 +97,12 @@ if __name__ == "__main__":
     reader = ("marty-lab-academy-visible-member", "Aa1!" + secrets.token_hex(24))
     import_fixtures("console-fixtures", 6, dict([console, reader]))
     browser = runpy.run_path(str(LAB / "check-native-console.py"))
-    browser["qualify"](console, OBSERVER, ADMIN)
-    browser["agent_profile"](ADMIN, console, native["assignment_change"])
+    ownership = native["assignment_change"](native["CONSOLE"] + "7", "ServiceType")
+    ownership["objectModification"]["itemDelta"]["value"]["targetRef"]["relation"] = "org:owner"
+    status, _ = probe["request"](*ADMIN, "users/" + native["GATE"], ownership)
+    probe["check"](status == 204, f"independent service ownership HTTP {status}")
+    browser["qualify"](console, OBSERVER, ADMIN, native["GATE"])
+    browser["agent_profile"](ADMIN, console, native, gate)
     for scope in (native["ROLE"], bootstrap, bootstrap._replace(operation="delete"), native["ROLE_GRANT"]):
         native["qualify"](ADMIN, REVIEWER, gate, requester, scope, OBSERVER)
         if scope == bootstrap:
