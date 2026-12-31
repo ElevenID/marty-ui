@@ -50,18 +50,25 @@ def sign_in(page, credentials):
     expect(page.locator(".sidebar-brand").first).to_be_visible(timeout=20000)
 
 
-def request_catalog(credentials, expected="marty-lab-governed-org"):
+def request_catalog(credentials, application=False):
     with local_page() as page:
         stage = "applicant sign-in"
         try:
             sign_in(page, credentials)
             stage = "self-service request catalog"
             page.goto(ROOT + "self/requestAccess", wait_until="domcontentloaded")
-            expect(page.get_by_text(expected, exact=True).first).to_be_visible(timeout=20000)
-            hidden = r"^marty-lab-(academy|workforce)$|marty-tenant-bootstrap|Approve Marty tenant creation|Lab Workforce Hidden Role"
+            stage = "reader catalog" if application else "organization catalog"
+            expected = (r"marty-compliance-profile-reader|Compliance Profile Reader"
+                        if application else r"^marty-lab-governed-org$")
+            expect(page.get_by_text(re.compile(expected, re.I)).first).to_be_visible(timeout=20000)
+            stage += " exclusions"
+            hidden = (r"^marty-lab-(academy|workforce)$|marty-tenant-bootstrap|Approve Marty tenant creation"
+                      r"|marty-lab-workforce-hidden-role|Lab Workforce Hidden Role")
             expect(page.get_by_text(re.compile(hidden, re.I))).to_have_count(0)
-            print("PASS: native Request access shows " + expected)
+            print("PASS: native Request access " + stage)
         except Exception:
+            for name in ("Access denied", "No data", "Add to cart", "Request access", "All roles"):
+                print(f"Diagnostic: {name} visible={page.get_by_text(name, exact=True).first.is_visible()}")
             raise SystemExit("FAIL: native console " + stage) from None
 
 
