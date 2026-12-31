@@ -50,16 +50,17 @@ def sign_in(page, credentials):
     expect(page.locator(".sidebar-brand").first).to_be_visible(timeout=20000)
 
 
-def request_catalog(credentials):
+def request_catalog(credentials, expected="marty-lab-governed-org"):
     with local_page() as page:
         stage = "applicant sign-in"
         try:
             sign_in(page, credentials)
             stage = "self-service request catalog"
             page.goto(ROOT + "self/requestAccess", wait_until="domcontentloaded")
-            expect(page.get_by_text("marty-lab-governed-org", exact=True).first).to_be_visible(timeout=20000)
-            expect(page.get_by_text(re.compile("marty-lab-(academy|workforce)", re.I))).to_have_count(0)
-            print("PASS: applicant sees the governed organization in Request access")
+            expect(page.get_by_text(expected, exact=True).first).to_be_visible(timeout=20000)
+            hidden = r"marty-lab-(academy|workforce)|marty-tenant-bootstrap|Tenant bootstrap|Lab Workforce Hidden Role"
+            expect(page.get_by_text(re.compile(hidden, re.I))).to_have_count(0)
+            print("PASS: native Request access shows " + expected)
         except Exception:
             raise SystemExit("FAIL: native console " + stage) from None
 

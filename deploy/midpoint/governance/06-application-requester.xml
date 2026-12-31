@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      xmlns:q="http://prism.evolveum.com/xml/ns/public/query-3"
+      xmlns:org="http://midpoint.evolveum.com/xml/ns/public/common/org-3"
+      oid="b5d89432-0ac7-45a5-9977-1d761ccf1012">
+    <name>marty-application-requester</name>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#home</action>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#selfRequestAssignments</action>
+    </authorization>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>
+        <object><special>self</special></object>
+        <item>name</item>
+    </authorization>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>
+        <object>
+            <type>c:RoleType</type>
+            <filter><q:inOid><q:value>b5d89432-0ac7-45a5-9977-1d761ccf1002</q:value></q:inOid></filter>
+            <orgRef oid="00000000-0000-0000-0000-000000000000"/>
+        </object>
+        <item>name</item>
+        <item>displayName</item>
+        <item>requestable</item>
+    </authorization>
+    <!-- Install the independent approval rule before enabling requests. -->
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#assign</action>
+        <phase>request</phase>
+        <object><special>self</special><orgRef oid="00000000-0000-0000-0000-000000000000"/></object>
+        <item>assignment/targetRef</item>
+        <target>
+            <type>c:RoleType</type>
+            <filter><q:and>
+                <q:inOid><q:value>b5d89432-0ac7-45a5-9977-1d761ccf1002</q:value></q:inOid>
+                <q:equal><q:path>requestable</q:path><q:value>true</q:value></q:equal>
+            </q:and></filter>
+            <orgRef oid="00000000-0000-0000-0000-000000000000"/>
+        </target>
+        <relation>org:default</relation>
+    </authorization>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#modify</action>
+        <phase>execution</phase>
+        <object><special>self</special></object>
+        <item>assignment</item>
+    </authorization>
+    <adminGuiConfiguration>
+        <accessRequest>
+            <targetSelection>
+                <allowRequestForMyself>true</allowRequestForMyself>
+                <allowRequestForOthers>false</allowRequestForOthers>
+            </targetSelection>
+            <relationSelection>
+                <defaultRelation>org:default</defaultRelation>
+                <allowOtherRelations>false</allowOtherRelations>
+            </relationSelection>
+            <roleCatalog>
+                <showRolesOfTeammate>false</showRolesOfTeammate>
+                <collection>
+                    <identifier>allRoles</identifier>
+                    <default>true</default>
+                    <collectionIdentifier>allRoles</collectionIdentifier>
+                </collection>
+            </roleCatalog>
+        </accessRequest>
+    </adminGuiConfiguration>
+</role>

@@ -1,0 +1,28 @@
+{
+  "objectModification": {
+    "itemDelta": {
+      "modificationType": "add",
+      "path": "globalPolicyRule",
+      "value": {
+        "name": "marty-review-compliance-reader",
+        "focusSelector": {"type": "c:UserType"},
+        "targetSelector": {
+          "type": "c:RoleType",
+          "filter": {"inOid": {"value": "b5d89432-0ac7-45a5-9977-1d761ccf1002"}}
+        },
+        "policyConstraints": {"assignment": {"operation": "add", "scope": "any"}},
+        "policyActions": {
+          "approval": {
+            "approvalSchema": {
+              "stage": {
+                "name": "Review Compliance Profile Reader access",
+                "approverRef": {"oid": "00000000-0000-0000-0000-000000000000", "type": "c:UserType"},
+                "outcomeIfNoApprovers": "reject"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

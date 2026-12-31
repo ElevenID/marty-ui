@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disposable native approval qualification, NOT a production fence integration."""
+"""Qualify native assignment decisions against independent readbacks."""
 
 import json
 from pathlib import Path
@@ -37,8 +37,10 @@ ROLE = AssignmentChange(CONSOLE + "5", CONSOLE + "2", CONSOLE + "3", "RoleType",
 
 INVITATION = AssignmentChange(INVITEE, ORG, OTHER, "OrgType", "marty-lab-invitee",
                               "marty-lab-governed-org", operation="add", approver=INVITEE)
-ROLE_GRANT = ROLE._replace(operation="add")
-BOOTSTRAP = ROLE_GRANT._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1010",
+CATALOG = "b5d89432-0ac7-45a5-9977-1d761ccf1012"
+TRANSPORT = "b5d89432-0ac7-45a5-9977-1d761ccf1013"
+ROLE_GRANT = ROLE._replace(operation="add", requester=ROLE.person)
+BOOTSTRAP = ROLE._replace(operation="add", target="b5d89432-0ac7-45a5-9977-1d761ccf1010",
                                target_name="marty-tenant-bootstrap")
 
 
@@ -266,8 +268,37 @@ def self_service(applicant, member):
     print("PASS: scoped native organization discovery and self-service profile")
 
 
+def prepare_catalog(admin, manager, reader, outsider, other_id):
+    path = "users/" + ROLE.person
+    delta = assignment_change(ROLE.target, "RoleType")
+    template = Path(__file__).resolve().parents[1] / "governance" / "07-reader-approval.json"
+    rule = json.loads(template.read_text().replace("00000000-0000-0000-0000-000000000000", GATE))
+    status, _ = probe["request"](*admin, SYSTEM, rule)
+    check(status == 204, f"reader approval configuration HTTP {status}")
+    for user, role in ((ROLE.person, TRANSPORT), (ROLE.person, CATALOG), (other_id, CATALOG)):
+        status, _ = probe["request"](*admin, "users/" + user, assignment_change(role, "RoleType"))
+        check(status == 204, f"request catalog fixture HTTP {status}")
+    probe["denied"](reader, path, delta)
+    status, _ = probe["request"](*admin, "roles/" + ROLE.target, {
+        "objectModification": {"itemDelta": {
+            "modificationType": "replace", "path": "requestable", "value": True
+        }}
+    })
+    check(status == 204, f"enable reviewed role HTTP {status}")
+    probe["denied"](manager, path, delta)
+    probe["denied"](outsider, "users/" + other_id, delta)
+    probe["denied"](reader, "roles/" + BOOTSTRAP.target)
+    status, data = post(reader, "roles/search", {"query": {"paging": {"maxSize": 30}}})
+    check(status == 200, f"application catalog HTTP {status}")
+    roles = one_or_many(json.loads(data)["object"].get("object", []))
+    check([r["oid"] for r in roles] == [ROLE.target] and roles[0].get("requestable") is True,
+          "application catalog scope mismatch")
+    print("PASS: reader disabled by default, only the eligible member can request access")
+
+
 def qualify(admin, reviewer, gate, requester, scope, observer):
-    install_policy(admin, scope)
+    if scope != ROLE_GRANT:
+        install_policy(admin, scope)
     path = f"users/{scope.person}"
     original = links(admin, scope)
     expected_targets = {scope.target, scope.other}
@@ -275,6 +306,8 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
         expected_targets.update([probe["ACADEMY"], probe["WORKFORCE"]])
     else:
         expected_targets.update({CASE_ROLE} if scope == INVITATION else {APPLICANT, SELF_SERVICE})
+    if scope == ROLE_GRANT:
+        expected_targets.update({CATALOG, TRANSPORT})
     if scope.operation == "add":
         expected_targets.remove(scope.target)
     check(set(original) == expected_targets, "unexpected governed member fixture")
@@ -306,6 +339,11 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
             (f'users/{probe["EXCLUSIVE"]}', delta),
             (path, assignment_change(DEFAULT_ROLE if scope.kind == "OrgType" else CONSOLE + "1", "RoleType")),
         ])
+    if scope == ROLE_GRANT:
+        denied_changes.append((path, assignment_change(BOOTSTRAP.target, "RoleType")))
+        elevated = assignment_change(scope.target, scope.kind)
+        elevated["objectModification"]["itemDelta"]["value"]["targetRef"]["relation"] = "org:owner"
+        denied_changes.append((path, elevated))
     if scope.kind == "OrgType" and scope.operation == "add":
         manager = assignment_change(ORG)
         manager["objectModification"]["itemDelta"]["value"]["targetRef"]["relation"] = "org:manager"
@@ -322,9 +360,8 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
         status, _ = probe["request"](*requester, path, delta)
         check(status in (200, 204), f"native {scope.kind} {scope.operation} request HTTP {status}")
         item = wait_pending(admin, original, scope)
-        if scope == BOOTSTRAP:
-            check(links(observer, scope) == original, "pending bootstrap was already effective")
-        # The production-side candidate consumes GET, not the search envelope.
+        if scope in (BOOTSTRAP, ROLE_GRANT):
+            check(links(observer, scope) == original, "pending role was already effective")
         # Confirm the direct case shape while the work item is still pending.
         case = probe["get_object"](admin, "cases", item[0], "case")
         version = case.get("version")
@@ -343,13 +380,12 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
         print("PASS: direct native case read, version, exact delta and gate work item correlated")
         status = complete(reviewer, item, "approve")
         check(status in (403, 404), f"unassigned reviewer decision HTTP {status}")
-        if scope == INVITATION:
+        if scope in (INVITATION, ROLE_GRANT):
             check(complete(requester, item, "approve") in (403, 404),
-                  "the manager cannot accept for the invitee")
+                  "a requester cannot decide the work item")
         check(links(admin, scope) == original and open_items(admin, original.get(scope.target), scope) == [item],
               "unauthorized decision changed state")
         probe["denied"](gate, path, delta)
-        # This is ONLY a synthetic decision; no Marty fence is represented here.
         status = complete(gate, item, outcome)
         check(status == 204, f"native {outcome} decision HTTP {status}")
         for _ in range(30):
