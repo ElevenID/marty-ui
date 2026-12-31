@@ -1,23 +1,17 @@
 const { test, expect } = require('@playwright/test');
 
-const API_BASE = (process.env.API_URL || 'http://localhost:8000').replace(/\/$/, '');
-const API_URL = API_BASE.endsWith('/api') ? API_BASE : `${API_BASE}/api`;
+const origin = new URL(process.env.API_URL || 'http://localhost:8000').origin;
 
-test.describe('Organization readback', () => {
-  test('organizations endpoint should return list', async ({ page }) => {
-    const response = await page.request.get(`${API_URL}/onboarding/organizations`, {
-      headers: {
-        'Accept': 'application/json',
-      },
-    });
-
-    const status = response.status();
-    expect([200, 401, 403]).toContain(status);
-
-    if (status === 200) {
-      const data = await response.json();
-      expect(data).toHaveProperty('organizations');
-      expect(Array.isArray(data.organizations)).toBe(true);
+test('organization selection reads only the current user’s memberships', async ({ page }) => {
+  const response = await page.request.get(`${origin}/v1/organizations/mine`, { maxRedirects: 0 });
+  expect([200, 401, 403]).toContain(response.status());
+  if (response.ok()) {
+    const memberships = await response.json();
+    expect(Array.isArray(memberships)).toBe(true);
+    for (const organization of memberships) {
+      expect(organization.id).toBeTruthy();
+      expect(organization.membership.status).toBeTruthy();
+      expect(organization).not.toHaveProperty('join_code');
     }
-  });
+  }
 });

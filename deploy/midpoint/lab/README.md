@@ -70,8 +70,9 @@ bash run-qualification.sh
 ```
 
 The runner creates a unique Compose project with fresh credentials and
-removes its own volumes on exit. It imports nine base, eight approval and
-eight console fixtures in order. Never import the lab policy or grant its
+removes its own volumes on exit. It imports nine base fixtures, four
+[reusable governance objects](../governance/), eight approval fixtures
+and five console fixtures. It binds the reader to Academy only in the lab. Never import the lab policy or grant its
 execution privileges to a deployed account.
 
 - The reviewer sees only allowed fields of shared people. The technical

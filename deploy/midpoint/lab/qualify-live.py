@@ -66,13 +66,20 @@ if __name__ == "__main__":
     gate = ("marty-lab-fence-approver", os.environ["MIDPOINT_LAB_GATE_PASSWORD"])
     requester = ("marty-lab-org-removal-requester", os.environ["MIDPOINT_LAB_REQUESTER_PASSWORD"])
     invitee = ("marty-lab-invitee", "Aa1!" + secrets.token_hex(24))
+    import_fixtures("../governance", 4)
+    # The reusable reader has no tenant or grants. Bind it to Academy only
+    # in this disposable repository, before granting it to any user.
+    status, _ = probe["request"](*ADMIN, "roles/" + native["ROLE"].target,
+                                native["assignment_change"](probe["ACADEMY"]))
+    probe["check"](status == 204, f"reader organization assignment HTTP {status}")
     import_fixtures("approval-fixtures", 8, dict([gate, requester, invitee]))
     member, applicant = enrollment["register"](ADMIN, native)
     membership = native["AssignmentChange"](member, native["ORG"], native["OTHER"], "OrgType",
                                             applicant[0], "marty-lab-governed-org")
     admission = membership._replace(operation="add", requester=member)
     # Prepare the original cross-tenant case only after identity activation.
-    for target, kind in [(native["APPLICANT"], "RoleType"), (native["OTHER"], "OrgType")]:
+    for target, kind in [(native["SELF_SERVICE"], "RoleType"), (native["APPLICANT"], "RoleType"),
+                         (native["OTHER"], "OrgType")]:
         status, _ = probe["request"](*ADMIN, "users/" + member,
                                     native["assignment_change"](target, kind))
         probe["check"](status == 204, f"independent fixture assignment HTTP {status}")
@@ -85,7 +92,7 @@ if __name__ == "__main__":
     native["replace_default"](ADMIN, OBSERVER)
     console = ("marty-lab-console-manager", os.environ["MIDPOINT_LAB_CONSOLE_PASSWORD"])
     reader = ("marty-lab-academy-visible-member", "Aa1!" + secrets.token_hex(24))
-    import_fixtures("console-fixtures", 8, dict([console, reader]))
+    import_fixtures("console-fixtures", 5, dict([console, reader]))
     browser = runpy.run_path(str(LAB / "check-native-console.py"))
     browser["qualify"](console, OBSERVER, ADMIN)
     for scope in (native["ROLE"], native["ROLE_GRANT"]):

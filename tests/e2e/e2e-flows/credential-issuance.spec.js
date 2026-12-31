@@ -389,7 +389,7 @@ test.describe.serial('Credential Issuance Flow', () => {
   test('auto-approve mdoc application via API', async ({ page }) => {
     await page.goto('/');
     
-    // Log in as vendor directly (without ensureVendorOrganization which can fail)
+    // Use the pre-provisioned vendor account.
     const vendorUser = require('../../fixtures/users').SEEDED_USERS.vendor;
     await auth.login(vendorUser.email, vendorUser.password);
     

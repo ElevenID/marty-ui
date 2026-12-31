@@ -432,33 +432,13 @@ class AuthHelpers {
   /**
    * Login with a seeded user
    * @param {string} userType - 'admin', 'vendor', 'applicant1', 'applicant2', 'applicant3'
-   * @param {object} options - Login options
-   * @param {boolean} options.uiOnboarding - Use UI-based onboarding instead of API
    */
-  async loginAsSeededUser(userType, options = {}) {
+  async loginAsSeededUser(userType) {
     const user = SEEDED_USERS[userType];
     if (!user) {
       throw new Error(`Unknown seeded user type: ${userType}`);
     }
     await this.login(user.email, user.password);
-    
-    // Vendor specific onboarding
-    if (userType === 'vendor') {
-      if (options.uiOnboarding) {
-        // Just verify we're not stuck on Keycloak, let fixture handle UI detection
-        await this.page.waitForTimeout(1000);
-      } else {
-        // API-based quick onboarding (legacy mode)
-        const { updated } = await this.ensureVendorOrganization({
-          organizationName: user.organization,
-        });
-        if (updated) {
-          const target = this._target;
-          target.goto ? await target.goto('/') : await this.page.goto('/');
-          await this.page.waitForLoadState('networkidle');
-        }
-      }
-    }
   }
 
   /**
@@ -469,13 +449,13 @@ class AuthHelpers {
     
     // Wait for app to hydrate/load at least the root or something
     try {
-        await target.locator('#root, [data-testid="onboarding-page"], #kc-form-login').first().waitFor({ state: 'attached', timeout: 15000 });
+        await target.locator('#root, #kc-form-login').first().waitFor({ state: 'attached', timeout: 15000 });
     } catch {
         console.log('Timeout waiting for any app content to attach.');
     }
 
     // Smart Wait: Wait for EITHER "Logged In" state OR "Login Form" state
-    const loggedInMarker = target.locator('[data-testid="logout-button"], [data-testid="onboarding-page"], [data-testid="nav-tab-dashboard"], button:has-text("Logout")');
+    const loggedInMarker = target.locator('[data-testid="logout-button"], [data-testid="nav-tab-dashboard"], button:has-text("Logout")');
     const loginFormMarker = target.locator('#username, #kc-form-login, button:has-text("Sign In to Continue"), button:has-text("Login")');
 
     try {
@@ -489,16 +469,15 @@ class AuthHelpers {
     // 1. Check if already logged in (Optimized with shorter waits)
     // Reduced iterations with faster checks for better performance
     for (let i = 0; i < 10; i++) {
-        const isOnboarding = (await target.locator('[data-testid="onboarding-page"]').count()) > 0;
         const isLogoutVisible = (await target.locator('[data-testid="logout-button"]').count()) > 0;
         const isLogoutText = (await target.locator('button:has-text("Logout")').count()) > 0;
         const isDashboard = (await target.locator('[data-testid="nav-tab-dashboard"]').count()) > 0;
         
         if (i === 0 || i === 4 || i === 9) {
-            console.log(`Login Status Check (Attempt ${i+1}/10): Onboarding=${isOnboarding}, LogoutBtn=${isLogoutVisible}, LogoutText=${isLogoutText}, Dashboard=${isDashboard}`);
+            console.log(`Login Status Check (Attempt ${i+1}/10): LogoutBtn=${isLogoutVisible}, LogoutText=${isLogoutText}, Dashboard=${isDashboard}`);
         }
 
-        if (isOnboarding || isLogoutVisible || isLogoutText || isDashboard) {
+        if (isLogoutVisible || isLogoutText || isDashboard) {
             console.log('Already logged in (state detected), skipping login.');
             return;
         }
@@ -531,7 +510,7 @@ class AuthHelpers {
     // skipping the Keycloak input screens.
     console.log('Waiting for Keycloak Form OR Authenticated State...');
     const keycloakSelector = '#username, [data-testid="username"], input[name="username"], input[type="email"]';
-    const appSelector = '[data-testid="onboarding-page"], [data-testid="logout-button"]';
+    const appSelector = '[data-testid="logout-button"]';
     
     try {
         await target.locator(`${keycloakSelector}, ${appSelector}`).first().waitFor({ state: 'visible', timeout: 15000 });
@@ -590,271 +569,6 @@ class AuthHelpers {
   }
 
   /**
-   * Detect current onboarding step from UI
-   * @returns {Promise<string>} 'user-type' | 'org-name' | 'complete' | 'none'
-   */
-  async detectOnboardingStep() {
-    const target = this._target;
-    try {
-      console.log('Checking for onboarding state...');
-      // Priority 1: Check for Onboarding Page explicitly. Use first() to match login logic.
-      const onboardingPage = target.locator('[data-testid="onboarding-page"]').first();
-      // Increase timeout slightly more
-      if (await onboardingPage.isVisible({ timeout: 5000 }).catch(() => false)) {
-          console.log('Onboarding page detected.');
-          // ...
-          // Check for specific steps
-          if (await target.getByText('Choose Your Role').isVisible().catch(() => false) ||
-              await target.getByText('Select User Type').isVisible().catch(() => false)) {
-              return 'user-type';
-          }
-          
-          if (await target.getByText('Organization Settings').isVisible().catch(() => false) ||
-              await target.locator('[data-testid="vendor-create-org-step"]').isVisible().catch(() => false) ||
-              await target.getByLabel(/organization name/i).isVisible().catch(() => false)) {
-              return 'org-name';
-          }
-          
-          return 'user-type';
-      }
-
-      // Check for User Type selection (Legacy check)
-      if (await target.getByText('Select User Type').isVisible().catch(() => false)) {
-        return 'user-type';
-      }
-      
-      // Check for Dashboard (complete) - Strong Signal
-      if (await target.getByRole('tab', { name: 'Dashboard' }).isVisible().catch(() => false)) {
-        console.log('Dashboard detected (Complete).');
-        return 'complete';
-      }
-      
-      // Check for Organization Name entry (Legacy check)
-      if (await target.getByLabel(/organization name/i).isVisible().catch(() => false)) {
-        return 'org-name';
-      }
-      
-      console.log('No onboarding or dashboard detected. Dumping frame content (2000 chars):');
-      const body = await target.locator('body').innerHTML().catch(e => `Failed to get body: ${e.message}`);
-      console.log(body.substring(0, 2000)); 
-      
-      return 'none';
-    } catch (e) {
-      console.log('Error in detectOnboardingStep:', e);
-      return 'none';
-    }
-  }
-
-  /**
-   * Complete onboarding via UI interactions
-   * @param {string} userType - 'vendor' or 'applicant'
-   * @returns {Promise<object>} Result with organization name/id
-   */
-  async completeOnboardingViaUI(userType) {
-    const target = this._target;
-    let step = await this.detectOnboardingStep();
-    let orgName = `Auto Org ${Date.now()}`;
-    
-    // Step 1: User Type
-    if (step === 'user-type') {
-      console.log(`Onboarding: Selecting ${userType} role`);
-      // Relaxed selector: Check for button role OR just text (Material UI cards often use divs)
-      if (userType === 'vendor') {
-        const vendorBtn = target.getByRole('button', { name: /vendor|issuer|organization/i })
-            .or(target.getByText(/vendor|issuer/i))
-            .first();
-        await vendorBtn.click();
-      } else {
-        const applicantBtn = target.getByRole('button', { name: /applicant|user|holder/i })
-            .or(target.getByText(/applicant|user|holder/i))
-            .first();
-        await applicantBtn.click();
-      }
-      
-      // Click continue/next if present
-      const nextBtn = target.getByRole('button', { name: /continue|next/i });
-      try {
-        if (await nextBtn.isVisible({ timeout: 2000 })) {
-            await nextBtn.click();
-        }
-      } catch (e) {
-        // Ignore if no next button needed (direct selection)
-      }
-      
-      await this.page.waitForTimeout(1000); // Wait for transition
-      step = await this.detectOnboardingStep();
-    }
-    
-    // Step 2: Org Name (Vendor only)
-    if (step === 'org-name' && userType === 'vendor') {
-      console.log(`Onboarding: Entering org name ${orgName}`);
-      const orgInput = target.getByLabel(/organization name/i);
-      if (await orgInput.isEditable()) {
-        await orgInput.fill(orgName);
-      } else {
-        console.log('Onboarding: Org name input is disabled, skipping fill.');
-      }
-      
-      const submitBtn = target.getByRole('button', { name: /complete|finish|create|save/i });
-      await submitBtn.click();
-      
-      await this.page.waitForTimeout(2000); // Wait for API
-    }
-    
-    // Verify completion
-    await target.getByRole('tab', { name: 'Dashboard' }).waitFor({ timeout: 15000 }).catch(() => {});
-    
-    return {
-      organizationName: orgName,
-      // Cannot easily get ID from UI only without API interception, 
-      // but fixture can fetch it from /auth/me later
-      organizationId: null 
-    };
-  }
-
-  /**
-   * Detect and complete onboarding if detected
-   */
-  async detectAndCompleteOnboarding(userType) {
-    const step = await this.detectOnboardingStep();
-    if (step !== 'complete' && step !== 'none') {
-      console.log(`Onboarding required (step: ${step}), completing via UI...`);
-      await this.completeOnboardingViaUI(userType);
-      
-      // Refresh auth info to get IDs
-      const meResponse = await this.page.request.get('/auth/me');
-      if (meResponse.ok()) {
-        const me = await meResponse.json();
-        return {
-          organizationId: me.user?.organization_id,
-          organizationName: me.user?.organization_name
-        };
-      }
-    }
-    
-    // Already complete
-    const meResponse = await this.page.request.get('/auth/me');
-    if (meResponse.ok()) {
-      const me = await meResponse.json();
-      return {
-        organizationId: me.user?.organization_id,
-        organizationName: me.user?.organization_name
-      };
-    }
-    return {};
-  }
-
-  async ensureVendorOrganization(options = {}) {
-    const organizationName = options.organizationName
-      || SEEDED_USERS.vendor.organization
-      || 'Demo Vendor Org';
-    const isDiscoverable = options.isDiscoverable ?? true;
-    const membershipMode = options.membershipMode || 'open';
-
-    let organizationId = null;
-    let organizationDisplayName = null;
-    let updated = false;
-
-    // Get cookies from browser context and build Cookie header for API requests
-    const cookies = await this.page.context().cookies();
-    const cookieHeader = cookies.map(c => `${c.name}=${c.value}`).join('; ');
-    const headers = cookieHeader ? { 'Cookie': cookieHeader } : {};
-
-    const meResponse = await this.page.request.get('/auth/me', { headers });
-    if (meResponse.ok()) {
-      const meData = await meResponse.json();
-      organizationId = meData?.user?.organization_id || null;
-      organizationDisplayName = meData?.user?.organization_name || null;
-    }
-
-    if (organizationId) {
-      return {
-        organizationId,
-        organizationName: organizationDisplayName || organizationName,
-        updated,
-      };
-    }
-
-    let existingOrgId = null;
-    const listResponse = await this.page.request.get('/api/onboarding/organizations', { headers });
-    if (listResponse.ok()) {
-      const listData = await listResponse.json();
-      const orgs = listData?.organizations || [];
-      const match = orgs.find((org) => org.name === organizationName);
-      if (match) {
-        existingOrgId = match.id;
-      }
-    }
-
-    const onboardingPayload = existingOrgId ? {
-      user_type: 'vendor',
-      organization_id: existingOrgId,
-      is_discoverable: isDiscoverable,
-      membership_mode: membershipMode,
-    } : {
-      user_type: 'vendor',
-      organization_name: organizationName,
-      is_discoverable: isDiscoverable,
-      membership_mode: membershipMode,
-    };
-
-    let completeResponse = await this.page.request.post('/api/onboarding/complete', {
-      headers,
-      data: onboardingPayload,
-    });
-    if (!completeResponse.ok() && !existingOrgId) {
-      const fallbackName = `${organizationName} ${Date.now()}`;
-      completeResponse = await this.page.request.post('/api/onboarding/complete', {
-        headers,
-        data: {
-          user_type: 'vendor',
-          organization_name: fallbackName,
-          is_discoverable: isDiscoverable,
-          membership_mode: membershipMode,
-        },
-      });
-      if (!completeResponse.ok()) {
-        const errorText = await completeResponse.text().catch(() => '');
-        throw new Error(`Failed to complete vendor onboarding for organization: ${completeResponse.status()} ${errorText}`);
-      }
-      const fallbackData = await completeResponse.json();
-      return {
-        organizationId: fallbackData.organization_id,
-        organizationName: fallbackData.organization_name || fallbackName,
-        updated: true,
-      };
-    }
-    if (!completeResponse.ok()) {
-      const errorText = await completeResponse.text().catch(() => '');
-      throw new Error(`Failed to complete vendor onboarding for organization: ${completeResponse.status()} ${errorText}`);
-    }
-
-    const completeData = await completeResponse.json();
-    organizationId = completeData.organization_id || existingOrgId;
-    organizationDisplayName = completeData.organization_name || organizationName;
-    updated = true;
-
-    if (!organizationId) {
-      const refreshed = await this.page.request.get('/auth/me', { headers });
-      if (refreshed.ok()) {
-        const refreshedData = await refreshed.json();
-        organizationId = refreshedData?.user?.organization_id || null;
-        organizationDisplayName = refreshedData?.user?.organization_name || organizationDisplayName;
-      }
-    }
-
-    if (!organizationId) {
-      throw new Error('Vendor organization ID not found after onboarding');
-    }
-
-    return {
-      organizationId,
-      organizationName: organizationDisplayName || organizationName,
-      updated,
-    };
-  }
-
-  /**
    * Logout from the application
    */
   async logout() {
@@ -868,18 +582,8 @@ class AuthHelpers {
   async isAuthenticated() {
     const target = this._target;
     try {
-      // Use distinct timeout to avoid hanging
-      const logoutButton = target.locator('button:has-text("Logout"), button:has-text("Sign Out")').first();
-      if (await logoutButton.isVisible({ timeout: 2000 }).catch(() => false)) {
-          // Check if stuck on onboarding
-          const onboardingPage = target.locator('[data-testid="onboarding-page"]');
-          if (await onboardingPage.isVisible({ timeout: 1000 }).catch(() => false)) {
-              console.log('[Auth] User is logged in but stuck on Onboarding Page -> Treating as Unauthenticated');
-              return false;
-          }
-          return true;
-      }
-      return false;
+      return await target.locator('[data-testid="logout-button"], button:has-text("Logout"), button:has-text("Sign Out")')
+        .first().isVisible();
     } catch {
       return false;
     }
@@ -2752,18 +2456,7 @@ async function setupOrganizationWithCredentials(page, options = {}) {
     ensureCredentialConfig = true,
   } = options;
 
-  // Get organization ID from current session
-  const meResponse = await page.request.get('/auth/me');
-  if (!meResponse.ok()) {
-    throw new Error('Failed to read user session');
-  }
-  const meData = await meResponse.json();
-  const organizationId = meData?.user?.organization_id || null;
-  const organizationName = meData?.user?.organization_name || null;
-
-  if (!organizationId) {
-    throw new Error('Organization ID not found in user session');
-  }
+  const { organizationId, organizationName } = await readVendorOrganization(page);
 
   // Setup trust configuration with signing key
   await ensureTrustConfig(page, {
@@ -2818,6 +2511,20 @@ async function setupOrganizationWithCredentials(page, options = {}) {
   };
 }
 
+// Tests consume approved memberships. Login must never create or join a tenant.
+async function readVendorOrganization(page) {
+  const response = await page.request.get('/v1/organizations/mine');
+  if (!response.ok()) throw new Error(`Membership read failed (HTTP ${response.status()})`);
+  const organizations = await response.json();
+  const id = process.env.DEMO_ORGANIZATION_ID;
+  const name = SEEDED_USERS.vendor.organization;
+  const matches = organizations.filter(org => org.id && org.membership?.status === 'active'
+    && org.membership.has_org_console_access === true
+    && (id ? org.id === id : name && (org.name === name || org.display_name === name)));
+  if (matches.length !== 1) throw new Error('Expected one approved vendor membership. Check DEMO_ORGANIZATION_ID.');
+  return { organizationId: matches[0].id, organizationName: matches[0].display_name || matches[0].name };
+}
+
 async function getVendorOrganizationId(browser) {
   const baseURL = process.env.BASE_URL || 'http://localhost:9080';
   const context = await browser.newContext({ baseURL });
@@ -2827,20 +2534,7 @@ async function getVendorOrganizationId(browser) {
   try {
     await page.goto('/');
     await auth.loginAsSeededUser('vendor');
-
-    const meResponse = await page.request.get('/auth/me');
-    if (!meResponse.ok()) {
-      throw new Error('Failed to read vendor session');
-    }
-    const meData = await meResponse.json();
-    const organizationId = meData?.user?.organization_id || null;
-    const organizationName = meData?.user?.organization_name || null;
-
-    if (!organizationId) {
-      throw new Error('Vendor organization ID not found');
-    }
-
-    return { organizationId, organizationName };
+    return await readVendorOrganization(page);
   } finally {
     await context.close();
   }
@@ -3026,6 +2720,7 @@ module.exports = {
   generateTestEmail,
   generateTestUser,
   getVendorOrganizationId,
+  readVendorOrganization,
   // Shared test helpers (DRY)
   setupOrganizationWithCredentials,
   createCredentialOffer,

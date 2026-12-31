@@ -31,8 +31,9 @@ class AssignmentChange(NamedTuple):
     approver: str = GATE
 
 
+SELF_SERVICE = CONSOLE + "9"
 ROLE = AssignmentChange(CONSOLE + "5", CONSOLE + "2", CONSOLE + "3", "RoleType",
-               "marty-lab-academy-visible-member", "marty-lab-academy-visible-role")
+               "marty-lab-academy-visible-member", "marty-compliance-profile-reader")
 
 INVITATION = AssignmentChange(INVITEE, ORG, OTHER, "OrgType", "marty-lab-invitee",
                               "marty-lab-governed-org", operation="add", approver=INVITEE)
@@ -264,7 +265,7 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
     if scope.kind == "RoleType":
         expected_targets.update([probe["ACADEMY"], probe["WORKFORCE"]])
     else:
-        expected_targets.add(CASE_ROLE if scope == INVITATION else APPLICANT)
+        expected_targets.update({CASE_ROLE} if scope == INVITATION else {APPLICANT, SELF_SERVICE})
     if scope.operation == "add":
         expected_targets.remove(scope.target)
     check(set(original) == expected_targets, "unexpected governed member fixture")

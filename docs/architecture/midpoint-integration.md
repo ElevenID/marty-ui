@@ -364,9 +364,9 @@ on a new default. Neither path establishes a verified Marty login.
 ## Native governance of agents and Marty access
 
 Use [service objects](https://docs.evolveum.com/midpoint/features/current/nhi/)
-for non-human identity inventory. The [lab configuration](../../deploy/midpoint/lab/console-fixtures/)
+for non-human identity inventory. The [reusable governance objects](../../deploy/midpoint/governance/)
 defines a `ServiceType` archetype, an `org:owner` relation, a tenant-scoped
-name and display-name reader and a **Marty agents** collection view.
+reader for names, display names and service archetype references and a **Marty agents** collection view.
 The view filters the display. Model authorization independently restricts the
 read to the manager's direct organization. Ownership grants no right to act
 as the agent. Marty retains the registered principal, public-key binding,
@@ -385,7 +385,8 @@ Bind that role's exact OID to a reviewed custom Marty role containing only
 entitlement. The page lists profiles through the normal authenticated
 Gateway `GET /v1/compliance-profiles?organization_id=…`. The Gateway and
 owning service retain scope checks and validation for every operation.
-The live lab, Organization PostgreSQL test, Gateway authorization tests and
+The [live lab](https://github.com/ElevenID/marty-ui/actions/runs/52881946437),
+Organization PostgreSQL test, Gateway authorization tests and
 browser HTTP contract exercise separate boundaries. An end-to-end provider
 session spanning both installations remains a release gate.
 

@@ -145,7 +145,7 @@ def qualify(credentials, observer, admin):
             for section, positive, negative in (
                 ("Users", r"marty-lab-academy-visible-member|Lab Academy Visible Member",
                  r"marty-lab-workforce-only|Lab Workforce Member"),
-                ("Roles", r"marty-lab-academy-visible-role|Compliance Profile Reader",
+                ("Roles", r"marty-compliance-profile-reader|Compliance Profile Reader",
                  r"marty-lab-workforce-hidden-role|Lab Workforce Hidden Role"),
             ):
                 stage = section + " navigation"
@@ -170,9 +170,4 @@ def qualify(credentials, observer, admin):
             print("PASS: scoped agent collection and service ownership")
         except Exception:
             # Never publish page contents, form values or trace artifacts.
-            if stage == "Marty agents list" and not page.is_closed():
-                print("Agent list diagnostics:",
-                      "service page", "/admin/services" in urlsplit(page.url).path,
-                      "table rows", page.locator("table tbody tr:visible").count(),
-                      "feedback", page.locator(".alert-danger:visible").count())
             raise SystemExit("FAIL: native console " + stage) from None
