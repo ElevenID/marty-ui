@@ -1,0 +1,62 @@
+name: Apalis service qualification
+on:
+  push:
+    branches: [feat/apalis-service-qualification]
+permissions:
+  contents: read
+jobs:
+  postgres-contracts:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
+      AUTH_POSTGRES_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/marty_auth_apalis_test
+      ORGANIZATION_POSTGRES_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/marty_organization_apalis_test
+      FLOW_POSTGRES_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/marty_atomic_test
+      FLOW_CALLBACK_APALIS_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/flow_callback_native_test
+    services:
+      postgres:
+        image: postgres:16@sha256:dd2bf3ce2dc83a81674cf7f217fcfd8a5009a4b325dda5b843bfee82a06cff6f
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate private fork context
+        run: python3 .github/scripts/private-forks.py check
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+      - name: Seed public PKI objects
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
+      - name: Fetch only locked sources with restricted helper
+        env:
+          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
+        run: python3 .github/scripts/private-forks.py fetch --manifest-path rust/Cargo.toml --target host-tuple
+      - name: Prepare isolated test databases
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          for db in marty_auth_apalis_test marty_organization_apalis_test marty_atomic_test flow_callback_native_test; do
+            docker exec "$POSTGRES_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -c "CREATE DATABASE $db"
+          done
+      - name: Run Auth, Organization and Flow PostgreSQL contracts
+        working-directory: rust
+        run: |
+          cargo test --locked --offline -p marty-auth --test persistence_contract -p marty-organization --test application_postgres_integration -p marty-flow --test postgres_integration -- --test-threads=1
+      - name: Run Flow native callback fencing and migration contracts
+        working-directory: rust
+        run: |
+          cargo test --locked --offline -p marty-flow --lib native_callback_fencing_retry_and_retention_when_configured
+          cargo test --locked --offline -p marty-flow --test migration_behavior
