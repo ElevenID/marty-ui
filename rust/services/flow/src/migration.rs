@@ -36,11 +36,26 @@ pub async fn migrate_flow_schema_for_organization(
     pool: &PgPool,
     organization_id: Uuid,
 ) -> Result<(), FlowMigrationError> {
+    apalis_postgres::PostgresStorage::<()>::setup(pool)
+        .await
+        .map_err(|_| incompatible("native callback queue setup failed"))?;
     let mut transaction = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(ADVISORY_LOCK_ID)
         .execute(&mut *transaction)
         .await?;
+    let legacy: bool = sqlx::query_scalar(
+        "SELECT to_regclass('flow_service.flow_callback_outbox') IS NOT NULL AND NOT EXISTS (
+         SELECT 1 FROM information_schema.columns WHERE table_schema='flow_service'
+         AND table_name='flow_callback_outbox' AND column_name='native_job_id')",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    if legacy && std::env::var("FLOW_CALLBACK_APALIS_CUTOVER_CONFIRMED").as_deref() != Ok("true") {
+        return Err(incompatible(
+            "stop all legacy Flow writers/workers, back up and reconcile in-flight callbacks, then set FLOW_CALLBACK_APALIS_CUTOVER_CONFIRMED=true for the schema migration",
+        ));
+    }
     sqlx::raw_sql(include_str!("../migrations/0001_flow_schema.sql"))
         .execute(&mut *transaction)
         .await?;
@@ -114,6 +129,18 @@ pub async fn migrate_flow_schema_for_organization(
     ))
     .execute(&mut *transaction)
     .await?;
+    // Only historical rows need the current configured limit; new native
+    // enqueues use each event's persisted max attempts.
+    let callback_max_attempts = crate::CallbackDeliveryConfig::from_env()
+        .map_err(|_| incompatible("invalid callback delivery configuration"))?
+        .max_attempts;
+    sqlx::query("SELECT set_config('marty.flow_callback_max_attempts', $1, true)")
+        .bind(callback_max_attempts.to_string())
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::raw_sql(include_str!("../migrations/0015_native_callback_queue.sql"))
+        .execute(&mut *transaction)
+        .await?;
     validate_connection(&mut transaction).await?;
     validate_builtin_ownership(&mut transaction, organization_id).await?;
     transaction.commit().await?;
@@ -144,6 +171,9 @@ pub(crate) async fn validate_connection_for_organization(
     organization_id: Uuid,
 ) -> Result<(), FlowMigrationError> {
     validate_connection(connection).await?;
+    sqlx::query("SELECT id, claim_token, expires_at FROM apalis.jobs WHERE false")
+        .execute(&mut *connection)
+        .await?;
     validate_builtin_ownership(connection, organization_id).await
 }
 
@@ -351,14 +381,19 @@ async fn validate_connection(
     for (name, expected) in [
         ("oidc_issuer_grant_instance_key", "UNIQUE (instance_id)"),
         ("oidc_issuer_grant_scope_key", "UNIQUE (scope_digest)"),
-        ("oidc_issuer_grant_nonce_session_key", "UNIQUE (organization_id, application_id, client_id, authenticated_client_session_digest, user_session_digest, nonce_digest)"),
+        (
+            "oidc_issuer_grant_nonce_session_key",
+            "UNIQUE (organization_id, application_id, client_id, authenticated_client_session_digest, user_session_digest, nonce_digest)",
+        ),
     ] {
         let definition: Option<String> = sqlx::query_scalar(
             "SELECT pg_get_constraintdef(oid) FROM pg_constraint
              WHERE conrelid=to_regclass('flow_service.oidc_issuer_grants') AND conname=$1 AND contype='u' AND convalidated",
         ).bind(name).fetch_optional(&mut *connection).await?;
         if definition.as_deref() != Some(expected) {
-            return Err(incompatible("OIDC issuer grant scope, original instance or nonce uniqueness is missing"));
+            return Err(incompatible(
+                "OIDC issuer grant scope, original instance or nonce uniqueness is missing",
+            ));
         }
     }
     let issuer_guards: i64 = sqlx::query_scalar(
@@ -414,7 +449,9 @@ async fn validate_connection(
         || credential_constraints != 4
         || credential_guards != 2
     {
-        return Err(incompatible("OIDC credential child uniqueness, lifetime or immutable consumption guards are missing"));
+        return Err(incompatible(
+            "OIDC credential child uniqueness, lifetime or immutable consumption guards are missing",
+        ));
     }
     let retention_version: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM flow_service.rust_schema_versions WHERE version='rust_flow_public_retention_0001')")
         .fetch_one(&mut *connection).await?;
@@ -539,7 +576,7 @@ async fn validate_connection(
         ("flow_definitions", "retry_cooldown_minutes"),
         ("flow_instances", "state_history"),
         ("flow_instance_artifacts", "credential_offer_uris"),
-        ("flow_callback_outbox", "lease_token"),
+        ("flow_callback_outbox", "native_job_id"),
         ("public_verification_receipts", "instance_id"),
         ("public_verification_receipts", "payload_delete_after"),
         ("public_verification_receipts", "receipt_delete_after"),

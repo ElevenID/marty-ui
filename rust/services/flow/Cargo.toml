@@ -9,6 +9,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+apalis-core = "1.1.1"
+apalis-postgres = "1.1.1"
+tower = { workspace = true, features = ["limit"] }
 marty-service-contracts = { path = "../../crates/service-contracts" }
 marty-service-runtime = { path = "../../crates/service-runtime", features = ["workload-identity", "https", "tenant-membership"] }
 time = "=0.3.55"
