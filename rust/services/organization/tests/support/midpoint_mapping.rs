@@ -519,6 +519,39 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         compare(a, member_a).await.unwrap().projected_roles,
         first.projected_roles
     );
+    // Authorization starts its own REPEATABLE READ transaction. Exercise it
+    // on the regular pool before opening the rollback-only provisioning fixture.
+    store.add_member_role(member_a, role_a).await.unwrap();
+    let active = user.read().await.clone();
+    let read_profiles = || {
+        directory.authorize_organization_action(a, actor.clone(), "compliance-profile:view", false)
+    };
+    read_profiles().await.unwrap();
+    assert!(matches!(
+        directory
+            .authorize_organization_action(a, actor.clone(), "compliance-profile:edit", false)
+            .await,
+        Err(OrganizationApplicationError::ActionNotAuthorized)
+    ));
+    {
+        let mut snapshot = user.write().await;
+        snapshot["user"]["assignment"].as_array_mut().unwrap().pop();
+        snapshot["user"]["roleMembershipRef"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+    }
+    // Fail closed immediately, before the next reconciliation touches local roles.
+    assert!(matches!(
+        read_profiles().await,
+        Err(OrganizationApplicationError::ActionNotAuthorized)
+    ));
+    assert_eq!(
+        store.roles_for_member(member_a).await.unwrap()[0].id,
+        role_a
+    );
+    let revoked = user.read().await.clone();
+    *user.write().await = active.clone();
     // Keep the immutable pilot pin local to this test. All reconciliation
     // transactions on this single connection run as nested savepoints.
     let pool = PgPoolOptions::new()
@@ -552,7 +585,6 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         .unwrap();
     tx.commit().await.unwrap();
     let target = &targets[0];
-    let active = user.read().await.clone();
     user.write().await["user"]["roleMembershipRef"] = json!([parent(org_a)]);
     assert!(target.reconcile().await.is_err());
     assert!(isolated.member_by_id(member_a).await.unwrap().is_none());
@@ -562,28 +594,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     let added = isolated.member_by_id(member_a).await.unwrap().unwrap();
     assert_eq!(added.user_id, user_id);
     assert_eq!(added.roles[0].id, role_a);
-    let read_profiles =
-        || writer.authorize_organization_action(a, actor.clone(), "compliance-profile:view", false);
-    read_profiles().await.unwrap();
-    assert!(matches!(
-        writer
-            .authorize_organization_action(a, actor.clone(), "compliance-profile:edit", false)
-            .await,
-        Err(OrganizationApplicationError::ActionNotAuthorized)
-    ));
-    {
-        let mut snapshot = user.write().await;
-        snapshot["user"]["assignment"].as_array_mut().unwrap().pop();
-        snapshot["user"]["roleMembershipRef"]
-            .as_array_mut()
-            .unwrap()
-            .pop();
-    }
-    // Fail closed immediately, before the next reconciliation touches local roles.
-    assert!(matches!(
-        read_profiles().await,
-        Err(OrganizationApplicationError::ActionNotAuthorized)
-    ));
+    *user.write().await = revoked;
     assert!(target.reconcile().await.unwrap().value);
     assert!(isolated
         .roles_for_member(member_a)
