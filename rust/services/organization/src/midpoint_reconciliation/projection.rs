@@ -145,7 +145,7 @@ impl User {
 
     // Distinguish explicit loss of scope from a partial or ambiguous answer.
     fn in_scope(&self, person: Uuid, org: Uuid) -> Result<bool, Error> {
-        self.validate(person).map_err(|_| Error::Unverified)?;
+        self.validate(person)?;
         match self
             .activation
             .as_ref()

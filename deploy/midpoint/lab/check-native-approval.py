@@ -37,7 +37,7 @@ ROLE = AssignmentChange(CONSOLE + "5", CONSOLE + "2", CONSOLE + "3", "RoleType",
 
 INVITATION = AssignmentChange(INVITEE, ORG, OTHER, "OrgType", "marty-lab-invitee",
                               "marty-lab-governed-org", operation="add", approver=INVITEE)
-CATALOG = "b5d89432-0ac7-45a5-9977-1d761ccf1012"
+CATALOG = "b5d89432-0ac7-45a5-9977-1d761ccf1014"
 TRANSPORT = "b5d89432-0ac7-45a5-9977-1d761ccf1013"
 ROLE_GRANT = ROLE._replace(operation="add", requester=ROLE.person)
 BOOTSTRAP = ROLE._replace(operation="add", target="b5d89432-0ac7-45a5-9977-1d761ccf1010",
