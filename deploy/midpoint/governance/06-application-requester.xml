@@ -18,8 +18,10 @@
         <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>
         <object>
             <type>c:RoleType</type>
-            <filter><q:inOid><q:value>b5d89432-0ac7-45a5-9977-1d761ccf1002</q:value></q:inOid></filter>
-            <orgRef oid="00000000-0000-0000-0000-000000000000"/>
+            <filter><q:text>
+                . inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1002')
+                and parentOrgRef matches (oid = '00000000-0000-0000-0000-000000000000')
+            </q:text></filter>
         </object>
         <item>name</item>
         <item>displayName</item>
@@ -29,15 +31,19 @@
     <authorization>
         <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#assign</action>
         <phase>request</phase>
-        <object><special>self</special><orgRef oid="00000000-0000-0000-0000-000000000000"/></object>
+        <object>
+            <type>c:UserType</type>
+            <special>self</special>
+            <filter><q:text>parentOrgRef matches (oid = '00000000-0000-0000-0000-000000000000')</q:text></filter>
+        </object>
         <item>assignment/targetRef</item>
         <target>
             <type>c:RoleType</type>
-            <filter><q:and>
-                <q:inOid><q:value>b5d89432-0ac7-45a5-9977-1d761ccf1002</q:value></q:inOid>
-                <q:equal><q:path>requestable</q:path><q:value>true</q:value></q:equal>
-            </q:and></filter>
-            <orgRef oid="00000000-0000-0000-0000-000000000000"/>
+            <filter><q:text>
+                . inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1002')
+                and parentOrgRef matches (oid = '00000000-0000-0000-0000-000000000000')
+                and requestable = true
+            </q:text></filter>
         </target>
         <relation>org:default</relation>
     </authorization>

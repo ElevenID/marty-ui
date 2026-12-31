@@ -4,6 +4,7 @@
 import base64
 import getpass
 import json
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -41,6 +42,10 @@ def request(username, password, path, payload=None, *, method=None):
             check(len(body) <= LIMIT, "response exceeded size limit")
             return response.status, body
     except urllib.error.HTTPError as err:
+        if err.code >= 500:
+            # Emit only exception class names. Never log bodies or credentials.
+            kinds = re.findall(rb"\b[A-Z][A-Za-z0-9]{1,65}(?:Exception|Error)\b", err.read(LIMIT))
+            print("Diagnostic: HTTP", err.code, sorted(set(kinds))[:5])
         return err.code, b""
 
 

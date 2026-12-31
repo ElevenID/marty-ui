@@ -278,16 +278,20 @@ def prepare_catalog(admin, manager, reader, outsider, other_id):
     for user, role in ((ROLE.person, TRANSPORT), (ROLE.person, CATALOG), (other_id, CATALOG)):
         status, _ = probe["request"](*admin, "users/" + user, assignment_change(role, "RoleType"))
         check(status == 204, f"request catalog fixture HTTP {status}")
-    probe["denied"](reader, path, delta)
+    def deny(label, account, url, change=None):
+        status, _ = probe["request"](*account, url, change)
+        check(status in (403, 404), f"{label} expected explicit denial, got HTTP {status}")
+
+    deny("unavailable role", reader, path, delta)
     status, _ = probe["request"](*admin, "roles/" + ROLE.target, {
         "objectModification": {"itemDelta": {
             "modificationType": "replace", "path": "requestable", "value": True
         }}
     })
     check(status == 204, f"enable reviewed role HTTP {status}")
-    probe["denied"](manager, path, delta)
-    probe["denied"](outsider, "users/" + other_id, delta)
-    probe["denied"](reader, "roles/" + BOOTSTRAP.target)
+    deny("manager assignment", manager, path, delta)
+    deny("nonmember request", outsider, "users/" + other_id, delta)
+    deny("bootstrap visibility", reader, "roles/" + BOOTSTRAP.target)
     status, data = post(reader, "roles/search", {"query": {"paging": {"maxSize": 30}}})
     check(status == 200, f"application catalog HTTP {status}")
     roles = one_or_many(json.loads(data)["object"].get("object", []))
@@ -348,8 +352,9 @@ def qualify(admin, reviewer, gate, requester, scope, observer):
         manager = assignment_change(ORG)
         manager["objectModification"]["itemDelta"]["value"]["targetRef"]["relation"] = "org:manager"
         denied_changes.append((path, manager))
-    for subject_path, change in denied_changes:
-        probe["denied"](requester, subject_path, change)
+    for index, (subject_path, change) in enumerate(denied_changes):
+        status, _ = probe["request"](*requester, subject_path, change)
+        check(status in (403, 404), f"assignment exclusion {index} expected denial, got HTTP {status}")
     check(links(admin, scope) == original and not open_items(admin, original.get(scope.target), scope),
           "out-of-scope requester changed state")
     check(probe["get_object"](admin, "users", probe["EXCLUSIVE"], "user") == exclusive,
