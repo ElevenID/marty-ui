@@ -36,7 +36,6 @@ function SessionProbe() {
     <output data-testid="memberships">{consoleState.memberships.map(org => org.id).join(',')}</output>
     <output data-testid="team-grant">{String(permissions.can('team', 'manage'))}</output>
     <output data-testid="path">{location.pathname}</output>
-    <button onClick={() => auth.refreshUser({ background: true }).catch(() => {})}>Read account</button>
     <button onClick={() => auth.refreshUser()}>Refresh identity</button>
     <button onClick={() => auth.logout()}>Sign out</button>
   </>;
@@ -80,14 +79,14 @@ describe('account readback with the real session providers', () => {
     const { user } = renderWithRouter(<ProfileApplication />, { initialEntries: ['/console/applicant/profile'] });
     await screen.findByRole('heading', { name: 'Profile Owner' });
     changed = true;
-    await user.click(screen.getByRole('button', { name: 'Read account' }));
+    await user.click(screen.getByRole('button', { name: 'Refresh identity' }));
     expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeVisible();
     expect(screen.getByTestId('principal')).toHaveTextContent('signed-out');
     expect(screen.getByTestId('path')).toHaveTextContent('/console/login');
     expect(screen.queryByRole('heading', { name: 'Profile Owner' })).not.toBeInTheDocument();
   });
 
-  it('discards the previous account and console before loading a replacement discovered by background readback', async () => {
+  it('discards the previous account and console before loading a replacement discovered by identity refresh', async () => {
     const memberships = deferred();
     const replacement = { ...principal, user_id: 'replacement-owner', name: 'Replacement Owner' };
     const oldOrganization = { id: 'private-old-org', name: 'Old Organization', membership: { status: 'active', roles: [{ name: 'owner' }], has_org_console_access: true } };
@@ -106,7 +105,7 @@ describe('account readback with the real session providers', () => {
     await waitFor(() => expect(screen.getByTestId('memberships')).toHaveTextContent('private-old-org'));
     await screen.findByRole('heading', { name: 'Profile Owner' });
     changed = true;
-    await user.click(screen.getByRole('button', { name: 'Read account' }));
+    await user.click(screen.getByRole('button', { name: 'Refresh identity' }));
     await waitFor(() => expect(replacementOrganizationsStarted).toBe(true));
     expect(screen.getByTestId('auth-loading')).toHaveTextContent('true');
     expect(screen.getByTestId('memberships')).toBeEmptyDOMElement();
@@ -119,7 +118,7 @@ describe('account readback with the real session providers', () => {
     expect(screen.getByTestId('memberships')).toBeEmptyDOMElement();
   });
 
-  it.each(['response', 'network failure'])('ignores an older background %s after a replacement identity wins', async outcome => {
+  it.each(['response', 'network failure'])('ignores an older %s after a replacement identity wins', async outcome => {
     const oldRead = deferred();
     let reads = 0;
     server.use(
@@ -135,7 +134,7 @@ describe('account readback with the real session providers', () => {
     );
     const { user } = renderWithRouter(<ProfileApplication />, { initialEntries: ['/console/applicant/profile'] });
     await screen.findByRole('heading', { name: 'Profile Owner' });
-    await user.click(screen.getByRole('button', { name: 'Read account' }));
+    await user.click(screen.getByRole('button', { name: 'Refresh identity' }));
     await waitFor(() => expect(reads).toBe(2));
     await user.click(screen.getByRole('button', { name: 'Refresh identity' }));
     expect(await screen.findByRole('heading', { name: 'Replacement Owner' })).toBeVisible();
@@ -175,7 +174,7 @@ describe('account readback with the real session providers', () => {
     await waitFor(() => expect(screen.getByTestId('team-grant')).toHaveTextContent('true'));
     await screen.findByRole('heading', { name: 'Profile Owner' });
     changed = true;
-    await user.click(screen.getByRole('button', { name: 'Read account' }));
+    await user.click(screen.getByRole('button', { name: 'Refresh identity' }));
     await waitFor(() => expect(enrichmentStarted).toBe(true));
     expect(screen.getByTestId('auth-loading')).toHaveTextContent('true');
     expect(screen.getByTestId('team-grant')).toHaveTextContent('false');
@@ -196,7 +195,7 @@ describe('account readback with the real session providers', () => {
     server.use(
       http.get('*/v1/auth/me', async () => {
         reads += 1;
-        if (reads === 3) await strictRead.promise;
+        if (reads === 2) await strictRead.promise;
         return HttpResponse.json({ authenticated: true, user: principal });
       }),
       http.get('*/v1/organizations/mine', () => HttpResponse.json(!changed
@@ -209,8 +208,8 @@ describe('account readback with the real session providers', () => {
     await waitFor(() => expect(screen.getByTestId('team-grant')).toHaveTextContent('true'));
     await screen.findByRole('heading', { name: 'Profile Owner' });
     changed = true;
-    await user.click(screen.getByRole('button', { name: 'Read account' }));
-    await waitFor(() => expect(reads).toBe(3));
+    await user.click(screen.getByRole('button', { name: 'Refresh identity' }));
+    await waitFor(() => expect(reads).toBe(2));
     expect(screen.getByTestId('auth-loading')).toHaveTextContent('true');
     expect(screen.getByTestId('team-grant')).toHaveTextContent('false');
     expect(screen.getByTestId('memberships')).toBeEmptyDOMElement();
@@ -218,7 +217,7 @@ describe('account readback with the real session providers', () => {
 
     expect(await screen.findByRole('heading', { name: 'Profile Owner' })).toBeVisible();
     expect(screen.getByTestId('team-grant')).toHaveTextContent('false');
-    expect(reads).toBe(3);
+    expect(reads).toBe(2);
   });
 
   it.each([
@@ -239,7 +238,7 @@ describe('account readback with the real session providers', () => {
     server.use(
       http.get('*/v1/auth/me', async () => {
         reads += 1;
-        if (reads === 3) await strictRead.promise;
+        if (reads === 2) await strictRead.promise;
         return HttpResponse.json({ authenticated: true, user: currentPrincipal });
       }),
       http.get('*/v1/organizations/mine', () => changed
@@ -253,8 +252,8 @@ describe('account readback with the real session providers', () => {
       await waitFor(() => expect(screen.getByTestId('team-grant')).toHaveTextContent('true'));
       await screen.findByRole('heading', { name: 'Profile Owner' });
       changed = true;
-      await user.click(screen.getByRole('button', { name: 'Read account' }));
-      await waitFor(() => expect(reads).toBe(3));
+      await user.click(screen.getByRole('button', { name: 'Refresh identity' }));
+      await waitFor(() => expect(reads).toBe(2));
       expect(screen.getByTestId('auth-loading')).toHaveTextContent('true');
       expect(screen.getByTestId('memberships')).toBeEmptyDOMElement();
       expect(screen.getByTestId('team-grant')).toHaveTextContent('false');
@@ -271,7 +270,7 @@ describe('account readback with the real session providers', () => {
       expect(screen.getByTestId('auth-loading')).toHaveTextContent('false');
       expect(screen.getByTestId('memberships')).toBeEmptyDOMElement();
       expect(screen.getByTestId('team-grant')).toHaveTextContent('false');
-      expect(reads).toBe(3);
+      expect(reads).toBe(2);
     } finally {
       unmount();
       await act(async () => strictRead.resolve());
@@ -311,7 +310,7 @@ describe('account readback with the real session providers', () => {
       await waitFor(() => expect(screen.getByTestId('team-grant')).toHaveTextContent('true'));
       await screen.findByRole('heading', { name: 'Profile Owner' });
       changed = true;
-      await user.click(screen.getByRole('button', { name: 'Read account' }));
+      await user.click(screen.getByRole('button', { name: 'Refresh identity' }));
       await waitFor(() => expect(enrichmentStarted).toBe(true));
       await user.click(screen.getByRole('button', { name: 'Refresh identity' }));
       expect(await screen.findByRole('heading', { name: 'Replacement Owner' })).toBeVisible();
@@ -344,7 +343,7 @@ describe('account readback with the real session providers', () => {
     );
     const { user } = renderWithRouter(<ProfileApplication />, { initialEntries: ['/console/applicant/profile'] });
     await screen.findByRole('heading', { name: 'Profile Owner' });
-    await user.click(screen.getByRole('button', { name: 'Read account' }));
+    await user.click(screen.getByRole('button', { name: 'Refresh identity' }));
     await waitFor(() => expect(reads).toBe(2));
     await user.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(submitted).toHaveBeenCalledTimes(1);
@@ -354,7 +353,8 @@ describe('account readback with the real session providers', () => {
     await act(async () => oldRead.resolve());
     // Navigation is intercepted at form.submit in this test. The provider must
     // not change accounts or trigger a login redirect while logout owns it.
-    expect(screen.getByTestId('principal')).toHaveTextContent('profile-owner');
+    expect(screen.getByTestId('principal')).toHaveTextContent('signed-out');
+    expect(screen.getByTestId('auth-loading')).toHaveTextContent('true');
     expect(screen.getByTestId('path')).toHaveTextContent('/console/applicant/profile');
     expect(screen.queryByRole('heading', { name: 'Late Owner' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Refresh identity' }));

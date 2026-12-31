@@ -39,7 +39,8 @@ INVITATION = AssignmentChange(INVITEE, ORG, OTHER, "OrgType", "marty-lab-invitee
                               "marty-lab-governed-org", operation="add", approver=INVITEE)
 CATALOG = "b5d89432-0ac7-45a5-9977-1d761ccf1014"
 TRANSPORT = "b5d89432-0ac7-45a5-9977-1d761ccf1013"
-ROLE_GRANT = ROLE._replace(operation="add", requester=ROLE.person)
+TRUST = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1015", target_name="marty-trust-profile-reader")
+READER_GRANTS = tuple(role._replace(operation="add", requester=role.person) for role in (ROLE, TRUST))
 BOOTSTRAP = ROLE._replace(operation="add", target="b5d89432-0ac7-45a5-9977-1d761ccf1010",
                                target_name="marty-tenant-bootstrap")
 
@@ -270,7 +271,6 @@ def self_service(applicant, member):
 
 def prepare_catalog(admin, manager, reader, outsider, other_id):
     path = "users/" + ROLE.person
-    delta = assignment_change(ROLE.target, "RoleType")
     template = Path(__file__).resolve().parents[1] / "governance" / "07-reader-approval.json"
     rule = json.loads(template.read_text().replace("00000000-0000-0000-0000-000000000000", GATE))
     status, _ = probe["request"](*admin, SYSTEM, rule)
@@ -282,28 +282,31 @@ def prepare_catalog(admin, manager, reader, outsider, other_id):
         status, _ = probe["request"](*account, url, change)
         check(status in (403, 404), f"{label} expected explicit denial, got HTTP {status}")
 
-    deny("unavailable role", reader, path, delta)
-    status, _ = probe["request"](*admin, "roles/" + ROLE.target, {
-        "objectModification": {"itemDelta": {
-            "modificationType": "replace", "path": "requestable", "value": True
-        }}
-    })
-    check(status == 204, f"enable reviewed role HTTP {status}")
-    deny("manager assignment", manager, path, delta)
-    deny("nonmember request", outsider, "users/" + other_id, delta)
+    for grant in READER_GRANTS:
+        delta = assignment_change(grant.target, "RoleType")
+        deny("unavailable role", reader, path, delta)
+        status, _ = probe["request"](*admin, "roles/" + grant.target, {
+            "objectModification": {"itemDelta": {
+                "modificationType": "replace", "path": "requestable", "value": True
+            }}
+        })
+        check(status == 204, f"enable reviewed role HTTP {status}")
+        deny("manager assignment", manager, path, delta)
+        deny("nonmember request", outsider, "users/" + other_id, delta)
     deny("bootstrap visibility", reader, "roles/" + BOOTSTRAP.target)
     status, data = post(reader, "roles/search", {"query": {"paging": {"maxSize": 30}}})
     check(status == 200, f"application catalog HTTP {status}")
     roles = one_or_many(json.loads(data)["object"].get("object", []))
-    check([r["oid"] for r in roles] == [ROLE.target] and roles[0].get("requestable") is True,
-          "application catalog scope mismatch")
-    check("parentOrgRef" not in roles[0] and "authorization" not in roles[0],
+    check(sorted(r["oid"] for r in roles) == sorted(g.target for g in READER_GRANTS)
+          and all(r.get("requestable") is True for r in roles), "application catalog scope mismatch")
+    check(all("parentOrgRef" not in r and "authorization" not in r for r in roles),
           "catalog search exposed underlying role details")
-    print("PASS: reader disabled by default, only the eligible member can request access")
+    print("PASS: both readers disabled by default, only the eligible member can request access")
 
 
 def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console=None):
-    if scope != ROLE_GRANT:
+    self_request = scope in READER_GRANTS
+    if not self_request:
         install_policy(admin, scope)
     path = f"users/{scope.person}"
     original = links(admin, scope)
@@ -312,8 +315,10 @@ def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console
         expected_targets.update([probe["ACADEMY"], probe["WORKFORCE"]])
     else:
         expected_targets.update({CASE_ROLE} if scope == INVITATION else {APPLICANT, SELF_SERVICE})
-    if scope == ROLE_GRANT:
+    if self_request or scope == TRUST:
         expected_targets.update({CATALOG, TRANSPORT})
+    if scope.target == TRUST.target:
+        expected_targets.add(ROLE.target)  # Compliance must survive both Trust decisions.
     if scope.operation == "add":
         expected_targets.remove(scope.target)
     check(set(original) == expected_targets, "unexpected governed member fixture")
@@ -345,7 +350,7 @@ def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console
             (f'users/{probe["EXCLUSIVE"]}', delta),
             (path, assignment_change(DEFAULT_ROLE if scope.kind == "OrgType" else CONSOLE + "1", "RoleType")),
         ])
-    if scope == ROLE_GRANT:
+    if self_request:
         denied_changes.append((path, assignment_change(BOOTSTRAP.target, "RoleType")))
         elevated = assignment_change(scope.target, scope.kind)
         elevated["objectModification"]["itemDelta"]["value"]["targetRef"]["relation"] = "org:owner"
@@ -370,7 +375,7 @@ def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console
             status, _ = probe["request"](*requester, path, delta)
             check(status in (200, 204), f"native {scope.kind} {scope.operation} request HTTP {status}")
         item = wait_pending(admin, original, scope)
-        if scope in (BOOTSTRAP, ROLE_GRANT):
+        if scope == BOOTSTRAP or self_request:
             check(links(observer, scope) == original, "pending role was already effective")
         # Confirm the direct case shape while the work item is still pending.
         case = probe["get_object"](admin, "cases", item[0], "case")
@@ -390,7 +395,7 @@ def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console
         print("PASS: direct native case read, version, exact delta and gate work item correlated")
         status = complete(reviewer, item, "approve")
         check(status in (403, 404), f"unassigned reviewer decision HTTP {status}")
-        if scope in (INVITATION, ROLE_GRANT):
+        if scope == INVITATION or self_request:
             check(complete(requester, item, "approve") in (403, 404),
                   "a requester cannot decide the work item")
         check(links(admin, scope) == original and open_items(admin, original.get(scope.target), scope) == [item],

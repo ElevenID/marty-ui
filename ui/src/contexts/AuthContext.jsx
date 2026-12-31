@@ -26,10 +26,10 @@ import {
  * @property {string|null} given_name - First name
  * @property {string|null} family_name - Last name
  * @property {string|null} applicant_id - Linked ApplicantRecord ID (if available)
- * @property {string[]} roles - User roles (from Keycloak realm_access.roles)
- * @property {string|null} organization_id - Keycloak Organization ID (for vendors/org members)
+ * @property {string[]} roles - Session roles
+ * @property {string|null} organization_id - Selected active organization ID
  * @property {string|null} organization_name - Organization display name
- * @property {Object|null} organization - Raw organization claim from Keycloak
+ * @property {Object|null} organization - Raw organization claim
  * @property {Array<{id: string, name: string|null}>} organizations - Organization memberships
  * @property {Object<string, boolean>} capabilities - Normalized capability map
  * @property {Object|null} impersonation - Active admin impersonation context when present
@@ -50,7 +50,6 @@ import {
  * @property {Object<string, boolean>} capabilities - Current user capabilities
  * @property {function} hasCapability - Capability check helper
  * @property {function} login - Initiate login flow
- * @property {function} register - Initiate registration flow
  * @property {function} logout - Initiate logout flow
  * @property {function} refreshUser - Refresh user info from server
  * @property {function} completeLoginCallback - Share the current callback exchange and session refresh across console remounts
@@ -85,142 +84,60 @@ function logAuthContextError(message, error) {
   }
 }
 
-function principalId(user) {
-  return user?.user_id || user?.sub || user?.id;
-}
-
-// Compare confirmed server authority with the prior raw response, not with
-// capabilities/organizations added by createEnrichedUser. Display-only changes
-// such as a new photo must not restart the console, while changed grants must.
-function authoritySnapshot(user) {
-  return JSON.stringify({
-    principal: principalId(user),
-    roles: user.roles,
-    capabilities: user.capabilities,
-    userType: user.user_type,
-    applicantId: user.applicant_id,
-    organization: user.organization,
-    organizations: user.organizations,
-    organizationId: user.organization_id,
-    defaultOrganizationId: user.default_organization_id,
-    impersonation: user.impersonation,
-  });
-}
-
-function obsoleteAuthRequest() {
-  const error = new Error('The authentication request changed.');
-  error.name = 'AbortError';
-  return error;
-}
-
 /**
  * Authentication Provider Component
  *
  * Wraps the application and provides authentication context.
  */
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
+  const [confirmedUser, setUser] = useState(null);
   const [isLoading, setIsLoading] = useState(() => !getPublicEntryCanonicalOrigin());
   const [authError, setAuthError] = useState(null);
   const authRequestGeneration = useRef(0);
   const callbackAttempt = useRef(null);
-  const currentUser = useRef(null);
-  const confirmedAuthority = useRef(null);
-  const identityRefreshPending = useRef(isLoading);
+  // Withhold the previous identity and all grants until both reads settle.
+  const user = isLoading ? null : confirmedUser;
   const mounted = useRef(true);
   const logoutStarted = useRef(false);
 
-  // Fetch current user on mount
-  const fetchUser = useCallback(async function loadUser({ background = false } = {}) {
+  const refreshUser = useCallback(async () => {
     if (!mounted.current || logoutStarted.current) return undefined;
     const generation = ++authRequestGeneration.current;
     const applies = () => mounted.current && authRequestGeneration.current === generation;
-    const previousUser = currentUser.current;
-    let canRetainUser = background && Boolean(principalId(previousUser)) && !identityRefreshPending.current;
-    const updateUser = (nextUser) => {
-      currentUser.current = nextUser;
-      if (!nextUser) confirmedAuthority.current = null;
-      setUser(nextUser);
-    };
     if (getPublicEntryCanonicalOrigin()) {
-      updateUser(null);
+      setUser(null);
       setAuthError(null);
-      identityRefreshPending.current = false;
       setIsLoading(false);
       return null;
     }
+    setIsLoading(true);
     try {
-      // Photo readback can keep the current account mounted. Initial checks,
-      // explicit identity refreshes, and callback proof still invalidate grants.
-      if (!canRetainUser) {
-        identityRefreshPending.current = true;
-        setIsLoading(true);
-      }
       const result = await getCurrentUser();
       if (!applies()) return undefined;
 
+      let next = null;
       if (result.authenticated && result.user) {
-        const rawUser = result.user;
-        const nextAuthority = authoritySnapshot(rawUser);
-        if (canRetainUser && nextAuthority !== confirmedAuthority.current) {
-          // A background read can discover an account or authority change. Drop
-          // the old console before awaiting the newly confirmed account's data.
-          canRetainUser = false;
-          identityRefreshPending.current = true;
-          updateUser(null);
-          setIsLoading(true);
-        }
-        let userOrganizations = [];
-
+        let memberships = [];
         try {
-          userOrganizations = await getMyOrganizations();
-        } catch (orgError) {
+          memberships = await getMyOrganizations();
+        } catch (error) {
           if (!applies()) return undefined;
-          logAuthContextError('Error fetching user organizations:', orgError);
-          if (canRetainUser) {
-            // An unavailable read is not an empty membership response. Denied
-            // access must still invalidate grants, even if raw claims match.
-            if (orgError?.status === 401 || orgError?.status === 403) return loadUser();
-            throw orgError;
-          }
+          logAuthContextError('Error fetching user organizations:', error);
         }
         if (!applies()) return undefined;
-
-        const storedOrgId = window.localStorage.getItem('activeOrgId');
-        const enrichedUser = createEnrichedUser(rawUser, userOrganizations, storedOrgId);
-        if (canRetainUser) {
-          if (JSON.stringify(enrichedUser.organizations) !== JSON.stringify(previousUser.organizations)) {
-            // A changed membership can change permissions too. Restart through
-            // strict identity loading so old grants are invalidated first. The
-            // default request cannot recurse and supersedes this generation.
-            return loadUser();
-          }
-          enrichedUser.organizations = previousUser.organizations;
-        }
-
-        confirmedAuthority.current = nextAuthority;
-        updateUser(enrichedUser);
-        setAuthError(null);
-        return enrichedUser;
-      } else {
-        updateUser(null);
-        setAuthError(null);
-        return null;
+        next = createEnrichedUser(result.user, memberships, window.localStorage.getItem('activeOrgId'));
       }
+      setUser(next);
+      setAuthError(null);
+      return next;
     } catch (error) {
       if (!applies()) return undefined;
       logAuthContextError('Error fetching user:', error);
-      // Retain display state only for an explicitly requested readback of the
-      // same validated account. Never return it as fresh callback identity proof.
-      if (canRetainUser) throw error;
-      updateUser(null);
+      setUser(null);
       setAuthError(error);
       return null;
     } finally {
-      if (applies()) {
-        identityRefreshPending.current = false;
-        setIsLoading(false);
-      }
+      if (applies()) setIsLoading(false);
     }
   }, []);
 
@@ -232,13 +149,13 @@ export function AuthProvider({ children }) {
       callbackAttempt.current = null;
     };
     window.addEventListener(LOGOUT_STARTED_EVENT, stopForLogout);
-    fetchUser();
+    refreshUser();
     return () => {
       mounted.current = false;
       authRequestGeneration.current += 1;
       window.removeEventListener(LOGOUT_STARTED_EVENT, stopForLogout);
     };
-  }, [fetchUser]);
+  }, [refreshUser]);
 
   // Login handler - accepts optional redirect URI string
   // Note: When used as onClick handler, first arg is Event object - we ignore non-string args
@@ -256,12 +173,6 @@ export function AuthProvider({ children }) {
     initiateLogout();
   }, []);
 
-  // Refresh user info
-  const refreshUser = useCallback(async (options) => {
-    const refreshedUser = await fetchUser(options);
-    if (options?.background && refreshedUser === undefined) throw obsoleteAuthRequest();
-  }, [fetchUser]);
-
   // The console subtree remounts when authentication changes. Keep the one-use
   // code exchange and its refresh here so replacement callback pages can await
   // the same operation. Retain only the latest callback route, code and state.
@@ -273,25 +184,23 @@ export function AuthProvider({ children }) {
     callbackAttempt.current = attempt;
     const assertCurrent = () => {
       if (!mounted.current || logoutStarted.current || callbackAttempt.current !== attempt) {
-        const error = new Error('The authentication callback changed.');
-        error.name = 'AbortError';
-        throw error;
+        throw new DOMException('The authentication callback changed.', 'AbortError');
       }
     };
     attempt.promise = (async () => {
       await exchangeAuthCallbackCode({ code, state });
       assertCurrent();
-      const refreshedUser = await fetchUser();
+      const refreshedUser = await refreshUser();
       assertCurrent();
       if (refreshedUser === undefined) {
-        throw obsoleteAuthRequest();
+        throw new DOMException('The authentication request changed.', 'AbortError');
       }
       const principalId = refreshedUser?.user_id || refreshedUser?.sub || refreshedUser?.id;
       if (!principalId) throw new Error('Authentication could not be confirmed. Please sign in again.');
       return { principalId };
     })();
     return attempt.promise;
-  }, [fetchUser]);
+  }, [refreshUser]);
 
   // Computed values - derive role booleans and organization info
   const contextValue = useMemo(() => {

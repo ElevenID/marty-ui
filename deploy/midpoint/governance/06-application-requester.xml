@@ -19,7 +19,7 @@
         <object>
             <type>c:RoleType</type>
             <filter><q:text>
-                . inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1002')
+                . inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1002', 'b5d89432-0ac7-45a5-9977-1d761ccf1015')
                 and parentOrgRef matches (oid = '00000000-0000-0000-0000-000000000000')
             </q:text></filter>
             <orgRelation>
@@ -47,7 +47,7 @@
         <target>
             <type>c:RoleType</type>
             <filter><q:text>
-                . inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1002')
+                . inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1002', 'b5d89432-0ac7-45a5-9977-1d761ccf1015')
                 and parentOrgRef matches (oid = '00000000-0000-0000-0000-000000000000')
                 and requestable = true
             </q:text></filter>
