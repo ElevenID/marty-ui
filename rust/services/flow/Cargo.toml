@@ -9,6 +9,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+apalis-core = { version = "=1.5.0", default-features = false }
+apalis-postgres = "=1.3.0"
+tower = { workspace = true, features = ["limit"] }
 marty-service-contracts = { path = "../../crates/service-contracts" }
 marty-service-runtime = { path = "../../crates/service-runtime", features = ["workload-identity", "https", "tenant-membership"] }
 time = "=0.3.55"
@@ -34,12 +37,10 @@ marty-verification.workspace = true
 p256.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
-mmf-messaging.workspace = true
 mmf-core.workspace = true
 mmf-platform.workspace = true
 mmf-push.workspace = true
 mmf-security.workspace = true
-mmf-workflow.workspace = true
 mmf-runtime.workspace = true
 prost.workspace = true
 reqwest.workspace = true

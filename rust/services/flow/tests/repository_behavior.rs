@@ -24,7 +24,7 @@ fn instance(id: &str, status: FlowInstanceStatus) -> FlowInstance {
     }
 }
 
-fn callback(id: &str) -> mmf_messaging::Message {
+fn callback(id: &str) -> CallbackEvent {
     let destinations =
         WebhookDestinationRegistry::parse("org-1|https://callbacks.example/flows/__MARTY_TOKEN__")
             .unwrap();
@@ -37,7 +37,6 @@ fn callback(id: &str) -> mmf_messaging::Message {
         &destinations,
     )
     .unwrap()
-    .into_outbox_message()
 }
 
 #[test]
@@ -134,7 +133,7 @@ fn finalization_rejects_replay_expiry_and_mismatched_callback_identity() {
         )
         .is_err());
     let mut wrong_callback = callback("qrstuvwxyzabcdef");
-    wrong_callback.metadata.tenant_id = Some("org-1".into());
+    wrong_callback.organization_id = "org-1".into();
     assert!(repository
         .finalize_verification(
             instance("abcdefghijklmnop", FlowInstanceStatus::Completed),

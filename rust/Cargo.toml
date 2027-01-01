@@ -9,16 +9,16 @@ repository = "https://github.com/ElevenID/marty-ui"
 rust-version = "1.95"
 
 [workspace.dependencies]
-marty-selfhost-bundle = { git = "https://github.com/ElevenID/platform", rev = "f402f74aeaf4ab4e4563e054aa232591c64bd00a" }
+marty-selfhost-bundle = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
 ring = "0.17.14"
 ssi-jwk = { version = "0.4", default-features = false, features = ["ed25519", "secp256r1", "secp384r1", "ring"] }
 ssi-jws = { version = "0.5", default-features = false, features = ["ed25519", "secp256r1", "secp384r1", "ring"] }
-marty-acme-client = { git = "https://github.com/ElevenID/platform", rev = "f402f74aeaf4ab4e4563e054aa232591c64bd00a" }
-marty-openbao-http = { git = "https://github.com/ElevenID/platform", rev = "f402f74aeaf4ab4e4563e054aa232591c64bd00a" }
-marty-managed-key-reference = { git = "https://github.com/ElevenID/platform", rev = "f402f74aeaf4ab4e4563e054aa232591c64bd00a" }
-marty-selfhost-identity = { git = "https://github.com/ElevenID/platform", rev = "f402f74aeaf4ab4e4563e054aa232591c64bd00a" }
-marty-passport-tenant-config = { git = "https://github.com/ElevenID/platform", rev = "f402f74aeaf4ab4e4563e054aa232591c64bd00a" }
-marty-signing-grant-config = { git = "https://github.com/ElevenID/platform", rev = "f402f74aeaf4ab4e4563e054aa232591c64bd00a" }
+marty-acme-client = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
+marty-openbao-http = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
+marty-managed-key-reference = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
+marty-selfhost-identity = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
+marty-passport-tenant-config = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
+marty-signing-grant-config = { git = "https://github.com/ElevenID/platform", rev = "fea66ded80c602bf16127391fab80b5839a8bfa9" }
 webpki-roots = "1.0.10"
 marty-claim-collection = { path = "crates/claim-collection" }
 aes-gcm = "0.10"
@@ -56,16 +56,15 @@ marty-oid4vci = { version = "=0.3.0", git = "https://github.com/ElevenID/marty-c
 marty-verification = { version = "=0.3.0", git = "https://github.com/ElevenID/marty-core", rev = "6e15f768d8f1a2487a53111543b0bc157d31e281", default-features = false, features = ["kms-only"] }
 marty-canonical-digest = { version = "=0.3.0", git = "https://github.com/ElevenID/marty-core", rev = "6e15f768d8f1a2487a53111543b0bc157d31e281" }
 marty-status = { version = "=0.3.0", git = "https://github.com/ElevenID/marty-core", rev = "6e15f768d8f1a2487a53111543b0bc157d31e281" }
-mmf-config = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821" }
-mmf-platform = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821", features = ["aws-kms"] }
-mmf-aws-kms = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821", features = ["sdk"] }
-mmf-core = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821" }
-mmf-data = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821" }
-mmf-runtime = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821" }
-mmf-security = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821", default-features = false, features = ["cedar", "redis"] }
-mmf-messaging = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821", features = ["postgres"] }
-mmf-push = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821" }
-mmf-workflow = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "67e6121f233d3edbb07a35b9b3be2ae7e1462821" }
+mmf-config = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "121d65757e6f02a0b238736c17b94a82f00ef2d2" }
+mmf-platform = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "121d65757e6f02a0b238736c17b94a82f00ef2d2", features = ["aws-kms"] }
+mmf-aws-kms = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "121d65757e6f02a0b238736c17b94a82f00ef2d2", features = ["sdk"] }
+mmf-core = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "121d65757e6f02a0b238736c17b94a82f00ef2d2" }
+mmf-data = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "121d65757e6f02a0b238736c17b94a82f00ef2d2" }
+mmf-runtime = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "121d65757e6f02a0b238736c17b94a82f00ef2d2" }
+mmf-security = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "121d65757e6f02a0b238736c17b94a82f00ef2d2", default-features = false, features = ["cedar", "redis"] }
+mmf-messaging = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "121d65757e6f02a0b238736c17b94a82f00ef2d2", features = ["postgres"] }
+mmf-push = { git = "https://github.com/ElevenID/marty-microservices-framework", rev = "121d65757e6f02a0b238736c17b94a82f00ef2d2" }
 prost = "0.14"
 protoc-bin-vendored = "3"
 rand = "0.9"
@@ -119,6 +118,8 @@ inherits = "dev"
 debug = "full"
 
 [patch.crates-io]
+apalis-core = { git = "https://github.com/ElevenID/apalis", rev = "38ffda5253dba1383300c0cf47a14e2e50413393" }
+apalis-postgres = { git = "https://github.com/ElevenID/apalis-postgres", rev = "ea5eab08bed1e1c9d794c52612fcb4530c345b19" }
 bls12_381_plus = { git = "https://github.com/ElevenID/marty-core", rev = "6e15f768d8f1a2487a53111543b0bc157d31e281" }
 elliptic-curve = { git = "https://github.com/ElevenID/marty-core", rev = "6e15f768d8f1a2487a53111543b0bc157d31e281" }
 # Shared upstream arithmetic with verification-only module gates; see its patch notes.

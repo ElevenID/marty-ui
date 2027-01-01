@@ -39,11 +39,23 @@ debug = 0
 strip = "symbols"
 incremental = false
 codegen-units = 1
+# The standalone probe must exit on panic. Omit unwind paths to fit the build volume.
+panic = "abort"
+# Match release assertions while retaining checked integer arithmetic.
+debug-assertions = false
+overflow-checks = true
+
+# Cargo otherwise leaves build scripts and proc macros unoptimized.
+[profile.dev.build-override]
+opt-level = "z"
+codegen-units = 1
 
 # Cargo applies patches only from the root manifest. Mirror the production
 # workspace's source selections so this standalone governed probe compiles the
 # exact candidate dependency graph.
 [patch.crates-io]
+apalis-core = { git = "https://github.com/ElevenID/apalis", rev = "38ffda5253dba1383300c0cf47a14e2e50413393" }
+apalis-postgres = { git = "https://github.com/ElevenID/apalis-postgres", rev = "ea5eab08bed1e1c9d794c52612fcb4530c345b19" }
 bls12_381_plus = { git = "https://github.com/ElevenID/marty-core", rev = "6e15f768d8f1a2487a53111543b0bc157d31e281" }
 elliptic-curve = { git = "https://github.com/ElevenID/marty-core", rev = "6e15f768d8f1a2487a53111543b0bc157d31e281" }
 # Shared upstream arithmetic with verification-only module gates; see its patch notes.

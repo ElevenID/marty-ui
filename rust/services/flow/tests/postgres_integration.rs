@@ -7,7 +7,7 @@ use std::{
 
 use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
 use marty_flow::{
-    create_definition_record, deliver_due_callbacks, migrate_flow_schema, parse_request,
+    create_definition_record, migrate_flow_schema, parse_request, run_callback_dispatcher,
     validate_flow_schema, ApplicationEventReceipt, ApprovalStrategy, ArtifactStatus,
     CallbackDeliveryConfig, CallbackEvent, CreateFlowDefinitionRequest, DefinitionStatus,
     FlowArtifactRecord, FlowDefinitionRecord, FlowInstanceRecord, FlowType,
@@ -512,12 +512,14 @@ async fn fenced_physical_start_role_can_claim_finalize_but_not_rewrite_identity(
         "UPDATE flow_service.physical_start_intents SET instance_id=instance_id WHERE organization_id=$1 AND key_hash=$2",
         "UPDATE flow_service.physical_start_intents SET organization_id=organization_id WHERE organization_id=$1 AND key_hash=$2",
     ] {
-        assert!(sqlx::query(statement)
-            .bind("org-1")
-            .bind(&key_hash)
-            .execute(&pool)
-            .await
-            .is_err());
+        assert!(
+            sqlx::query(statement)
+                .bind("org-1")
+                .bind(&key_hash)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
     }
     assert_eq!(
         repository
@@ -532,7 +534,7 @@ async fn fenced_physical_start_role_can_claim_finalize_but_not_rewrite_identity(
 }
 
 #[tokio::test]
-async fn postgres_finalization_and_callback_leases_are_atomic() -> TestResult {
+async fn postgres_finalization_and_native_callback_enqueue_are_atomic() -> TestResult {
     let Ok(database_url) = env::var("FLOW_POSTGRES_TEST_URL") else {
         eprintln!("FLOW_POSTGRES_TEST_URL is not configured; PostgreSQL contract skipped");
         return Ok(());
@@ -685,62 +687,24 @@ async fn run_contract(pool: &PgPool) -> TestResult {
     assert_eq!(callback_status, "pending");
     assert_eq!(callback_payload["decision"], winning_marker);
 
-    let claimed = repository
-        .claim_due_callbacks(now + Duration::seconds(1), now + Duration::seconds(31), 10)
-        .await?;
-    assert_eq!(claimed.len(), 1);
-    assert_eq!(claimed[0].attempt_count, 1);
-    assert!(
-        !repository
-            .mark_callback_delivered(
-                &claimed[0].event_id,
-                "stale-worker-lease",
-                now + Duration::seconds(2),
-            )
-            .await?
-    );
-    assert!(
-        repository
-            .mark_callback_failed(
-                &claimed[0].event_id,
-                &claimed[0].lease_token,
-                now + Duration::seconds(2),
-                false,
-                "network.failure",
-            )
-            .await?
-    );
-    let reclaimed = repository
-        .claim_due_callbacks(now + Duration::seconds(3), now + Duration::seconds(33), 10)
-        .await?;
-    assert_eq!(reclaimed.len(), 1);
-    assert_eq!(reclaimed[0].attempt_count, 2);
-    assert_ne!(reclaimed[0].lease_token, claimed[0].lease_token);
-    assert!(
-        !repository
-            .mark_callback_delivered(
-                &reclaimed[0].event_id,
-                &claimed[0].lease_token,
-                now + Duration::seconds(4),
-            )
-            .await?
-    );
-    assert!(
-        repository
-            .mark_callback_delivered(
-                &reclaimed[0].event_id,
-                &reclaimed[0].lease_token,
-                now + Duration::seconds(4),
-            )
-            .await?
-    );
-    let delivered: (String, String, Value, i32) = sqlx::query_as(
-        "SELECT status, destination_url, payload, attempt_count \
-         FROM flow_service.flow_callback_outbox",
+    // Native job publication is part of the same terminal-state transaction.
+    // The queue contains no callback address, event identity or payload.
+    let native: (String, Vec<u8>, i32) = sqlx::query_as(
+        "SELECT j.status,j.job,j.attempts FROM apalis.jobs j
+         JOIN flow_service.flow_callback_outbox c ON c.native_job_id=j.id
+         WHERE c.event_id=$1 AND j.job_type='flow.callbacks'",
     )
+    .bind(FIRST_INSTANCE_ID)
     .fetch_one(pool)
     .await?;
-    assert_eq!(delivered, ("delivered".into(), String::new(), json!({}), 2));
+    assert_eq!(native, ("Pending".into(), b"null".to_vec(), 0));
+    run_callback_until(
+        &repository,
+        &WebhookDestinationRegistry::default(),
+        FIRST_INSTANCE_ID,
+        "dead_letter",
+    )
+    .await?;
 
     run_callback_delivery_contract(pool, &repository, now, replay_expiry).await?;
 
@@ -1515,8 +1479,7 @@ async fn run_callback_delivery_contract(
         json!({"flow_instance_id": DELIVERED_CALLBACK_INSTANCE_ID, "decision": "allow"}),
         u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))?,
         &destinations,
-    )?
-    .into_outbox_message();
+    )?;
     assert!(
         repository
             .finalize_verification(
@@ -1528,15 +1491,13 @@ async fn run_callback_delivery_contract(
             )
             .await?
     );
-    let report = deliver_due_callbacks(
+    run_callback_until(
         repository,
         &destinations,
-        "0123456789abcdef0123456789abcdef",
-        &CallbackDeliveryConfig::default(),
+        DELIVERED_CALLBACK_INSTANCE_ID,
+        "delivered",
     )
     .await?;
-    assert_eq!(report.claimed, 1);
-    assert_eq!(report.delivered, 1);
     let (headers, payload) = received_rx.await?;
     assert_eq!(headers["x-mip-audience"], "marty-auth-service");
     assert_eq!(headers["x-mip-event"], "flow.verification_completed");
@@ -1566,8 +1527,7 @@ async fn run_callback_delivery_contract(
         json!({"flow_instance_id": REJECTED_CALLBACK_INSTANCE_ID, "decision": "allow"}),
         u64::try_from(marty_service_contracts::utc_timestamp::unix_millis(now))?,
         &destinations,
-    )?
-    .into_outbox_message();
+    )?;
     assert!(
         repository
             .finalize_verification(
@@ -1579,14 +1539,13 @@ async fn run_callback_delivery_contract(
             )
             .await?
     );
-    let report = deliver_due_callbacks(
+    run_callback_until(
         repository,
         &WebhookDestinationRegistry::default(),
-        "0123456789abcdef0123456789abcdef",
-        &CallbackDeliveryConfig::default(),
+        REJECTED_CALLBACK_INSTANCE_ID,
+        "dead_letter",
     )
     .await?;
-    assert_eq!(report.dead_lettered, 1);
     let rejected_status: (String, Option<String>) = sqlx::query_as(
         "SELECT status, last_error_code FROM flow_service.flow_callback_outbox WHERE event_id=$1",
     )
@@ -1598,6 +1557,51 @@ async fn run_callback_delivery_contract(
         ("dead_letter".into(), Some("destination_rejected".into()))
     );
     server.abort();
+    Ok(())
+}
+
+// Exercise the real Apalis worker, not a parallel test-only delivery loop.
+async fn run_callback_until(
+    repository: &PostgresFlowRepository,
+    destinations: &WebhookDestinationRegistry,
+    event_id: &str,
+    expected: &str,
+) -> TestResult {
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let mut worker = tokio::spawn(run_callback_dispatcher(
+        repository.clone(),
+        destinations.clone(),
+        "0123456789abcdef0123456789abcdef".into(),
+        CallbackDeliveryConfig {
+            poll_milliseconds: 100,
+            ..Default::default()
+        },
+        shutdown,
+    ));
+    let observed = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let status: String = sqlx::query_scalar(
+                "SELECT status FROM flow_service.flow_callback_outbox WHERE event_id=$1",
+            )
+            .bind(event_id)
+            .fetch_one(repository.pool())
+            .await?;
+            if status == expected {
+                return Ok::<_, sqlx::Error>(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let _ = stop.send(true);
+    match tokio::time::timeout(std::time::Duration::from_secs(5), &mut worker).await {
+        Ok(result) => result??,
+        Err(_) => {
+            worker.abort();
+            return Err("callback worker failed to stop".into());
+        }
+    }
+    observed??;
     Ok(())
 }
 
@@ -1984,22 +1988,17 @@ fn terminal_instance(id: &str, now: time::OffsetDateTime, decision: &str) -> Flo
     }
 }
 
-fn callback(
-    id: &str,
-    now_ms: u64,
-    decision: &str,
-) -> Result<mmf_messaging::Message, mmf_push::PushError> {
+fn callback(id: &str, now_ms: u64, decision: &str) -> Result<CallbackEvent, mmf_push::PushError> {
     let destinations =
         WebhookDestinationRegistry::parse("org-1|https://callbacks.example/flows/__MARTY_TOKEN__")?;
-    Ok(CallbackEvent::new(
+    CallbackEvent::new(
         id,
         "org-1",
         format!("https://callbacks.example/flows/{id}"),
         json!({"flow_instance_id": id, "decision": decision}),
         now_ms,
         &destinations,
-    )?
-    .into_outbox_message())
+    )
 }
 
 async fn insert_live_instance(

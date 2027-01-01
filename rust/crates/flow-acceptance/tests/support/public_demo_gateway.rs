@@ -571,9 +571,9 @@ mod oid4vcgo {
             sqlx::query(
                 "INSERT INTO flow_service.flow_callback_outbox
              (event_id,flow_instance_id,organization_id,destination_url,audience,
-              event_type,payload,next_attempt_at,created_at,expires_at)
+              event_type,payload,status,next_attempt_at,created_at,expires_at)
              VALUES ($1,$2,$3,'https://callbacks.example/test','fixture',
-                     'fixture','{}',now(),now(),now()+interval '5 minutes')",
+                     'fixture','{}','dead_letter',now(),now(),now()+interval '5 minutes')",
             )
             .bind(&sentinel)
             .bind(id)
@@ -604,7 +604,11 @@ mod oid4vcgo {
         }
         let allowed = owner.disclosed.lock().unwrap().expect("verified age");
         let decision = if allowed { "allow" } else { "deny" };
-        assert_eq!(status, if input.dc || allowed { 200 } else { 400 });
+        assert_eq!(
+            status,
+            if input.dc || allowed { 200 } else { 400 },
+            "unexpected final submission status"
+        );
         if input.dc {
             assert_eq!(body["decision"], decision);
         } else if allowed {
@@ -793,12 +797,8 @@ mod oid4vcgo {
         assert_eq!(options.get_host(), "127.0.0.1");
         assert_eq!(options.get_database(), Some("marty_haip_http_test"));
         let pool = PgPool::connect_with(options).await.unwrap();
-        sqlx::raw_sql(include_str!(
-            "../../../../services/flow/migrations/0001_flow_schema.sql"
-        ))
-        .execute(&pool)
-        .await
-        .unwrap();
+        // Use the real schema owner, including the native callback queue.
+        marty_flow::migrate_flow_schema(&pool).await.unwrap();
         if input.registration.is_some() {
             registered::run(input, &pool, provider, work).await;
             server.abort();

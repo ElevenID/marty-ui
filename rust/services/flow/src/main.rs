@@ -48,6 +48,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .repository
         .sweep_public_verification_retention(100)
         .await?;
+    marty_flow::sweep_callback_retention(&connections.repository).await?;
     let grpc_security = Arc::new(FlowGrpcSecurity::from_config(&config)?);
     let callback_config = CallbackDeliveryConfig::from_env()?;
     let http_application =
@@ -116,16 +117,30 @@ async fn main() -> Result<(), Box<dyn Error>> {
         connections.repository.clone(),
         worker_shutdown_rx.clone(),
     ));
-    let callback_worker = callback_secret.map(|secret| {
-        tokio::spawn(run_callback_dispatcher(
-            connections.repository.clone(),
-            config.callback_destinations.clone(),
-            secret,
-            callback_config,
-            worker_shutdown_rx,
-        ))
-    });
     runtime.mark_healthy(FlowDependency::CallbackDelivery)?;
+    let callback_worker = callback_secret.map(|secret| {
+        let repository = connections.repository.clone();
+        let destinations = config.callback_destinations.clone();
+        let runtime = runtime.clone();
+        let shutdown = worker_shutdown_rx.clone();
+        tokio::spawn(async move {
+            let result = run_callback_dispatcher(
+                repository,
+                destinations,
+                secret,
+                callback_config,
+                shutdown.clone(),
+            )
+            .await;
+            if !*shutdown.borrow() {
+                let _ = runtime.mark_unhealthy(
+                    FlowDependency::CallbackDelivery,
+                    "native callback dispatcher stopped",
+                );
+            }
+            result
+        })
+    });
 
     let http = axum::serve(
         http_listener,

@@ -313,7 +313,7 @@ async fn only_the_reviewed_owner_can_bootstrap_once_when_postgres_is_configured(
     let counts: (i64,i64,i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM organization_service.members WHERE organization_id=$1),
                 (SELECT count(*) FROM organization_service.audit_events WHERE organization_id=$1),
-                (SELECT count(*) FROM mmf_messaging.outbox_messages WHERE source_service='organization' AND tenant_id=$2)"
+                (SELECT count(*) FROM apalis.jobs WHERE job_type='mmf.outbox/organization' AND metadata->>'tenant_id'=$2)"
     ).bind(organization_id).bind(organization_id.to_string()).fetch_one(&pool).await.unwrap();
     assert_eq!(counts, (1, 1, 1));
     PgTransactionManager::rollback(&mut pool.acquire().await.unwrap())

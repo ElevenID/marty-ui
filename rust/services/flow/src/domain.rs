@@ -5,7 +5,6 @@ use marty_verification::flow::{
     evaluate_transition, validate_graph, FlowGraphRequest, FlowGraphStep, FlowGraphTransition,
     FlowInstanceStatus, FlowTransitionRequest, TransitionOutcome,
 };
-use mmf_workflow::WorkflowRetryPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -441,18 +440,6 @@ pub fn public_context(value: &Value) -> Value {
         Value::Array(values) => Value::Array(values.iter().map(public_context).collect()),
         _ => value.clone(),
     }
-}
-
-#[must_use]
-pub fn callback_retry_delay_seconds(attempt_count: u32) -> u64 {
-    WorkflowRetryPolicy {
-        max_attempts: CALLBACK_MAX_ATTEMPTS,
-        initial_delay_ms: CALLBACK_RETRY_BASE_SECONDS * 1_000,
-        maximum_delay_ms: CALLBACK_RETRY_CAP_SECONDS * 1_000,
-        exponential_base: 2,
-    }
-    .delay_ms(attempt_count)
-        / 1_000
 }
 
 fn validate_identity(organization_id: &str, name: &str) -> Result<(), FlowDomainError> {

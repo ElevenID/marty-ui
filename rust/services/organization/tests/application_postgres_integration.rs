@@ -100,8 +100,8 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM mmf_messaging.outbox_messages
-             WHERE source_service='organization' AND tenant_id=$1",
+            "SELECT count(*) FROM apalis.jobs
+             WHERE job_type='mmf.outbox/organization' AND metadata->>'tenant_id'=$1",
         )
         .bind(organization_id.to_string())
         .fetch_one(&pool)
@@ -132,8 +132,8 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM mmf_messaging.outbox_messages
-             WHERE source_service='organization' AND tenant_id=$1",
+            "SELECT count(*) FROM apalis.jobs
+             WHERE job_type='mmf.outbox/organization' AND metadata->>'tenant_id'=$1",
         )
         .bind(organization_id.to_string())
         .fetch_one(&pool)
@@ -521,8 +521,8 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM mmf_messaging.outbox_messages
-             WHERE source_service='organization' AND tenant_id=$1",
+            "SELECT count(*) FROM apalis.jobs
+             WHERE job_type='mmf.outbox/organization' AND metadata->>'tenant_id'=$1",
         )
         .bind(organization_id.to_string())
         .fetch_one(&pool)
@@ -537,8 +537,8 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .await
         .expect("organization cleanup must pass");
     sqlx::query(
-        "DELETE FROM mmf_messaging.outbox_messages
-         WHERE source_service='organization' AND tenant_id=$1",
+        "DELETE FROM apalis.jobs
+         WHERE job_type='mmf.outbox/organization' AND metadata->>'tenant_id'=$1",
     )
     .bind(organization_id.to_string())
     .execute(&pool)

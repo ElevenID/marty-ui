@@ -24,7 +24,7 @@ use std::{
 
 const CASE: &str = "restricted_role_migrates_without_touching_provider_schemas";
 const CHILD: &str = "MARTY_MANAGED_POSTGRES_CONTRACT_CHILD";
-const SCHEMAS: [&str; 13] = [
+const SCHEMAS: [&str; 14] = [
     "auth_service",
     "organization_service",
     "credential_template_service",
@@ -38,6 +38,7 @@ const SCHEMAS: [&str; 13] = [
     "revocation_profile_service",
     "device_registration_service",
     "mmf_messaging",
+    "apalis",
 ];
 
 #[tokio::test]
@@ -200,6 +201,7 @@ async fn restricted_role_migrates_without_touching_provider_schemas() {
         ["plpgsql"],
         "ordinary migrations must not require installed extensions"
     );
+    qualify_native_outboxes(&pool).await;
     let public_objects: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace",
     )
@@ -211,8 +213,78 @@ async fn restricted_role_migrates_without_touching_provider_schemas() {
     admin.close().await.unwrap();
     database.stop();
     println!(
-        "Qualified 12 native schema owners plus MMF outbox: restricted role, pool2, TLS, protected provider schemas, rerun, validation. Local PostgreSQL only; no Supabase/Supavisor qualification."
+        "Qualified 12 native schema owners plus native Apalis outbox: restricted role, pool2, TLS, protected provider schemas, rerun, validation. Local PostgreSQL only; no Supabase/Supavisor qualification."
     );
+}
+
+/// Both services share the native table, but their queues remain distinct.
+/// Exercise the same transactional enqueue API used by production.
+async fn qualify_native_outboxes(pool: &PgPool) {
+    use mmf_messaging::{
+        DeliveryGuarantee, EventKind, Message, MessageMetadata, MessagePriority, MessageStatus,
+        MessagingPattern, PostgresOutboxStore,
+    };
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT to_regclass('mmf_messaging.outbox_messages') IS NOT NULL"
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap());
+    for service in ["auth", "organization"] {
+        let store = PostgresOutboxStore::new(pool.clone(), service, 1).unwrap();
+        store.health().await.unwrap();
+        let mut metadata = MessageMetadata::new(1_800_000_000_000);
+        metadata.tenant_id = Some("restricted-contract-tenant".into());
+        let id = metadata.message_id.clone();
+        let message = Message {
+            metadata,
+            kind: EventKind::Domain,
+            message_type: "contract.created".into(),
+            pattern: MessagingPattern::PublishSubscribe,
+            delivery_guarantee: DeliveryGuarantee::AtLeastOnce,
+            priority: MessagePriority::Normal,
+            status: MessageStatus::Pending,
+            topic: "contract.events".into(),
+            routing_key: "contract.created".into(),
+            reply_to: None,
+            payload: serde_json::json!({"fixture": true}),
+            retry_count: 0,
+            max_retries: 1,
+        };
+        let mut tx = pool.begin().await.unwrap();
+        store
+            .enqueue_in_transaction(&mut tx, message.clone())
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM apalis.jobs WHERE global_idempotency_key=$1"
+            )
+            .bind(&id)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+            0
+        );
+        store.enqueue(message).await.unwrap();
+        let persisted: (String, String, String) = sqlx::query_as(
+            "SELECT job_type, metadata->>'tenant_id', metadata->>'message_type'
+             FROM apalis.jobs WHERE global_idempotency_key=$1",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            persisted,
+            (
+                format!("mmf.outbox/{service}"),
+                "restricted-contract-tenant".into(),
+                "contract.created".into()
+            )
+        );
+    }
 }
 
 enum CertificateRejection {
@@ -300,11 +372,13 @@ async fn migrate_schemas(
     marty_organization::migration::migrate_organization_schema(pool)
         .await
         .unwrap();
-    mmf_messaging::PostgresOutboxStore::new(pool.clone(), "organization", 1)
-        .unwrap()
-        .migrate()
-        .await
-        .unwrap();
+    for service in ["auth", "organization"] {
+        mmf_messaging::PostgresOutboxStore::new(pool.clone(), service, 1)
+            .unwrap()
+            .migrate()
+            .await
+            .unwrap();
+    }
     marty_credential_template::migration::migrate_credential_template_schema(pool)
         .await
         .unwrap();

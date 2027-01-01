@@ -889,7 +889,7 @@ async fn prepared_receipt_rejects_every_mutated_binding_before_any_write() {
         now() + Duration::seconds(8),
     ))
     .unwrap();
-    for mutation in 0..11 {
+    for mutation in 0..12 {
         let mut changed = prepared.clone();
         match mutation {
             0 => {
@@ -907,13 +907,14 @@ async fn prepared_receipt_rejects_every_mutated_binding_before_any_write() {
                     json!({"given_name":"replacement"})
             }
             8 => {
-                changed.callback.as_mut().unwrap().reply_to =
-                    Some("https://other.example/callback".into())
+                changed.callback.as_mut().unwrap().destination_url =
+                    "https://other.example/callback".into()
             }
             9 => {
                 changed.instance.result.as_mut().unwrap()["evaluation_timestamp"] =
                     json!("2026-08-20T12:00:03.000000Z")
             }
+            10 => changed.callback.as_mut().unwrap().max_attempts += 1,
             _ => {
                 changed.expected_instance.context[presentation_snapshot::SNAPSHOT_KEY]
                     ["dcql_query"]["credentials"][0]["id"] = json!("other-query")
