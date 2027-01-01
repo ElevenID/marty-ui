@@ -1,0 +1,32 @@
+name: Qualify PG18 issuance catalog
+on:
+  push:
+    branches: [qualify/consumer-694c92d7]
+permissions:
+  contents: read
+jobs:
+  journal:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    env:
+      EXTERNAL_OBSERVATION_CONTRACT_TEST: synthetic-local-only
+      EXTERNAL_OBSERVATION_TEST_PORT: '55432'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run disposable journal and catalog drift checks
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/postgresql/18/bin:$PATH"
+          export PGDATA="$RUNNER_TEMP/database" PGPORT=55432
+          initdb -U postgres -A trust -D "$PGDATA"
+          pg_ctl -l "$RUNNER_TEMP/pg.log" -o "-h 127.0.0.1 -k $RUNNER_TEMP" start
+          trap 'pg_ctl stop' EXIT
+          createdb -h 127.0.0.1 -U postgres external_observation_contract_test
+          python3 scripts/run_external_observation_journal_contract.py --artifacts "$RUNNER_TEMP/journal-evidence"
+      - name: Report test and formatting results
+        if: always()
+        run: |
+          tail -60 "$RUNNER_TEMP/journal-evidence/journal-contract-tests.log"
+          cat "$RUNNER_TEMP/journal-evidence/journal-format.patch"
