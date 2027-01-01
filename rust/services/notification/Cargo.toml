@@ -14,6 +14,8 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+apalis-core = "1.1.1"
+apalis-postgres = "1.1.1"
 mmf-aws-kms.workspace = true
 async-trait.workspace = true
 axum.workspace = true
@@ -43,6 +45,7 @@ tokio-stream.workspace = true
 tonic.workspace = true
 tonic-health.workspace = true
 tonic-prost.workspace = true
+tower = { workspace = true, features = ["limit"] }
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -53,8 +56,6 @@ uuid.workspace = true
 protoc-bin-vendored.workspace = true
 tonic-prost-build.workspace = true
 
-[dev-dependencies]
-tower.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"
