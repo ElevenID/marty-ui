@@ -41,6 +41,9 @@ incremental = false
 codegen-units = 1
 # The standalone probe must exit on panic. Omit unwind paths to fit the build volume.
 panic = "abort"
+# Match release assertions while retaining checked integer arithmetic.
+debug-assertions = false
+overflow-checks = true
 
 # Cargo applies patches only from the root manifest. Mirror the production
 # workspace's source selections so this standalone governed probe compiles the
