@@ -254,44 +254,65 @@ def agent_profile(admin, manager, native, owner_credentials):
         name = obj.get("displayName")
         return (name.get("orig") if isinstance(name, dict) else name), obj.get("description")
 
-    def verify(case):
-        probe["check"](case.get("requestorRef", {}).get("oid") == manager_id, "unexpected service requester")
-        changes = case["approvalContext"]["deltasToApprove"]
-        delta = changes.get("focusPrimaryDelta", {})
-        probe["check"](set(changes) == {"focusPrimaryDelta"} and delta.get("oid") == service
-                       and delta.get("objectType") in ("ServiceType", "c:ServiceType")
-                       and delta.get("changeType") == "modify", "unexpected service approval delta")
-        items = probe["one_or_many"](delta["itemDelta"])
-        paths = [d["path"].removeprefix("c:") for d in items]
-        probe["check"](sorted(paths) == ["description", "displayName"]
-                       and all(d["modificationType"] == "replace" for d in items), "unexpected service fields")
+    def review(label, payload, fields, observe, after, check_manager=True):
+        def verify(case):
+            probe["check"](case.get("requestorRef", {}).get("oid") == manager_id, "unexpected service requester")
+            changes = case["approvalContext"]["deltasToApprove"]
+            delta = changes.get("focusPrimaryDelta", {})
+            probe["check"](set(changes) == {"focusPrimaryDelta"} and delta.get("oid") == service
+                           and delta.get("objectType") in ("ServiceType", "c:ServiceType")
+                           and delta.get("changeType") == "modify", "unexpected service approval delta")
+            items = probe["one_or_many"](delta["itemDelta"])
+            paths = [d["path"].replace("c:", "") for d in items]
+            probe["check"](sorted(paths) == sorted(fields)
+                           and all(d["modificationType"] == "replace" for d in items), "unexpected service fields")
 
-    def pending():
-        return native["pending_items"](admin, service, native["GATE"], verify)
+        def pending():
+            return native["pending_items"](admin, service, native["GATE"], verify)
+
+        before = observe(admin)
+        probe["check"](before != after, "service change must advance state")
+        for outcome, expected in (("reject", before), ("approve", after)):
+            status, _ = probe["request"](*manager, path, payload)
+            probe["check"](status == 204, f"scoped {label} HTTP {status}")
+            for _ in range(30):
+                items = pending()
+                if items:
+                    break
+                time.sleep(1)
+            probe["check"](len(items) == 1 and observe(admin) == before, "service edit requires one owner decision")
+            probe["check"](native["complete"](manager, items[0], "approve") in (403, 404),
+                           "service editor could approve their own request")
+            status = native["complete"](owner_credentials, items[0], outcome)
+            probe["check"](status == 204, f"service owner decision HTTP {status}")
+            for _ in range(30):
+                if not pending() and observe(admin) == expected and (not check_manager or observe(manager) == expected):
+                    break
+                time.sleep(1)
+            else:
+                case = probe["get_object"](admin, "cases", items[0][0], "case")
+                print("Diagnostic: pending", len(pending()), "closed", case.get("state") == "closed")
+                if not check_manager:
+                    parent = case.get("parentRef", {}).get("oid")
+                    if parent:
+                        root = probe["get_object"](admin, "cases", parent, "case")
+                        result = str(root.get("result", {})).lower()
+                        print("Diagnostic: root closed", root.get("state") == "closed",
+                              [word for word in ("success", "fatal_error", "authorization", "denied",
+                                                 "securityviolation", "schemaexception", "policyviolation",
+                                                 "objectnotfound", "expressionevaluation", "illegalstate")
+                               if word in result])
+                    state = observe(admin)
+                    print("Diagnostic: lifecycle, administrative and effective status",
+                          [v if v in (None, "enabled", "disabled", "archived", "active") else "other" for v in state])
+                raise SystemExit(f"FAIL: service owner {outcome} {label} readback")
+            native["complete"](owner_credentials, items[0], "reject" if outcome == "approve" else "approve")
+            probe["check"](not pending() and observe(admin) == expected, "closed service decision replay changed state")
+            print(f"PASS: independent native service owner {outcome} and {label} readback")
 
     original = probe["get_object"](admin, "services", service, "service")
-    before = read(manager)
-    after = ("Academy inventory helper", "Reviewed lab service")
-    for outcome, expected in (("reject", before), ("approve", after)):
-        status, _ = probe["request"](*manager, path, change)
-        probe["check"](status == 204, f"scoped agent label and description HTTP {status}")
-        for _ in range(30):
-            items = pending()
-            if items:
-                break
-            time.sleep(1)
-        probe["check"](len(items) == 1 and read(admin) == before, "service edit requires one owner decision")
-        probe["check"](native["complete"](manager, items[0], "approve") in (403, 404),
-                       "service editor could approve their own request")
-        status = native["complete"](owner_credentials, items[0], outcome)
-        probe["check"](status == 204, f"service owner decision HTTP {status}")
-        for _ in range(30):
-            if not pending() and read(admin) == expected and read(manager) == expected:
-                break
-            time.sleep(1)
-        else:
-            raise SystemExit(f"FAIL: service owner {outcome} readback")
-        print(f"PASS: independent native service owner {outcome} and profile readback")
+    review("profile", change, ["description", "displayName"], read,
+           ("Academy inventory helper", "Reviewed lab service"))
     updated = probe["get_object"](admin, "services", service, "service")
     for field in ("name", "archetypeRef", "parentOrgRef", "assignment"):
         probe["check"](original[field] == updated[field], "agent binding changed")
@@ -319,11 +340,50 @@ def agent_profile(admin, manager, native, owner_credentials):
                 .map(value => els.some(e => e.value === value))""")
             print(f"Diagnostic: visible fields={controls.count()} editable={editable} expected values={present}")
             raise SystemExit("FAIL: native console " + stage) from None
-    user = probe["get_object"](admin, "users", manager_id, "user")
-    ids = [a["@id"] for a in probe["one_or_many"](user["assignment"]) if a["targetRef"]["oid"] == editor]
-    probe["check"](len(ids) == 1, "expected one temporary agent editor grant")
-    status, _ = probe["request"](*admin, "users/" + manager_id, assignment_change(editor, "RoleType", ids[0]))
-    probe["check"](status == 204, f"agent editor revocation HTTP {status}")
+    def withdraw(role):
+        user = probe["get_object"](admin, "users", manager_id, "user")
+        ids = [a["@id"] for a in probe["one_or_many"](user["assignment"]) if a["targetRef"]["oid"] == role]
+        probe["check"](len(ids) == 1, "expected one temporary agent grant")
+        status, _ = probe["request"](*admin, "users/" + manager_id, assignment_change(role, "RoleType", ids[0]))
+        probe["check"](status == 204, f"agent role revocation HTTP {status}")
+
+    withdraw(editor)
     change["objectModification"]["itemDelta"][0]["value"] = "Revoked change"
     probe["denied"](manager, path, change)
     print("PASS: two native agent fields, same-tenant and cross-tenant exclusions, and revoked access")
+
+    # Separate the native service's activation from its profile and from
+    # Marty authorization. This manager never gets a Marty credential.
+    lifecycle = "b5d89432-0ac7-45a5-9977-1d761ccf1018"
+    def update(field, value):
+        return {"objectModification": {"itemDelta": {
+            "modificationType": "replace", "path": field, "value": value,
+        }}}
+
+    def observe(credentials):
+        obj = probe["get_object"](credentials, "services", service, "service")
+        for key in ("name", "assignment", "displayName", "description"):
+            probe["check"](obj[key] == updated[key], "service binding or profile changed")
+        activation = obj["activation"]
+        return obj.get("lifecycleState"), activation.get("administrativeStatus"), activation["effectiveStatus"]
+
+    field = "activation/administrativeStatus"
+    disable = update(field, "disabled")
+    archive = update("lifecycleState", "archived")
+    probe["denied"](manager, path, disable)
+    status, _ = probe["request"](*admin, "users/" + manager_id, assignment_change(lifecycle, "RoleType"))
+    probe["check"](status == 204, f"agent lifecycle grant HTTP {status}")
+    probe["denied"](manager, path, change)
+    probe["denied"](manager, path, assignment_change(probe["WORKFORCE"]))
+    for payload in (disable, archive):
+        for other in (second, PREFIX + "8"):
+            probe["denied"](manager, "services/" + other, payload)
+        probe["denied"](manager, path + "?options=raw", payload)
+    initial, _, effective = observe(admin)
+    probe["check"](effective == "enabled", "service must start enabled")
+    review("suspension", disable, [field], observe, (initial, "disabled", "disabled"), False)
+    review("archival", archive, ["lifecycleState"], observe, ("archived", "disabled", "disabled"), False)
+    withdraw(lifecycle)
+    probe["denied"](manager, path, update("lifecycleState", "active"))
+    probe["check"](observe(admin) == ("archived", "disabled", "disabled"), "archived service changed")
+    print("PASS: owner-governed native agent suspension, archival and loss of lifecycle access")

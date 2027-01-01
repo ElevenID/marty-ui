@@ -98,6 +98,7 @@ if __name__ == "__main__":
     console = ("marty-lab-console-manager", os.environ["MIDPOINT_LAB_CONSOLE_PASSWORD"])
     reader = ("marty-lab-academy-visible-member", "Aa1!" + secrets.token_hex(24))
     import_fixtures("console-fixtures", 7, dict([console, reader]))
+    import_fixtures("lifecycle-fixtures", 1)
     browser = runpy.run_path(str(LAB / "check-native-console.py"))
     ownership = native["assignment_change"](native["CONSOLE"] + "7", "ServiceType")
     ownership["objectModification"]["itemDelta"]["value"]["targetRef"]["relation"] = "org:owner"

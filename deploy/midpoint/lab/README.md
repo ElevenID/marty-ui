@@ -89,6 +89,17 @@ execution privileges to a deployed account.
   session checks that both fields are editable. The lab tests
   same-tenant and other-tenant exclusions, protected fields, membership and
   loss of edit rights after revocation. No request goes to a Marty instance.
+- After removing profile editing, temporarily assign the separate service
+  lifecycle fixture. It covers a single synthetic service under the direct
+  manager. The manager requests administrative disablement and then archival.
+  For each operation the service owner first rejects and then approves.
+  Verify the exact fields held for review, unchanged pending values, final
+  effective status, original assignments, opposite-decision replay and
+  revocation of the temporary role. Only the execution phase can finish
+  the lifecycle change on that exact service after its assignments become
+  inactive. Request authorization still requires the direct manager,
+  organization, archetype and service OID. The fixture grants access to fields,
+  including changes in the reverse direction. Keep it out of real tenants.
 - A new applicant registers through the stock form. The runner follows
   one native confirmation link from redirected mail in a fresh browser.
   The account must be disabled before confirmation and enabled after it.

@@ -176,6 +176,7 @@ describe('optional agent administration and explicit approval', () => {
     const { user } = renderWithRouter(<App />, { initialEntries: ['/console/org/agents'] });
     await screen.findByText('Warehouse reader');
     await user.click(screen.getByRole('button', { name: 'Suspend access' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent(`Marty agent ID ${identity().id} · Revision 1`);
     expect(screen.getByText(/There is no resume action for a suspended identity/)).toBeInTheDocument();
     expect(api.changeAgentIdentity).not.toHaveBeenCalled();
   });

@@ -1,7 +1,8 @@
 /**
  * Organization-scoped Trust Profile inventory.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRef } from 'react';
+import { useAsyncData } from '../../../hooks/useAsyncData';
 import { useTranslation } from 'react-i18next';
 import {
   Alert, Button, Chip, IconButton, LinearProgress, Paper, Table, TableBody,
@@ -36,56 +37,28 @@ function algorithmCount(profile) {
 function TrustProfilesContent({ organizationId, canCreate, canEdit }) {
   const { t } = useTranslation('console');
   const beginLoad = useAsyncActionScope();
-  const requestAbort = useRef(null);
   const browserEntry = useRef(typeof window === 'undefined' ? null : {
     href: window.location.href, key: window.history.state?.key,
   });
-  const isCurrentView = useCallback(() => !browserEntry.current || (
-    typeof window !== 'undefined' && window.location.href === browserEntry.current.href
-      && window.history.state?.key === browserEntry.current.key
-  ), []);
-  const [profiles, setProfiles] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-
-  const reload = useCallback(async () => {
-    if (!isCurrentView()) return;
-    requestAbort.current?.abort();
-    const controller = new AbortController();
-    requestAbort.current = controller;
+  const { data: profiles, loading, error, reload } = useAsyncData(() => {
     const action = beginLoad();
-    const isCurrent = () => action.isCurrent() && isCurrentView() && !controller.signal.aborted;
-    const assertCurrent = () => {
-      if (!isCurrent()) throw new DOMException('Catalog loading cancelled.', 'AbortError');
+    const entry = browserEntry.current;
+    const checkEntry = () => {
+      if (entry && (window.location.href !== entry.href || window.history.state?.key !== entry.key)) {
+        throw new DOMException('Catalog loading cancelled.', 'AbortError');
+      }
     };
-    setProfiles(null);
-    setLoading(true);
-    setError(null);
-    try {
-      const rows = await loadScopedCatalog(async (params) => {
-        assertCurrent();
-        const page = await listTrustProfiles(params);
-        assertCurrent();
-        if (!Array.isArray(page) || page.some((profile) => (
-          typeof profile?.id !== 'string' || !profile.id.trim()
-          || profile.organization_id !== organizationId || typeof profile.name !== 'string'
-        ))) {
-          throw new Error(t('trust.trustProfilesPage.scopeMismatch'));
-        }
-        return page;
-      }, organizationId, { signal: controller.signal });
-      if (isCurrent()) setProfiles(rows);
-    } catch (reason) {
-      if (isCurrent()) setError(reason?.message || t('trust.trustProfilesPage.loadFailed'));
-    } finally {
-      if (isCurrent()) setLoading(false);
-    }
-  }, [beginLoad, isCurrentView, organizationId, t]);
-
-  useEffect(() => {
-    reload();
-    return () => requestAbort.current?.abort();
-  }, [reload]);
+    return loadScopedCatalog(async params => {
+      checkEntry();
+      const page = await action.run(listTrustProfiles, params);
+      checkEntry();
+      if (!Array.isArray(page) || page.some(profile => typeof profile?.id !== 'string' || !profile.id.trim()
+        || profile.organization_id !== organizationId || typeof profile.name !== 'string')) {
+        throw new Error(t('trust.trustProfilesPage.scopeMismatch'));
+      }
+      return page;
+    }, organizationId);
+  }, [beginLoad, organizationId, t]);
 
   const updatedLabel = (profile) => {
     const raw = profile.updated_at || profile.updatedAt || profile.created_at || profile.createdAt;
@@ -109,7 +82,7 @@ function TrustProfilesContent({ organizationId, canCreate, canEdit }) {
     >
       {loading ? <LinearProgress /> : error ? (
         <Alert severity="error">
-          {error}
+          {error.message || t('trust.trustProfilesPage.loadFailed')}
           <Button onClick={reload}>{t('trust.trustProfilesPage.retryProfiles')}</Button>
         </Alert>
       ) : profiles?.length === 0 ? (

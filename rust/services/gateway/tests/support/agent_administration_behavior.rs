@@ -444,6 +444,10 @@ async fn agent_admin_reconstructs_actor_and_correlation_and_never_replays_generi
     let (state, provider, upstream) = agent_admin_test_state(true);
     let app = gateway_router(state);
     let path = format!("/v1/organizations/{ADMIN_ORG}/agents/{ADMIN_AGENT}/revoke");
+    let mut revoked = synthetic_agent();
+    revoked["status"] = json!("REVOKED");
+    revoked["revision"] = json!(2);
+    *upstream.response.lock().unwrap() = Some((200, revoked));
     let request = || {
         let mut request = admin_request("POST", &path, "{\"expected_revision\":1}");
         for (name, value) in [
@@ -576,6 +580,43 @@ async fn agent_admin_approval_binds_review_confirmation_withdrawal_and_real_sess
             } else {
                 "delegation-grant:view"
             }
+        );
+    }
+}
+
+#[tokio::test]
+async fn agent_lifecycle_requires_exact_state_revision_and_key_disposition() {
+    let (state, _, upstream) = agent_admin_test_state(true);
+    let app = gateway_router(state);
+    let key = json!({"key_id":"test","algorithm":"Ed25519","status":"ACTIVE","fingerprint":{},
+        "public_key_jwk":{"kty":"OKP","crv":"Ed25519","x":"synthetic"},"created_at":"2026-01-01T00:00:00Z"});
+    for (action, status, revision, keep_key, expected) in [
+        ("suspend", "SUSPENDED", 2, true, StatusCode::OK),
+        ("suspend", "ACTIVE", 2, true, StatusCode::BAD_GATEWAY),
+        ("suspend", "SUSPENDED", 2, false, StatusCode::BAD_GATEWAY),
+        ("revoke", "REVOKED", 1, false, StatusCode::BAD_GATEWAY),
+        ("revoke", "REVOKED", 3, false, StatusCode::BAD_GATEWAY),
+        ("retire", "REVOKED", 2, false, StatusCode::BAD_GATEWAY),
+        ("retire", "RETIRED", 2, true, StatusCode::BAD_GATEWAY),
+        ("retire", "RETIRED", 2, false, StatusCode::OK),
+    ] {
+        let mut agent = synthetic_agent();
+        agent["status"] = json!(status);
+        agent["revision"] = json!(revision);
+        if keep_key {
+            agent["keys"] = json!([key]);
+        }
+        *upstream.response.lock().unwrap() = Some((200, agent));
+        let path = format!("/v1/organizations/{ADMIN_ORG}/agents/{ADMIN_AGENT}/{action}");
+        let response = app
+            .clone()
+            .oneshot(admin_request("POST", &path, r#"{"expected_revision":1}"#))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            expected,
+            "{action} {status} {revision} {keep_key}"
         );
     }
 }
