@@ -2,7 +2,7 @@ use crate::webhook::WebhookSecretEnvelope;
 use sqlx::{PgPool, Row};
 use thiserror::Error;
 
-const HEAD: &str = "20261031_0003";
+const HEAD: &str = "20261231_0004";
 
 #[derive(Debug, Error)]
 pub enum MigrationError {
@@ -18,6 +18,9 @@ pub async fn migrate(
     pool: &PgPool,
     envelope: &WebhookSecretEnvelope,
 ) -> Result<(), MigrationError> {
+    apalis_postgres::PostgresStorage::<()>::setup(pool)
+        .await
+        .map_err(|_| MigrationError::Incompatible("native webhook queue setup failed".into()))?;
     let mut transaction = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(718431207)")
         .execute(&mut *transaction)
@@ -25,6 +28,18 @@ pub async fn migrate(
     sqlx::query("CREATE SCHEMA IF NOT EXISTS notification_service")
         .execute(&mut *transaction)
         .await?;
+    let legacy: bool = sqlx::query_scalar(
+        "SELECT to_regclass('notification_service.webhook_outbox') IS NOT NULL AND NOT EXISTS (
+         SELECT 1 FROM information_schema.columns WHERE table_schema='notification_service'
+         AND table_name='webhook_outbox' AND column_name='native_job_id')",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    if legacy
+        && std::env::var("NOTIFICATION_WEBHOOK_APALIS_CUTOVER_CONFIRMED").as_deref() != Ok("true")
+    {
+        return Err(MigrationError::Incompatible("stop legacy Notification producers/workers, back up and reconcile in-flight HTTP deliveries before confirming cutover".into()));
+    }
     let endpoint_exists: bool = sqlx::query_scalar(
         "SELECT to_regclass('notification_service.webhook_endpoints') IS NOT NULL",
     )
@@ -68,6 +83,9 @@ pub async fn migrate(
         sqlx::query("ALTER TABLE notification_service.webhook_endpoints ALTER COLUMN secret_envelope SET NOT NULL, ALTER COLUMN secret_hint SET NOT NULL, DROP COLUMN secret")
             .execute(&mut *transaction).await?;
     }
+    sqlx::raw_sql(include_str!("../migrations/0004_native_webhook_queue.sql"))
+        .execute(&mut *transaction)
+        .await?;
     validate_connection(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
@@ -123,6 +141,18 @@ async fn validate_connection(connection: &mut sqlx::PgConnection) -> Result<(), 
     if delivery_correlation != 1 {
         return Err(MigrationError::Incompatible(
             "webhook delivery correlation column is missing".into(),
+        ));
+    }
+    let native: bool = sqlx::query_scalar(
+        "SELECT to_regclass('apalis.jobs') IS NOT NULL
+         AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='notification_service'
+          AND table_name='webhook_outbox' AND column_name='native_job_id')
+         AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='notification_service'
+          AND table_name='webhook_outbox' AND column_name IN ('lease_token','lease_expires_at'))",
+    ).fetch_one(&mut *connection).await?;
+    if !native {
+        return Err(MigrationError::Incompatible(
+            "native webhook queue contract missing".into(),
         ));
     }
     Ok(())
