@@ -291,6 +291,15 @@ def agent_profile(admin, manager, native, owner_credentials):
                 case = probe["get_object"](admin, "cases", items[0][0], "case")
                 print("Diagnostic: pending", len(pending()), "closed", case.get("state") == "closed")
                 if not check_manager:
+                    parent = case.get("parentRef", {}).get("oid")
+                    if parent:
+                        root = probe["get_object"](admin, "cases", parent, "case")
+                        result = str(root.get("result", {})).lower()
+                        print("Diagnostic: root closed", root.get("state") == "closed",
+                              [word for word in ("success", "fatal_error", "authorization", "denied",
+                                                 "securityviolation", "schemaexception", "policyviolation",
+                                                 "objectnotfound", "expressionevaluation", "illegalstate")
+                               if word in result])
                     state = observe(admin)
                     print("Diagnostic: lifecycle, administrative and effective status",
                           [v if v in (None, "enabled", "disabled", "archived", "active") else "other" for v in state])
