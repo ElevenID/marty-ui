@@ -185,6 +185,12 @@ async fn only_the_reviewed_owner_can_bootstrap_once_when_postgres_is_configured(
     *scope.write().await = role;
     person.write().await["user"]["activation"]["effectiveStatus"] = json!("disabled");
     assert_eq!(attempt().await.0, StatusCode::FORBIDDEN);
+    for index in [0, 1] {
+        *person.write().await = approved.clone();
+        person.write().await["user"]["assignment"][index]["activation"] =
+            json!({"validTo":"9999-01-01T00:00:00Z"});
+        assert_eq!(attempt().await.0, StatusCode::FORBIDDEN);
+    }
     *person.write().await = approved.clone();
     person.write().await["user"]["assignment"]
         .as_array_mut()

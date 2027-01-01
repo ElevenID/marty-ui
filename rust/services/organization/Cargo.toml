@@ -15,7 +15,7 @@ marty-api-key-policy = { path = "../../crates/api-key-policy" }
 marty-principal-runtime-binding = { path = "../../crates/principal-runtime-binding" }
 async-trait.workspace = true
 axum.workspace = true
-time = { version = "=0.3.55", features = ["macros", "parsing"] }
+time = { version = "=0.3.55", features = ["macros", "parsing", "serde"] }
 libc = "0.2"
 marty-key-material-policy = { path = "../../crates/key-material-policy" }
 mmf-data.workspace = true

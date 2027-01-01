@@ -7,6 +7,7 @@ use std::{
 };
 
 use serde::Deserialize;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{provisioning::MidpointProvisioning, Activation, Reference, User, UserResponse};
@@ -103,8 +104,9 @@ impl MidpointBootstrap {
             .or_else(|| tenant.name["orig"].as_str());
         let user = client.get::<UserResponse>("users", person).await?.user;
         if native_name != Some(name)
-            || !user.in_scope(person, org)?
-            || !user.effective_assignment(self.remote_role, "RoleType", None)?
+            // A temporary grant cannot establish a permanent primary owner.
+            || user.in_scope(person, org)? != Grant::Permanent
+            || user.effective_assignment(self.remote_role, "RoleType", None)? != Grant::Permanent
         {
             return Err(Error::Unverified);
         }
@@ -119,6 +121,40 @@ impl MidpointBootstrap {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Grant {
+    Absent,
+    Permanent,
+    Until(OffsetDateTime),
+}
+
+impl super::AssignmentActivation {
+    // Native validity scans can lag. A time window can narrow a direct
+    // effective grant but can never make an assignment effective by itself.
+    fn grant(&self, now: OffsetDateTime) -> Result<Grant, Error> {
+        if self
+            .valid_from
+            .zip(self.valid_to)
+            .is_some_and(|(a, b)| a >= b)
+        {
+            return Err(Error::Unverified);
+        }
+        for status in [&self.administrative_status, &self.effective_status] {
+            match status.as_deref() {
+                None | Some("enabled") => {}
+                Some("disabled") => return Ok(Grant::Absent),
+                _ => return Err(Error::Unverified),
+            }
+        }
+        if self.valid_from.is_some_and(|start| now < start)
+            || self.valid_to.is_some_and(|end| now >= end)
+        {
+            return Ok(Grant::Absent);
+        }
+        Ok(self.valid_to.map_or(Grant::Permanent, Grant::Until))
+    }
+}
+
 impl User {
     // An ambiguous, filtered or ineffective direct assignment requires review.
     fn effective_assignment(
@@ -126,40 +162,48 @@ impl User {
         target: Uuid,
         kind: &str,
         default_role: Option<Uuid>,
-    ) -> Result<bool, Error> {
+    ) -> Result<Grant, Error> {
         let direct = self.matching(target);
         let mut effective = self.role_membership_ref.iter().filter(|r| r.oid == target);
         match (direct.as_slice(), effective.next(), effective.next()) {
-            ([], None, None) => Ok(false),
+            ([], None, None) => Ok(Grant::Absent),
             ([], Some(r), None) if default_role == Some(target) && r.ordinary("RoleType") => {
-                Ok(true)
+                Ok(Grant::Permanent)
             }
-            ([a], Some(r), None)
-                if r.ordinary(kind) && a.target_ref.as_ref().is_some_and(|t| t.ordinary(kind)) =>
+            ([a], link, None)
+                if link.is_none_or(|r| r.ordinary(kind))
+                    && a.target_ref.as_ref().is_some_and(|t| t.ordinary(kind)) =>
             {
-                Ok(true)
+                let grant = a.activation.grant(OffsetDateTime::now_utc())?;
+                // A scheduled organization assignment is not proof of departure.
+                if (link.is_none() && grant != Grant::Absent)
+                    || (kind == "OrgType" && grant == Grant::Absent)
+                {
+                    return Err(Error::Unverified);
+                }
+                Ok(grant)
             }
             _ => Err(Error::Unverified),
         }
     }
 
     // Distinguish explicit loss of scope from a partial or ambiguous answer.
-    fn in_scope(&self, person: Uuid, org: Uuid) -> Result<bool, Error> {
+    fn in_scope(&self, person: Uuid, org: Uuid) -> Result<Grant, Error> {
         self.validate(person)?;
         match self
             .activation
             .as_ref()
             .map(|a| a.effective_status.as_str())
         {
-            Some("disabled") => return Ok(false),
+            Some("disabled") => return Ok(Grant::Absent),
             Some("enabled") => {}
             _ => return Err(Error::Unverified),
         }
         let assigned = self.effective_assignment(org, "OrgType", None)?;
         let mut parents = self.parent_org_ref.iter().filter(|r| r.oid == org);
         match (assigned, parents.next(), parents.next()) {
-            (true, Some(r), None) if r.ordinary("OrgType") => Ok(true),
-            (false, None, None) => Ok(false),
+            (Grant::Absent, None, None) => Ok(Grant::Absent),
+            (grant, Some(r), None) if grant != Grant::Absent && r.ordinary("OrgType") => Ok(grant),
             _ => Err(Error::Unverified),
         }
     }
@@ -494,6 +538,7 @@ pub(super) struct Observation {
     pub(super) active: bool,
     pub(super) projected: Vec<Uuid>,
     inherited: Option<Uuid>,
+    valid_until: Option<OffsetDateTime>,
 }
 
 impl PostgresOrganizationStore {
@@ -518,7 +563,12 @@ impl PostgresOrganizationStore {
         let tenant: OrgResponse = client.get("orgs", org).await?;
         tenant.org.verify(org)?;
         let user = client.get::<UserResponse>("users", person).await?.user;
-        let active = user.in_scope(person, org)?;
+        let membership = user.in_scope(person, org)?;
+        let active = membership != Grant::Absent;
+        let mut valid_until = match membership {
+            Grant::Until(end) => Some(end),
+            _ => None,
+        };
         let default_role = tenant
             .org
             .default_role()
@@ -526,8 +576,13 @@ impl PostgresOrganizationStore {
         let mut inherited = None;
         let mut projected = Vec::new();
         for (oid, local) in bindings {
-            if !active || !user.effective_assignment(oid, "RoleType", default_role)? {
-                continue;
+            if !active {
+                break;
+            }
+            match user.effective_assignment(oid, "RoleType", default_role)? {
+                Grant::Absent => continue,
+                Grant::Permanent => {}
+                Grant::Until(end) => valid_until = Some(valid_until.map_or(end, |t| t.min(end))),
             }
             if default_role == Some(oid) {
                 inherited = Some(local);
@@ -549,6 +604,7 @@ impl PostgresOrganizationStore {
             active,
             projected,
             inherited,
+            valid_until,
         })
     }
 
@@ -565,7 +621,11 @@ impl PostgresOrganizationStore {
                 &observation.projected,
             )
             .await?;
-        if roles.len() != observation.projected.len()
+        // A role may expire during remote reads or while waiting for local locks.
+        if observation
+            .valid_until
+            .is_some_and(|end| OffsetDateTime::now_utc() >= end)
+            || roles.len() != observation.projected.len()
             || roles.iter().any(|r| {
                 r.is_system
                     || r.name.trim().eq_ignore_ascii_case("owner")
@@ -653,6 +713,35 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn native_windows_are_half_open_and_cannot_extend_an_expired_grant() {
+        use time::macros::datetime;
+        let window = |value| serde_json::from_value::<super::super::AssignmentActivation>(value);
+        let end = datetime!(2027-01-01 00:30 UTC);
+        let timed = window(json!({
+            "validFrom":"2026-12-31T17:00:00-07:00",
+            "validTo":"2027-01-01T00:30:00Z",
+            "effectiveStatus":"enabled"
+        }))
+        .unwrap();
+        assert_eq!(
+            timed.grant(datetime!(2026-12-31 23:59 UTC)).unwrap(),
+            Grant::Absent
+        );
+        assert_eq!(
+            timed.grant(datetime!(2027-01-01 00:00 UTC)).unwrap(),
+            Grant::Until(end)
+        );
+        assert_eq!(timed.grant(end).unwrap(), Grant::Absent);
+        assert!(window(json!({"validTo":"unknown"})).is_err());
+        assert!(window(
+            json!({"validFrom":"2027-02-01T00:00:00Z", "validTo":"2027-01-01T00:00:00Z"})
+        )
+        .unwrap()
+        .grant(end)
+        .is_err());
+    }
+
+    #[test]
     fn comparisons_require_enabled_direct_effective_ordinary_assignments() {
         let [person, org, role] = [1, 2, 3].map(Uuid::from_u128);
         let tenant = json!({"oid":org, "type":"c:OrgType", "relation":"org:default"});
@@ -664,12 +753,12 @@ mod tests {
         });
         let verify = |value| {
             let user: User = serde_json::from_value(value).unwrap();
-            if !user.in_scope(person, org)? {
+            if user.in_scope(person, org)? == Grant::Absent {
                 return Err(Error::Unverified);
             }
             user.effective_assignment(role, "RoleType", None)
         };
-        assert!(verify(source.clone()).unwrap());
+        assert_eq!(verify(source.clone()).unwrap(), Grant::Permanent);
         for (path, change) in [
             ("/activation/effectiveStatus", json!("disabled")),
             ("/parentOrgRef/relation", json!("org:manager")),
@@ -684,9 +773,21 @@ mod tests {
             *changed.pointer_mut(path).unwrap() = change;
             assert!(verify(changed).is_err(), "{path}");
         }
+        for activation in [
+            json!({"administrativeStatus":"disabled"}),
+            json!({"effectiveStatus":"disabled"}),
+            json!({"effectiveStatus":"enabled","validTo":"2001-01-01T00:00:00Z"}),
+            json!({"validFrom":"9999-01-01T00:00:00Z"}),
+        ] {
+            let mut timed = source.clone();
+            timed["assignment"][1]["activation"] = activation;
+            assert_eq!(verify(timed.clone()).unwrap(), Grant::Absent);
+            timed["roleMembershipRef"] = tenant.clone();
+            assert_eq!(verify(timed).unwrap(), Grant::Absent);
+        }
         let mut removed = source;
         removed["roleMembershipRef"] = tenant.clone();
         removed["assignment"] = json!({"@id":1,"targetRef":tenant});
-        assert!(!verify(removed).unwrap());
+        assert_eq!(verify(removed).unwrap(), Grant::Absent);
     }
 }
