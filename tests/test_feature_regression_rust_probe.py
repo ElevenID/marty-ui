@@ -243,6 +243,7 @@ def test_probe_manifest_has_one_fixed_binary_and_real_candidate_dependency() -> 
         "strip": "symbols",
         "incremental": False,
         "codegen-units": 1,
+        "panic": "abort",
     }
 
     lock = tomllib.loads(LOCK.read_text(encoding="utf-8"))
