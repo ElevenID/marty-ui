@@ -1,6 +1,7 @@
 use crate::{
-    domain::{ChannelType, DeliveryResult, Notification, WebhookDelivery},
-    outbox::{is_webhook_test_event, webhook_retry_delay, WebhookOutboxEvent},
+    domain::{ChannelType, DeliveryResult, Notification},
+    outbox::{is_webhook_test_event, WebhookOutboxEvent, WEBHOOK_QUEUE},
+    postgres::{Completion, PgNotificationRepository},
     repository::NotificationRepository,
     service::match_event_patterns,
     webhook::{
@@ -8,6 +9,16 @@ use crate::{
         resolve_webhook_destination, valid_webhook_signing_secret, WebhookError,
         WebhookSecretEnvelope,
     },
+};
+use apalis_core::{
+    backend::{ext::BackendExt, persistence::ClaimToken},
+    error::BoxDynError,
+    task::{attempt::Attempt, data::Data, task_id::TaskId},
+    worker::{builder::WorkerBuilder, context::WorkerContext},
+};
+use apalis_postgres::{
+    queries::{self, ClaimedTask},
+    Config, PostgresStorage,
 };
 use marty_service_contracts::utc_timestamp::format_with_offset;
 use reqwest::StatusCode;
@@ -17,8 +28,8 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use time::{Duration as TimeDuration, OffsetDateTime};
-use tokio::{task::JoinSet, time::sleep};
+use time::OffsetDateTime;
+use tokio::{sync::watch, time::sleep};
 
 #[derive(Debug, Clone)]
 pub struct WebhookAttempt {
@@ -292,24 +303,49 @@ fn valid_payload(event: &WebhookOutboxEvent) -> bool {
             .is_some()
 }
 
-pub async fn process_outbox_event(
-    repository: Arc<dyn NotificationRepository>,
+#[derive(Clone)]
+struct WebhookWorker {
+    repository: PgNotificationRepository,
     envelope: Arc<WebhookSecretEnvelope>,
-    event: WebhookOutboxEvent,
-    claimed_at: OffsetDateTime,
-) -> Option<&'static str> {
-    let lease = event.lease_token.clone()?;
-    let subscription = repository
-        .get_subscription(&event.subscription_id)
-        .await
-        .ok()
-        .flatten();
+    lease_seconds: u64,
+    failure_threshold: i32,
+}
+
+async fn deliver_native(
+    _: (),
+    attempt: Attempt,
+    state: Data<WebhookWorker>,
+    task_id: TaskId,
+    token: Data<ClaimToken>,
+    worker: WorkerContext,
+) -> Result<(), BoxDynError> {
+    let repository = &state.repository;
+    let claim = ClaimedTask {
+        task_id,
+        claim_token: token.0,
+    };
+    let Some(event) = repository.begin_delivery(worker.name(), &claim).await? else {
+        repository
+            .complete_delivery(
+                worker.name(),
+                claim,
+                attempt.current(),
+                None,
+                Completion {
+                    outcome: WebhookAttempt::failed("WEBHOOK_OUTBOX_ABSENT", false),
+                    attempted: false,
+                    circuit_until: None,
+                    audit_allowed: false,
+                    failure_threshold: state.failure_threshold,
+                },
+            )
+            .await?;
+        return Ok(());
+    };
+    let claimed_at = OffsetDateTime::now_utc();
+    let subscription = repository.get_subscription(&event.subscription_id).await?;
     let test_delivery = is_webhook_test_event(&event);
-    let webhook = repository
-        .get_webhook(&event.webhook_id)
-        .await
-        .ok()
-        .flatten();
+    let webhook = repository.get_webhook(&event.webhook_id).await?;
     let mut attempted = false;
     let mut circuit_until = None;
     let outcome = if !valid_payload(&event) {
@@ -347,7 +383,8 @@ pub async fn process_outbox_event(
     } else {
         let value = webhook.as_ref().expect("validated webhook exists");
         let secret = if let Some(ciphertext) = &value.secret_envelope {
-            envelope
+            state
+                .envelope
                 .unwrap(&value.organization_id, &value.id, ciphertext)
                 .await
         } else if valid_webhook_signing_secret(&value.secret) {
@@ -359,15 +396,31 @@ pub async fn process_outbox_event(
         };
         match secret {
             Ok(secret) => {
+                // Fence immediately before the outbound effect; a long secret
+                // lookup must not allow an expired claimant to deliver.
+                if !queries::claim_is_current(
+                    repository.pool(),
+                    WEBHOOK_QUEUE,
+                    worker.name(),
+                    &claim,
+                )
+                .await?
+                {
+                    return Ok(());
+                }
                 attempted = true;
-                attempt_webhook(
-                    &event.payload,
-                    &value.url,
-                    &secret,
-                    &event.id,
-                    event.attempt_count,
+                tokio::time::timeout(
+                    Duration::from_secs(state.lease_seconds.saturating_sub(1)),
+                    attempt_webhook(
+                        &event.payload,
+                        &value.url,
+                        &secret,
+                        &event.id,
+                        event.attempt_count,
+                    ),
                 )
                 .await
+                .unwrap_or_else(|_| WebhookAttempt::failed("WEBHOOK_DELIVERY_FAILED", true))
             }
             Err(WebhookError::InvalidEnvelope(_)) => WebhookAttempt::failed(
                 if value.secret_envelope.is_some() {
@@ -380,143 +433,72 @@ pub async fn process_outbox_event(
             Err(_) => WebhookAttempt::failed("WEBHOOK_SECRET_KMS_UNAVAILABLE", true),
         }
     };
-    let completed = OffsetDateTime::now_utc();
-    let terminal = !outcome.retryable
-        || (circuit_until.is_none() && event.attempt_count >= event.max_attempts);
-    let marked = if outcome.success {
-        repository
-            .mark_webhook_event_delivered(
-                &event.id,
-                &lease,
-                completed,
-                outcome.response_status_code.unwrap_or(200),
-            )
-            .await
-            .ok()?
-    } else {
-        let mut next = completed + webhook_retry_delay(&event);
-        if circuit_until.is_some_and(|until| until > next) {
-            next = circuit_until.unwrap();
-        }
-        repository
-            .mark_webhook_event_failed(
-                &event.id,
-                &lease,
-                next,
-                terminal,
-                outcome
-                    .error_code
-                    .as_deref()
-                    .unwrap_or("WEBHOOK_DELIVERY_FAILED"),
-                outcome.response_status_code,
-            )
-            .await
-            .ok()?
-    };
-    if !marked {
-        return None;
-    }
-    if attempted {
-        let threshold = bounded("WEBHOOK_CIRCUIT_BREAKER_THRESHOLD", 5, 1, 100).unwrap_or(5) as i32;
-        let _ = repository
-            .record_webhook_attempt(
-                &event.webhook_id,
-                &event.organization_id,
-                outcome.success,
-                completed,
-                threshold,
-            )
-            .await;
-    }
-    if webhook
-        .as_ref()
-        .is_none_or(|value| value.organization_id == event.organization_id)
-    {
-        let _ = repository
-            .save_webhook_delivery(WebhookDelivery {
-                id: event.id.clone(),
-                organization_id: event.organization_id.clone(),
-                webhook_id: event.webhook_id.clone(),
-                subscription_id: Some(event.subscription_id.clone()),
-                event_id: event.event_id.clone(),
-                event_type: event.event_type.clone(),
-                correlation_id: event
-                    .payload
-                    .get("correlation_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                success: outcome.success,
-                response_status_code: outcome.response_status_code,
-                error_message: outcome.error_code,
-                retry_count: (event.attempt_count - 1).max(0),
-                response_time_ms: Some(outcome.response_time_ms),
-                created_at: event.created_at,
-            })
-            .await;
-    }
-    Some(if outcome.success {
-        "delivered"
-    } else if terminal {
-        "dead"
-    } else {
-        "retried"
-    })
-}
-
-pub async fn process_due(
-    repository: Arc<dyn NotificationRepository>,
-    envelope: Arc<WebhookSecretEnvelope>,
-    now: OffsetDateTime,
-) -> Result<Map<String, Value>, String> {
-    let events = repository
-        .claim_due_webhook_events(
-            now,
-            now + TimeDuration::seconds(outbox_lease_seconds()?),
-            outbox_batch_size()?,
+    repository
+        .complete_delivery(
+            worker.name(),
+            claim,
+            attempt.current(),
+            Some(&event),
+            Completion {
+                outcome,
+                attempted,
+                circuit_until,
+                audit_allowed: webhook
+                    .as_ref()
+                    .is_none_or(|value| value.organization_id == event.organization_id),
+                failure_threshold: state.failure_threshold,
+            },
         )
-        .await
-        .map_err(|error| error.to_string())?;
-    let claimed = events.len();
-    let mut set = JoinSet::new();
-    for event in events {
-        set.spawn(process_outbox_event(
-            repository.clone(),
-            envelope.clone(),
-            event,
-            now,
-        ));
-    }
-    let mut delivered = 0;
-    let mut retried = 0;
-    let mut dead = 0;
-    while let Some(result) = set.join_next().await {
-        match result.ok().flatten() {
-            Some("delivered") => delivered += 1,
-            Some("retried") => retried += 1,
-            Some("dead") => dead += 1,
-            _ => {}
-        }
-    }
-    Ok(Map::from_iter([
-        ("claimed".into(), Value::from(claimed)),
-        ("delivered".into(), Value::from(delivered)),
-        ("retried".into(), Value::from(retried)),
-        ("dead".into(), Value::from(dead)),
-    ]))
+        .await?;
+    Ok(())
 }
 
+/// Apalis alone owns polling, claims, retry scheduling and abandoned jobs.
 pub async fn run_worker(
-    repository: Arc<dyn NotificationRepository>,
+    repository: PgNotificationRepository,
     envelope: Arc<WebhookSecretEnvelope>,
-) {
-    let poll = outbox_poll_milliseconds().unwrap_or(1_000);
-    loop {
-        let _ = process_due(
-            repository.clone(),
-            envelope.clone(),
-            OffsetDateTime::now_utc(),
-        )
-        .await;
-        sleep(Duration::from_millis(poll)).await;
+    shutdown: watch::Receiver<bool>,
+) -> Result<(), BoxDynError> {
+    let lease_seconds = u64::try_from(outbox_lease_seconds()?)?;
+    let poll = Duration::from_millis(outbox_poll_milliseconds()?);
+    let concurrency = outbox_batch_size()?;
+    let config = Config::default()
+        .queue(WEBHOOK_QUEUE)
+        .batch_size(1)
+        .claim_timeout(Duration::from_secs(lease_seconds))
+        .persist_results(false);
+    let backend = PostgresStorage::<()>::new(repository.pool())
+        .with_config(config)
+        .poll_with_interval(poll);
+    let worker = WorkerBuilder::new(format!("notification-webhook-{}", uuid::Uuid::new_v4()))
+        .backend(backend)
+        .layer(tower::limit::ConcurrencyLimitLayer::new(concurrency))
+        .data(WebhookWorker {
+            repository: repository.clone(),
+            envelope,
+            lease_seconds,
+            failure_threshold: bounded("WEBHOOK_CIRCUIT_BREAKER_THRESHOLD", 5, 1, 100)? as i32,
+        })
+        .build(deliver_native);
+    let run = worker.run_with_ctx(move |ctx| {
+        let mut shutdown = shutdown.clone();
+        async move {
+            let _ = shutdown.wait_for(|stop| *stop).await;
+            ctx.stop()
+        }
+    });
+    // Domain payload retention cannot depend on a due delivery; this loop
+    // only scrubs expiry/exhaustion and never claims or schedules work.
+    tokio::select! {
+        result=run => result.map_err(|_| "native webhook worker stopped".into()),
+        _=async {
+            let mut tick=tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                if repository.sweep_webhook_retention().await.is_err() {
+                    tracing::warn!("webhook retention sweep failed");
+                }
+            }
+        } => Ok(()),
     }
 }
