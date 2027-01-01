@@ -111,11 +111,7 @@ impl PostgresOrganizationStore {
                    WHERE mr.member_id=m.id AND r.organization_id=$1 AND r.is_system AND r.name='admin')
              ORDER BY m.id LIMIT 2",
         ).bind(organization_id).fetch_all(&mut **transaction).await?;
-        let mut members = Vec::new();
-        for row in rows {
-            members.push(hydrate_member_in_transaction(transaction, &row).await?);
-        }
-        Ok(members)
+        hydrate_members_on(transaction, rows).await
     }
 
     pub async fn organization_by_slug(
@@ -226,11 +222,12 @@ impl PostgresOrganizationStore {
     }
 
     pub async fn member_by_id(&self, member_id: Uuid) -> Result<Option<Member>, RepositoryError> {
+        let mut connection = self.pool.acquire().await?;
         let row = sqlx::query("SELECT * FROM organization_service.members WHERE id=$1")
             .bind(member_id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *connection)
             .await?;
-        self.hydrate_optional_member(row).await
+        hydrate_optional_member_on(&mut connection, row).await
     }
 
     /// Observe the member and its roles in the caller's existing snapshot.
@@ -243,7 +240,7 @@ impl PostgresOrganizationStore {
             .bind(member_id)
             .fetch_optional(&mut **transaction)
             .await?;
-        hydrate_optional_member_in_transaction(transaction, row).await
+        hydrate_optional_member_on(transaction, row).await
     }
 
     pub async fn member_by_id_for_update_in_transaction(
@@ -255,7 +252,7 @@ impl PostgresOrganizationStore {
             .bind(member_id)
             .fetch_optional(&mut **transaction)
             .await?;
-        hydrate_optional_member_in_transaction(transaction, row).await
+        hydrate_optional_member_on(transaction, row).await
     }
 
     pub async fn member_by_user_and_organization(
@@ -263,15 +260,16 @@ impl PostgresOrganizationStore {
         user_id: &str,
         organization_id: Uuid,
     ) -> Result<Option<Member>, RepositoryError> {
+        let mut connection = self.pool.acquire().await?;
         let row = sqlx::query(
             "SELECT * FROM organization_service.members
              WHERE user_id=$1 AND organization_id=$2",
         )
         .bind(user_id)
         .bind(organization_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *connection)
         .await?;
-        self.hydrate_optional_member(row).await
+        hydrate_optional_member_on(&mut connection, row).await
     }
 
     pub async fn member_by_user_and_organization_for_update_in_transaction(
@@ -288,7 +286,7 @@ impl PostgresOrganizationStore {
         .bind(organization_id)
         .fetch_optional(&mut **transaction)
         .await?;
-        hydrate_optional_member_in_transaction(transaction, row).await
+        hydrate_optional_member_on(transaction, row).await
     }
 
     pub async fn member_by_email_and_organization(
@@ -296,56 +294,42 @@ impl PostgresOrganizationStore {
         email: &str,
         organization_id: Uuid,
     ) -> Result<Option<Member>, RepositoryError> {
+        let mut connection = self.pool.acquire().await?;
         let row = sqlx::query(
             "SELECT * FROM organization_service.members
              WHERE lower(email)=lower($1) AND organization_id=$2",
         )
         .bind(email)
         .bind(organization_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *connection)
         .await?;
-        self.hydrate_optional_member(row).await
-    }
-
-    pub async fn member_by_email_and_organization_for_update_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        email: &str,
-        organization_id: Uuid,
-    ) -> Result<Option<Member>, RepositoryError> {
-        let row = sqlx::query(
-            "SELECT * FROM organization_service.members
-             WHERE lower(email)=lower($1) AND organization_id=$2 FOR UPDATE",
-        )
-        .bind(email)
-        .bind(organization_id)
-        .fetch_optional(&mut **transaction)
-        .await?;
-        hydrate_optional_member_in_transaction(transaction, row).await
+        hydrate_optional_member_on(&mut connection, row).await
     }
 
     pub async fn members_by_organization(
         &self,
         organization_id: Uuid,
     ) -> Result<Vec<Member>, RepositoryError> {
+        let mut connection = self.pool.acquire().await?;
         let rows = sqlx::query(
             "SELECT * FROM organization_service.members
              WHERE organization_id=$1 ORDER BY created_at,id",
         )
         .bind(organization_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *connection)
         .await?;
-        self.hydrate_members(rows).await
+        hydrate_members_on(&mut connection, rows).await
     }
 
     pub async fn memberships_by_user(&self, user_id: &str) -> Result<Vec<Member>, RepositoryError> {
+        let mut connection = self.pool.acquire().await?;
         let rows = sqlx::query(
             "SELECT * FROM organization_service.members WHERE user_id=$1 ORDER BY created_at,id",
         )
         .bind(user_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *connection)
         .await?;
-        self.hydrate_members(rows).await
+        hydrate_members_on(&mut connection, rows).await
     }
 
     pub async fn delete_member(&self, member_id: Uuid) -> Result<bool, RepositoryError> {
@@ -366,31 +350,6 @@ impl PostgresOrganizationStore {
             .execute(&mut **transaction)
             .await?;
         Ok(result.rows_affected() == 1)
-    }
-
-    async fn hydrate_optional_member(
-        &self,
-        row: Option<PgRow>,
-    ) -> Result<Option<Member>, RepositoryError> {
-        match row {
-            Some(row) => Ok(Some(self.hydrate_member(&row).await?)),
-            None => Ok(None),
-        }
-    }
-
-    async fn hydrate_members(&self, rows: Vec<PgRow>) -> Result<Vec<Member>, RepositoryError> {
-        let mut members = Vec::with_capacity(rows.len());
-        for row in rows {
-            members.push(self.hydrate_member(&row).await?);
-        }
-        Ok(members)
-    }
-
-    async fn hydrate_member(&self, row: &PgRow) -> Result<Member, RepositoryError> {
-        let member_id: Uuid = row.try_get("id")?;
-        let mut member = member_from_row(row)?;
-        member.roles = self.roles_for_member(member_id).await?;
-        Ok(member)
     }
 
     pub async fn save_api_key(&self, api_key: &ApiKey) -> Result<(), RepositoryError> {
@@ -514,14 +473,6 @@ impl PostgresOrganizationStore {
         save_permission_on(&mut connection, permission).await
     }
 
-    pub async fn save_permission_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        permission: &Permission,
-    ) -> Result<(), RepositoryError> {
-        save_permission_on(&mut *transaction, permission).await
-    }
-
     pub async fn upsert_permission_in_transaction(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
@@ -551,20 +502,6 @@ impl PostgresOrganizationStore {
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref().map(permission_from_row).transpose()
-    }
-
-    pub async fn permissions_by_ids(
-        &self,
-        permission_ids: &[Uuid],
-    ) -> Result<Vec<Permission>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT * FROM organization_service.permissions WHERE id = ANY($1)
-             ORDER BY resource,action",
-        )
-        .bind(permission_ids)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(permission_from_row).collect()
     }
 
     pub async fn permissions_by_ids_in_transaction(
@@ -607,14 +544,12 @@ impl PostgresOrganizationStore {
     }
 
     pub async fn role_by_id(&self, role_id: Uuid) -> Result<Option<Role>, RepositoryError> {
+        let mut connection = self.pool.acquire().await?;
         let row = sqlx::query("SELECT * FROM organization_service.roles WHERE id=$1")
             .bind(role_id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *connection)
             .await?;
-        match row {
-            Some(row) => Ok(Some(self.hydrate_role(&row).await?)),
-            None => Ok(None),
-        }
+        hydrate_optional_role_on(&mut connection, row).await
     }
 
     pub async fn role_by_id_for_update_in_transaction(
@@ -626,10 +561,7 @@ impl PostgresOrganizationStore {
             .bind(role_id)
             .fetch_optional(&mut **transaction)
             .await?;
-        match row {
-            Some(row) => Ok(Some(hydrate_role_in_transaction(transaction, &row).await?)),
-            None => Ok(None),
-        }
+        hydrate_optional_role_on(transaction, row).await
     }
 
     pub async fn role_by_name(
@@ -637,35 +569,30 @@ impl PostgresOrganizationStore {
         organization_id: Uuid,
         name: &str,
     ) -> Result<Option<Role>, RepositoryError> {
+        let mut connection = self.pool.acquire().await?;
         let row = sqlx::query(
             "SELECT * FROM organization_service.roles WHERE organization_id=$1 AND name=$2",
         )
         .bind(organization_id)
         .bind(name)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *connection)
         .await?;
-        match row {
-            Some(row) => Ok(Some(self.hydrate_role(&row).await?)),
-            None => Ok(None),
-        }
+        hydrate_optional_role_on(&mut connection, row).await
     }
 
     pub async fn roles_by_organization(
         &self,
         organization_id: Uuid,
     ) -> Result<Vec<Role>, RepositoryError> {
+        let mut connection = self.pool.acquire().await?;
         let rows = sqlx::query(
             "SELECT * FROM organization_service.roles WHERE organization_id=$1
              ORDER BY is_system DESC,name",
         )
         .bind(organization_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *connection)
         .await?;
-        let mut roles = Vec::with_capacity(rows.len());
-        for row in rows {
-            roles.push(self.hydrate_role(&row).await?);
-        }
-        Ok(roles)
+        hydrate_roles_on(&mut connection, rows).await
     }
 
     pub async fn roles_by_ids_for_organization_in_transaction(
@@ -683,7 +610,7 @@ impl PostgresOrganizationStore {
         .bind(role_ids)
         .fetch_all(&mut **transaction)
         .await?;
-        hydrate_roles_in_transaction(transaction, rows).await
+        hydrate_roles_on(transaction, rows).await
     }
 
     pub async fn role_by_name_for_update_in_transaction(
@@ -700,48 +627,12 @@ impl PostgresOrganizationStore {
         .bind(name)
         .fetch_optional(&mut **transaction)
         .await?;
-        match row {
-            Some(row) => Ok(Some(hydrate_role_in_transaction(transaction, &row).await?)),
-            None => Ok(None),
-        }
+        hydrate_optional_role_on(transaction, row).await
     }
 
     pub async fn roles_for_member(&self, member_id: Uuid) -> Result<Vec<Role>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT roles.* FROM organization_service.roles roles
-             JOIN organization_service.member_roles links ON links.role_id=roles.id
-             WHERE links.member_id=$1 ORDER BY roles.is_system DESC,roles.name",
-        )
-        .bind(member_id)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut roles = Vec::with_capacity(rows.len());
-        for row in rows {
-            roles.push(self.hydrate_role(&row).await?);
-        }
-        Ok(roles)
-    }
-
-    async fn hydrate_role(&self, row: &PgRow) -> Result<Role, RepositoryError> {
-        let role_id: Uuid = row.try_get("id")?;
-        let permissions = self.permissions_for_role(role_id).await?;
-        role_from_row(row, permissions)
-    }
-
-    async fn permissions_for_role(
-        &self,
-        role_id: Uuid,
-    ) -> Result<Vec<Permission>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT permissions.* FROM organization_service.permissions permissions
-             JOIN organization_service.role_permissions links
-               ON links.permission_id=permissions.id
-             WHERE links.role_id=$1 ORDER BY permissions.resource,permissions.action",
-        )
-        .bind(role_id)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(permission_from_row).collect()
+        let mut connection = self.pool.acquire().await?;
+        roles_for_member_on(&mut connection, member_id).await
     }
 
     pub async fn set_member_roles(
@@ -750,13 +641,8 @@ impl PostgresOrganizationStore {
         role_ids: &[Uuid],
     ) -> Result<(), RepositoryError> {
         let mut transaction = self.pool.begin().await?;
-        sqlx::query("DELETE FROM organization_service.member_roles WHERE member_id=$1")
-            .bind(member_id)
-            .execute(&mut *transaction)
+        self.set_member_roles_in_transaction(&mut transaction, member_id, role_ids)
             .await?;
-        for role_id in role_ids {
-            add_member_role_on(&mut transaction, member_id, *role_id).await?;
-        }
         transaction.commit().await?;
         Ok(())
     }
@@ -786,37 +672,6 @@ impl PostgresOrganizationStore {
         add_member_role_on(&mut transaction, member_id, role_id).await?;
         transaction.commit().await?;
         Ok(())
-    }
-
-    pub async fn remove_member_role(
-        &self,
-        member_id: Uuid,
-        role_id: Uuid,
-    ) -> Result<bool, RepositoryError> {
-        let result = sqlx::query(
-            "DELETE FROM organization_service.member_roles WHERE member_id=$1 AND role_id=$2",
-        )
-        .bind(member_id)
-        .bind(role_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected() == 1)
-    }
-
-    pub async fn remove_member_role_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        member_id: Uuid,
-        role_id: Uuid,
-    ) -> Result<bool, RepositoryError> {
-        let result = sqlx::query(
-            "DELETE FROM organization_service.member_roles WHERE member_id=$1 AND role_id=$2",
-        )
-        .bind(member_id)
-        .bind(role_id)
-        .execute(&mut **transaction)
-        .await?;
-        Ok(result.rows_affected() == 1)
     }
 
     pub async fn member_ids_with_role(&self, role_id: Uuid) -> Result<Vec<Uuid>, RepositoryError> {
@@ -1344,49 +1199,74 @@ async fn add_member_role_on(
     Ok(())
 }
 
-async fn hydrate_optional_member_in_transaction(
-    transaction: &mut Transaction<'_, Postgres>,
+async fn hydrate_optional_member_on(
+    connection: &mut PgConnection,
     row: Option<PgRow>,
 ) -> Result<Option<Member>, RepositoryError> {
     match row {
-        Some(row) => Ok(Some(
-            hydrate_member_in_transaction(transaction, &row).await?,
-        )),
+        Some(row) => Ok(Some(hydrate_member_on(connection, &row).await?)),
         None => Ok(None),
     }
 }
 
-async fn hydrate_member_in_transaction(
-    transaction: &mut Transaction<'_, Postgres>,
+async fn hydrate_members_on(
+    connection: &mut PgConnection,
+    rows: Vec<PgRow>,
+) -> Result<Vec<Member>, RepositoryError> {
+    let mut members = Vec::with_capacity(rows.len());
+    for row in rows {
+        members.push(hydrate_member_on(connection, &row).await?);
+    }
+    Ok(members)
+}
+
+async fn hydrate_member_on(
+    connection: &mut PgConnection,
     row: &PgRow,
 ) -> Result<Member, RepositoryError> {
-    let member_id: Uuid = row.try_get("id")?;
+    let mut member = member_from_row(row)?;
+    member.roles = roles_for_member_on(connection, member.id).await?;
+    Ok(member)
+}
+
+async fn roles_for_member_on(
+    connection: &mut PgConnection,
+    member_id: Uuid,
+) -> Result<Vec<Role>, RepositoryError> {
     let role_rows = sqlx::query(
         "SELECT roles.* FROM organization_service.roles roles
          JOIN organization_service.member_roles links ON links.role_id=roles.id
          WHERE links.member_id=$1 ORDER BY roles.is_system DESC,roles.name",
     )
     .bind(member_id)
-    .fetch_all(&mut **transaction)
+    .fetch_all(&mut *connection)
     .await?;
-    let mut member = member_from_row(row)?;
-    member.roles = hydrate_roles_in_transaction(transaction, role_rows).await?;
-    Ok(member)
+    hydrate_roles_on(connection, role_rows).await
 }
 
-async fn hydrate_roles_in_transaction(
-    transaction: &mut Transaction<'_, Postgres>,
+async fn hydrate_roles_on(
+    connection: &mut PgConnection,
     rows: Vec<PgRow>,
 ) -> Result<Vec<Role>, RepositoryError> {
     let mut roles = Vec::with_capacity(rows.len());
     for row in rows {
-        roles.push(hydrate_role_in_transaction(transaction, &row).await?);
+        roles.push(hydrate_role_on(connection, &row).await?);
     }
     Ok(roles)
 }
 
-async fn hydrate_role_in_transaction(
-    transaction: &mut Transaction<'_, Postgres>,
+async fn hydrate_optional_role_on(
+    connection: &mut PgConnection,
+    row: Option<PgRow>,
+) -> Result<Option<Role>, RepositoryError> {
+    match row {
+        Some(row) => Ok(Some(hydrate_role_on(connection, &row).await?)),
+        None => Ok(None),
+    }
+}
+
+async fn hydrate_role_on(
+    connection: &mut PgConnection,
     row: &PgRow,
 ) -> Result<Role, RepositoryError> {
     let role_id: Uuid = row.try_get("id")?;
@@ -1397,7 +1277,7 @@ async fn hydrate_role_in_transaction(
          WHERE links.role_id=$1 ORDER BY permissions.resource,permissions.action",
     )
     .bind(role_id)
-    .fetch_all(&mut **transaction)
+    .fetch_all(&mut *connection)
     .await?;
     let permissions = permission_rows
         .iter()

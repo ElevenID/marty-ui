@@ -448,18 +448,6 @@ impl OrganizationApplication {
         Ok(results)
     }
 
-    pub async fn get_user_organizations(
-        &self,
-        user_id: &str,
-    ) -> Result<Vec<Organization>, OrganizationApplicationError> {
-        Ok(self
-            .get_user_organizations_with_memberships(user_id)
-            .await?
-            .into_iter()
-            .map(|(organization, _)| organization)
-            .collect())
-    }
-
     pub async fn remove_member(
         &self,
         command: RemoveMemberCommand,

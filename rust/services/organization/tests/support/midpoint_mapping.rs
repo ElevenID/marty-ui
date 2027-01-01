@@ -726,17 +726,20 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     assert!(directory.get_member(b, member_b).await.unwrap().is_none());
     assert!(directory.list_members(b).await.unwrap().is_empty());
     assert!(directory
-        .get_user_organizations(&user_id)
+        .get_user_organizations_with_memberships(&user_id)
         .await
         .unwrap()
         .is_empty());
     let visible = pilot(vec![b])
         .unwrap()
-        .get_user_organizations(&user_id)
+        .get_user_organizations_with_memberships(&user_id)
         .await
         .unwrap();
     assert_eq!(visible.len(), 1);
-    assert_eq!(visible[0].id, a);
+    let (tenant, membership) = &visible[0];
+    assert_eq!(tenant.id, a);
+    assert_eq!(membership.organization_id, a);
+    assert_eq!(membership.user_id, user_id);
     server.abort();
     store.delete_organization(a).await.unwrap();
     store.delete_organization(b).await.unwrap();
