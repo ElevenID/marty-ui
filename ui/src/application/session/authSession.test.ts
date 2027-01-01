@@ -11,14 +11,6 @@ import {
 } from './authSession'
 
 describe('authSession helpers', () => {
-  it('discards duplicate tenant IDs before filtering on membership status', () => {
-    const active = { id: 'one', membership: { status: 'active', is_owner: true } }
-    const other = { ...active, id: 'two' }
-    const snapshot = [active, other, { id: 'one', membership: { status: 'inactive' } }]
-    expect(getConsoleEligibleOrganizations(snapshot)).toEqual([other])
-    expect(createEnrichedUser({ user_id: 'person' }, snapshot, 'one').organizations).toEqual([other])
-  })
-
   it('sends plain login button clicks to the console by default', () => {
     expect(resolveInteractiveLoginRedirect(undefined)).toBe(DEFAULT_LOGIN_REDIRECT)
     expect(resolveInteractiveLoginRedirect({ type: 'click' })).toBe(DEFAULT_LOGIN_REDIRECT)
@@ -139,6 +131,11 @@ describe('authSession helpers', () => {
     expect(user.organization_id).toBe(reader.id)
     expect(user.organizations).toEqual([reader])
     expect(user.capabilities['org:manage']).toBe(false)
+
+    // A stale active copy must not override the withdrawal in the same response.
+    const ambiguous = [{ id: old.id, membership: { status: 'active', is_owner: true } }, reader, old]
+    expect(getConsoleEligibleOrganizations(ambiguous)).toEqual([reader])
+    expect(createEnrichedUser({ user_id: 'person' }, ambiguous, old.id).organizations).toEqual([reader])
   })
 
   it('preserves explicitly limited API capabilities for an eligible operator', () => {
