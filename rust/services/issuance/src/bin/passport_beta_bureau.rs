@@ -3,6 +3,21 @@
 
 use std::{env, fs, net::SocketAddr, time::Duration};
 
+use apalis_core::{
+    backend::{
+        ext::BackendExt,
+        persistence::{ClaimToken, DeferredTask},
+    },
+    error::{BoxDynError, RetryAfterError},
+    task::{attempt::Attempt, data::Data, metadata::Meta, status::Status, task_id::TaskId},
+    worker::{builder::WorkerBuilder, context::WorkerContext},
+};
+use apalis_postgres::{
+    complete_workflow_step,
+    queries::{self, ClaimedResult, ClaimedTask, ResultPayload},
+    PostgresStorage,
+};
+use apalis_workflow::sequential::WorkflowContext;
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
@@ -17,8 +32,8 @@ use reqwest::{redirect::Policy, Client, Url};
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool, Row};
 use subtle::ConstantTimeEq;
-use tokio::{net::TcpListener, time::interval};
-use tracing::{error, info, warn};
+use tokio::net::TcpListener;
+use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
@@ -310,12 +325,14 @@ fn validate_job<'a>(
 
 async fn upsert_job(pool: &PgPool, job: &JobInput<'_>) -> Result<Uuid, ApiError> {
     let proposed = Uuid::new_v4();
+    let task = scheduled_step(WorkflowContext::default()).map_err(|_| ApiError::Unavailable)?;
+    let mut tx = pool.begin().await.map_err(|_| ApiError::Unavailable)?;
     let row = sqlx::query(
         "INSERT INTO issuance_service.passport_beta_bureau_jobs
          (bureau_job_id, organization_id, source_job_id, request_sha256,
           content_sha256, sod_der_sha256, dsc_der_sha256, dsc_pem_wire_sha256,
-          document_type, status, next_transition_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'QUEUED', NOW() + INTERVAL '5 seconds')
+          document_type, status, workflow_job_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'QUEUED', $10)
          ON CONFLICT (organization_id, source_job_id) DO UPDATE
          SET document_type = COALESCE(
              issuance_service.passport_beta_bureau_jobs.document_type,
@@ -335,12 +352,21 @@ async fn upsert_job(pool: &PgPool, job: &JobInput<'_>) -> Result<Uuid, ApiError>
     .bind(&job.dsc_der_sha256)
     .bind(&job.dsc_pem_wire_sha256)
     .bind(job.document_type)
-    .fetch_optional(pool)
+    .bind(task.task_id.to_string())
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|_| ApiError::Unavailable)?;
-    row.ok_or(ApiError::Conflict)?
+    let id: Uuid = row
+        .ok_or(ApiError::Conflict)?
         .try_get("bureau_job_id")
-        .map_err(|_| ApiError::Unavailable)
+        .map_err(|_| ApiError::Unavailable)?;
+    if proposed == id {
+        queries::push_tasks(&mut *tx, QUEUE, vec![task.into_task()])
+            .await
+            .map_err(|_| ApiError::Unavailable)?;
+    }
+    tx.commit().await.map_err(|_| ApiError::Unavailable)?;
+    Ok(id)
 }
 
 async fn submit(
@@ -420,42 +446,60 @@ async fn poll(
         "callback_receipt_sha256": receipt})))
 }
 
-fn next_status(status: &str) -> Option<&'static str> {
-    match status {
-        "QUEUED" => Some("PRINTING"),
-        "PRINTING" => Some("ENCODING"),
-        "ENCODING" => Some("QUALITY_CHECK"),
-        "QUALITY_CHECK" => Some("SHIPPED"),
-        _ => None,
+const QUEUE: &str = "passport.beta.callbacks";
+const STAGES: [&str; 5] = ["QUEUED", "PRINTING", "ENCODING", "QUALITY_CHECK", "SHIPPED"];
+
+async fn migrate_bureau(pool: &PgPool, confirmed: bool) -> Result<(), BoxDynError> {
+    PostgresStorage::<()>::setup(pool).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(718431208)")
+        .execute(&mut *tx)
+        .await?;
+    if !confirmed && sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='issuance_service' AND table_name='passport_beta_bureau_jobs' AND column_name='callback_lease_token')").fetch_one(&mut *tx).await? {
+        return Err("stop legacy bureau workers and reconcile in-flight receipts before confirming cutover".into());
     }
+    sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
+    sqlx::raw_sql(include_str!("passport_beta_bureau_workflow.sql"))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
-async fn deliver_one(state: &AppState) -> Result<bool, String> {
-    let lease = Uuid::new_v4();
-    let row = sqlx::query(
-        "UPDATE issuance_service.passport_beta_bureau_jobs SET
-             callback_lease_token = $1, callback_lease_until = NOW() + INTERVAL '30 seconds'
-         WHERE bureau_job_id = (
-             SELECT bureau_job_id FROM issuance_service.passport_beta_bureau_jobs
-             WHERE next_transition_at <= NOW()
-               AND (callback_lease_until IS NULL OR callback_lease_until < NOW())
-               AND status <> 'SHIPPED'
-             ORDER BY next_transition_at, bureau_job_id FOR UPDATE SKIP LOCKED LIMIT 1
-         ) RETURNING bureau_job_id, organization_id, status",
-    )
-    .bind(lease)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|_| "database claim failed")?;
-    let Some(row) = row else { return Ok(false) };
-    let bureau_job_id: Uuid = row
-        .try_get("bureau_job_id")
-        .map_err(|_| "invalid database row")?;
-    let organization_id: String = row
-        .try_get("organization_id")
-        .map_err(|_| "invalid database row")?;
-    let status: String = row.try_get("status").map_err(|_| "invalid database row")?;
-    let next = next_status(&status).ok_or("invalid database status")?;
+fn scheduled_step(context: WorkflowContext) -> Result<DeferredTask, BoxDynError> {
+    let id = TaskId::from_ulid(Uuid::new_v4().as_u128().into());
+    let mut task = context.deferred_task(id, b"null".to_vec())?;
+    // Match the simulator's indefinite retry policy. Round up so delivery
+    // never precedes the existing five-second delay.
+    task.max_attempts = Some(i32::MAX as usize);
+    task.run_at = Some(
+        u64::try_from(
+            time::OffsetDateTime::now_utc()
+                .unix_timestamp_nanos()
+                .div_euclid(1_000_000_000),
+        )? + 6,
+    );
+    Ok(task)
+}
+
+async fn advance(
+    state: &AppState,
+    worker: &str,
+    claim: ClaimedTask,
+    attempt: usize,
+    context: WorkflowContext,
+) -> Result<(), BoxDynError> {
+    let (&from, &next, successor) = context.linear_transition(&STAGES)?;
+    let row = sqlx::query("SELECT bureau_job_id,organization_id FROM issuance_service.passport_beta_bureau_jobs WHERE workflow_job_id=$1 AND status=$2")
+        .bind(claim.task_id.to_string()).bind(from).fetch_optional(&state.pool).await?;
+    let Some(row) = row else {
+        return Err("workflow step does not match bureau state".into());
+    };
+    let bureau_job_id: Uuid = row.try_get("bureau_job_id")?;
+    let organization_id: String = row.try_get("organization_id")?;
+    if !queries::claim_is_current(&state.pool, QUEUE, worker, &claim).await? {
+        return Ok(());
+    }
     let mut callback = json!({
         "organization_id": organization_id,
         "provider_profile_id": BETA_PROVIDER_PROFILE_ID,
@@ -465,8 +509,8 @@ async fn deliver_one(state: &AppState) -> Result<bool, String> {
     if next == "SHIPPED" {
         callback["tracking_number"] = json!(format!("BETA-SIM-{}", bureau_job_id.simple()));
     }
-    let body = serde_json::to_vec(&callback).map_err(|_| "callback serialization failed")?;
-    let receipt = sign_and_deliver(
+    let body = serde_json::to_vec(&callback)?;
+    let receipt = match sign_and_deliver(
         &state.http,
         &state.config.signing_url,
         &state.config.signing_api_key,
@@ -475,38 +519,99 @@ async fn deliver_one(state: &AppState) -> Result<bool, String> {
         &body,
     )
     .await
-    .map_err(|error| error.to_string())?;
-    let updated = sqlx::query(
-        "UPDATE issuance_service.passport_beta_bureau_jobs SET status = $1,
-             next_transition_at = CASE WHEN $1 = 'SHIPPED' THEN NULL ELSE NOW() + INTERVAL '5 seconds' END,
-             callback_lease_token = NULL, callback_lease_until = NULL,
-             callback_receipt_sha256 = $5, updated_at = NOW()
-         WHERE bureau_job_id = $2 AND callback_lease_token = $3 AND status = $4",
-    )
-    .bind(next).bind(bureau_job_id).bind(lease).bind(&status).bind(receipt.sha256.as_slice())
-    .execute(&state.pool).await.map_err(|_| "database transition failed")?;
-    if updated.rows_affected() != 1 {
-        return Err("callback lease was lost".into());
+    {
+        Ok(receipt) => receipt,
+        Err(_) => {
+            queries::handle_results(
+                &mut *state.pool.acquire().await?,
+                &[ClaimedResult {
+                    claim_token: claim.claim_token,
+                    result: ResultPayload {
+                        task_id: claim.task_id,
+                        attempt,
+                        status: Status::Failed,
+                        result: Err(RetryAfterError::new(
+                            "callback failed".to_owned(),
+                            Duration::from_secs(30),
+                        )
+                        .to_string()),
+                    },
+                }],
+                worker,
+            )
+            .await?;
+            return Ok(());
+        }
+    };
+    let child = successor.map(scheduled_step).transpose()?;
+    let child_id = child.as_ref().map(|t| t.task_id.to_string());
+    let parent_id = claim.task_id.to_string();
+    let ack = ClaimedResult {
+        claim_token: claim.claim_token,
+        result: ResultPayload {
+            task_id: claim.task_id,
+            attempt,
+            status: Status::Done,
+            result: Ok(Value::Null),
+        },
+    };
+    let mut tx = state.pool.begin().await?;
+    if !complete_workflow_step(&mut tx, QUEUE, worker, ack, child.into_iter().collect()).await? {
+        return Ok(());
     }
-    info!(bureau_job_id = %bureau_job_id, status = next, "beta passport simulation advanced");
-    Ok(true)
+    let updated=sqlx::query("UPDATE issuance_service.passport_beta_bureau_jobs SET status=$1, workflow_job_id=$2,
+        callback_receipt_sha256=$3, updated_at=NOW() WHERE bureau_job_id=$4 AND organization_id=$5 AND status=$6 AND workflow_job_id=$7")
+        .bind(next).bind(child_id).bind(receipt.sha256.as_slice()).bind(bureau_job_id).bind(&organization_id).bind(from).bind(parent_id)
+        .execute(&mut *tx).await?;
+    if updated.rows_affected() != 1 {
+        return Err("bureau projection changed during delivery".into());
+    }
+    tx.commit().await?;
+    info!(%bureau_job_id,status=next,"beta passport simulation advanced");
+    Ok(())
 }
 
-async fn run_callbacks(state: AppState) {
-    let mut timer = interval(Duration::from_secs(2));
-    loop {
-        timer.tick().await;
-        for _ in 0..20 {
-            match deliver_one(&state).await {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(reason) => {
-                    warn!(reason, "beta passport callback deferred");
-                    break;
-                }
-            }
-        }
-    }
+async fn callback_step(
+    _: (),
+    state: Data<AppState>,
+    worker: WorkerContext,
+    id: TaskId,
+    token: Data<ClaimToken>,
+    attempt: Attempt,
+    context: Meta<WorkflowContext>,
+) -> Result<(), BoxDynError> {
+    advance(
+        &state,
+        worker.name(),
+        ClaimedTask {
+            task_id: id,
+            claim_token: token.0,
+        },
+        attempt.current(),
+        context.0,
+    )
+    .await
+}
+
+fn queue_config() -> apalis_postgres::Config {
+    apalis_postgres::Config::default()
+        .queue(QUEUE)
+        .batch_size(1)
+        .claim_timeout(Duration::from_secs(30))
+        .persist_results(false)
+}
+
+async fn run_callbacks(state: AppState) -> Result<(), BoxDynError> {
+    let backend = PostgresStorage::<()>::new(&state.pool)
+        .with_config(queue_config())
+        .poll_with_interval(Duration::from_secs(2));
+    WorkerBuilder::new(format!("passport-beta-{}", Uuid::new_v4()))
+        .backend(backend)
+        .data(state)
+        .build(callback_step)
+        .run()
+        .await?;
+    Ok(())
 }
 
 async fn health() -> &'static str {
@@ -540,7 +645,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .max_connections(5)
         .connect(&config.database_url)
         .await?;
-    sqlx::raw_sql(SCHEMA).execute(&pool).await?;
+    migrate_bureau(
+        &pool,
+        env::var("PASSPORT_BUREAU_APALIS_CUTOVER_CONFIRMED").as_deref() == Ok("true"),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let http = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
@@ -551,10 +661,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = router(state.clone());
     let listener = TcpListener::bind(listen).await?;
     info!(%listen, "starting beta-only non-physical passport bureau simulator");
-    tokio::spawn(run_callbacks(state));
-    axum::serve(listener, app)
-        .with_graceful_shutdown(marty_service_runtime::shutdown_signal_best_effort())
-        .await?;
+    tokio::select! {
+        result = run_callbacks(state) => {
+            result.map_err(|e|e.to_string())?;
+            return Err("passport callback worker stopped".into());
+        }
+        result = axum::serve(listener, app).with_graceful_shutdown(marty_service_runtime::shutdown_signal_best_effort()) => result?,
+    }
     Ok(())
 }
 
@@ -672,7 +785,7 @@ mod tests {
         let event: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(event["organization_id"], "test-org-a");
         assert_eq!(event["provider_profile_id"], BETA_PROVIDER_PROFILE_ID);
-        assert_eq!(event["status"], "PRINTING");
+        assert!(STAGES[1..].contains(&event["status"].as_str().unwrap()));
         Json(json!({"signature": format!("vault:v1:{}", STANDARD.encode([7u8; 32]))}))
     }
 
@@ -686,7 +799,7 @@ mod tests {
         let event: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(event["organization_id"], "test-org-a");
         assert_eq!(event["provider_profile_id"], BETA_PROVIDER_PROFILE_ID);
-        assert_eq!(event["status"], "PRINTING");
+        assert!(STAGES[1..].contains(&event["status"].as_str().unwrap()));
         StatusCode::NO_CONTENT
     }
 
@@ -842,7 +955,7 @@ mod tests {
             MAX_REQUEST_BYTES
         );
         let frozen = contract["status_sequence"].as_array().unwrap();
-        let actual = ["QUEUED", "PRINTING", "ENCODING", "QUALITY_CHECK", "SHIPPED"];
+        let actual = STAGES;
         assert_eq!(frozen, &actual.map(|status| json!(status)));
         assert_eq!(
             contract["callback"]["signed_receipt_digest"]["algorithm"],
@@ -852,12 +965,9 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!("callback_receipt_sha256")));
-        assert_eq!(next_status("QUEUED"), Some("PRINTING"));
-        assert_eq!(next_status("PRINTING"), Some("ENCODING"));
-        assert_eq!(next_status("ENCODING"), Some("QUALITY_CHECK"));
-        assert_eq!(next_status("QUALITY_CHECK"), Some("SHIPPED"));
-        assert_eq!(next_status("SHIPPED"), None);
-        assert_eq!(next_status("FAILED"), None);
+        assert!(WorkflowContext { step_index: 4 }
+            .linear_transition(&STAGES)
+            .is_err());
     }
 
     #[tokio::test]
@@ -949,7 +1059,8 @@ mod tests {
             .await
             .unwrap();
         ensure_test_schema(&pool).await;
-        sqlx::raw_sql(SCHEMA).execute(&pool).await.unwrap();
+        migrate_bureau(&pool, true).await.unwrap();
+        migrate_bureau(&pool, false).await.unwrap();
         let source = format!("test-{}", Uuid::new_v4());
         let first = JobInput {
             organization_id: "test-org-a",
@@ -1182,9 +1293,42 @@ mod tests {
                 .build()
                 .unwrap(),
         };
-        sqlx::query("UPDATE issuance_service.passport_beta_bureau_jobs SET next_transition_at = NOW() - INTERVAL '1 second' WHERE bureau_job_id = $1")
-            .bind(first_id).execute(&pool).await.unwrap();
-        assert!(deliver_one(&state).await.unwrap());
+        // Isolate the selected job and simulate restarts with fresh claim contexts.
+        sqlx::query("UPDATE apalis.jobs SET run_at=now()+interval '1 hour' WHERE job_type=$1")
+            .bind(QUEUE)
+            .execute(&pool)
+            .await
+            .unwrap();
+        async fn run_edge(state: &AppState, id: Uuid, index: usize) {
+            use apalis_core::task::metadata::Metadata;
+            let name = format!("test-{}", Uuid::new_v4());
+            let worker = WorkerContext::new(&name);
+            let mut tx = state.pool.begin().await.unwrap();
+            sqlx::query("INSERT INTO apalis.workers (id,worker_type,storage_name) VALUES ($1,$2,'postgres')").bind(&name).bind(QUEUE).execute(&mut *tx).await.unwrap();
+            sqlx::query("UPDATE apalis.jobs SET run_at=now()-interval '1 second' WHERE id=(SELECT workflow_job_id FROM issuance_service.passport_beta_bureau_jobs WHERE bureau_job_id=$1)").bind(id).execute(&mut *tx).await.unwrap();
+            let task = queries::fetch_next(&mut *tx, &queue_config(), &worker)
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            tx.commit().await.unwrap();
+            let ctx = WorkflowContext::extract(task.metadata()).unwrap();
+            assert_eq!(ctx.step_index, index);
+            let claim = ClaimedTask {
+                task_id: task.task_id().unwrap().clone(),
+                claim_token: task.ctx().data().get::<ClaimToken>().unwrap().clone(),
+            };
+            advance(state, &name, claim.clone(), 1, ctx).await.unwrap();
+            assert!(
+                !queries::claim_is_current(&state.pool, QUEUE, &name, &claim)
+                    .await
+                    .unwrap()
+            );
+            let row:(String,Option<String>)=sqlx::query_as("SELECT status,workflow_job_id FROM issuance_service.passport_beta_bureau_jobs WHERE bureau_job_id=$1").bind(id).fetch_one(&state.pool).await.unwrap();
+            assert_eq!(row.0, STAGES[index + 1]);
+            assert_eq!(row.1.is_none(), index == 3);
+        }
+        run_edge(&state, first_id, 0).await;
         let first_status: String = sqlx::query_scalar("SELECT status FROM issuance_service.passport_beta_bureau_jobs WHERE bureau_job_id = $1")
             .bind(first_id).fetch_one(&pool).await.unwrap();
         let other_status: String = sqlx::query_scalar("SELECT status FROM issuance_service.passport_beta_bureau_jobs WHERE bureau_job_id = $1")
@@ -1217,6 +1361,10 @@ mod tests {
             signed_poll["callback_receipt_sha256"],
             hex::encode(stored_receipt)
         );
+        for index in 1..4 {
+            run_edge(&state, first_id, index).await;
+        }
+        assert_eq!(sqlx::query_scalar::<_,String>("SELECT status FROM issuance_service.passport_beta_bureau_jobs WHERE bureau_job_id=$1").bind(second_id).fetch_one(&pool).await.unwrap(),"QUEUED");
         let http_source = format!("{source}-http");
         let payload = json!({
             "job_id": http_source, "application_id": "app-1", "organization_id": "test-org-a",
