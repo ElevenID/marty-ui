@@ -1,12 +1,9 @@
 #[cfg(test)]
 use marty_service_contracts::utc_timestamp;
-use std::{collections::BTreeSet, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
-use mmf_messaging::{
-    DeliveryGuarantee, Message, MessageTransport, MessagingError, MessagingHealth,
-    MessagingPattern, Subscription, TransportCapabilities,
-};
+use mmf_messaging::{Message, MessageTransport, MessagingError, MessagingHealth};
 use mmf_platform::{
     GrpcChannelConfig, GrpcChannelFactory, GrpcTlsMaterial, GrpcTransportSecurity, GrpcTrustMode,
 };
@@ -163,69 +160,6 @@ impl MessageTransport for EventStreamTransport {
             Err(MessagingError::BackendUnavailable(
                 "event-stream rejected the event".into(),
             ))
-        }
-    }
-
-    async fn publish_batch(&self, messages: Vec<Message>) -> Vec<Result<(), MessagingError>> {
-        let mut results = Vec::with_capacity(messages.len());
-        for message in messages {
-            results.push(self.publish(message).await);
-        }
-        results
-    }
-
-    async fn subscribe(&self, _subscription: Subscription) -> Result<(), MessagingError> {
-        Err(MessagingError::Unsupported(
-            "event-stream publisher does not subscribe".into(),
-        ))
-    }
-
-    async fn unsubscribe(&self, _subscription_id: &str) -> Result<bool, MessagingError> {
-        Err(MessagingError::Unsupported(
-            "event-stream publisher does not subscribe".into(),
-        ))
-    }
-
-    async fn poll(
-        &self,
-        _subscription_id: &str,
-        _limit: usize,
-        _now_ms: u64,
-    ) -> Result<Vec<Message>, MessagingError> {
-        Err(MessagingError::Unsupported(
-            "event-stream publisher does not poll".into(),
-        ))
-    }
-
-    async fn acknowledge(
-        &self,
-        _subscription_id: &str,
-        _message_id: &str,
-    ) -> Result<(), MessagingError> {
-        Err(MessagingError::Unsupported(
-            "event-stream publisher does not acknowledge".into(),
-        ))
-    }
-
-    async fn reject(
-        &self,
-        _subscription_id: &str,
-        _message: Message,
-        _requeue: bool,
-        _reason: &str,
-        _now_ms: u64,
-    ) -> Result<(), MessagingError> {
-        Err(MessagingError::Unsupported(
-            "event-stream publisher does not reject".into(),
-        ))
-    }
-
-    fn capabilities(&self) -> TransportCapabilities {
-        TransportCapabilities {
-            patterns: vec![MessagingPattern::PublishSubscribe],
-            delivery_guarantees: vec![DeliveryGuarantee::AtLeastOnce],
-            features: BTreeSet::new(),
-            maximum_message_bytes: 4 * 1024 * 1024,
         }
     }
 
