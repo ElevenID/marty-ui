@@ -448,9 +448,8 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
     assert_eq!(create.1["requires_approval"], false);
     assert_eq!(create.1["is_discoverable"], false);
 
-    // A stale directory filter must not turn into a broader private lookup.
     use marty_organization::organization_proto::{
-        organization_service_server::OrganizationService, ListOrganizationsRequest,
+        organization_service_server::OrganizationService, GetOrganizationRequest,
     };
     let grpc = marty_organization::OrganizationGrpcService::new(
         application.clone(),
@@ -458,33 +457,21 @@ async fn core_http_round_trip_is_behaviorally_complete_when_postgres_is_configur
         true,
     )
     .unwrap();
-    for filter in ["open", "code", "domain", "invite", "", "unknown"] {
-        let mut request = tonic::Request::new(ListOrganizationsRequest {
-            search: create.1["name"].as_str().unwrap().to_owned(),
-            org_type: "startup".into(),
-            join_mechanism: filter.into(),
-            ..Default::default()
-        });
-        request
-            .metadata_mut()
-            .insert("x-service-token", TOKEN.parse().unwrap());
-        let result = grpc.list_organizations(request).await;
-        if filter == "unknown" {
-            assert_eq!(result.unwrap_err().code(), tonic::Code::InvalidArgument);
-            continue;
-        }
-        let page = result.unwrap().into_inner();
-        if matches!(filter, "" | "invite") {
-            assert_eq!(page.total, 1);
-            assert_eq!(page.organizations[0].id, organization_id);
-            assert_eq!(page.organizations[0].join_mechanism, "invite");
-            assert!(!page.organizations[0].is_discoverable);
-            assert!(!page.organizations[0].requires_approval);
-        } else {
-            assert_eq!(page.total, 0);
-            assert!(page.organizations.is_empty());
-        }
-    }
+    let lookup = GetOrganizationRequest {
+        organization_id: organization_id.clone(),
+    };
+    let denied = grpc
+        .get_organization(tonic::Request::new(lookup.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code(), tonic::Code::Unauthenticated);
+    let mut request = tonic::Request::new(lookup);
+    request
+        .metadata_mut()
+        .insert("x-service-token", TOKEN.parse().unwrap());
+    let organization = grpc.get_organization(request).await.unwrap().into_inner();
+    assert_eq!(organization.id, organization_id);
+    assert_eq!(organization.org_type, "startup");
 
     let mine = request_json(
         &router,

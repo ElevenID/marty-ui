@@ -209,6 +209,17 @@ def test_public_field_numbers_remain_wire_compatible():
     assert token["client_assertion_type"] == 7
     assert token["client_assertion"] == 8
 
+
+def test_organization_service_surface_and_retired_admission_fields():
+    proto = descriptors(ROOT / "config/envoy/proto_descriptor.pb")["organization_service.proto"]
+    surface = json.loads((ROOT / "contracts/organization-service-surface.json").read_text())
+    service = next(s for s in proto.service if s.name == "OrganizationService")
+    assert [method.name for method in service.method] == surface["grpc_methods"]
+    response = next(m for m in proto.message_type if m.name == "OrganizationResponse")
+    assert any(r.start <= 11 and r.end >= 14 for r in response.reserved_range)
+    assert {"join_mechanism", "requires_approval", "is_discoverable"} <= set(response.reserved_name)
+
+
 def test_external_oidc_principal_lookup_is_private():
     files = descriptors(ROOT / "config/envoy/proto_descriptor.pb")
     organization = next(s for s in files["organization_service.proto"].service

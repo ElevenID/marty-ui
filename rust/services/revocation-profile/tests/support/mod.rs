@@ -1,8 +1,7 @@
 use marty_revocation_profile::organization_proto::{
     organization_service_server::{OrganizationService, OrganizationServiceServer},
     GetMemberPermissionsRequest, GetMemberPermissionsResponse, GetMemberRequest,
-    GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse, ListMembersRequest,
-    ListMembersResponse, ListOrganizationsRequest, ListOrganizationsResponse, MemberResponse,
+    GetOrganizationRequest, HealthCheckRequest, HealthCheckResponse, MemberResponse,
     OrganizationResponse, ValidateApiKeyRequest, ValidateApiKeyResponse,
 };
 use tokio::{net::TcpListener, sync::oneshot};
@@ -34,13 +33,6 @@ impl OrganizationService for FakeOrganizationService {
         _request: Request<GetOrganizationRequest>,
     ) -> Result<Response<OrganizationResponse>, Status> {
         Err(Status::unimplemented("get_organization"))
-    }
-
-    async fn list_organizations(
-        &self,
-        _request: Request<ListOrganizationsRequest>,
-    ) -> Result<Response<ListOrganizationsResponse>, Status> {
-        Err(Status::unimplemented("list_organizations"))
     }
 
     async fn get_member(
@@ -91,13 +83,6 @@ impl OrganizationService for FakeOrganizationService {
         Err(Status::unimplemented(
             "record_external_oidc_ownership_evidence",
         ))
-    }
-
-    async fn list_members(
-        &self,
-        _request: Request<ListMembersRequest>,
-    ) -> Result<Response<ListMembersResponse>, Status> {
-        Err(Status::unimplemented("list_members"))
     }
 
     async fn validate_api_key(

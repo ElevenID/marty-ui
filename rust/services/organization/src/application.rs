@@ -407,19 +407,6 @@ impl OrganizationApplication {
         Ok(self.store.list_organizations(limit, offset).await?)
     }
 
-    pub async fn list_organizations_filtered(
-        &self,
-        search: Option<&str>,
-        org_type: Option<OrganizationType>,
-        limit: u32,
-        offset: u32,
-    ) -> Result<(Vec<Organization>, u64), OrganizationApplicationError> {
-        Ok(self
-            .store
-            .list_organizations_filtered(search, org_type, limit, offset)
-            .await?)
-    }
-
     pub async fn get_user_organizations_with_memberships(
         &self,
         user_id: &str,
