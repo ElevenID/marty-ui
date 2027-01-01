@@ -11,6 +11,19 @@ It refuses to start unless `ENVIRONMENT=beta` and
 `PASSPORT_BETA_BUREAU_ENABLED=true`. Its exact HTTP and persistence behavior is
 in `contracts/passport-beta-bureau-behavior.json`.
 
+For an existing simulator, stop all old writers and workers, back up the database,
+and reconcile in-flight callbacks with the receiver before starting the new binary
+with `PASSPORT_BUREAU_APALIS_CUTOVER_CONFIRMED=true`. Remove the setting after
+conversion. Restore the backup before rolling back the binary. Fresh installs
+need no confirmation. The migration preserves due times and waits for outstanding
+leases. An unscheduled active job blocks conversion until reconciled.
+
+Apalis owns the `passport.beta.callbacks` queue. Jobs carry null arguments and
+a step index. A fenced acknowledgement, successor, and receipt commit together.
+HTTP delivery remains at least once. The receiver must handle replay if the
+worker stops after delivery but before commit. Shipped jobs trigger cleanup
+of terminal queue history older than seven days.
+
 It accepts the frozen single and batch bureau envelopes. It retains no MRZ,
 data group, SOD, DSC certificate, or raw payload. Its dedicated beta-only table
 holds an organization-scoped idempotency key, request digest, and callback
