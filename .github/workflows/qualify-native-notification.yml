@@ -1,0 +1,47 @@
+name: Qualify native Notification queue
+on:
+  push:
+    branches: [qualify/apalis-notification-native]
+permissions:
+  contents: read
+jobs:
+  notification:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
+      CARGO_INCREMENTAL: '0'
+      NOTIFICATION_NATIVE_TEST_URL: postgres://postgres:postgres@127.0.0.1:5432/notification_native_test
+    services:
+      postgres:
+        image: postgres:15-alpine@sha256:fceb6f86328c36f2438fae3b851b0cc57c4a7e69a58c866d9ce24281f2cf0c9c
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: notification_native_test
+        ports: [5432:5432]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Authorize private fork access
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        run: python3 .github/scripts/private-forks.py check
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+          components: clippy,rustfmt
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
+      - name: Fetch locked private fork dependencies
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
+        run: python3 .github/scripts/private-forks.py fetch --manifest-path rust/Cargo.toml --target host-tuple
+      - name: Verify Notification formatting
+        run: cargo fmt --manifest-path rust/Cargo.toml -p marty-notification -- --check
+      - name: Test Notification and native fenced delivery
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p marty-notification
+      - name: Lint Notification
+        run: cargo clippy --locked --manifest-path rust/Cargo.toml -p marty-notification --all-targets -- -D warnings
