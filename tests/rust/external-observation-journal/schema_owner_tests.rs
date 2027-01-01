@@ -48,7 +48,7 @@ async fn missing_owner_ledger_or_registered_version_fails_closed() {
 #[tokio::test]
 async fn catalog_rejects_weakened_or_unexpected_schema_and_function_bodies() {
     let f = Fixture::new().await;
-    for drift in [
+    let mut drifts = vec![
         "ALTER TABLE issuance_service.external_observation_receipts ALTER COLUMN envelope DROP NOT NULL",
         "ALTER TABLE issuance_service.external_observation_producer_grants DISABLE TRIGGER external_observation_grants_revision",
         "ALTER TABLE issuance_service.external_observation_receipts DISABLE TRIGGER ALL",
@@ -61,7 +61,19 @@ async fn catalog_rejects_weakened_or_unexpected_schema_and_function_bodies() {
         "CREATE TABLE issuance_service.external_observation_unregistered (id text)",
         "ALTER TABLE issuance_service.external_observation_bindings ENABLE ROW LEVEL SECURITY",
         "CREATE OR REPLACE FUNCTION issuance_service.bump_external_observation_revision() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END;$$",
-    ] {
+    ];
+    let pg18: bool = sqlx::query_scalar("SELECT current_setting('server_version_num')::int>=180000")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    if pg18 {
+        drifts.extend([
+            "ALTER TABLE issuance_service.external_observation_receipts RENAME CONSTRAINT external_observation_receipts_envelope_not_null TO unexpected_name",
+            "ALTER TABLE issuance_service.external_observation_receipts ALTER COLUMN envelope DROP NOT NULL;
+             ALTER TABLE issuance_service.external_observation_receipts ADD CONSTRAINT external_observation_receipts_envelope_not_null NOT NULL envelope NOT VALID",
+        ]);
+    }
+    for drift in drifts {
         let mut tx = f.pool.begin().await.unwrap();
         sqlx::raw_sql(drift).execute(&mut *tx).await.unwrap();
         assert!(validate(&mut tx).await.is_err(), "accepted schema drift: {drift}");
