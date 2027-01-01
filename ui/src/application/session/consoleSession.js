@@ -20,40 +20,19 @@ export function normalizeConsolePreferences(preferences) {
   };
 }
 
-/**
- * Resolve bootstrap console state from prefs and memberships.
- *
- * @param {Object} params
- * @param {Object|null|undefined} params.preferences
- * @param {Array<{id: string, name?: string|null}>|null|undefined} params.memberships
- * @param {string|null|undefined} params.localStoredOrgId
- * @returns {{mode: 'applicant' | 'org', activeOrgId: string | null}}
- */
+// Use an explicit choice when it still exists. A withdrawn assignment
+// must never silently route a deep link to the first of several tenants.
+function selectedTenant(memberships, ...choices) {
+  return choices.find(id => id && memberships.some(org => org.id === id)) || null;
+}
+
 export function resolveConsoleBootstrap({ preferences, memberships, localStoredOrgId }) {
-  const normalizedPreferences = normalizeConsolePreferences(preferences);
-  const safeMemberships = memberships || [];
-  const hasMemberships = safeMemberships.length > 0;
-  const restoredOrgCandidates = [
-    localStoredOrgId || null,
-    normalizedPreferences.last_active_org_id || null,
-  ].filter(Boolean);
-
-  // Prefer stored org ID if it exists in memberships
-  let activeOrgId = restoredOrgCandidates.find((candidateOrgId) => (
-    safeMemberships.find((entry) => entry.id === candidateOrgId)
-  )) || null;
-
-  const effectiveMode = hasMemberships ? normalizedPreferences.last_view_mode : APPLICANT_MODE;
-
-  // Auto-select first membership when in org mode but no stored org matches.
-  // Prevents falling through to the JWT organization_id which may be a system/sentinel org.
-  if (effectiveMode === ORG_MODE && !activeOrgId && hasMemberships) {
-    activeOrgId = safeMemberships[0].id;
-  }
-
+  if (!memberships?.length) return { mode: APPLICANT_MODE, activeOrgId: null };
+  const { last_view_mode: mode, last_active_org_id: saved } = normalizeConsolePreferences(preferences);
+  const selected = selectedTenant(memberships, localStoredOrgId, saved);
   return {
-    mode: effectiveMode,
-    activeOrgId,
+    mode,
+    activeOrgId: selected || (mode === ORG_MODE && memberships.length === 1 ? memberships[0].id : null),
   };
 }
 
@@ -88,100 +67,28 @@ export function resolveApplicantOrganizationId({
   return currentOrganizationId || null;
 }
 
-/**
- * Decide where switching console mode should send the user.
- *
- * @param {Object} params
- * @param {'applicant' | 'org'} params.newMode
- * @param {string|null|undefined} params.activeOrgId
- * @param {Array<{id: string, name?: string|null}>|null|undefined} params.memberships
- * @returns {{mode: 'applicant' | 'org', activeOrgId: string | null, destination: string, persistence: {last_view_mode: 'applicant' | 'org', last_active_org_id: string | null}}}
- */
-export function resolveModeChange({ newMode, activeOrgId, memberships }) {
-  const safeMemberships = memberships || [];
-
-  if (newMode === APPLICANT_MODE) {
-    return {
-      mode: APPLICANT_MODE,
-      activeOrgId: null,
-      destination: '/console/applicant/catalog',
-      persistence: {
-        last_view_mode: APPLICANT_MODE,
-        last_active_org_id: null,
-      },
-    };
-  }
-
-  if (safeMemberships.length === 1) {
-    const singleOrg = safeMemberships[0];
-    return {
-      mode: ORG_MODE,
-      activeOrgId: singleOrg.id,
-      destination: '/console/org',
-      persistence: {
-        last_view_mode: ORG_MODE,
-        last_active_org_id: singleOrg.id,
-      },
-    };
-  }
-
-  if (activeOrgId) {
-    return {
-      mode: ORG_MODE,
-      activeOrgId,
-      destination: '/console/org',
-      persistence: {
-        last_view_mode: ORG_MODE,
-        last_active_org_id: activeOrgId,
-      },
-    };
-  }
-
+function selection(mode, activeOrgId, destination) {
   return {
-    mode: ORG_MODE,
-    activeOrgId: null,
-    destination: '/console/org/setup',
-    persistence: {
-      last_view_mode: ORG_MODE,
-      last_active_org_id: null,
-    },
+    mode, activeOrgId, destination,
+    persistence: { last_view_mode: mode, last_active_org_id: activeOrgId },
   };
 }
 
-/**
- * Validate and resolve active organization selection.
- *
- * @param {Object} params
- * @param {string|null|undefined} params.orgId
- * @param {'applicant' | 'org'} params.currentMode
- * @param {Array<{id: string, name?: string|null}>|null|undefined} params.memberships
- * @returns {{valid: boolean, mode: 'applicant' | 'org', activeOrgId: string | null, destination: string | null, persistence: {last_view_mode: 'applicant' | 'org', last_active_org_id: string | null} | null}}
- */
-export function resolveActiveOrgSelection({ orgId, currentMode, memberships }) {
-  const safeMemberships = memberships || [];
-
-  if (orgId && !safeMemberships.find((entry) => entry.id === orgId)) {
-    return {
-      valid: false,
-      mode: currentMode,
-      activeOrgId: orgId || null,
-      destination: null,
-      persistence: null,
-    };
+export function resolveModeChange({ newMode, activeOrgId, memberships }) {
+  if (newMode === APPLICANT_MODE) {
+    return selection(APPLICANT_MODE, null, '/console/applicant/catalog');
   }
+  const id = memberships?.length === 1 ? memberships[0].id : selectedTenant(memberships || [], activeOrgId);
+  return selection(ORG_MODE, id, id ? '/console/org' : '/console/org/setup');
+}
 
-  const nextMode = orgId ? ORG_MODE : currentMode;
-  const destination = orgId ? '/console/org' : null;
-
+export function resolveActiveOrgSelection({ orgId, currentMode, memberships }) {
+  if (orgId && !selectedTenant(memberships || [], orgId)) {
+    return { valid: false, mode: currentMode, activeOrgId: orgId, destination: null, persistence: null };
+  }
   return {
     valid: true,
-    mode: nextMode,
-    activeOrgId: orgId || null,
-    destination,
-    persistence: {
-      last_view_mode: nextMode,
-      last_active_org_id: orgId || null,
-    },
+    ...selection(orgId ? ORG_MODE : currentMode, orgId || null, orgId ? '/console/org' : null),
   };
 }
 
@@ -217,6 +124,8 @@ export function getDefaultLandingPath(context, fallback = '/console/applicant/ca
   if (mode === ORG_MODE && activeOrgId && safeMemberships.find((entry) => entry.id === activeOrgId)) {
     return '/console/org';
   }
+
+  if (mode === ORG_MODE && !activeOrgId) return '/console/org/setup';
 
   if (mode === APPLICANT_MODE || !activeOrgId) {
     return '/console/applicant/catalog';

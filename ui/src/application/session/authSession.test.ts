@@ -131,6 +131,11 @@ describe('authSession helpers', () => {
     expect(user.organization_id).toBe(reader.id)
     expect(user.organizations).toEqual([reader])
     expect(user.capabilities['org:manage']).toBe(false)
+
+    // A stale active copy must not override the withdrawal in the same response.
+    const ambiguous = [{ id: old.id, membership: { status: 'active', is_owner: true } }, reader, old]
+    expect(getConsoleEligibleOrganizations(ambiguous)).toEqual([reader])
+    expect(createEnrichedUser({ user_id: 'person' }, ambiguous, old.id).organizations).toEqual([reader])
   })
 
   it('preserves explicitly limited API capabilities for an eligible operator', () => {

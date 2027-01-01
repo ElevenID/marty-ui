@@ -308,6 +308,36 @@ describe('ConsoleContext session and request lifetime', () => {
     vi.mocked(updatePreferences).mockResolvedValue({});
   });
 
+  it('requires a choice after withdrawal when several other memberships remain', async () => {
+    window.localStorage.setItem('activeOrgId', oldOrg.id);
+    vi.mocked(getPreferences).mockResolvedValue({ last_view_mode: 'org', last_active_org_id: oldOrg.id });
+    const remaining = ['other-1', 'other-2'].map(id => ({ ...oldOrg, id }));
+    vi.mocked(getMyOrganizations).mockResolvedValue(remaining);
+    renderWithRouter(<App auth={oldAuth} />, { initialEntries: ['/console/org'] });
+    expect(await screen.findByText('Choose an organization')).toBeInTheDocument();
+    expect(currentConsole.activeOrgId).toBeNull();
+    expect(window.localStorage.getItem('activeOrgId')).toBeNull();
+    expect(updatePreferences).toHaveBeenCalledWith({ last_view_mode: 'org', last_active_org_id: null });
+    await act(async () => currentConsole.setActiveOrgId(remaining[1].id));
+    expect(await screen.findByText('Organization dashboard')).toBeInTheDocument();
+    expect(currentConsole.activeOrgId).toBe(remaining[1].id);
+  });
+
+  it('drops grants on a failed refresh and rejects a retained selection callback', async () => {
+    vi.mocked(getPreferences).mockResolvedValue({ last_view_mode: 'org', last_active_org_id: oldOrg.id });
+    vi.mocked(getMyOrganizations).mockResolvedValue([oldOrg]);
+    renderWithRouter(<App auth={oldAuth} />, { initialEntries: ['/console/org'] });
+    await waitFor(() => expect(currentConsole.activeOrgId).toBe(oldOrg.id));
+    const select = currentConsole.setActiveOrgId;
+    vi.mocked(getMyOrganizations).mockRejectedValueOnce(new Error('Directory unavailable'));
+    await act(async () => { await currentConsole.refreshMemberships(); });
+    expect(currentConsole.membershipsLoaded).toBe(false);
+    expect(currentConsole.memberships).toEqual([]);
+    expect(currentConsole.activeOrgId).toBeNull();
+    await expect(select(oldOrg.id)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(updatePreferences).not.toHaveBeenCalled();
+  });
+
   it('does not allow the new applicant into an old account organization after a late membership list', async () => {
     let finishOld!: (organizations: any[]) => void;
     const oldRequest = new Promise<any[]>(resolve => { finishOld = resolve; });

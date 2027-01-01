@@ -100,6 +100,15 @@ function logConsoleContextError(...args) {
   }
 }
 
+function rememberSelection(id) {
+  try {
+    if (id) window.localStorage.setItem('activeOrgId', id);
+    else window.localStorage.removeItem('activeOrgId');
+  } catch (error) {
+    logConsoleContextWarning('[ConsoleContext] Could not store the selected organization', error);
+  }
+}
+
 function getMessageId(error) {
   return error?.response?.message_id
     || error?.response?.request_id
@@ -154,7 +163,7 @@ export function ConsoleProvider({ children }) {
     if (authLoading) return;
     if (previousSession.current.principalId && (previousSession.current.principalId !== principalId
       || previousSession.current.isAuthenticated !== isAuthenticated)) {
-      window.localStorage.removeItem('activeOrgId');
+      rememberSelection(null);
     }
     previousSession.current = { principalId, isAuthenticated };
   }, [principalId, isAuthenticated, authLoading]);
@@ -203,10 +212,7 @@ function ConsoleSessionProvider({ children }) {
   const [membershipsLoaded, setMembershipsLoaded] = useState(false);
   const [membershipLoadError, setMembershipLoadError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
-  const isApplicantOnlyUser = useMemo(
-    () => user?.organization_access_restricted === true,
-    [user?.organization_access_restricted]
-  );
+  const isApplicantOnlyUser = user?.organization_access_restricted === true;
   const isOrgBootstrapRequired = useMemo(
     () => !isApplicantOnlyUser && userNeedsOrgBootstrap(user),
     [isApplicantOnlyUser, user]
@@ -252,32 +258,13 @@ function ConsoleSessionProvider({ children }) {
     try {
       setIsLoading(true);
 
-      const defaultPreferences = { last_view_mode: 'applicant', last_active_org_id: null };
       const [preferencesResult, organizationsResult] = await Promise.allSettled([
         getPreferences(),
         getMyOrganizations({ retryConfig: BOOTSTRAP_MEMBERSHIP_RETRY_CONFIG }),
       ]);
       if (!applies()) return;
-
-      const prefs = preferencesResult.status === 'fulfilled'
-        ? preferencesResult.value
-        : defaultPreferences;
-      if (preferencesResult.status === 'rejected') {
-        logConsoleContextWarning('[ConsoleContext] Failed to load console preferences:', preferencesResult.reason);
-      }
-
-      if (organizationsResult.status === 'rejected') {
-        const normalizedError = normalizeMembershipLoadError(organizationsResult.reason);
-        selection.current = { mode: 'applicant', activeOrgId: null, memberships: [] };
-        setMembershipLoadError(normalizedError);
-        setOrganizations([]);
-        setMembershipsLoaded(false);
-        setModeState('applicant');
-        setActiveOrgIdState(null);
-        window.localStorage.removeItem('activeOrgId');
-        return;
-      }
-
+      if (organizationsResult.status === 'rejected') throw organizationsResult.reason;
+      const prefs = preferencesResult.status === 'fulfilled' ? preferencesResult.value : null;
       const orgs = Array.isArray(organizationsResult.value) ? organizationsResult.value : [];
       setMembershipLoadError(null);
 
@@ -297,11 +284,7 @@ function ConsoleSessionProvider({ children }) {
       setModeState(effectiveMode);
       setActiveOrgIdState(validOrgId);
 
-      if (validOrgId) {
-        window.localStorage.setItem('activeOrgId', validOrgId);
-      } else {
-        window.localStorage.removeItem('activeOrgId');
-      }
+      rememberSelection(validOrgId);
 
       if (
         prefs?.last_view_mode !== effectiveMode
@@ -317,6 +300,7 @@ function ConsoleSessionProvider({ children }) {
     } catch (error) {
       if (!applies()) return;
       selection.current = { mode: 'applicant', activeOrgId: null, memberships: [] };
+      rememberSelection(null);
       logConsoleContextError('[ConsoleContext] Failed to load state:', error);
       setMembershipLoadError(normalizeMembershipLoadError(error));
       setModeState('applicant');
@@ -340,97 +324,51 @@ function ConsoleSessionProvider({ children }) {
     loadState();
   }, [loadState]);
 
-  /**
-   * Set console mode
-   */
-  const setMode = useCallback(async (newMode) => {
+  const applySelection = useCallback(async (next, navigation) => {
+    const generation = ++operationGeneration.current;
+    const origin = currentLocation.current;
+    const { mode, activeOrgId, destination, persistence } = next;
+    selection.current = { ...selection.current, mode, activeOrgId };
+    rememberSelection(activeOrgId);
+
+    const apply = () => {
+      setIsLoading(false);
+      setModeState(mode);
+      setActiveOrgIdState(activeOrgId);
+      if (navigation === 'immediate') transitionTo(destination);
+    };
+    // Keep mode and route in one transition. Explicit tenant switches
+    // wait for persistence and must never navigate a newer page.
+    if (navigation === 'immediate') startTransition(apply);
+    else apply();
+
+    try {
+      await updatePreferences(persistence);
+    } catch (error) {
+      if (operationIsCurrent(generation)) {
+        logConsoleContextWarning('[ConsoleContext] Keeping the local selection', error);
+      }
+    }
+    if (!operationIsCurrent(generation)
+      || (navigation !== 'immediate' && currentLocation.current !== origin)) throw obsoleteConsoleOperation();
+    if (navigation === 'afterSave') transitionTo(destination);
+  }, [operationIsCurrent, transitionTo]);
+
+  const setMode = useCallback(async newMode => {
     assertSession();
     const current = selection.current;
     if (newMode === current.mode) return;
-    const generation = ++operationGeneration.current;
+    return applySelection(resolveModeChange({ ...current, newMode }), 'immediate');
+  }, [assertSession, applySelection]);
 
-    const nextState = resolveModeChange({
-      newMode,
-      activeOrgId: current.activeOrgId,
-      memberships: current.memberships,
-    });
-    selection.current = { ...current, mode: nextState.mode, activeOrgId: nextState.activeOrgId };
-
-    if (nextState.activeOrgId) {
-      window.localStorage.setItem('activeOrgId', nextState.activeOrgId);
-    } else {
-      window.localStorage.removeItem('activeOrgId');
-    }
-
-    // Match the router's transition so the old org route never sees a cleared
-    // selection before the applicant destination is ready.
-    startTransition(() => {
-      setIsLoading(false);
-      setModeState(nextState.mode);
-      setActiveOrgIdState(nextState.activeOrgId);
-      transitionTo(nextState.destination);
-    });
-
-    try {
-      await updatePreferences(nextState.persistence);
-    } catch (error) {
-      if (!operationIsCurrent(generation)) throw obsoleteConsoleOperation();
-      // Keep in-memory UI state even if persistence fails (backend may reject some payloads)
-      logConsoleContextWarning('[ConsoleContext] Failed to persist mode preference, keeping local state:', error);
-    }
-    if (!operationIsCurrent(generation)) throw obsoleteConsoleOperation();
-  }, [assertSession, operationIsCurrent, transitionTo]);
-
-  /**
-   * Set active organization
-   */
   const setActiveOrgId = useCallback(async (orgId, options = {}) => {
     assertSession();
-    const current = selection.current;
-    if (orgId === current.activeOrgId && (!orgId || current.mode === 'org')) return;
-    const nextSelection = resolveActiveOrgSelection({
-      orgId,
-      currentMode: current.mode,
-      memberships: current.memberships,
-    });
-
-    // Validate org exists in memberships
-    if (!nextSelection.valid) {
-      throw obsoleteConsoleOperation();
-    }
-    const generation = ++operationGeneration.current;
-    selection.current = {
-      mode: nextSelection.mode,
-      activeOrgId: nextSelection.activeOrgId,
-      memberships: current.memberships,
-    };
-    const originLocation = currentLocation.current;
-
-    // Optimistically update UI
-    setIsLoading(false);
-    if (orgId) {
-      window.localStorage.setItem('activeOrgId', orgId);
-    } else {
-      window.localStorage.removeItem('activeOrgId');
-    }
-
-    // Auto-switch to org mode if selecting an org
-    setActiveOrgIdState(nextSelection.activeOrgId);
-    if (nextSelection.mode !== current.mode) {
-      setModeState(nextSelection.mode);
-    }
-
-    try {
-      await updatePreferences(nextSelection.persistence);
-    } catch (error) {
-      if (!operationIsCurrent(generation)) throw obsoleteConsoleOperation();
-      // Keep selected org locally even if preference persistence fails
-      logConsoleContextWarning('[ConsoleContext] Failed to persist active org preference, keeping local selection:', error);
-    }
-    // Reject obsolete callers too: setup/join flows may navigate after awaiting us.
-    if (!operationIsCurrent(generation) || currentLocation.current !== originLocation) throw obsoleteConsoleOperation();
-    if (nextSelection.destination && options.navigate !== false) transitionTo(nextSelection.destination);
-  }, [assertSession, operationIsCurrent, transitionTo]);
+    const { activeOrgId, mode, memberships } = selection.current;
+    if (orgId === activeOrgId && (!orgId || mode === 'org')) return;
+    const next = resolveActiveOrgSelection({ orgId, currentMode: mode, memberships });
+    if (!next.valid) throw obsoleteConsoleOperation();
+    return applySelection(next, options.navigate === false ? 'none' : 'afterSave');
+  }, [assertSession, applySelection]);
 
   /**
    * Clear active org (triggers setup flow)
@@ -441,11 +379,7 @@ function ConsoleSessionProvider({ children }) {
     selection.current = { ...selection.current, activeOrgId: null };
     setIsLoading(false);
     setActiveOrgIdState(null);
-    try {
-      window.localStorage.removeItem('activeOrgId');
-    } catch (error) {
-      logConsoleContextWarning('[ConsoleContext] Failed to clear stored organization selection:', error);
-    }
+    rememberSelection(null);
     if (selection.current.mode === 'org') {
       transitionTo('/console/org/setup');
     }
@@ -479,6 +413,9 @@ function ConsoleSessionProvider({ children }) {
     } catch (error) {
       if (error?.name === 'AbortError' || !applies()) throw obsoleteConsoleOperation();
       logConsoleContextError('[ConsoleContext] Failed to refresh memberships:', error);
+      selection.current = { ...selection.current, memberships: [], activeOrgId: null };
+      setOrganizations([]);
+      setActiveOrgIdState(null);
       setMembershipLoadError(normalizeMembershipLoadError(error));
       setMembershipsLoaded(false);
       return null;
@@ -487,29 +424,8 @@ function ConsoleSessionProvider({ children }) {
     }
   }, [assertSession, operationIsCurrent, clearActiveOrg, eligible]);
 
-  /**
-   * Computed: Is org console available?
-   * Only available for users with admin or vendor roles.
-   */
-  const isOrgConsoleAvailable = useMemo(() => {
-    return !membershipLoadError && memberships.length > 0;
-  }, [membershipLoadError, memberships.length]);
-
-  /**
-   * Computed: Is applicant console available?
-   * Always available for authenticated applicants.
-   */
-  const isApplicantConsoleAvailable = useMemo(() => {
-    return true;
-  }, []);
-
-  /**
-   * Computed: Is org console blocked?
-   * Blocked when in org mode but no org selected
-   */
-  const isOrgBlocked = useMemo(() => {
-    return isOrgConsoleBlocked(mode, activeOrgId);
-  }, [mode, activeOrgId]);
+  const isOrgConsoleAvailable = !membershipLoadError && memberships.length > 0;
+  const isOrgBlocked = isOrgConsoleBlocked(mode, activeOrgId);
 
   const value = useMemo(() => ({
     mode,
@@ -521,7 +437,7 @@ function ConsoleSessionProvider({ children }) {
     orgLoadError: membershipLoadError,
     isLoading,
     isOrgConsoleAvailable,
-    isApplicantConsoleAvailable,
+    isApplicantConsoleAvailable: true,
     isOrgBootstrapRequired,
     isOrgBlocked,
     setMode,
@@ -538,7 +454,6 @@ function ConsoleSessionProvider({ children }) {
     membershipLoadError,
     isLoading,
     isOrgConsoleAvailable,
-    isApplicantConsoleAvailable,
     isOrgBootstrapRequired,
     isOrgBlocked,
     setMode,
