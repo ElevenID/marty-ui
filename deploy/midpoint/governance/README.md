@@ -1,12 +1,12 @@
 # Native governance objects for development
 
-Import the twelve XML files in numeric order into an isolated midPoint
+Import the thirteen XML files in numeric order into an isolated midPoint
 4.11.2 repository. Check the fixed OIDs for collisions first. Create new
 objects, never overwrite existing grants. The [live lab](../lab/) imports
 these same files before adding its disposable assignments. The reusable
 objects contain no users or credentials. Leave the requester unassigned
 and all readers non-requestable until the independent approval rule is installed.
-Keep the editor and both reviewer roles non-requestable at all times.
+Keep the editor and all reviewer roles non-requestable at all times.
 
 | Object | What it enables | What to configure separately |
 | --- | --- | --- |
@@ -17,6 +17,7 @@ Keep the editor and both reviewer roles non-requestable at all times.
 | Credential Template Reader | Fixed menu link to `/console/org/templates/credentials` | Bind to `credential-template:view` only. Viewing alone does not admit an applicant to the organization console. |
 | Presentation Policy Reviewer | Fixed menu link to `/console/org/policies/presentation` | Manager nomination only. Bind to `presentation-policy:view` only. |
 | Deployment Profile Reviewer | Fixed menu link to `/console/org/deploy/profiles` | Manager nomination only. Bind to `deployment-profile:view` only. This includes lanes. |
+| Agent Inventory Reviewer | Fixed menu link to `/console/org/agents` | Manager nomination only. Bind to `agent-identity:view` only. Includes history and, when enabled, enrollment inspection. |
 | Credential Template Editor | Separate menu to the same inventory | Manager nomination only. Bind to `credential-template:view` and `credential-template:edit` only. |
 | Self service | Own profile, own language preference and the Request access wizard for ordinary organization membership | Configure the permitted request targets and approval policy separately. The role alone cannot assign a membership. |
 | Tenant bootstrap | A dedicated role with no midPoint permissions | Scope to one organization and review grants through a separate approver. |
@@ -28,9 +29,11 @@ Keep the editor and both reviewer roles non-requestable at all times.
 1. Use the authenticated Marty directory to verify the registration UUID,
    current tenant and original owner. Inspect the key binding separately.
    Create or select a service with the Marty agent archetype in exactly
-   that organization. Use a stable technical name such as
-   `marty-agent-<registration UUID>`. Verify both IDs independently and
-   retain the pair in the access review. Recheck it after a transfer.
+   that organization. Enter only the reviewed **Marty registration ID** in
+   the service's native `identifier`. Keep the service OID and registration
+   UUID distinct. Confirm both and the tenant against the live directory.
+   Leave the identifier empty if unbound. Stop on duplicates or a mismatch.
+   Recheck the binding after any transfer. A name or ID alone proves no authority.
 2. Replace the all-zero ID in `05-agent-profile-editor.xml` with the
    reviewed **midPoint service OID**. Never derive it from a display name.
    Keep the archetype and direct organization conditions. Leave the role
@@ -106,7 +109,7 @@ Start with one isolated tenant. Keep broad end-user grants off the test accounts
 
 ## Nominate reviewers one duty at a time
 
-Keep both reviewer OIDs out of the requester and reader approval rules.
+Keep all reviewer OIDs out of the requester and reader approval rules.
 The fixed links hold no identifiers, credentials or configuration. Set only
 their trusted console origin. Scope each nomination to one direct manager,
 a member of the same tenant and an exact role OID. Require an independent
@@ -117,6 +120,14 @@ Deployment viewing covers the tenant's profiles and lanes. Decline the
 nomination if that scope is too broad. The permission cannot isolate one
 environment. Policy viewing must never be used as authorization to start
 verification. Route all operations through the Gateway.
+
+Agent inventory review requires an organization with a recorded owner.
+Enable the agent directory only in a reviewed environment with
+`VITE_AGENT_ADMIN_ENABLED=true` and both Gateway and Organization switches
+enabled. The reviewer can inspect the entire tenant. Do not grant it for
+a single service review. The service owner and inventory reviewer are
+independent. Neither the menu nor a service identifier authorizes a Marty
+action.
 
 ## Keep template editing separate
 

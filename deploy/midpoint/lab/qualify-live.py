@@ -71,7 +71,7 @@ if __name__ == "__main__":
     gate = ("marty-lab-fence-approver", os.environ["MIDPOINT_LAB_GATE_PASSWORD"])
     requester = ("marty-lab-org-removal-requester", os.environ["MIDPOINT_LAB_REQUESTER_PASSWORD"])
     invitee = ("marty-lab-invitee", "Aa1!" + secrets.token_hex(24))
-    import_fixtures("../governance", 12)
+    import_fixtures("../governance", 13)
     bootstrap = native["BOOTSTRAP"]
     for scope in (*native["READERS"], *native["NOMINATED"], bootstrap):
         status, _ = probe["request"](*ADMIN, "roles/" + scope.target,
@@ -124,7 +124,7 @@ if __name__ == "__main__":
         browser["verify_role"](OBSERVER, grant.person, grant.target, probe["ACADEMY"])
         granted.append(grant)
         check_access()
-    # A manager nominates each restricted duty independently. Neither
+    # A manager nominates each restricted duty independently. No
     # reviewer receives template editing or any other nominated role.
     for role in native["NOMINATED"]:
         native["qualify"](ADMIN, REVIEWER, gate, requester, role._replace(operation="add"), OBSERVER, retained=granted)
