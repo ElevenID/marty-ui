@@ -424,20 +424,32 @@ impl PostgresOrganizationStore {
         Ok(result.rows_affected() == 1)
     }
 
-    pub async fn save_preference(
+    // Two first writes can race before there is a row to lock. Apply only
+    // supplied fields to the winning row, including an explicit tenant clear.
+    pub async fn patch_preference(
         &self,
-        preference: &ConsoleContextPreference,
-    ) -> Result<(), RepositoryError> {
-        let mut connection = self.pool.acquire().await?;
-        save_preference_on(&mut connection, preference).await
-    }
-
-    pub async fn save_preference_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        preference: &ConsoleContextPreference,
-    ) -> Result<(), RepositoryError> {
-        save_preference_on(&mut *transaction, preference).await
+        user_id: &str,
+        patch: crate::UpdateConsolePreferencePatch,
+    ) -> Result<ConsoleContextPreference, RepositoryError> {
+        let row = sqlx::query(
+            "INSERT INTO organization_service.console_context_preferences AS saved
+                (id, user_id, last_view_mode, last_active_org_id, created_at, updated_at)
+             VALUES ($1, $2, COALESCE($3::varchar, 'applicant'), $4, now(), now())
+             ON CONFLICT (user_id) DO UPDATE SET
+                last_view_mode = COALESCE($3, saved.last_view_mode),
+                last_active_org_id = CASE WHEN $5 THEN EXCLUDED.last_active_org_id
+                                         ELSE saved.last_active_org_id END,
+                updated_at = EXCLUDED.updated_at
+             RETURNING last_view_mode, last_active_org_id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(user_id)
+        .bind(patch.last_view_mode.map(ViewMode::as_str))
+        .bind(patch.last_active_organization_id.flatten())
+        .bind(patch.last_active_organization_id.is_some())
+        .fetch_one(&self.pool)
+        .await?;
+        preference_from_row(&row)
     }
 
     pub async fn preference_by_user(
@@ -445,25 +457,11 @@ impl PostgresOrganizationStore {
         user_id: &str,
     ) -> Result<Option<ConsoleContextPreference>, RepositoryError> {
         let row = sqlx::query(
-            "SELECT * FROM organization_service.console_context_preferences WHERE user_id=$1",
+            "SELECT last_view_mode, last_active_org_id
+             FROM organization_service.console_context_preferences WHERE user_id=$1",
         )
         .bind(user_id)
         .fetch_optional(&self.pool)
-        .await?;
-        row.as_ref().map(preference_from_row).transpose()
-    }
-
-    pub async fn preference_by_user_for_update_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        user_id: &str,
-    ) -> Result<Option<ConsoleContextPreference>, RepositoryError> {
-        let row = sqlx::query(
-            "SELECT * FROM organization_service.console_context_preferences
-             WHERE user_id=$1 FOR UPDATE",
-        )
-        .bind(user_id)
-        .fetch_optional(&mut **transaction)
         .await?;
         row.as_ref().map(preference_from_row).transpose()
     }
@@ -1053,30 +1051,6 @@ async fn save_api_key_on(
     Ok(())
 }
 
-async fn save_preference_on(
-    connection: &mut PgConnection,
-    preference: &ConsoleContextPreference,
-) -> Result<(), RepositoryError> {
-    sqlx::query(
-        "INSERT INTO organization_service.console_context_preferences (
-            id,user_id,last_view_mode,last_active_org_id,created_at,updated_at
-         ) VALUES ($1,$2,$3,$4,$5,$6)
-         ON CONFLICT (user_id) DO UPDATE SET
-            last_view_mode=EXCLUDED.last_view_mode,
-            last_active_org_id=EXCLUDED.last_active_org_id,
-            updated_at=EXCLUDED.updated_at",
-    )
-    .bind(preference.id)
-    .bind(&preference.user_id)
-    .bind(preference.last_view_mode.as_str())
-    .bind(preference.last_active_org_id)
-    .bind(preference.created_at)
-    .bind(preference.updated_at)
-    .execute(connection)
-    .await?;
-    Ok(())
-}
-
 async fn save_permission_on(
     connection: &mut PgConnection,
     permission: &Permission,
@@ -1424,12 +1398,8 @@ fn api_key_from_row(row: &PgRow) -> Result<ApiKey, RepositoryError> {
 
 fn preference_from_row(row: &PgRow) -> Result<ConsoleContextPreference, RepositoryError> {
     Ok(ConsoleContextPreference {
-        id: row.try_get("id")?,
-        user_id: row.try_get("user_id")?,
         last_view_mode: parse_view_mode(row.try_get("last_view_mode")?)?,
         last_active_org_id: row.try_get("last_active_org_id")?,
-        created_at: row.try_get("created_at")?,
-        updated_at: row.try_get("updated_at")?,
     })
 }
 

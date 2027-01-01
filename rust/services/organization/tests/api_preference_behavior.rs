@@ -1,7 +1,4 @@
-use marty_organization::{
-    apply_console_preference_patch, validate_create_api_key, ApiKeyScopeType,
-    ConsoleContextPreference, CreateApiKeyCommand, UpdateConsolePreferencePatch, ViewMode,
-};
+use marty_organization::{validate_create_api_key, ApiKeyScopeType, CreateApiKeyCommand};
 use serde::Deserialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -10,7 +7,6 @@ use uuid::Uuid;
 struct Fixture {
     schema_version: u32,
     api_key_cases: Vec<ApiKeyCase>,
-    preference_cases: Vec<PreferenceCase>,
 }
 
 #[derive(Deserialize)]
@@ -23,21 +19,6 @@ struct ApiKeyCase {
     #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
     expires_at: Option<OffsetDateTime>,
     valid: bool,
-}
-
-#[derive(Deserialize)]
-struct PreferenceCase {
-    name: String,
-    last_view_mode: Option<ViewMode>,
-    last_active_org: ActiveOrgOperation,
-    expected_view_mode: ViewMode,
-    expected_active_org_id: Option<Uuid>,
-}
-
-#[derive(Deserialize)]
-struct ActiveOrgOperation {
-    operation: String,
-    organization_id: Option<Uuid>,
 }
 
 fn fixture() -> Fixture {
@@ -71,46 +52,5 @@ fn api_key_scope_and_binding_validation_matches_shared_behavior() {
             now: now(),
         });
         assert_eq!(result.is_ok(), case.valid, "{}: {result:?}", case.name);
-    }
-}
-
-#[test]
-fn preference_omission_clear_and_replace_are_distinct_operations() {
-    let active_org = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
-    for case in fixture().preference_cases {
-        let current = ConsoleContextPreference {
-            id: Uuid::new_v4(),
-            user_id: "subject".into(),
-            last_view_mode: ViewMode::OrgAdmin,
-            last_active_org_id: Some(active_org),
-            created_at: now(),
-            updated_at: now(),
-        };
-        let last_active_organization_id = match case.last_active_org.operation.as_str() {
-            "omitted" => None,
-            "clear" => Some(None),
-            "set" => Some(Some(
-                case.last_active_org.organization_id.expect("set value"),
-            )),
-            operation => panic!("unknown operation {operation}"),
-        };
-        let updated = apply_console_preference_patch(
-            &current,
-            &UpdateConsolePreferencePatch {
-                last_view_mode: case.last_view_mode,
-                last_active_organization_id,
-            },
-            now(),
-        );
-        assert_eq!(
-            updated.last_view_mode, case.expected_view_mode,
-            "{}",
-            case.name
-        );
-        assert_eq!(
-            updated.last_active_org_id, case.expected_active_org_id,
-            "{}",
-            case.name
-        );
     }
 }

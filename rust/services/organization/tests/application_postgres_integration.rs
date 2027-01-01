@@ -6,8 +6,7 @@ use marty_organization::{
     CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand, DeleteRoleCommand,
     OrganizationApplication, OrganizationApplicationError, OrganizationCache, OrganizationType,
     PolicySetStatus, PolicySetType, RemoveMemberCommand, RevokeApiKeyCommand,
-    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, UpdatePolicySetCommand,
-    UpdatePolicySetPatch, ViewMode,
+    UpdateConsolePreferencePatch, UpdatePolicySetCommand, UpdatePolicySetPatch, ViewMode,
 };
 use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator};
@@ -309,40 +308,30 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .expect("revoked API-key validation must pass")
         .is_none());
 
-    let preference = application
-        .update_console_preferences(UpdateConsolePreferenceCommand {
-            user_id: "preference-user".into(),
-            patch: UpdateConsolePreferencePatch {
-                last_view_mode: Some(ViewMode::OrgAdmin),
-                last_active_organization_id: Some(Some(organization_id)),
+    let subject = format!("preference-{}", uuid::Uuid::new_v4());
+    let preferences = || application.get_console_preferences(&subject);
+    let default = preferences().await.unwrap();
+    assert_eq!(default.last_view_mode, ViewMode::Applicant);
+    assert_eq!(default.last_active_org_id, None);
+    let patch = |last_view_mode, last_active_organization_id| {
+        application.update_console_preferences(
+            &subject,
+            UpdateConsolePreferencePatch {
+                last_view_mode,
+                last_active_organization_id,
             },
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("preference creation must pass");
-    let preserved = application
-        .update_console_preferences(UpdateConsolePreferenceCommand {
-            user_id: "preference-user".into(),
-            patch: UpdateConsolePreferencePatch {
-                last_view_mode: Some(ViewMode::Applicant),
-                last_active_organization_id: None,
-            },
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("partial preference update must pass");
-    assert_eq!(preserved.last_active_org_id, preference.last_active_org_id);
-    let cleared = application
-        .update_console_preferences(UpdateConsolePreferenceCommand {
-            user_id: "preference-user".into(),
-            patch: UpdateConsolePreferencePatch {
-                last_view_mode: None,
-                last_active_organization_id: Some(None),
-            },
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("explicit preference clear must pass");
+        )
+    };
+    tokio::try_join!(
+        patch(Some(ViewMode::OrgAdmin), None),
+        patch(None, Some(Some(organization_id)))
+    )
+    .expect("independent first writes must both persist");
+    let merged = preferences().await.unwrap();
+    assert_eq!(merged.last_view_mode, ViewMode::OrgAdmin);
+    assert_eq!(merged.last_active_org_id, Some(organization_id));
+    let cleared = patch(None, Some(None)).await.unwrap();
+    assert_eq!(cleared.last_view_mode, ViewMode::OrgAdmin);
     assert_eq!(cleared.last_active_org_id, None);
 
     application

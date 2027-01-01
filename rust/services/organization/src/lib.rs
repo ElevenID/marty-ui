@@ -95,9 +95,7 @@ pub use policy_sets::{
     CedarPolicyDocument, CreatePolicySetCommand, UpdatePolicySetCommand, UpdatePolicySetPatch,
     ORGANIZATION_CEDAR_SCHEMA,
 };
-pub use preferences::{
-    apply_console_preference_patch, UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch,
-};
+pub use preferences::UpdateConsolePreferencePatch;
 pub use rbac_http::*;
 pub use roles::{CreateRoleCommand, DeleteRoleCommand};
 pub use runtime::*;
