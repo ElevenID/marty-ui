@@ -1,0 +1,56 @@
+name: Qualify aligned MMF pins
+on:
+  push:
+    branches: [qualify/apalis-cleanup-bd96318]
+permissions:
+  contents: read
+jobs:
+  downstream:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
+      CARGO_INCREMENTAL: '0'
+      PASSPORT_BUREAU_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/marty_passport_bureau_test
+    services:
+      postgres:
+        image: postgres:15-alpine@sha256:fceb6f86328c36f2438fae3b851b0cc57c4a7e69a58c866d9ce24281f2cf0c9c
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: marty_passport_bureau_test
+        ports: [5432:5432]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Authorize private fork access
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        run: python3 .github/scripts/private-forks.py check
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+          components: clippy,rustfmt
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock rust/Cargo.lock
+      - name: Fetch locked private fork dependencies
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
+        run: python3 .github/scripts/private-forks.py fetch --manifest-path rust/Cargo.toml --target host-tuple
+      - name: Verify frozen probe resolution
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        env:
+          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
+        run: python3 .github/scripts/private-forks.py fetch --manifest-path .github/feature-regression/rust-probe/Cargo.toml --target host-tuple
+      - name: Validate both locked graphs and downstream service consumers
+        run: |
+          cargo fetch --locked --manifest-path .github/feature-regression/rust-probe/Cargo.toml --target host-tuple
+          cargo check --locked --manifest-path rust/Cargo.toml -p marty-auth -p marty-organization -p marty-notification --tests
+      - name: Verify Passport bureau formatting
+        run: cargo fmt --manifest-path rust/Cargo.toml -p marty-issuance-service -- --check
+      - name: Test Passport bureau and native fenced delivery
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p marty-issuance-service --bin marty-passport-beta-bureau
+      - name: Lint Passport bureau
+        run: cargo clippy --locked --manifest-path rust/Cargo.toml -p marty-issuance-service --bin marty-passport-beta-bureau -- -D warnings
