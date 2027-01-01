@@ -5,6 +5,8 @@ import { server } from '@test/mocks/server'
 import { screen, waitFor } from '@testing-library/react'
 import { renderWithRouter } from '@test/utils'
 
+import PresentationPoliciesPage from '../PresentationPoliciesPage'
+import DeploymentProfilesPage from '../../deploy/DeploymentsPage'
 import ComplianceProfilesPage from '../ComplianceProfilesPage'
 import CredentialTemplatesPage from '../../templates/CredentialTemplatesPage'
 import TrustProfilesPage from '../../trust/TrustProfilesPage'
@@ -20,6 +22,8 @@ const reader = {
 }
 
 const compliance = '/console/org/policies/compliance'
+const policies = '/console/org/policies/presentation'
+const deployments = '/console/org/deploy/profiles'
 const templates = '/console/org/templates/credentials'
 const trust = '/console/org/trust/profiles'
 
@@ -44,6 +48,8 @@ function renderReader(destination = compliance, permissions = reader.membership.
     <Route path="/console/auth/callback" element={<AuthCallback />} />
     <Route path="/console/org/setup" element={<OrgSetupPage />} />
     <Route path={compliance} element={<OrgConsoleRoute><ComplianceProfilesPage /></OrgConsoleRoute>} />
+    <Route path={policies} element={<OrgConsoleRoute><PresentationPoliciesPage /></OrgConsoleRoute>} />
+    <Route path={deployments} element={<OrgConsoleRoute><DeploymentProfilesPage /></OrgConsoleRoute>} />
     <Route path={templates} element={<OrgConsoleRoute><CredentialTemplatesPage /></OrgConsoleRoute>} />
     <Route path={trust} element={<OrgConsoleRoute><TrustProfilesPage /></OrgConsoleRoute>} />
   </Routes></ConsoleProvider></AuthProvider>, {
@@ -52,6 +58,71 @@ function renderReader(destination = compliance, permissions = reader.membership.
 }
 
 describe('Governed inventories', () => {
+  it.each([
+    [policies, 'presentation-policy', 'presentation-policies'],
+    [deployments, 'deployment-profile', 'deployment-profiles'],
+  ])('drops nominated access to %s after withdrawal', async (route, resource, endpoint) => {
+    const requests: URL[] = []
+    server.use(...['deployment-profiles', 'presentation-policies', 'trust-profiles', 'credential-templates'].map(path =>
+      http.get('*/v1/' + path, ({ request }) => {
+        requests.push(new URL(request.url))
+        return HttpResponse.json([{ id: 'nominee', organization_id: reader.id, name: 'Reviewed inventory', status: 'draft',
+          network_mode: 'ONLINE', credential_template_ids: [], presentation_policy_ids: [] }])
+      })
+    ))
+    const { user } = renderReader(route, [resource + ':view'])
+    await user.click(await screen.findByRole('button', { name: 'Open Org Console' }))
+    expect(await screen.findByText('Reviewed inventory')).toBeInTheDocument()
+    expect(requests.map(url => url.pathname)).toEqual(['/v1/' + endpoint])
+    expect(requests[0].searchParams.get('organization_id')).toBe(reader.id)
+    expect(document.querySelector('a[href*="/new"], a[href$="/edit"], a[href$="/operate/verify"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: /build|create|edit|delete/i })).not.toBeInTheDocument()
+    server.use(http.get('*/v1/organizations/mine', () => HttpResponse.json([reader])))
+    await user.click(screen.getByRole('button', { name: 'Recheck membership' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('do not have permission')
+    expect(screen.queryByText('Reviewed inventory')).not.toBeInTheDocument()
+    expect(requests).toHaveLength(1)
+  })
+
+  it('discards the entire deployment inventory when a later page changes tenant', async () => {
+    const offsets: number[] = []
+    server.use(http.get('*/v1/deployment-profiles', ({ request }) => {
+      const offset = Number(new URL(request.url).searchParams.get('offset'))
+      offsets.push(offset)
+      return HttpResponse.json(Array.from({ length: offset ? 1 : 100 }, (_, i) => ({
+        id: 'profile-' + (offset + i), name: 'Private inventory', organization_id: offset ? 'other' : reader.id,
+      })))
+    }))
+    const { user } = renderReader(deployments, ['deployment-profile:view'])
+    await user.click(await screen.findByRole('button', { name: 'Open Org Console' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Invalid deployment profile inventory/)
+    expect(screen.queryByText('Private inventory')).not.toBeInTheDocument()
+    expect(offsets).toEqual([0, 100])
+  })
+
+  it('patches only the edited deployment field and reloads the selected tenant', async () => {
+    const profile = { id: 'lab', name: 'Original display', organization_id: reader.id, network_mode: 'ONLINE',
+      status: 'DRAFT', environment_config: {}, credential_template_ids: ['badge'], presentation_policy_ids: [] }
+    const edits: unknown[] = []
+    server.use(
+      http.get('*/v1/deployment-profiles', () => HttpResponse.json([profile])),
+      http.patch('*/v1/deployment-profiles/lab', async ({ request }) => {
+        edits.push(await request.json())
+        profile.name = 'Confirmed display'
+        return HttpResponse.json(profile)
+      }),
+    )
+    const { user } = renderReader(deployments, ['deployment-profile:view', 'deployment-profile:edit'])
+    await user.click(await screen.findByRole('button', { name: 'Open Org Console' }))
+    await user.click(await screen.findByRole('button', { name: /edit/i }))
+    const field = screen.getByDisplayValue('Original display')
+    await user.clear(field)
+    await user.type(field, 'Proposed display')
+    await user.click(screen.getByRole('button', { name: /update/i }))
+    expect(await screen.findByText('Confirmed display')).toBeInTheDocument()
+    expect(edits).toEqual([{ name: 'Proposed display' }])
+  })
+
   it('withdraws template review while retaining the independent Compliance grant', async () => {
     const requests: URL[] = []
     server.use(http.get('*/v1/credential-templates', ({ request }) => {

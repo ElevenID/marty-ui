@@ -304,6 +304,16 @@ impl OrganizationApplication {
                     "Credential Template Editor",
                     &["credential-template:view", "credential-template:edit"],
                 ),
+                (
+                    "presentation_policy_reviewer",
+                    "Presentation Policy Reviewer",
+                    &["presentation-policy:view"],
+                ),
+                (
+                    "deployment_profile_reviewer",
+                    "Deployment Profile Reviewer",
+                    &["deployment-profile:view"],
+                ),
             ] {
                 let role = crate::Role {
                     id: Uuid::new_v4(),

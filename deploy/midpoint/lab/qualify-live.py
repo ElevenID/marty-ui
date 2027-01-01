@@ -71,9 +71,9 @@ if __name__ == "__main__":
     gate = ("marty-lab-fence-approver", os.environ["MIDPOINT_LAB_GATE_PASSWORD"])
     requester = ("marty-lab-org-removal-requester", os.environ["MIDPOINT_LAB_REQUESTER_PASSWORD"])
     invitee = ("marty-lab-invitee", "Aa1!" + secrets.token_hex(24))
-    import_fixtures("../governance", 10)
+    import_fixtures("../governance", 12)
     bootstrap = native["BOOTSTRAP"]
-    for scope in (*native["READERS"], native["EDITOR"], bootstrap):
+    for scope in (*native["READERS"], *native["NOMINATED"], bootstrap):
         status, _ = probe["request"](*ADMIN, "roles/" + scope.target,
                                      native["assignment_change"](probe["ACADEMY"]))
         probe["check"](status == 204, f"{scope.target_name} organization assignment HTTP {status}")
@@ -123,14 +123,17 @@ if __name__ == "__main__":
         browser["verify_role"](OBSERVER, grant.person, grant.target, probe["ACADEMY"])
         granted.append(grant)
         check_access()
-    # Editor is never requestable by the member. Qualify manager nomination,
-    # then remove it independently, preserving all three reader assignments.
-    editor = native["EDITOR"]
-    native["qualify"](ADMIN, REVIEWER, gate, requester, editor._replace(operation="add"), OBSERVER, retained=granted)
-    browser["verify_role"](OBSERVER, editor.person, editor.target, probe["ACADEMY"])
-    granted.append(editor)
-    check_access()
-    for removal in (editor, native["TEMPLATE"], native["TRUST"]):
+    # A manager nominates each restricted duty independently. Neither
+    # reviewer receives template editing or any other nominated role.
+    for role in native["NOMINATED"]:
+        native["qualify"](ADMIN, REVIEWER, gate, requester, role._replace(operation="add"), OBSERVER, retained=granted)
+        browser["verify_role"](OBSERVER, role.person, role.target, probe["ACADEMY"])
+        granted.append(role)
+        check_access()
+        granted.pop()
+        native["qualify"](ADMIN, REVIEWER, gate, requester, role, OBSERVER, retained=granted)
+        check_access()
+    for removal in (native["TEMPLATE"], native["TRUST"]):
         granted.pop()
         native["qualify"](ADMIN, REVIEWER, gate, requester, removal, OBSERVER, retained=granted)
         check_access()

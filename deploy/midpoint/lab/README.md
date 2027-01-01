@@ -70,9 +70,9 @@ bash run-qualification.sh
 ```
 
 The runner creates a unique Compose project with fresh credentials and
-removes its own volumes on exit. It imports nine base fixtures, ten
+removes its own volumes on exit. It imports nine base fixtures, twelve
 [reusable governance objects](../governance/), eight approval fixtures
-and seven console fixtures. It binds the reader, template editor and bootstrap roles to Academy
+and seven console fixtures. It binds the reader, reviewer, editor and bootstrap roles to Academy
 only in the lab. Never import the lab policy or grant its
 execution privileges to a deployed account.
 
@@ -124,9 +124,11 @@ execution privileges to a deployed account.
   The catalog lists exactly the three approved readers. Managers cannot
   grant them and a nonmember cannot request them. The reusable policy
   selects an independent approver. Test-only REST transport is separate.
-- Deny editor self-assignment. A manager separately nominates the same
-  member for Credential Template Editor. Test rejection and approval,
-  confirm the extra menu, then withdraw editing while preserving reading.
+- Deny self-assignment of the editor and both reviewers. A manager
+  separately nominates the same member for Credential Template Editor,
+  Presentation Policy Reviewer and Deployment Profile Reviewer. For each,
+  test rejection and approval, confirm the extra menu, then withdraw
+  the duty before nominating the next one. Preserve all three readers.
   Withdraw Template Reader and Trust while retaining Compliance. Check unrelated assignments
   and their identifiers across rejection, approval and opposite-decision
   replay. Check each fresh browser session for the exact menu set and

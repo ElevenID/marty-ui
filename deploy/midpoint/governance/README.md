@@ -1,12 +1,12 @@
 # Native governance objects for development
 
-Import the ten XML files in numeric order into an isolated midPoint
+Import the twelve XML files in numeric order into an isolated midPoint
 4.11.2 repository. Check the fixed OIDs for collisions first. Create new
 objects, never overwrite existing grants. The [live lab](../lab/) imports
 these same files before adding its disposable assignments. The reusable
 objects contain no users or credentials. Leave the requester unassigned
 and all readers non-requestable until the independent approval rule is installed.
-Keep the editor non-requestable at all times.
+Keep the editor and both reviewer roles non-requestable at all times.
 
 | Object | What it enables | What to configure separately |
 | --- | --- | --- |
@@ -15,6 +15,8 @@ Keep the editor non-requestable at all times.
 | Compliance Profile Reader | Fixed menu link to `/console/org/policies/compliance` | Bind to `compliance-profile:view` only. |
 | Trust Profile Reader | Fixed menu link to `/console/org/trust/profiles` | Bind to `trust-profile:view` only. |
 | Credential Template Reader | Fixed menu link to `/console/org/templates/credentials` | Bind to `credential-template:view` only. Viewing alone does not admit an applicant to the organization console. |
+| Presentation Policy Reviewer | Fixed menu link to `/console/org/policies/presentation` | Manager nomination only. Bind to `presentation-policy:view` only. |
+| Deployment Profile Reviewer | Fixed menu link to `/console/org/deploy/profiles` | Manager nomination only. Bind to `deployment-profile:view` only. This includes lanes. |
 | Credential Template Editor | Separate menu to the same inventory | Manager nomination only. Bind to `credential-template:view` and `credential-template:edit` only. |
 | Self service | Own profile, own language preference and the Request access wizard for ordinary organization membership | Configure the permitted request targets and approval policy separately. The role alone cannot assign a membership. |
 | Tenant bootstrap | A dedicated role with no midPoint permissions | Scope to one organization and review grants through a separate approver. |
@@ -101,6 +103,20 @@ Start with one isolated tenant. Keep broad end-user grants off the test accounts
    grant before changing the approval policy. Resolve any outstanding cases
    and revoke existing reader assignments separately. Confirm loss of access
    in both systems. No credentials, policies or profile records are copied.
+
+## Nominate reviewers one duty at a time
+
+Keep both reviewer OIDs out of the requester and reader approval rules.
+The fixed links hold no identifiers, credentials or configuration. Set only
+their trusted console origin. Scope each nomination to one direct manager,
+a member of the same tenant and an exact role OID. Require an independent
+approval before provisioning. Test rejection and withdrawal separately.
+The reusable roles supply navigation only. The lab supplies synthetic rules.
+
+Deployment viewing covers the tenant's profiles and lanes. Decline the
+nomination if that scope is too broad. The permission cannot isolate one
+environment. Policy viewing must never be used as authorization to start
+verification. Route all operations through the Gateway.
 
 ## Keep template editing separate
 

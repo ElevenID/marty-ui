@@ -1,10 +1,6 @@
-import { loadScopedCatalog } from '../../../services/loadScopedCatalog';
-/**
- * Presentation Policies Page
- * 
- * Manages presentation policies - rules for credential verification requests.
- */
-
+import { loadOrganizationInventory } from '../../../services/loadScopedCatalog';
+import { useAsyncActionScope } from '../../../hooks/useAsyncActionScope';
+import { usePermissions } from '../../../hooks/usePermissions';
 import { useTranslation } from 'react-i18next';
 import { useAsyncData } from '../../../hooks/useAsyncData';
 import {
@@ -31,12 +27,12 @@ import { Link } from 'react-router';
 
 import { ResourcePage, EmptyState, EmptyStates, StatusChip } from '../../common';
 import { useConsole } from '../../../contexts/ConsoleContext';
-import { listPresentationPolicies, listCredentialTemplates, listTrustProfiles } from '../../../services/presentationPolicyApi';
+import { listPresentationPolicies } from '../../../services/presentationPolicyApi';
 
-const getPoliciesTabs = (t) => [
+const getPoliciesTabs = (t, can) => [
   { label: t('policies.presentationPolicies'), path: '/console/org/policies/presentation' },
-  { label: t('policies.complianceProfiles'), path: '/console/org/policies/compliance' },
-];
+  can('compliance-profile', 'view') && { label: t('policies.complianceProfiles'), path: '/console/org/policies/compliance' },
+].filter(Boolean);
 
 const getBreadcrumbs = (t) => [
   { label: t('policies.breadcrumbs.console'), path: '/console' },
@@ -53,55 +49,34 @@ function policyTrustProfileIds(policy) {
 }
 
 function PresentationPoliciesPage() {
+  const { activeOrgId } = useConsole();
+  const { can, isLoading } = usePermissions();
+  if (isLoading) return <LinearProgress />;
+  if (!activeOrgId || !can('presentation-policy', 'view')) {
+    return <Alert severity="error">You do not have permission to view presentation policies.</Alert>;
+  }
+  return <PolicyInventory key={activeOrgId} organizationId={activeOrgId} can={can} />;
+}
+
+function PolicyInventory({ organizationId, can }) {
   const { t } = useTranslation('console');
-  const { activeOrgId: organizationId } = useConsole();
-  const { data: policies = [], loading, error, reload } = useAsyncData(
-    () => loadScopedCatalog(listPresentationPolicies, organizationId),
-    [organizationId]
+  const begin = useAsyncActionScope();
+  const canCreate = can('presentation-policy', 'create');
+  const { data: policies, loading, error, reload } = useAsyncData(
+    () => loadOrganizationInventory(listPresentationPolicies, organizationId, begin(), 'presentation policy'),
+    [begin, organizationId]
   );
-
-  const {
-    data: depData = { templates: [], trustProfiles: [] },
-    loading: depLoading,
-    error: depError,
-  } = useAsyncData(
-    async () => {
-      const [templatesResult, trustProfilesResult] = await Promise.all([
-        listCredentialTemplates({ organization_id: organizationId, limit: 1 }),
-        listTrustProfiles({ organization_id: organizationId, limit: 1 }),
-      ]);
-      return {
-        templates: templatesResult,
-        trustProfiles: Array.isArray(trustProfilesResult) ? trustProfilesResult : [],
-      };
-    },
-    [organizationId]
-  );
-  const safeDepData = depData ?? { templates: [], trustProfiles: [] };
-
-  const policyPrerequisites = [
-    {
-      label: t('policies.prerequisites.trustProfile', { defaultValue: 'Trust Profile' }),
-      status: depError ? 'error' : depLoading ? 'pending' : safeDepData.trustProfiles.length > 0 ? 'ready' : 'missing',
-      path: '/console/org/trust/profiles',
-    },
-    {
-      label: t('policies.prerequisites.credentialTemplate', { defaultValue: 'Credential Template' }),
-      status: depError ? 'error' : depLoading ? 'pending' : safeDepData.templates.length > 0 ? 'ready' : 'missing',
-      path: '/console/org/templates/credentials',
-    },
-  ];
 
   return (
     <ResourcePage
       title={t('policies.presentationPolicies')}
       description={t('policies.presentationPoliciesDescription')}
       resourceName={t('policies.title')}
-      buildPath="/console/org/policies/presentation/new"
-      newPath="/console/org/policies/presentation/new?mode=advanced"
-      tabs={getPoliciesTabs(t)}
+      buildPath={canCreate ? '/console/org/policies/presentation/new' : undefined}
+      newPath={canCreate ? '/console/org/policies/presentation/new?mode=advanced' : undefined}
+      tabs={getPoliciesTabs(t, can)}
       breadcrumbs={getBreadcrumbs(t)}
-      actions={
+      actions={can('verification', 'view') &&
         <Button
           variant="outlined"
           size="small"
@@ -123,18 +98,11 @@ function PresentationPoliciesPage() {
         </Alert>
       )}
 
-      {depError && (
-        <Alert severity="error" sx={{ mb: 3 }}>
-          {depError?.message || t('policies.prerequisites.loadFailed', { defaultValue: 'Unable to load policy prerequisites.' })}
-        </Alert>
-      )}
-
       {loading ? (
         <LinearProgress />
       ) : error ? null : policies.length === 0 ? (
         <EmptyState
-          {...EmptyStates.policies}
-          prerequisites={policyPrerequisites}
+          {...(canCreate ? EmptyStates.policies : { title: EmptyStates.policies.title })}
           whyItMatters={t(
             'policies.prerequisites.whyItMatters',
             { defaultValue: 'Presentation policies define what credentials and claims are required during verification. They reference credential templates and are validated against trust profiles.' }
@@ -207,7 +175,7 @@ function PresentationPoliciesPage() {
                           <VisibilityIcon fontSize="small" />
                         </IconButton>
                       </Tooltip>
-                      {String(policy.status).toLowerCase() === 'draft' && <Tooltip title={t('policies.actions.edit')}>
+                      {can('presentation-policy', 'edit') && String(policy.status).toLowerCase() === 'draft' && <Tooltip title={t('policies.actions.edit')}>
                         <IconButton
                           component={Link}
                           to={`/console/org/policies/presentation/${policy.id}/edit`}

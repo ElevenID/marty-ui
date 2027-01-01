@@ -42,7 +42,7 @@
     </object>
     <item>name</item>
   </authorization>
-  <!-- Only bootstrap and template editing may be requested by the manager. -->
+  <!-- Only the four named synthetic duties may be nominated by this manager. -->
   <authorization>
     <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#assign</action>
     <phase>request</phase>
@@ -54,7 +54,7 @@
     <item>assignment/targetRef</item>
     <target>
       <type>c:RoleType</type>
-      <filter><q:text>. inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1010', 'b5d89432-0ac7-45a5-9977-1d761ccf1017')</q:text></filter>
+      <filter><q:text>. inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1010', 'b5d89432-0ac7-45a5-9977-1d761ccf1017', 'b5d89432-0ac7-45a5-9977-1d761ccf1019', 'b5d89432-0ac7-45a5-9977-1d761ccf1020')</q:text></filter>
       <orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation>
     </target>
     <relation>org:default</relation>

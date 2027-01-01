@@ -218,7 +218,7 @@ async fn only_the_reviewed_owner_can_bootstrap_once_when_postgres_is_configured(
         .into_iter()
         .filter(|r| !r.is_system)
         .collect();
-    assert_eq!(custom.len(), 4);
+    assert_eq!(custom.len(), 6);
     let mut member = marty_organization::Member::create(
         organization_id,
         "applicant",
@@ -231,6 +231,8 @@ async fn only_the_reviewed_owner_can_bootstrap_once_when_postgres_is_configured(
         ("trust_profile_reader", "trust-profile"),
         ("credential_template_reader", "credential-template"),
         ("credential_template_editor", "credential-template"),
+        ("presentation_policy_reviewer", "presentation-policy"),
+        ("deployment_profile_reviewer", "deployment-profile"),
     ] {
         let role = custom.iter().find(|role| role.name == name).unwrap();
         assert!(!role.is_default_for_new_members);

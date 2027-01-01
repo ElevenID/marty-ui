@@ -42,6 +42,9 @@ TRANSPORT = "b5d89432-0ac7-45a5-9977-1d761ccf1013"
 TRUST = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1015", target_name="marty-trust-profile-reader")
 TEMPLATE = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1016", target_name="marty-credential-template-reader")
 EDITOR = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1017", target_name="marty-credential-template-editor")
+POLICY = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1019", target_name="marty-presentation-policy-reviewer")
+DEPLOYMENT = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1020", target_name="marty-deployment-profile-reviewer")
+NOMINATED = (EDITOR, POLICY, DEPLOYMENT)
 READERS = (ROLE, TRUST, TEMPLATE)
 READER_GRANTS = tuple(role._replace(operation="add", requester=role.person) for role in READERS)
 BOOTSTRAP = ROLE._replace(operation="add", target="b5d89432-0ac7-45a5-9977-1d761ccf1010",
@@ -297,8 +300,9 @@ def prepare_catalog(admin, manager, reader, outsider, other_id):
         deny("manager assignment", manager, path, delta)
         deny("nonmember request", outsider, "users/" + other_id, delta)
     deny("bootstrap visibility", reader, "roles/" + BOOTSTRAP.target)
-    deny("editor visibility", reader, "roles/" + EDITOR.target)
-    deny("editor self-assignment", reader, path, assignment_change(EDITOR.target, "RoleType"))
+    for role in NOMINATED:
+        deny("nominated role visibility", reader, "roles/" + role.target)
+        deny("self-nomination", reader, path, assignment_change(role.target, "RoleType"))
     status, data = post(reader, "roles/search", {"query": {"paging": {"maxSize": 30}}})
     check(status == 200, f"application catalog HTTP {status}")
     roles = one_or_many(json.loads(data)["object"].get("object", []))
@@ -379,7 +383,7 @@ def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console
             status, _ = probe["request"](*requester, path, delta)
             check(status in (200, 204), f"native {scope.kind} {scope.operation} request HTTP {status}")
         item = wait_pending(admin, original, scope)
-        if scope == BOOTSTRAP or self_request or scope.target == EDITOR.target:
+        if scope == BOOTSTRAP or self_request or retained:
             check(links(observer, scope) == original, "pending role was already effective")
         # Confirm the direct case shape while the work item is still pending.
         case = probe["get_object"](admin, "cases", item[0], "case")
@@ -399,7 +403,7 @@ def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console
         print("PASS: direct native case read, version, exact delta and gate work item correlated")
         status = complete(reviewer, item, "approve")
         check(status in (403, 404), f"unassigned reviewer decision HTTP {status}")
-        if scope == INVITATION or self_request:
+        if scope == INVITATION or self_request or retained:
             check(complete(requester, item, "approve") in (403, 404),
                   "a requester cannot decide the work item")
         check(links(admin, scope) == original and open_items(admin, original.get(scope.target), scope) == [item],

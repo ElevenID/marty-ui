@@ -20,3 +20,15 @@ export async function loadScopedCatalog(listPage, organizationId, { signal, page
     if (page.length < pageSize) return items;
   }
 }
+
+/** Named, tenant-owned records only. Never expose a mixed page or follow it with another request. */
+export function loadOrganizationInventory(listPage, organizationId, action, resource) {
+  return loadScopedCatalog(async params => {
+    const page = await action.run(listPage, params);
+    if (!Array.isArray(page) || page.some(row => row?.organization_id !== organizationId
+      || typeof row.name !== 'string' || typeof row.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(row.id))) {
+      throw new Error(`Invalid ${resource} inventory for the selected organization.`);
+    }
+    return page;
+  }, organizationId);
+}
