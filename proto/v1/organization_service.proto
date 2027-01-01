@@ -17,13 +17,6 @@ service OrganizationService {
     };
   }
 
-  // List organizations (with optional filters).
-  rpc ListOrganizations(ListOrganizationsRequest) returns (ListOrganizationsResponse) {
-    option (google.api.http) = {
-      get: "/v1/organizations"
-    };
-  }
-
   // Get a member within an organization (internal — used for auth checks).
   rpc GetMember(GetMemberRequest) returns (MemberResponse) {
     option (google.api.http) = {
@@ -38,13 +31,6 @@ service OrganizationService {
   // Auth workload only. Records fresh provider account control for an existing
   // authorized administrator and existing member. Not an HTTP enrollment route.
   rpc RecordExternalOidcOwnershipEvidence(RecordExternalOidcOwnershipEvidenceRequest) returns (RecordExternalOidcOwnershipEvidenceResponse);
-
-  // List members of an organization.
-  rpc ListMembers(ListMembersRequest) returns (ListMembersResponse) {
-    option (google.api.http) = {
-      get: "/v1/organizations/{organization_id}/members"
-    };
-  }
 
   // Validate an API key (internal — used for API key auth).
   rpc ValidateApiKey(ValidateApiKeyRequest) returns (ValidateApiKeyResponse) {
@@ -75,19 +61,6 @@ message GetOrganizationRequest {
   string organization_id = 1;
 }
 
-message ListOrganizationsRequest {
-  int32 limit = 1;
-  int32 offset = 2;
-  string search = 3;
-  string org_type = 4;
-  string join_mechanism = 5;
-}
-
-message ListOrganizationsResponse {
-  repeated OrganizationResponse organizations = 1;
-  int32 total = 2;
-}
-
 message OrganizationResponse {
   string id = 1;
   string name = 2;
@@ -99,9 +72,8 @@ message OrganizationResponse {
   string contact_email = 8;
   string contact_phone = 9;
   string website = 10;
-  string join_mechanism = 11;
-  bool requires_approval = 12;
-  bool is_discoverable = 13;
+  reserved 11 to 13;
+  reserved "join_mechanism", "requires_approval", "is_discoverable";
   string created_at = 14;
   string updated_at = 15;
 }
@@ -146,14 +118,6 @@ message RecordExternalOidcOwnershipEvidenceResponse {
   string evidence_id = 1;
   int64 expires_at_unix_ms = 2;
   string identity_digest = 3;
-}
-
-message ListMembersRequest {
-  string organization_id = 1;
-}
-
-message ListMembersResponse {
-  repeated MemberResponse members = 1;
 }
 
 message RoleSummary {

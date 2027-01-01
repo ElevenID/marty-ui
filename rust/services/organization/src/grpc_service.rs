@@ -10,22 +10,19 @@ use crate::{
     organization_proto::{
         organization_service_server::OrganizationService, GetMemberPermissionsRequest,
         GetMemberPermissionsResponse, GetMemberRequest, GetOrganizationRequest, HealthCheckRequest,
-        HealthCheckResponse, ListMembersRequest, ListMembersResponse, ListOrganizationsRequest,
-        ListOrganizationsResponse, MemberResponse, OrganizationResponse,
+        HealthCheckResponse, MemberResponse, OrganizationResponse,
         RecordExternalOidcOwnershipEvidenceRequest, RecordExternalOidcOwnershipEvidenceResponse,
         ResolveExternalOidcPrincipalRequest, ResolveExternalOidcPrincipalResponse, RoleSummary,
         ValidateApiKeyRequest, ValidateApiKeyResponse,
     },
-    Member, Organization, OrganizationApplication, OrganizationApplicationError, OrganizationType,
+    Member, Organization, OrganizationApplication, OrganizationApplicationError,
 };
 
 pub const ORGANIZATION_GRPC_METHODS: &[&str] = &[
     "GetOrganization",
-    "ListOrganizations",
     "GetMember",
     "ResolveExternalOidcPrincipal",
     "RecordExternalOidcOwnershipEvidence",
-    "ListMembers",
     "ValidateApiKey",
     "GetMemberPermissions",
     "HealthCheck",
@@ -174,51 +171,6 @@ impl OrganizationService for OrganizationGrpcService {
         Ok(Response::new(organization_response(&organization)))
     }
 
-    async fn list_organizations(
-        &self,
-        request: Request<ListOrganizationsRequest>,
-    ) -> Result<Response<ListOrganizationsResponse>, Status> {
-        self.authenticate(&request)?;
-        let input = request.into_inner();
-        let limit = if input.limit <= 0 {
-            100
-        } else {
-            u32::try_from(input.limit).unwrap_or(1_000).min(1_000)
-        };
-        let offset = u32::try_from(input.offset.max(0)).unwrap_or(u32::MAX);
-        let org_type = optional_text(input.org_type)
-            .as_deref()
-            .map(parse_organization_type)
-            .transpose()?;
-        // All local tenants expose the same private compatibility fields.
-        // A legacy filter must never be widened to an unfiltered directory.
-        match input.join_mechanism.trim().to_ascii_lowercase().as_str() {
-            "" | "invite" => {}
-            "open" | "domain" | "code" => {
-                return Ok(Response::new(ListOrganizationsResponse::default()));
-            }
-            _ => {
-                return Err(Status::invalid_argument(
-                    "ORGANIZATION.INVALID_JOIN_MECHANISM",
-                ))
-            }
-        }
-        let (organizations, total) = self
-            .application
-            .list_organizations_filtered(
-                optional_text(input.search).as_deref(),
-                org_type,
-                limit,
-                offset,
-            )
-            .await
-            .map_err(application_status)?;
-        Ok(Response::new(ListOrganizationsResponse {
-            organizations: organizations.iter().map(organization_response).collect(),
-            total: i32::try_from(total).unwrap_or(i32::MAX),
-        }))
-    }
-
     async fn get_member(
         &self,
         request: Request<GetMemberRequest>,
@@ -309,22 +261,6 @@ impl OrganizationService for OrganizationGrpcService {
         }))
     }
 
-    async fn list_members(
-        &self,
-        request: Request<ListMembersRequest>,
-    ) -> Result<Response<ListMembersResponse>, Status> {
-        self.authenticate(&request)?;
-        let organization_id = parse_uuid(&request.get_ref().organization_id, "organization_id")?;
-        let members = self
-            .application
-            .list_members(organization_id)
-            .await
-            .map_err(application_status)?;
-        Ok(Response::new(ListMembersResponse {
-            members: members.iter().map(member_response).collect(),
-        }))
-    }
-
     async fn validate_api_key(
         &self,
         request: Request<ValidateApiKeyRequest>,
@@ -392,9 +328,6 @@ fn organization_response(organization: &Organization) -> OrganizationResponse {
         contact_email: organization.contact_email.clone().unwrap_or_default(),
         contact_phone: organization.contact_phone.clone().unwrap_or_default(),
         website: organization.website.clone().unwrap_or_default(),
-        join_mechanism: "invite".into(),
-        requires_approval: false,
-        is_discoverable: false,
         created_at: utc_timestamp::format_with_offset(organization.created_at),
         updated_at: utc_timestamp::format_with_offset(organization.updated_at),
     }
@@ -434,16 +367,6 @@ fn parse_uuid(value: &str, field: &'static str) -> Result<Uuid, Status> {
     value
         .parse()
         .map_err(|_| Status::invalid_argument(format!("ORGANIZATION.INVALID_{field}")))
-}
-
-fn parse_organization_type(value: &str) -> Result<OrganizationType, Status> {
-    value
-        .parse()
-        .map_err(|_| Status::invalid_argument("ORGANIZATION.INVALID_ORG_TYPE"))
-}
-
-fn optional_text(value: String) -> Option<String> {
-    (!value.trim().is_empty()).then_some(value)
 }
 
 fn identity_lifecycle_status(error: crate::identity_lifecycle::IdentityLifecycleError) -> Status {
@@ -686,10 +609,6 @@ mod tests {
             parse_uuid("not-a-uuid", "organization_id")
                 .unwrap_err()
                 .code(),
-            tonic::Code::InvalidArgument
-        );
-        assert_eq!(
-            parse_organization_type("unknown").unwrap_err().code(),
             tonic::Code::InvalidArgument
         );
         assert_eq!(

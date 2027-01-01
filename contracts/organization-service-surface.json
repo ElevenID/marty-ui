@@ -47,17 +47,12 @@
   "grpc_service": "marty.ui.organization.v1.OrganizationService",
   "grpc_methods": [
     "GetOrganization",
-    "ListOrganizations",
     "GetMember",
     "ResolveExternalOidcPrincipal",
     "RecordExternalOidcOwnershipEvidence",
-    "ListMembers",
     "ValidateApiKey",
     "GetMemberPermissions",
     "HealthCheck"
-  ],
-  "legacy_python_grpc_gap": [
-    "ListOrganizations"
   ],
   "required_domain_events": [
     "organization.created",

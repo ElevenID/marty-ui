@@ -139,14 +139,16 @@ before reopening access. No old flag becomes a membership or permission.
 Technical creation accepts omitted fields or the fixed compatibility
 defaults only. HTTP responses retain `PRIVATE`, `invite`, `requires_approval=false`
 and `is_discoverable=false`. These describe the retired local directory,
-never the actual native admission policy. Private gRPC lists match the same
-defaults. Filters for open, code and domain admission return no rows.
+never the actual native admission policy.
 
-The Organization gRPC service has retired `CreateOrganization`,
-`UpdateOrganization`, `AddMember`, `UpdateMember` and `RemoveMember` and
-their HTTP annotations. Regenerate clients against the current proto.
-The separate Gateway HTTP API still supports restricted technical creation
-and Marty settings. Member lookup, permissions and sign-in identity review
+Use the native midPoint directory for discovery and membership administration.
+The Organization gRPC service has retired `ListOrganizations` and `ListMembers`
+alongside `CreateOrganization`, `UpdateOrganization`, `AddMember`, `UpdateMember`
+and `RemoveMember`. Their Envoy HTTP bindings are also retired. Regenerate
+clients against the current proto. The organization lookup reserves fields
+11–13 where the former admission settings appeared. The separate Gateway
+HTTP API retains its authorized reads, restricted technical creation and
+Marty settings. Member lookup, permissions and sign-in identity review
 remain available. Auth resolves an existing linked membership. It cannot
 assign admin access from an email supplied during login.
 

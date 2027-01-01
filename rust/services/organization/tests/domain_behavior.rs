@@ -211,13 +211,6 @@ fn frozen_surface_is_unique_and_complete() {
     assert!(unique_routes.contains("GET /v1/organizations/{org_id}/defaults"));
     assert!(unique_routes.contains("PATCH /v1/organizations/{org_id}/defaults"));
     assert!(!unique_routes.contains("POST /v1/organizations/{org_id}/members/{member_id}/approve"));
-    assert_eq!(
-        fixture["grpc_methods"]
-            .as_array()
-            .expect("gRPC methods must be an array")
-            .len(),
-        9
-    );
     let grpc_methods = fixture["grpc_methods"]
         .as_array()
         .expect("gRPC methods must be an array")
@@ -225,11 +218,4 @@ fn frozen_surface_is_unique_and_complete() {
         .map(|method| method.as_str().expect("method must be a string"))
         .collect::<Vec<_>>();
     assert_eq!(grpc_methods, marty_organization::ORGANIZATION_GRPC_METHODS);
-    assert_eq!(
-        fixture["legacy_python_grpc_gap"]
-            .as_array()
-            .expect("legacy gap must be an array")
-            .len(),
-        1
-    );
 }
