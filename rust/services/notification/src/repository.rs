@@ -11,7 +11,6 @@ use std::{collections::HashMap, sync::Arc};
 use thiserror::Error;
 use time::OffsetDateTime;
 use tokio::sync::{Mutex, RwLock};
-use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum RepositoryError {
@@ -72,28 +71,6 @@ pub trait NotificationRepository: Send + Sync {
     async fn enqueue_webhook_event(
         &self,
         event: WebhookOutboxEvent,
-    ) -> Result<bool, RepositoryError>;
-    async fn claim_due_webhook_events(
-        &self,
-        now: OffsetDateTime,
-        lease_expires_at: OffsetDateTime,
-        limit: usize,
-    ) -> Result<Vec<WebhookOutboxEvent>, RepositoryError>;
-    async fn mark_webhook_event_delivered(
-        &self,
-        id: &str,
-        lease_token: &str,
-        delivered_at: OffsetDateTime,
-        response_status_code: i32,
-    ) -> Result<bool, RepositoryError>;
-    async fn mark_webhook_event_failed(
-        &self,
-        id: &str,
-        lease_token: &str,
-        next_attempt_at: OffsetDateTime,
-        terminal: bool,
-        error_code: &str,
-        response_status_code: Option<i32>,
     ) -> Result<bool, RepositoryError>;
     async fn get_webhook_outbox_event(
         &self,
@@ -351,98 +328,6 @@ impl NotificationRepository for InMemoryNotificationRepository {
             return Ok(false);
         }
         outbox.insert(event.id.clone(), event);
-        Ok(true)
-    }
-
-    async fn claim_due_webhook_events(
-        &self,
-        now: OffsetDateTime,
-        lease_expires_at: OffsetDateTime,
-        limit: usize,
-    ) -> Result<Vec<WebhookOutboxEvent>, RepositoryError> {
-        let mut outbox = self.outbox.lock().await;
-        for event in outbox.values_mut() {
-            if matches!(event.status.as_str(), "pending" | "retry" | "delivering")
-                && event.expires_at <= now
-            {
-                event.status = "expired".into();
-                event.payload.clear();
-                event.lease_token = None;
-                event.lease_expires_at = None;
-                event.last_error_code = Some("retention_expired".into());
-            }
-        }
-        let mut due = outbox
-            .values_mut()
-            .filter(|event| {
-                event.expires_at > now
-                    && ((matches!(event.status.as_str(), "pending" | "retry")
-                        && event.next_attempt_at <= now)
-                        || (event.status == "delivering"
-                            && event.lease_expires_at.is_some_and(|value| value <= now)))
-            })
-            .collect::<Vec<_>>();
-        due.sort_by_key(|event| event.created_at);
-        let mut claimed = Vec::new();
-        for event in due.into_iter().take(limit.clamp(1, 100)) {
-            event.status = "delivering".into();
-            event.attempt_count += 1;
-            event.lease_token = Some(Uuid::new_v4().to_string());
-            event.lease_expires_at = Some(lease_expires_at);
-            claimed.push(event.clone());
-        }
-        Ok(claimed)
-    }
-
-    async fn mark_webhook_event_delivered(
-        &self,
-        id: &str,
-        lease_token: &str,
-        delivered_at: OffsetDateTime,
-        response_status_code: i32,
-    ) -> Result<bool, RepositoryError> {
-        let mut outbox = self.outbox.lock().await;
-        let Some(event) = outbox.get_mut(id) else {
-            return Ok(false);
-        };
-        if event.status != "delivering" || event.lease_token.as_deref() != Some(lease_token) {
-            return Ok(false);
-        }
-        event.status = "delivered".into();
-        event.payload.clear();
-        event.delivered_at = Some(delivered_at);
-        event.response_status_code = Some(response_status_code);
-        event.lease_token = None;
-        event.lease_expires_at = None;
-        event.last_error_code = None;
-        Ok(true)
-    }
-
-    async fn mark_webhook_event_failed(
-        &self,
-        id: &str,
-        lease_token: &str,
-        next_attempt_at: OffsetDateTime,
-        terminal: bool,
-        error_code: &str,
-        response_status_code: Option<i32>,
-    ) -> Result<bool, RepositoryError> {
-        let mut outbox = self.outbox.lock().await;
-        let Some(event) = outbox.get_mut(id) else {
-            return Ok(false);
-        };
-        if event.status != "delivering" || event.lease_token.as_deref() != Some(lease_token) {
-            return Ok(false);
-        }
-        event.status = if terminal { "dead_letter" } else { "retry" }.into();
-        event.next_attempt_at = next_attempt_at;
-        event.lease_token = None;
-        event.lease_expires_at = None;
-        event.last_error_code = Some(error_code.chars().take(128).collect());
-        event.response_status_code = response_status_code;
-        if terminal {
-            event.payload.clear();
-        }
         Ok(true)
     }
 

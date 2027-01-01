@@ -55,7 +55,7 @@ codegen-units = 1
 # exact candidate dependency graph.
 [patch.crates-io]
 apalis-core = { git = "https://github.com/ElevenID/apalis", rev = "38ffda5253dba1383300c0cf47a14e2e50413393" }
-apalis-postgres = { git = "https://github.com/ElevenID/apalis-postgres", rev = "ea5eab08bed1e1c9d794c52612fcb4530c345b19" }
+apalis-postgres = { git = "https://github.com/ElevenID/apalis-postgres", rev = "acd5cffc90f10ac01d91558c0edfbc9b75e39211" }
 bls12_381_plus = { git = "https://github.com/ElevenID/marty-core", rev = "6e15f768d8f1a2487a53111543b0bc157d31e281" }
 elliptic-curve = { git = "https://github.com/ElevenID/marty-core", rev = "6e15f768d8f1a2487a53111543b0bc157d31e281" }
 # Shared upstream arithmetic with verification-only module gates; see its patch notes.

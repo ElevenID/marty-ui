@@ -160,7 +160,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     outbox_lease_seconds().map_err(io_error)?;
     outbox_poll_milliseconds().map_err(io_error)?;
     outbox_batch_size().map_err(io_error)?;
-    let repository: Arc<dyn NotificationRepository> = Arc::new(PgNotificationRepository::new(pool));
+    let concrete = PgNotificationRepository::new(pool);
+    let repository: Arc<dyn NotificationRepository> = Arc::new(concrete.clone());
     for template in default_templates(time::OffsetDateTime::now_utc()) {
         if repository.get_template(&template.id).await?.is_none() {
             repository.save_template(template).await?
@@ -171,7 +172,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listener = tokio::net::TcpListener::bind(http_address).await?;
     let http = axum::serve(listener, router_with_service(service.clone()));
     info!(address=%http_address,"notification HTTP listening");
-    let worker = tokio::spawn(run_worker(repository.clone(), envelope));
+    let (stop, shutdown_worker) = tokio::sync::watch::channel(false);
+    let mut worker = tokio::spawn(run_worker(concrete, envelope, shutdown_worker));
     let grpc_enabled = env::var("NOTIF_GRPC_ENABLED")
         .unwrap_or_else(|_| "true".into())
         .eq_ignore_ascii_case("true");
@@ -201,15 +203,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 Box::pin(router.serve(grpc_address))
             };
         info!(address=%grpc_address,"notification gRPC listening");
-        tokio::select! {result=http=>{result?},result=grpc=>{result?},_ = shutdown()=>{info!("notification shutdown requested")}}
+        tokio::select! {result=http=>{result?},result=grpc=>{result?}, result=&mut worker=>{error!(?result,"notification worker exited");return Err("native webhook worker exited before service shutdown".into());},_ = shutdown()=>{info!("notification shutdown requested")}}
     } else {
-        tokio::select! {result=http=>{result?},_ = shutdown()=>{info!("notification shutdown requested")}}
+        tokio::select! {result=http=>{result?}, result=&mut worker=>{error!(?result,"notification worker exited");return Err("native webhook worker exited before service shutdown".into());},_ = shutdown()=>{info!("notification shutdown requested")}}
     }
-    worker.abort();
-    if let Err(join_error) = worker.await {
-        if !join_error.is_cancelled() {
-            error!(error=%join_error,"notification worker stopped unexpectedly")
+    let _ = stop.send(true);
+    match worker.await {
+        Ok(Ok(())) => {}
+        Ok(Err(worker_error)) => {
+            error!(error=%worker_error,"notification worker stopped unexpectedly")
         }
+        Err(join_error) => error!(error=%join_error,"notification worker stopped unexpectedly"),
     }
     Ok(())
 }

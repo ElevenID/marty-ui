@@ -1,14 +1,24 @@
 use crate::{
+    delivery::WebhookAttempt,
     domain::{
         DeliveryResult, Notification, NotificationPriority, NotificationStatus, NotificationTarget,
         NotificationTemplate, NotificationType, Subscription, WebhookDelivery, WebhookEndpoint,
     },
-    outbox::WebhookOutboxEvent,
+    outbox::{webhook_retry_delay, WebhookOutboxEvent, WEBHOOK_QUEUE},
     repository::{reject_private_record, NotificationRepository, RepositoryError},
+};
+use apalis_core::{
+    error::RetryAfterError,
+    task::{builder::TaskBuilder, status::Status, task_id::TaskId},
+};
+use apalis_postgres::{
+    queries::{self, ClaimedResult, ClaimedTask, ResultPayload},
+    DeliveryOptions, RunAtMillis,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use sqlx::{postgres::PgRow, PgPool, QueryBuilder, Row};
+use sqlx::{postgres::PgRow, Executor, PgPool, Postgres, QueryBuilder, Row};
+use std::time::Duration;
 use time::OffsetDateTime;
 
 #[derive(Debug, Clone)]
@@ -250,8 +260,6 @@ fn row_outbox(row: PgRow) -> Result<WebhookOutboxEvent, RepositoryError> {
         expires_at: row.try_get("expires_at").map_err(database)?,
         status: row.try_get("status").map_err(database)?,
         attempt_count: row.try_get("attempt_count").map_err(database)?,
-        lease_token: row.try_get("lease_token").map_err(database)?,
-        lease_expires_at: row.try_get("lease_expires_at").map_err(database)?,
         delivered_at: row.try_get("delivered_at").map_err(database)?,
         last_error_code: row.try_get("last_error_code").map_err(database)?,
         response_status_code: row.try_get("response_status_code").map_err(database)?,
@@ -394,11 +402,15 @@ impl NotificationRepository for PgNotificationRepository {
         completed: OffsetDateTime,
         failure_threshold: i32,
     ) -> Result<bool, RepositoryError> {
-        // UPDATE, never UPSERT: an in-flight completion cannot recreate an endpoint
-        // or overwrite a concurrent disable, secret rotation, URL or event change.
-        Ok(sqlx::query("UPDATE notification_service.webhook_endpoints SET failure_count=CASE WHEN $3 THEN 0 ELSE failure_count+1 END,last_triggered_at=CASE WHEN $3 THEN $4 ELSE last_triggered_at END,last_failure_at=CASE WHEN $3 THEN last_failure_at ELSE $4 END,circuit_breaker_open_until=CASE WHEN $3 THEN NULL WHEN failure_count+1 >= $5 THEN $4 + INTERVAL '1 hour' ELSE circuit_breaker_open_until END,updated_at=GREATEST(updated_at,$4) WHERE id=$1 AND organization_id=$2")
-            .bind(id).bind(organization_id).bind(success).bind(completed).bind(failure_threshold)
-            .execute(&self.pool).await.map_err(database)?.rows_affected() == 1)
+        record_attempt_on(
+            &self.pool,
+            id,
+            organization_id,
+            success,
+            completed,
+            failure_threshold,
+        )
+        .await
     }
 
     async fn get_webhook(&self, id: &str) -> Result<Option<WebhookEndpoint>, RepositoryError> {
@@ -429,8 +441,7 @@ impl NotificationRepository for PgNotificationRepository {
         )
     }
     async fn save_webhook_delivery(&self, item: WebhookDelivery) -> Result<(), RepositoryError> {
-        sqlx::query("INSERT INTO notification_service.webhook_deliveries (id,organization_id,webhook_id,subscription_id,event_id,event_type,correlation_id,success,response_status_code,error_message,retry_count,response_time_ms,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT(id) DO UPDATE SET correlation_id=EXCLUDED.correlation_id,success=EXCLUDED.success,response_status_code=EXCLUDED.response_status_code,error_message=EXCLUDED.error_message,retry_count=EXCLUDED.retry_count,response_time_ms=EXCLUDED.response_time_ms") .bind(item.id).bind(item.organization_id).bind(item.webhook_id).bind(item.subscription_id).bind(item.event_id).bind(item.event_type).bind(item.correlation_id).bind(item.success).bind(item.response_status_code).bind(item.error_message).bind(item.retry_count).bind(item.response_time_ms).bind(item.created_at).execute(&self.pool).await.map_err(database)?;
-        Ok(())
+        save_delivery_on(&self.pool, item).await
     }
     async fn list_webhook_deliveries(
         &self,
@@ -443,41 +454,41 @@ impl NotificationRepository for PgNotificationRepository {
         item: WebhookOutboxEvent,
     ) -> Result<bool, RepositoryError> {
         reject_private_record(&item)?;
-        let result=sqlx::query("INSERT INTO notification_service.webhook_outbox (id,organization_id,webhook_id,subscription_id,event_id,event_type,payload,max_attempts,initial_backoff_seconds,max_backoff_seconds,status,attempt_count,next_attempt_at,lease_token,lease_expires_at,delivered_at,last_error_code,response_status_code,created_at,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT(event_id,subscription_id,webhook_id) DO NOTHING") .bind(item.id).bind(item.organization_id).bind(item.webhook_id).bind(item.subscription_id).bind(item.event_id).bind(item.event_type).bind(Value::Object(item.payload)).bind(item.max_attempts).bind(item.initial_backoff_seconds).bind(item.max_backoff_seconds).bind(item.status).bind(item.attempt_count).bind(item.next_attempt_at).bind(item.lease_token).bind(item.lease_expires_at).bind(item.delivered_at).bind(item.last_error_code).bind(item.response_status_code).bind(item.created_at).bind(item.expires_at).execute(&self.pool).await.map_err(database)?;
-        Ok(result.rows_affected() == 1)
-    }
-    async fn claim_due_webhook_events(
-        &self,
-        now: OffsetDateTime,
-        lease_expires_at: OffsetDateTime,
-        limit: usize,
-    ) -> Result<Vec<WebhookOutboxEvent>, RepositoryError> {
+        let job_id = TaskId::from_ulid(uuid::Uuid::new_v4().as_u128().into());
         let mut tx = self.pool.begin().await.map_err(database)?;
-        sqlx::query("UPDATE notification_service.webhook_outbox SET status='expired',payload='{}'::json,lease_token=NULL,lease_expires_at=NULL,last_error_code='retention_expired' WHERE expires_at <= $1 AND status IN ('pending','retry','delivering')").bind(now).execute(&mut *tx).await.map_err(database)?;
-        let rows=sqlx::query("UPDATE notification_service.webhook_outbox AS target SET status='delivering',attempt_count=target.attempt_count+1,lease_token=gen_random_uuid()::text,lease_expires_at=$2 FROM (SELECT id FROM notification_service.webhook_outbox WHERE expires_at>$1 AND ((status IN ('pending','retry') AND next_attempt_at<=$1) OR (status='delivering' AND lease_expires_at<=$1)) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT $3) due WHERE target.id=due.id RETURNING target.*").bind(now).bind(lease_expires_at).bind(i64::try_from(limit.clamp(1,100)).unwrap_or(100)).fetch_all(&mut *tx).await.map_err(database)?;
+        let inserted = sqlx::query(
+            "INSERT INTO notification_service.webhook_outbox
+             (id,organization_id,webhook_id,subscription_id,event_id,event_type,payload,max_attempts,
+              initial_backoff_seconds,max_backoff_seconds,status,attempt_count,next_attempt_at,
+              delivered_at,last_error_code,response_status_code,created_at,expires_at,native_job_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+             ON CONFLICT(event_id,subscription_id,webhook_id) DO NOTHING")
+            .bind(item.id).bind(item.organization_id).bind(item.webhook_id).bind(item.subscription_id)
+            .bind(item.event_id).bind(item.event_type).bind(Value::Object(item.payload))
+            .bind(item.max_attempts).bind(item.initial_backoff_seconds).bind(item.max_backoff_seconds)
+            .bind(item.status).bind(item.attempt_count).bind(item.next_attempt_at).bind(item.delivered_at)
+            .bind(item.last_error_code).bind(item.response_status_code).bind(item.created_at)
+            .bind(item.expires_at).bind(job_id.to_string()).execute(&mut *tx).await.map_err(database)?
+            .rows_affected() == 1;
+        if inserted {
+            let millis = |value: OffsetDateTime| {
+                u64::try_from(value.unix_timestamp_nanos() / 1_000_000).map_err(invalid)
+            };
+            let task = TaskBuilder::new(b"null".to_vec())
+                .task_id(job_id)
+                .data(RunAtMillis(millis(item.next_attempt_at)?))
+                .data(DeliveryOptions {
+                    expires_at_ms: Some(millis(item.expires_at)?),
+                    ..Default::default()
+                })
+                .max_attempts(usize::try_from(item.max_attempts).map_err(invalid)?)
+                .build();
+            queries::push_tasks(&mut *tx, WEBHOOK_QUEUE, vec![task])
+                .await
+                .map_err(native_error)?;
+        }
         tx.commit().await.map_err(database)?;
-        rows.into_iter().map(row_outbox).collect()
-    }
-    async fn mark_webhook_event_delivered(
-        &self,
-        id: &str,
-        lease_token: &str,
-        delivered_at: OffsetDateTime,
-        response_status_code: i32,
-    ) -> Result<bool, RepositoryError> {
-        Ok(sqlx::query("UPDATE notification_service.webhook_outbox SET status='delivered',payload='{}'::json,delivered_at=$3,response_status_code=$4,lease_token=NULL,lease_expires_at=NULL,last_error_code=NULL WHERE id=$1 AND status='delivering' AND lease_token=$2").bind(id).bind(lease_token).bind(delivered_at).bind(response_status_code).execute(&self.pool).await.map_err(database)?.rows_affected()==1)
-    }
-    async fn mark_webhook_event_failed(
-        &self,
-        id: &str,
-        lease_token: &str,
-        next_attempt_at: OffsetDateTime,
-        terminal: bool,
-        error_code: &str,
-        response_status_code: Option<i32>,
-    ) -> Result<bool, RepositoryError> {
-        let status = if terminal { "dead_letter" } else { "retry" };
-        Ok(sqlx::query("UPDATE notification_service.webhook_outbox SET status=$3,payload=CASE WHEN $4 THEN '{}'::json ELSE payload END,next_attempt_at=$5,lease_token=NULL,lease_expires_at=NULL,last_error_code=left($6,128),response_status_code=$7 WHERE id=$1 AND status='delivering' AND lease_token=$2").bind(id).bind(lease_token).bind(status).bind(terminal).bind(next_attempt_at).bind(error_code).bind(response_status_code).execute(&self.pool).await.map_err(database)?.rows_affected()==1)
+        Ok(inserted)
     }
     async fn get_webhook_outbox_event(
         &self,
@@ -504,5 +515,383 @@ impl PriorityName for NotificationPriority {
             NotificationPriority::High => "HIGH",
             NotificationPriority::Critical => "CRITICAL",
         }
+    }
+}
+
+fn native_error(_: apalis_postgres::Error) -> RepositoryError {
+    RepositoryError::Unavailable("native webhook queue unavailable".into())
+}
+async fn record_attempt_on<'e, E: Executor<'e, Database = Postgres>>(
+    conn: E,
+    id: &str,
+    organization_id: &str,
+    success: bool,
+    completed: OffsetDateTime,
+    failure_threshold: i32,
+) -> Result<bool, RepositoryError> {
+    // UPDATE, never UPSERT: an in-flight completion cannot recreate an endpoint
+    // or overwrite a concurrent disable, secret rotation, URL or event change.
+    Ok(sqlx::query("UPDATE notification_service.webhook_endpoints SET failure_count=CASE WHEN $3 THEN 0 ELSE failure_count+1 END,last_triggered_at=CASE WHEN $3 THEN $4 ELSE last_triggered_at END,last_failure_at=CASE WHEN $3 THEN last_failure_at ELSE $4 END,circuit_breaker_open_until=CASE WHEN $3 THEN NULL WHEN failure_count+1 >= $5 THEN $4 + INTERVAL '1 hour' ELSE circuit_breaker_open_until END,updated_at=GREATEST(updated_at,$4) WHERE id=$1 AND organization_id=$2")
+            .bind(id).bind(organization_id).bind(success).bind(completed).bind(failure_threshold)
+            .execute(conn).await.map_err(database)?.rows_affected() == 1)
+}
+
+async fn save_delivery_on<'e, E: Executor<'e, Database = Postgres>>(
+    conn: E,
+    item: WebhookDelivery,
+) -> Result<(), RepositoryError> {
+    sqlx::query("INSERT INTO notification_service.webhook_deliveries (id,organization_id,webhook_id,subscription_id,event_id,event_type,correlation_id,success,response_status_code,error_message,retry_count,response_time_ms,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT(id) DO UPDATE SET correlation_id=EXCLUDED.correlation_id,success=EXCLUDED.success,response_status_code=EXCLUDED.response_status_code,error_message=EXCLUDED.error_message,retry_count=EXCLUDED.retry_count,response_time_ms=EXCLUDED.response_time_ms") .bind(item.id).bind(item.organization_id).bind(item.webhook_id).bind(item.subscription_id).bind(item.event_id).bind(item.event_type).bind(item.correlation_id).bind(item.success).bind(item.response_status_code).bind(item.error_message).bind(item.retry_count).bind(item.response_time_ms).bind(item.created_at).execute(conn).await.map_err(database)?;
+    Ok(())
+}
+
+pub(crate) struct Completion {
+    pub outcome: WebhookAttempt,
+    pub attempted: bool,
+    pub circuit_until: Option<OffsetDateTime>,
+    pub audit_allowed: bool,
+    pub failure_threshold: i32,
+}
+
+impl PgNotificationRepository {
+    pub(crate) async fn begin_delivery(
+        &self,
+        worker: &str,
+        claim: &ClaimedTask,
+    ) -> Result<Option<WebhookOutboxEvent>, RepositoryError> {
+        let mut tx = self.pool.begin().await.map_err(database)?;
+        let _ = sqlx::query("SELECT id FROM apalis.jobs WHERE id=$1 AND job_type=$2 FOR UPDATE")
+            .bind(claim.task_id.to_string())
+            .bind(WEBHOOK_QUEUE)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(database)?;
+        if !queries::claim_is_current(&mut *tx, WEBHOOK_QUEUE, worker, claim)
+            .await
+            .map_err(native_error)?
+        {
+            return Ok(None);
+        }
+        let event=sqlx::query("UPDATE notification_service.webhook_outbox SET status='delivering',attempt_count=attempt_count+1
+             WHERE native_job_id=$1 AND expires_at>clock_timestamp() AND status IN ('pending','retry','delivering') RETURNING *")
+            .bind(claim.task_id.to_string()).fetch_optional(&mut *tx).await.map_err(database)?.map(row_outbox).transpose()?;
+        tx.commit().await.map_err(database)?;
+        Ok(event)
+    }
+
+    pub(crate) async fn complete_delivery(
+        &self,
+        worker: &str,
+        claim: ClaimedTask,
+        attempt: usize,
+        event: Option<&WebhookOutboxEvent>,
+        completion: Completion,
+    ) -> Result<(), RepositoryError> {
+        let completed = OffsetDateTime::now_utc();
+        let outcome = completion.outcome;
+        let terminal = event.is_none_or(|event| {
+            !outcome.retryable
+                || (completion.circuit_until.is_none() && event.attempt_count >= event.max_attempts)
+        });
+        let status = if outcome.success {
+            Status::Done
+        } else if terminal {
+            Status::Killed
+        } else {
+            Status::Failed
+        };
+        let next = event
+            .map_or(completed, |event| completed + webhook_retry_delay(event))
+            .max(completion.circuit_until.unwrap_or(completed));
+        let delay = Duration::try_from(next - completed).map_err(invalid)?;
+        let code = outcome
+            .error_code
+            .as_deref()
+            .unwrap_or("WEBHOOK_DELIVERY_FAILED");
+        let mut tx = self.pool.begin().await.map_err(database)?;
+        let changed = if completion.circuit_until.is_some() && !terminal {
+            queries::defer_claim(
+                &mut *tx,
+                WEBHOOK_QUEUE,
+                worker,
+                &claim,
+                delay.max(Duration::from_millis(1)),
+            )
+            .await
+            .map_err(native_error)?
+        } else {
+            let result = if outcome.success {
+                Ok(Value::Null)
+            } else if status == Status::Failed {
+                Err(RetryAfterError::new(code.to_owned(), delay).to_string())
+            } else {
+                Err(code.to_owned())
+            };
+            queries::handle_results(
+                &mut *tx,
+                &[ClaimedResult {
+                    claim_token: claim.claim_token.clone(),
+                    result: ResultPayload {
+                        task_id: claim.task_id.clone(),
+                        attempt,
+                        status,
+                        result,
+                    },
+                }],
+                worker,
+            )
+            .await
+            .map_err(native_error)?
+                == 1
+        };
+        if !changed {
+            return Ok(());
+        }
+        if let Some(event) = event {
+            let projection = if outcome.success {
+                "delivered"
+            } else if terminal {
+                "dead_letter"
+            } else {
+                "retry"
+            };
+            let changed=sqlx::query("UPDATE notification_service.webhook_outbox
+                SET status=$2,payload=CASE WHEN $2 IN ('delivered','dead_letter') THEN '{}'::json ELSE payload END,
+                delivered_at=CASE WHEN $2='delivered' THEN $3 ELSE delivered_at END,
+                next_attempt_at=$4,last_error_code=$5,response_status_code=$6
+                WHERE native_job_id=$1 AND status='delivering'")
+                .bind(claim.task_id.to_string()).bind(projection).bind(completed).bind(next)
+                .bind(outcome.error_code.as_deref()).bind(outcome.response_status_code)
+                .execute(&mut *tx).await.map_err(database)?.rows_affected()==1;
+            if changed {
+                if completion.attempted {
+                    record_attempt_on(
+                        &mut *tx,
+                        &event.webhook_id,
+                        &event.organization_id,
+                        outcome.success,
+                        completed,
+                        completion.failure_threshold,
+                    )
+                    .await?;
+                }
+                if completion.audit_allowed {
+                    save_delivery_on(
+                        &mut *tx,
+                        WebhookDelivery {
+                            id: event.id.clone(),
+                            organization_id: event.organization_id.clone(),
+                            webhook_id: event.webhook_id.clone(),
+                            subscription_id: Some(event.subscription_id.clone()),
+                            event_id: event.event_id.clone(),
+                            event_type: event.event_type.clone(),
+                            correlation_id: event
+                                .payload
+                                .get("correlation_id")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                            success: outcome.success,
+                            response_status_code: outcome.response_status_code,
+                            error_message: outcome.error_code,
+                            retry_count: (event.attempt_count - 1).max(0),
+                            response_time_ms: Some(outcome.response_time_ms),
+                            created_at: event.created_at,
+                        },
+                    )
+                    .await?;
+                }
+            }
+        }
+        tx.commit().await.map_err(database)?;
+        Ok(())
+    }
+
+    pub async fn sweep_webhook_retention(&self) -> Result<(), RepositoryError> {
+        let mut tx = self.pool.begin().await.map_err(database)?;
+        queries::scrub_expired(&mut *tx, WEBHOOK_QUEUE, 100)
+            .await
+            .map_err(native_error)?;
+        sqlx::query(
+            "UPDATE notification_service.webhook_outbox c SET status='expired',payload='{}'::json,
+           last_error_code='retention_expired' WHERE expires_at<=clock_timestamp()
+           AND status IN ('pending','retry','delivering')",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
+        sqlx::query("UPDATE notification_service.webhook_outbox c SET status='dead_letter',payload='{}'::json,
+           last_error_code='attempts_exhausted' FROM apalis.jobs j
+           WHERE c.native_job_id=j.id AND j.job_type=$1 AND j.status='Failed' AND j.attempts>=j.max_attempts
+           AND c.status IN ('pending','retry','delivering')")
+           .bind(WEBHOOK_QUEUE).execute(&mut *tx).await.map_err(database)?;
+        // The domain audit remains authoritative after native history is removed.
+        // Retain native terminal metadata for the maximum supported outbox TTL.
+        let cutoff = OffsetDateTime::now_utc() - time::Duration::days(7);
+        let cutoff_ms =
+            i64::try_from(cutoff.unix_timestamp_nanos() / 1_000_000).map_err(invalid)?;
+        queries::cleanup_terminal(&mut *tx, WEBHOOK_QUEUE, cutoff_ms)
+            .await
+            .map_err(native_error)?;
+        tx.commit().await.map_err(database)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod native_webhook_tests {
+    use super::*;
+    use crate::outbox::new_webhook_outbox_event;
+    use apalis_core::{backend::persistence::ClaimToken, worker::context::WorkerContext};
+    use apalis_postgres::{Config, PostgresStorage};
+
+    #[tokio::test]
+    async fn native_notification_deferral_and_fencing_when_configured() {
+        let Ok(url) = std::env::var("NOTIFICATION_NATIVE_TEST_URL") else {
+            return;
+        };
+        let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+        assert!(matches!(options.get_host(), "127.0.0.1" | "localhost"));
+        assert_eq!(options.get_database(), Some("notification_native_test"));
+        let pool = PgPool::connect_with(options).await.unwrap();
+        PostgresStorage::<()>::setup(&pool).await.unwrap();
+        for migration in [
+            include_str!("../migrations/0001_notification_schema.sql"),
+            include_str!("../migrations/0002_webhook_delivery_correlation.sql"),
+            include_str!("../migrations/0003_webhook_aws_envelope.sql"),
+            include_str!("../migrations/0004_native_webhook_queue.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+        }
+        let repo = PgNotificationRepository::new(pool.clone());
+        let now = OffsetDateTime::now_utc();
+        let event = new_webhook_outbox_event(
+            "org".into(),
+            "endpoint".into(),
+            "subscription".into(),
+            "event".into(),
+            "event.type".into(),
+            serde_json::Map::from_iter([("id".into(), json!("event"))]),
+            1,
+            1,
+            30,
+            now - time::Duration::seconds(1),
+            60,
+        );
+        assert!(repo.enqueue_webhook_event(event.clone()).await.unwrap());
+        assert!(!repo.enqueue_webhook_event(event.clone()).await.unwrap());
+        let name = "notification-native-test";
+        sqlx::query(
+            "INSERT INTO apalis.workers (id,worker_type,storage_name) VALUES ($1,$1,'postgres')",
+        )
+        .bind(name)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let config = Config::default().queue(WEBHOOK_QUEUE).batch_size(1);
+        let worker = WorkerContext::new(name);
+        let claim = || async {
+            let mut tx = pool.begin().await.unwrap();
+            let tasks = queries::fetch_next(&mut *tx, &config, &worker)
+                .await
+                .unwrap();
+            let task = &tasks[0];
+            let claim = ClaimedTask {
+                task_id: task.task_id().unwrap().clone(),
+                claim_token: task.ctx().data().get::<ClaimToken>().unwrap().clone(),
+            };
+            tx.commit().await.unwrap();
+            claim
+        };
+        let first = claim().await;
+        let current = repo.begin_delivery(name, &first).await.unwrap().unwrap();
+        assert_eq!(current.attempt_count, 1);
+        let defer = Completion {
+            outcome: WebhookAttempt {
+                success: false,
+                retryable: true,
+                error_code: Some("WEBHOOK_CIRCUIT_OPEN".into()),
+                response_status_code: None,
+                response_time_ms: 0,
+            },
+            attempted: false,
+            circuit_until: Some(now + time::Duration::seconds(30)),
+            audit_allowed: false,
+            failure_threshold: 5,
+        };
+        repo.complete_delivery(name, first.clone(), 1, Some(&current), defer)
+            .await
+            .unwrap();
+        let deferred:(String,i32,String,i32,Vec<u8>)=sqlx::query_as("SELECT c.status,c.attempt_count,j.status,j.attempts,j.job
+            FROM notification_service.webhook_outbox c JOIN apalis.jobs j ON j.id=c.native_job_id WHERE c.id=$1")
+            .bind(&event.id).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            deferred,
+            ("retry".into(), 1, "Pending".into(), 0, b"null".to_vec())
+        );
+        sqlx::query(
+            "UPDATE apalis.jobs SET run_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+        )
+        .bind(first.task_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let second = claim().await;
+        assert_ne!(first.claim_token, second.claim_token);
+        let current = repo.begin_delivery(name, &second).await.unwrap().unwrap();
+        assert_eq!(current.attempt_count, 2);
+        let success = || Completion {
+            outcome: WebhookAttempt {
+                success: true,
+                retryable: false,
+                error_code: None,
+                response_status_code: Some(200),
+                response_time_ms: 1,
+            },
+            attempted: false,
+            circuit_until: None,
+            audit_allowed: false,
+            failure_threshold: 5,
+        };
+        repo.complete_delivery(name, first, 1, Some(&current), success())
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.get_webhook_outbox_event(&event.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "delivering"
+        );
+        // A rejected domain projection must roll the native ACK back, too.
+        sqlx::query("ALTER TABLE notification_service.webhook_outbox ADD CONSTRAINT fixture_reject_delivery CHECK(status<>'delivered')")
+            .execute(&pool).await.unwrap();
+        assert!(repo
+            .complete_delivery(name, second.clone(), 1, Some(&current), success())
+            .await
+            .is_err());
+        assert!(
+            queries::claim_is_current(&pool, WEBHOOK_QUEUE, name, &second)
+                .await
+                .unwrap()
+        );
+        sqlx::query("ALTER TABLE notification_service.webhook_outbox DROP CONSTRAINT fixture_reject_delivery")
+            .execute(&pool).await.unwrap();
+        repo.complete_delivery(name, second.clone(), 1, Some(&current), success())
+            .await
+            .unwrap();
+        let completed = repo
+            .get_webhook_outbox_event(&event.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(completed.status, "delivered");
+        assert!(completed.payload.is_empty());
+        let status: (String, i32) =
+            sqlx::query_as("SELECT status,attempts FROM apalis.jobs WHERE id=$1")
+                .bind(second.task_id.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, ("Done".into(), 1));
     }
 }

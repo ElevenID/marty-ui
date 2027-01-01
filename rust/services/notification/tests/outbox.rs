@@ -121,7 +121,7 @@ fn only_exact_service_generated_webhook_test_events_bypass_subscription_lookup()
 }
 
 #[tokio::test]
-async fn enqueue_is_idempotent_and_claims_are_exclusive() {
+async fn memory_enqueue_is_idempotent() {
     let repository = InMemoryNotificationRepository::default();
     let now = OffsetDateTime::now_utc();
     let item = event(now, "event-a");
@@ -130,100 +130,6 @@ async fn enqueue_is_idempotent_and_claims_are_exclusive() {
         .await
         .unwrap());
     assert!(!repository.enqueue_webhook_event(item).await.unwrap());
-    let (left, right) = tokio::join!(
-        repository.claim_due_webhook_events(now, now + Duration::seconds(30), 25),
-        repository.claim_due_webhook_events(now, now + Duration::seconds(30), 25)
-    );
-    assert_eq!(left.unwrap().len() + right.unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn stale_lease_cannot_overwrite_newer_delivery() {
-    let repository = InMemoryNotificationRepository::default();
-    let now = OffsetDateTime::now_utc();
-    repository
-        .enqueue_webhook_event(event(now, "event-a"))
-        .await
-        .unwrap();
-    let first = repository
-        .claim_due_webhook_events(now, now + Duration::seconds(5), 1)
-        .await
-        .unwrap()
-        .remove(0);
-    let first_lease = first.lease_token.unwrap();
-    let second = repository
-        .claim_due_webhook_events(now + Duration::seconds(6), now + Duration::seconds(36), 1)
-        .await
-        .unwrap()
-        .remove(0);
-    let second_lease = second.lease_token.unwrap();
-    assert!(!repository
-        .mark_webhook_event_delivered(&first.id, &first_lease, OffsetDateTime::now_utc(), 200)
-        .await
-        .unwrap());
-    assert!(repository
-        .mark_webhook_event_delivered(&second.id, &second_lease, OffsetDateTime::now_utc(), 200)
-        .await
-        .unwrap());
-    let stored = repository
-        .get_webhook_outbox_event(&second.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.status, "delivered");
-    assert!(stored.payload.is_empty());
-}
-
-#[tokio::test]
-async fn expired_and_terminal_payloads_are_scrubbed() {
-    let repository = InMemoryNotificationRepository::default();
-    let now = OffsetDateTime::now_utc();
-    let mut expired = event(now - Duration::seconds(120), "expired");
-    expired.expires_at = now - Duration::seconds(1);
-    repository
-        .enqueue_webhook_event(expired.clone())
-        .await
-        .unwrap();
-    assert!(repository
-        .claim_due_webhook_events(now, now + Duration::seconds(30), 1)
-        .await
-        .unwrap()
-        .is_empty());
-    let expired = repository
-        .get_webhook_outbox_event(&expired.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(expired.status, "expired");
-    assert!(expired.payload.is_empty());
-    let active = event(now, "active");
-    repository
-        .enqueue_webhook_event(active.clone())
-        .await
-        .unwrap();
-    let claimed = repository
-        .claim_due_webhook_events(now, now + Duration::seconds(30), 1)
-        .await
-        .unwrap()
-        .remove(0);
-    assert!(repository
-        .mark_webhook_event_failed(
-            &claimed.id,
-            claimed.lease_token.as_deref().unwrap(),
-            now,
-            true,
-            "permanent",
-            None
-        )
-        .await
-        .unwrap());
-    assert!(repository
-        .get_webhook_outbox_event(&active.id)
-        .await
-        .unwrap()
-        .unwrap()
-        .payload
-        .is_empty());
 }
 
 #[test]
