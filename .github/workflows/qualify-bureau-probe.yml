@@ -1,0 +1,69 @@
+name: Qualify Apalis bureau frozen probe
+on:
+  push:
+    branches: [qualify/apalis-bureau-probe-343c0f1]
+permissions:
+  contents: read
+jobs:
+  test-rust-feature-probe:
+    name: Rust Feature Regression Probe
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    env:
+      PRIVATE_FORKS_ENABLED: ${{ vars.PRIVATE_FORKS_ENABLED }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Authorize private fork access
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 ".github/scripts/private-forks.py" check
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.95.0
+          components: clippy
+      - name: Seed exact Application public PKI Git objects
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/ci/ci_seed_public_pki.py --lock .github/feature-regression/rust-probe/Cargo.lock
+      - name: Fetch locked private fork dependencies
+        if: vars.PRIVATE_FORKS_ENABLED == 'true'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          PRIVATE_FORKS_READ_TOKEN: ${{ secrets.PRIVATE_FORKS_READ_TOKEN }}
+        run: python3 ".github/scripts/private-forks.py" fetch --manifest-path ".github/feature-regression/rust-probe/Cargo.toml" --target host-tuple
+      - name: Verify frozen Rust feature-regression probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest=.github/feature-regression/rust-probe/Cargo.toml
+          target="$RUNNER_TEMP/feature-regression-rust-probe-target"
+          first_output="$RUNNER_TEMP/feature-regression-rust-probe-first.json"
+          second_output="$RUNNER_TEMP/feature-regression-rust-probe-second.json"
+          if [[ "$PRIVATE_FORKS_ENABLED" == true ]]; then
+            cargo fetch --locked --offline --manifest-path "$manifest" --target host-tuple
+          else
+            cargo fetch --locked --manifest-path "$manifest" --target host-tuple
+          fi
+          clippy_driver="$(rustup which --toolchain 1.95.0 clippy-driver)"
+          test -x "$clippy_driver"
+          # Link the same binary that Clippy checks to avoid building its dependencies twice.
+          CARGO_TARGET_DIR="$target" RUSTC_WORKSPACE_WRAPPER="$clippy_driver" \
+            cargo rustc --frozen --offline --manifest-path "$manifest" \
+            --bin elevenid-feature-regression-probe -- -D warnings
+          executable="$target/debug/elevenid-feature-regression-probe"
+          "$executable" > "$first_output"
+          "$executable" > "$second_output"
+          cmp --silent "$first_output" "$second_output" || { echo "::error::Frozen feature regression probe outputs differ"; exit 1; }
+          python3 tests/test_feature_regression_rust_probe.py "$first_output"
+          target_bytes=$(du -sb "$target" | cut -f1)
+          target_budget_bytes=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["package"]["metadata"]["elevenid-feature-regression"]["target-budget-bytes"])' "$manifest")
+          echo "Frozen probe target: $target_bytes bytes (budget $target_budget_bytes)"
+          test "$target_bytes" -le "$target_budget_bytes" || { echo "::error::Frozen probe exceeds target storage budget"; exit 1; }
+
