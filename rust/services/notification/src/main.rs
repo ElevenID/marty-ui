@@ -173,7 +173,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let http = axum::serve(listener, router_with_service(service.clone()));
     info!(address=%http_address,"notification HTTP listening");
     let (stop, shutdown_worker) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(run_worker(concrete, envelope, shutdown_worker));
+    let mut worker = tokio::spawn(run_worker(concrete, envelope, shutdown_worker));
     let grpc_enabled = env::var("NOTIF_GRPC_ENABLED")
         .unwrap_or_else(|_| "true".into())
         .eq_ignore_ascii_case("true");
@@ -203,9 +203,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 Box::pin(router.serve(grpc_address))
             };
         info!(address=%grpc_address,"notification gRPC listening");
-        tokio::select! {result=http=>{result?},result=grpc=>{result?},_ = shutdown()=>{info!("notification shutdown requested")}}
+        tokio::select! {result=http=>{result?},result=grpc=>{result?}, result=&mut worker=>{error!(?result,"notification worker exited");return Err("native webhook worker exited before service shutdown".into());},_ = shutdown()=>{info!("notification shutdown requested")}}
     } else {
-        tokio::select! {result=http=>{result?},_ = shutdown()=>{info!("notification shutdown requested")}}
+        tokio::select! {result=http=>{result?}, result=&mut worker=>{error!(?result,"notification worker exited");return Err("native webhook worker exited before service shutdown".into());},_ = shutdown()=>{info!("notification shutdown requested")}}
     }
     let _ = stop.send(true);
     match worker.await {
