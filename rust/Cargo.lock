@@ -269,7 +269,7 @@ dependencies = [
 [[package]]
 name = "apalis-postgres"
 version = "1.3.0"
-source = "git+https://github.com/ElevenID/apalis-postgres?rev=ea5eab08bed1e1c9d794c52612fcb4530c345b19#ea5eab08bed1e1c9d794c52612fcb4530c345b19"
+source = "git+https://github.com/ElevenID/apalis-postgres?rev=acd5cffc90f10ac01d91558c0edfbc9b75e39211#acd5cffc90f10ac01d91558c0edfbc9b75e39211"
 dependencies = [
  "apalis-codec",
  "apalis-core",
@@ -4894,6 +4894,8 @@ dependencies = [
 name = "marty-notification"
 version = "0.1.0"
 dependencies = [
+ "apalis-core",
+ "apalis-postgres",
  "async-trait",
  "axum",
  "base64 0.22.1",
