@@ -64,7 +64,7 @@ def main():
   if '--write-catalog' in options:extended_observation_path.write_text(json.dumps(extended_observation,indent=2)+'\n')
   assert extended_observation==json.loads(extended_observation_path.read_text()),'registered association FK extensions differ from protected observation catalog'
   sql("CREATE TABLE issuance_service.rust_schema_migrations(version text PRIMARY KEY);INSERT INTO issuance_service.rust_schema_migrations VALUES('0017_external_associations');GRANT SELECT ON issuance_service.rust_schema_migrations TO association_runtime;")
-  catalog_query=(ROOT/'rust/services/issuance/schema/external_association_catalog_query.sql').read_text()
+  catalog_query=scoped_catalog_query('external_association')
   catalog_path=ROOT/'rust/services/issuance/schema/external_association_catalog.json'
   actual_catalog=json.loads(sql(catalog_query))
   if '--write-catalog' in options:catalog_path.write_text(json.dumps(actual_catalog,indent=2)+'\n')
