@@ -10,9 +10,23 @@ relations AS (
   'rls',relrowsecurity,'force_rls',relforcerowsecurity,
   'public_privileges',EXISTS(SELECT 1 FROM aclexplode(coalesce(relacl,acldefault('r',relowner))) acl WHERE acl.grantee=0))
   ORDER BY relname COLLATE "C") AS value FROM relations
+), column_constraints AS (
+ -- PG18 records NOT NULL twice. Match only the exact local constraints created by
+ -- the owner migrations. Leave all other rows visible to the catalog comparison.
+ SELECT c.oid,c.conrelid,a.attnum
+ FROM relations r JOIN pg_constraint c ON c.conrelid=r.oid
+ JOIN pg_attribute a ON a.attrelid=r.oid AND c.conkey=ARRAY[a.attnum]
+ WHERE current_setting('server_version_num')::int >= 180000 AND c.contype='n'
+ AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull
+ AND c.conname::text=r.relname::text || '_' || a.attname::text || '_not_null'
+ AND c.convalidated AND (to_jsonb(c)->>'conenforced')::boolean
+ AND c.conislocal AND c.coninhcount=0 AND NOT c.connoinherit
+ AND NOT c.condeferrable AND NOT c.condeferred
 ), columns AS (
  SELECT jsonb_agg(jsonb_build_object('table',r.relname,'name',a.attname,'type',format_type(a.atttypid,a.atttypmod),
-  'not_null',a.attnotnull,'default',pg_get_expr(d.adbin,d.adrelid),'identity',a.attidentity,'generated',a.attgenerated,
+  'not_null',CASE WHEN current_setting('server_version_num')::int < 180000 OR NOT a.attnotnull
+    OR EXISTS (SELECT 1 FROM column_constraints n WHERE n.conrelid=r.oid AND n.attnum=a.attnum)
+    THEN a.attnotnull END,'default',pg_get_expr(d.adbin,d.adrelid),'identity',a.attidentity,'generated',a.attgenerated,
   'public_privileges',EXISTS(SELECT 1 FROM aclexplode(a.attacl) acl WHERE acl.grantee=0))
   ORDER BY r.relname COLLATE "C",a.attnum) AS value
  FROM relations r JOIN pg_attribute a ON a.attrelid=r.oid
@@ -23,6 +37,7 @@ relations AS (
   'validated',c.convalidated,'deferrable',c.condeferrable,'deferred',c.condeferred,'definition',pg_get_constraintdef(c.oid))
   ORDER BY r.relname COLLATE "C",c.conname COLLATE "C") AS value
  FROM relations r JOIN pg_constraint c ON c.conrelid=r.oid
+ WHERE NOT EXISTS (SELECT 1 FROM column_constraints n WHERE n.oid=c.oid)
 ), indexes AS (
  SELECT jsonb_agg(jsonb_build_object('table',r.relname,'name',c.relname,'unique',x.indisunique,
   'valid',x.indisvalid,'ready',x.indisready,'primary',x.indisprimary,'definition',pg_get_indexdef(c.oid))
