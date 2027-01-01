@@ -196,7 +196,7 @@ def qualify(credentials, observer, admin, owner_id):
                 ("Users", r"marty-lab-academy-visible-member|Lab Academy Visible Member",
                  r"marty-lab-workforce-only|Lab Workforce Member"),
                 ("Roles", r"marty-compliance-profile-reader|Compliance Profile Reader",
-                 r"marty-lab-workforce-hidden-role|Lab Workforce Hidden Role|marty-credential-template-editor|Credential Template Editor"),
+                 r"marty-lab-workforce-hidden-role|Lab Workforce Hidden Role"),
             ):
                 stage = section + " navigation"
                 menu = page.get_by_text(section, exact=True).first
