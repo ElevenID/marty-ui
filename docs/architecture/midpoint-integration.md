@@ -505,7 +505,11 @@ memberships load. An unchanged account can keep its selection.
 The console uses the active membership and access flags from the Gateway. It never promotes provider groups, remembered organizations
 or role names into tenant permissions. An applicant-mode session selects
 an organization before resuming the requested page, even when a previous
-selection is stored.
+selection is stored. Duplicate tenant IDs are ineligible even if one
+row reports an active owner. When neither saved selection remains valid,
+organization mode can open the only eligible tenant. With several remaining
+memberships the user must choose one. A failed membership refresh clears
+the live selection and grants until another successful read.
 
 The scoped permissions endpoint requires `organization:view`. Do not
 add that grant to a reader. For a narrower membership, the console reads
