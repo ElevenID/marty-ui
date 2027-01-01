@@ -3,10 +3,10 @@ use std::sync::Arc;
 use marty_organization::postgres::PostgresOrganizationStore;
 use marty_organization::{
     ApiKeyScopeType, AuditQueryInput, CedarPolicyDocument, CreateApiKeyCommand,
-    CreateOrganizationCommand, CreatePolicySetCommand, CreateRoleCommand, DeleteRoleCommand,
-    OrganizationApplication, OrganizationApplicationError, OrganizationCache, OrganizationType,
-    PolicySetStatus, PolicySetType, RemoveMemberCommand, RevokeApiKeyCommand,
-    UpdateConsolePreferencePatch, UpdatePolicySetCommand, UpdatePolicySetPatch, ViewMode,
+    CreateOrganizationCommand, CreatePolicySetCommand, OrganizationApplication,
+    OrganizationApplicationError, OrganizationCache, OrganizationType, PolicySetStatus,
+    PolicySetType, RevokeApiKeyCommand, UpdateConsolePreferencePatch, UpdatePolicySetCommand,
+    UpdatePolicySetPatch, ViewMode,
 };
 use mmf_data::MemoryCache;
 use mmf_security::{CedarConfig, CedarPolicyValidator};
@@ -141,133 +141,97 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         2
     );
 
-    let roles = application
-        .store()
-        .roles_by_organization(organization_id)
-        .await
-        .expect("role lookup must pass");
-    let applicant_role = roles
-        .iter()
-        .find(|role| role.name == "applicant")
-        .expect("applicant role")
-        .clone();
-    let reviewer_role = roles
-        .iter()
-        .find(|role| role.name == "reviewer")
-        .expect("reviewer role")
-        .clone();
-
-    let owner_error = application
-        .remove_member(RemoveMemberCommand {
-            organization_id,
-            member_id: owner.id,
-            removed_by: owner.user_id.clone(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect_err("primary owner must remain active");
-    assert!(matches!(
-        owner_error,
-        OrganizationApplicationError::OwnerCannotBeRemoved
-    ));
-
-    let created_key = application
-        .create_api_key(CreateApiKeyCommand {
-            organization_id,
-            name: "application-contract-key".into(),
-            created_by: "application-owner".into(),
-            scopes: Some(vec!["credentials:read".into()]),
-            description: None,
-            is_test: true,
-            scope_type: ApiKeyScopeType::Organization,
-            deployment_profile_id: None,
-            rate_limit: Some(120),
+    // A restricted operator is a service principal, never a directory member.
+    use marty_organization::organization_proto::{
+        organization_service_server::OrganizationService, GetMemberRequest,
+    };
+    let permissions = [
+        "flow-definition:view",
+        "flow-definition:create",
+        "flow-definition:edit",
+        "flow-definition:activate",
+        "flow-instance:view",
+        "flow-instance:start",
+        "flow-instance:advance",
+    ];
+    let command = CreateApiKeyCommand {
+        organization_id,
+        name: "application-contract-key".into(),
+        created_by: owner.user_id.clone(),
+        scopes: Some(vec![
+            "flows:write".into(),
+            "templates:write".into(),
+            "applications:write".into(),
+        ]),
+        description: None,
+        is_test: true,
+        scope_type: ApiKeyScopeType::Organization,
+        deployment_profile_id: None,
+        rate_limit: Some(120),
+        expires_at: Some(now + time::Duration::minutes(5)),
+        now,
+    };
+    for denied in [
+        &[][..],
+        &["organization:view"],
+        &["flow-definition:unknown"],
+        &["flow-definition:view", "flow-definition:view"],
+    ] {
+        assert!(matches!(
+            application
+                .create_limited_test_key(command.clone(), denied)
+                .await,
+            Err(OrganizationApplicationError::InvalidApiKeyBinding(_))
+        ));
+    }
+    for denied in [
+        CreateApiKeyCommand {
+            is_test: false,
+            ..command.clone()
+        },
+        CreateApiKeyCommand {
             expires_at: None,
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("API-key creation must commit");
-    let used_at = OffsetDateTime::now_utc();
-    let permission = application
-        .list_permissions()
-        .await
-        .expect("permission catalog lookup must pass")
-        .into_iter()
-        .next()
-        .expect("permission catalog must not be empty");
-    let custom_role = application
-        .create_role(CreateRoleCommand {
-            organization_id,
-            name: "application-contract-custom".into(),
-            created_by: "application-owner".into(),
-            display_name: Some("Application Contract Custom".into()),
-            description: Some("native RBAC contract".into()),
-            permission_ids: vec![permission.id],
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("role creation must commit");
-    assert_eq!(custom_role.permissions, vec![permission]);
-    assert!(!custom_role.is_default_for_new_members);
-    let key_id = created_key.value.api_key.id;
-    assert!(application
-        .create_api_key_membership(organization_id, key_id, reviewer_role.id, used_at)
-        .await
-        .is_err());
-    let added = application
-        .create_api_key_membership(organization_id, key_id, custom_role.id, used_at)
-        .await
-        .expect("an active service key may receive its custom role");
-    assert_eq!(added.value.user_id, format!("api_key:{key_id}"));
-    assert_eq!(added.value.roles[0].id, custom_role.id);
-    assert!(matches!(
-        application
-            .delete_role(DeleteRoleCommand {
-                role_id: custom_role.id,
-                organization_id,
-                deleted_by: "application-owner".into(),
-                now: OffsetDateTime::now_utc(),
-            })
-            .await,
-        Err(OrganizationApplicationError::RoleConflict(_))
-    ));
-    assert_eq!(
-        application
-            .get_membership(&added.value.user_id, organization_id)
+            ..command.clone()
+        },
+    ] {
+        assert!(application
+            .create_limited_test_key(denied, &permissions)
             .await
-            .unwrap()
-            .unwrap()
-            .roles[0]
-            .id,
-        custom_role.id
-    );
-    let cross_tenant = application
-        .remove_member(RemoveMemberCommand {
-            organization_id: uuid::Uuid::new_v4(),
-            member_id: added.value.id,
-            removed_by: "application-owner".into(),
-            now: OffsetDateTime::now_utc(),
-        })
+            .is_err());
+    }
+    let created_key = application
+        .create_limited_test_key(command, &permissions)
         .await
-        .expect_err("cross-tenant member removal must fail closed");
-    assert!(matches!(
-        cross_tenant,
-        OrganizationApplicationError::MemberNotFound(id) if id == added.value.id
-    ));
-    application
-        .remove_member(RemoveMemberCommand {
-            organization_id,
-            member_id: added.value.id,
-            removed_by: "application-owner".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("member removal must commit");
+        .unwrap();
+    let key_id = created_key.value.api_key.id;
+    let principal = format!("api_key:{key_id}");
     assert!(application
-        .get_membership(&added.value.user_id, organization_id)
+        .get_membership(&principal, organization_id)
         .await
-        .expect("membership lookup must pass")
+        .unwrap()
         .is_none());
+    let token = uuid::Uuid::new_v4().to_string();
+    let grpc = marty_organization::OrganizationGrpcService::new(
+        Arc::new(application.clone()),
+        Some(token.clone()),
+        true,
+    )
+    .unwrap();
+    let lookup = |org: uuid::Uuid| {
+        let mut request = tonic::Request::new(GetMemberRequest {
+            organization_id: org.to_string(),
+            user_id: principal.clone(),
+        });
+        request
+            .metadata_mut()
+            .insert("x-service-token", token.parse().unwrap());
+        grpc.get_member(request)
+    };
+    assert_eq!(
+        lookup(uuid::Uuid::new_v4()).await.unwrap_err().code(),
+        tonic::Code::NotFound
+    );
+    let used_at = OffsetDateTime::now_utc();
     assert!(application
         .validate_api_key(&created_key.value.raw_key, used_at)
         .await
@@ -280,6 +244,13 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .expect("used API key must exist")
         .last_used_at
         .is_some_and(|value| value >= created_key.value.api_key.created_at));
+    let mut resolved = lookup(organization_id).await.unwrap().into_inner();
+    assert_eq!(resolved.user_id, principal);
+    assert!(resolved.roles.is_empty() && !resolved.has_org_console_access && !resolved.is_owner);
+    let mut expected = permissions;
+    expected.sort_unstable();
+    resolved.permissions.sort_unstable();
+    assert_eq!(resolved.permissions, expected);
     let cross_tenant_revoke = application
         .revoke_api_key(RevokeApiKeyCommand {
             organization_id: uuid::Uuid::new_v4(),
@@ -308,6 +279,22 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .expect("revoked API-key validation must pass")
         .is_none());
 
+    assert_eq!(
+        lookup(organization_id).await.unwrap_err().code(),
+        tonic::Code::NotFound
+    );
+    let roles = application.list_roles(organization_id).await.unwrap();
+    assert_eq!(roles.len(), 8);
+    assert!(roles
+        .iter()
+        .any(|r| r.name == "applicant" && r.is_default_for_new_members));
+    assert!(application
+        .get_member(organization_id, owner.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_owner());
+
     let subject = format!("preference-{}", uuid::Uuid::new_v4());
     let preferences = || application.get_console_preferences(&subject);
     let default = preferences().await.unwrap();
@@ -333,42 +320,6 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
     let cleared = patch(None, Some(None)).await.unwrap();
     assert_eq!(cleared.last_view_mode, ViewMode::OrgAdmin);
     assert_eq!(cleared.last_active_org_id, None);
-
-    application
-        .delete_role(DeleteRoleCommand {
-            role_id: custom_role.id,
-            organization_id,
-            deleted_by: "application-owner".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect("deletion of an unused operator role must commit");
-    assert!(application
-        .get_role(organization_id, custom_role.id)
-        .await
-        .expect("deleted role lookup must pass")
-        .is_none());
-    assert!(
-        application
-            .get_role(organization_id, applicant_role.id)
-            .await
-            .expect("applicant role lookup must pass")
-            .expect("applicant default must be unchanged")
-            .is_default_for_new_members
-    );
-    let system_role_error = application
-        .delete_role(DeleteRoleCommand {
-            role_id: reviewer_role.id,
-            organization_id,
-            deleted_by: "application-owner".into(),
-            now: OffsetDateTime::now_utc(),
-        })
-        .await
-        .expect_err("system role deletion must fail closed");
-    assert!(matches!(
-        system_role_error,
-        OrganizationApplicationError::SystemRoleDeleteForbidden
-    ));
 
     let policy = CedarPolicyDocument {
         policy_id: "approve".into(),
@@ -466,38 +417,46 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .await
         .expect("second policy set deletion must persist");
 
-    let role_audit = application
+    let key_audit = application
         .query_audit_events(
             AuditQueryInput {
                 organization_id,
                 page: 1,
                 per_page: 50,
-                action: Some("team.role.deleted".into()),
+                action: Some("api_key.revoked".into()),
                 actor: Some("owner".into()),
                 severity: Some("warning".into()),
-                search: Some("deleted".into()),
+                search: Some("revoked".into()),
                 ..AuditQueryInput::default()
             },
             OffsetDateTime::now_utc(),
         )
         .await
         .expect("audit query must pass");
-    assert_eq!(role_audit.total, 1);
-    assert_eq!(role_audit.events.len(), 1);
-    assert_eq!(role_audit.events[0].resource_type, "role");
+    assert_eq!(key_audit.total, 1);
+    assert_eq!(key_audit.events.len(), 1);
+    assert_eq!(key_audit.events[0].resource_type, "api_key");
     assert!(application
-        .get_audit_event(organization_id, role_audit.events[0].id)
+        .get_audit_event(organization_id, key_audit.events[0].id)
         .await
         .expect("audit detail lookup must pass")
         .is_some());
     assert!(application
-        .get_audit_event(uuid::Uuid::new_v4(), role_audit.events[0].id)
+        .get_audit_event(uuid::Uuid::new_v4(), key_audit.events[0].id)
         .await
         .expect("cross-tenant audit detail lookup must pass")
         .is_none());
 
-    // Two organization events, two membership events, two API key events
-    // and two role events. Each operation must persist both records.
+    let limit: serde_json::Value = sqlx::query_scalar(
+        "SELECT metadata->'event_data'->'service_permission_limit'
+         FROM organization_service.audit_events WHERE organization_id=$1 AND action='api_key.created'",
+    )
+    .bind(organization_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(limit, serde_json::json!(permissions));
+    // Two organization events and two API-key events. No directory mutations.
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM organization_service.audit_events WHERE organization_id=$1",
@@ -506,7 +465,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .fetch_one(&pool)
         .await
         .expect("final audit count must pass"),
-        8
+        4
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -517,7 +476,7 @@ async fn mutations_commit_domain_audit_and_outbox_state_together_when_configured
         .fetch_one(&pool)
         .await
         .expect("final outbox count must pass"),
-        8
+        4
     );
 
     application

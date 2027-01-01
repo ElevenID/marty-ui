@@ -41,14 +41,6 @@ pub struct CreateOrganizationCommand {
     pub now: OffsetDateTime,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RemoveMemberCommand {
-    pub organization_id: Uuid,
-    pub member_id: Uuid,
-    pub removed_by: String,
-    pub now: OffsetDateTime,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrganizationCreationPlan {
     pub organization: Organization,
@@ -92,16 +84,8 @@ pub enum OrganizationApplicationError {
     NotFound(Uuid),
     #[error("ORGANIZATION.APPLICATION_OWNER_ROLE_MISSING")]
     OwnerRoleMissing,
-    #[error("ORGANIZATION.APPLICATION_MEMBER_NOT_FOUND: {0}")]
-    MemberNotFound(Uuid),
     #[error("ORGANIZATION.APPLICATION_ROLE_NOT_FOUND: {0}")]
     RoleNotFound(Uuid),
-    #[error("ORGANIZATION.APPLICATION_PERMISSION_NOT_FOUND: {0}")]
-    PermissionNotFound(Uuid),
-    #[error("ORGANIZATION.APPLICATION_ROLE_CONFLICT: {0}")]
-    RoleConflict(String),
-    #[error("ORGANIZATION.APPLICATION_SYSTEM_ROLE_DELETE_FORBIDDEN")]
-    SystemRoleDeleteForbidden,
     #[error("ORGANIZATION.APPLICATION_POLICY_SET_NOT_FOUND: {0}")]
     PolicySetNotFound(Uuid),
     #[error("ORGANIZATION.APPLICATION_POLICY_VALIDATOR_UNAVAILABLE")]
@@ -118,8 +102,6 @@ pub enum OrganizationApplicationError {
     MembershipInactive,
     #[error("ORGANIZATION.ACTION_NOT_AUTHORIZED")]
     ActionNotAuthorized,
-    #[error("ORGANIZATION.APPLICATION_OWNER_CANNOT_BE_REMOVED")]
-    OwnerCannotBeRemoved,
     #[error("ORGANIZATION.APPLICATION_API_KEY_NOT_FOUND: {0}")]
     ApiKeyNotFound(Uuid),
     #[error("ORGANIZATION.APPLICATION_INVALID_API_KEY_SCOPE: {0}")]
@@ -435,43 +417,6 @@ impl OrganizationApplication {
         Ok(results)
     }
 
-    pub async fn remove_member(
-        &self,
-        command: RemoveMemberCommand,
-    ) -> Result<MutationResult<()>, OrganizationApplicationError> {
-        self.require_local_directory(command.organization_id)?;
-        require_non_empty(&command.removed_by, "removed_by is required")?;
-        let mut transaction = self.store.begin_transaction().await?;
-        let member = self
-            .scoped_member_for_update(&mut transaction, command.organization_id, command.member_id)
-            .await?;
-        let organization = self
-            .store
-            .organization_by_id_for_update_in_transaction(&mut transaction, member.organization_id)
-            .await?
-            .ok_or(OrganizationApplicationError::NotFound(
-                member.organization_id,
-            ))?;
-        if !organization.owner_id.is_empty() && member.user_id == organization.owner_id {
-            return Err(OrganizationApplicationError::OwnerCannotBeRemoved);
-        }
-        let event = member_removed_event(&member, command.now)?;
-        if !self
-            .store
-            .delete_member_in_transaction(&mut transaction, member.id)
-            .await?
-        {
-            return Err(OrganizationApplicationError::MemberNotFound(member.id));
-        }
-        let warnings = self
-            .commit_member_event(transaction, &member, &event)
-            .await?;
-        Ok(MutationResult {
-            value: (),
-            warnings,
-        })
-    }
-
     pub async fn list_members(
         &self,
         organization_id: Uuid,
@@ -528,94 +473,6 @@ impl OrganizationApplication {
         };
         let valid_until = self.project_directory_member(&mut member).await?;
         Ok(Some((member, valid_until)))
-    }
-
-    /// The disposable passport operator is a service principal. Its ID and
-    /// single custom role must refer to existing objects in the same tenant.
-    pub async fn create_api_key_membership(
-        &self,
-        organization_id: Uuid,
-        key_id: Uuid,
-        role_id: Uuid,
-        now: OffsetDateTime,
-    ) -> Result<MutationResult<Member>, OrganizationApplicationError> {
-        self.require_local_directory(organization_id)?;
-        let mut transaction = self.store.begin_transaction().await?;
-        self.store
-            .api_key_by_id_for_update_in_transaction(&mut transaction, key_id)
-            .await?
-            .filter(|key| key.organization_id == organization_id && key.is_valid_at(now))
-            .ok_or(OrganizationApplicationError::ApiKeyNotFound(key_id))?;
-        let role = self
-            .store
-            .role_by_id_for_update_in_transaction(&mut transaction, role_id)
-            .await?
-            .filter(|role| {
-                role.organization_id == organization_id
-                    && !role.is_system
-                    && !role.name.trim().eq_ignore_ascii_case("owner")
-            })
-            .ok_or(OrganizationApplicationError::RoleNotFound(role_id))?;
-        let mut member = Member::create(
-            organization_id,
-            format!("api_key:{key_id}"),
-            None,
-            MemberStatus::Active,
-            now,
-        );
-        member.roles.push(role);
-        self.save_member_with_roles(&mut transaction, &member)
-            .await?;
-        let event = member_added_event(&member, now)?;
-        let warnings = self
-            .commit_member_event(transaction, &member, &event)
-            .await?;
-        Ok(MutationResult {
-            value: member,
-            warnings,
-        })
-    }
-
-    pub(crate) async fn scoped_member_for_update(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-        member_id: Uuid,
-    ) -> Result<Member, OrganizationApplicationError> {
-        self.store
-            .member_by_id_for_update_in_transaction(transaction, member_id)
-            .await?
-            .filter(|member| member.organization_id == organization_id)
-            .ok_or(OrganizationApplicationError::MemberNotFound(member_id))
-    }
-
-    async fn save_member_with_roles(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        member: &Member,
-    ) -> Result<(), OrganizationApplicationError> {
-        self.store
-            .save_member_in_transaction(transaction, member)
-            .await?;
-        let ids = member.roles.iter().map(|role| role.id).collect::<Vec<_>>();
-        self.store
-            .set_member_roles_in_transaction(transaction, member.id, &ids)
-            .await?;
-        Ok(())
-    }
-
-    pub(crate) async fn commit_member_event(
-        &self,
-        mut transaction: Transaction<'_, Postgres>,
-        member: &Member,
-        event: &OrganizationEvent,
-    ) -> Result<Vec<ApplicationWarning>, OrganizationApplicationError> {
-        self.persist_event_in_transaction(&mut transaction, event)
-            .await?;
-        transaction.commit().await.map_err(RepositoryError::from)?;
-        Ok(self
-            .invalidate_member_after_commit(&member.user_id, member.organization_id)
-            .await)
     }
 
     pub(crate) async fn invalidate_member_after_commit(

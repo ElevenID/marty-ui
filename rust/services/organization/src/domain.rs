@@ -458,6 +458,9 @@ pub struct ApiKey {
     pub key_prefix: String,
     pub key_hash: String,
     pub scopes: Vec<String>,
+    /// Optional ceiling for private service membership reads. Never grants a scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_permission_limit: Option<Vec<String>>,
     pub scope_type: String,
     pub deployment_profile_id: Option<Uuid>,
     pub status: ApiKeyStatus,
@@ -529,6 +532,7 @@ impl ApiKey {
                     "credentials:issue".to_owned(),
                 ]
             }),
+            service_permission_limit: None,
             scope_type: "ORGANIZATION".to_owned(),
             deployment_profile_id: None,
             status: ApiKeyStatus::Active,

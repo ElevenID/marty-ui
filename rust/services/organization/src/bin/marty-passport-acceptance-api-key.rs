@@ -16,9 +16,8 @@ use std::os::unix::fs::OpenOptionsExt;
 
 use marty_organization::{
     postgres::PostgresOrganizationStore, ApiKey, ApiKeyScopeType, ApiKeyStatus,
-    CreateApiKeyCommand, CreateOrganizationCommand, CreateRoleCommand, DeleteRoleCommand,
-    MemberStatus, OrganizationApplication, OrganizationCache, OrganizationType, Permission,
-    RemoveMemberCommand, RevokeApiKeyCommand, Role,
+    CreateApiKeyCommand, CreateOrganizationCommand, OrganizationApplication, OrganizationCache,
+    OrganizationType, RevokeApiKeyCommand,
 };
 use mmf_data::MemoryCache;
 use sha2::{Digest, Sha256};
@@ -306,10 +305,6 @@ fn operator_name(context: &AcceptanceContext) -> String {
     format!("passport-flow-operator-{}", context.run_id)
 }
 
-fn operator_role_name(context: &AcceptanceContext) -> String {
-    format!("passport-flow-operator-role-{}", context.run_id)
-}
-
 fn operator_description(context: &AcceptanceContext) -> String {
     format!(
         "Disposable source {} project {}",
@@ -348,38 +343,14 @@ fn operator_key_command(
     })
 }
 
-fn operator_permission_ids(permissions: &[Permission]) -> io::Result<Vec<Uuid>> {
-    OPERATOR_PERMISSIONS
-        .iter()
-        .map(|key| {
-            let mut matches = permissions
-                .iter()
-                .filter(|permission| permission.key() == *key);
-            match (matches.next(), matches.next()) {
-                (Some(permission), None) => Ok(permission.id),
-                _ => Err(invalid("operator permission catalog")),
-            }
-        })
-        .collect()
-}
-
-fn owned_operator_role(role: &Role, context: &AcceptanceContext) -> bool {
-    role.organization_id == context.organization_id
-        && role.name == operator_role_name(context)
-        && role.description.as_deref() == Some(operator_description(context).as_str())
-        && !role.is_system
-        && !role.is_default_for_new_members
-        && role.permission_keys()
-            == OPERATOR_PERMISSIONS
-                .iter()
-                .map(|key| (*key).to_owned())
-                .collect()
-}
-
 fn owned_operator_key(key: &ApiKey, context: &AcceptanceContext) -> bool {
     operator_key_identity(key, context)
         && key.name == operator_name(context)
         && key.scopes == OPERATOR_SCOPES
+        && key
+            .service_permission_limit
+            .as_deref()
+            .is_some_and(|limit| limit == OPERATOR_PERMISSIONS)
 }
 
 fn operator_key_identity(key: &ApiKey, context: &AcceptanceContext) -> bool {
@@ -405,49 +376,15 @@ async fn issue_operator(
         .await?
         .iter()
         .any(|key| key.name == operator_name(context))
-        || application
-            .list_roles(context.organization_id)
-            .await?
-            .iter()
-            .any(|role| role.name == operator_role_name(context))
     {
         return Err(Box::new(invalid("operator already issued")));
     }
-    let role = application
-        .create_role(CreateRoleCommand {
-            organization_id: context.organization_id,
-            name: operator_role_name(context),
-            created_by: run_actor(context),
-            display_name: Some("Disposable passport Flow operator".into()),
-            description: Some(operator_description(context)),
-            permission_ids: operator_permission_ids(&application.list_permissions().await?)?,
-            now,
-        })
-        .await?;
     let result: Result<(), Box<dyn Error>> = async {
-        let creation = application.create_api_key(key_command).await?.value;
-        let key = &creation.api_key;
-        let principal = format!("api_key:{}", key.id);
-        if application
-            .list_members(context.organization_id)
-            .await?
-            .iter()
-            .any(|member| member.user_id == principal)
-        {
-            return Err(Box::new(invalid("operator principal already exists")) as Box<dyn Error>);
-        }
-        let member = application
-            .create_api_key_membership(context.organization_id, key.id, role.id, now)
+        let creation = application
+            .create_limited_test_key(key_command, OPERATOR_PERMISSIONS)
             .await?
             .value;
-        if member.status != MemberStatus::Active
-            || member.roles.len() != 1
-            || member.roles[0].id != role.id
-        {
-            return Err(Box::new(invalid("operator membership")) as Box<dyn Error>);
-        }
-        output.write_all(creation.raw_key.as_bytes())?;
-        output.write_all(b"\n")?;
+        writeln!(output, "{}", creation.raw_key)?;
         output.sync_all()?;
         Ok(())
     }
@@ -464,14 +401,9 @@ async fn cleanup_operator(
     context: &AcceptanceContext,
 ) -> Result<(), Box<dyn Error>> {
     let keys = application.list_api_keys(context.organization_id).await?;
-    let roles = application.list_roles(context.organization_id).await?;
     let matching_keys = keys
         .iter()
         .filter(|key| key.name == operator_name(context) || operator_key_identity(key, context))
-        .collect::<Vec<_>>();
-    let matching_roles = roles
-        .iter()
-        .filter(|role| role.name == operator_role_name(context))
         .collect::<Vec<_>>();
     for key in matching_keys
         .iter()
@@ -489,53 +421,9 @@ async fn cleanup_operator(
     if matching_keys
         .iter()
         .any(|key| !owned_operator_key(key, context))
-        || matching_roles
-            .iter()
-            .any(|role| !owned_operator_role(role, context))
         || matching_keys.len() > 1
-        || matching_roles.len() > 1
     {
         return Err(Box::new(invalid("operator ownership")));
-    }
-    let members = application.list_members(context.organization_id).await?;
-    for key in matching_keys {
-        let principal = format!("api_key:{}", key.id);
-        for member in members.iter().filter(|member| member.user_id == principal) {
-            if member.roles.len() != 1
-                || matching_roles
-                    .first()
-                    .is_none_or(|role| member.roles[0].id != role.id)
-            {
-                return Err(Box::new(invalid("operator member ownership")));
-            }
-            application
-                .remove_member(RemoveMemberCommand {
-                    organization_id: context.organization_id,
-                    member_id: member.id,
-                    removed_by: run_actor(context),
-                    now: OffsetDateTime::now_utc(),
-                })
-                .await?;
-        }
-    }
-    for role in matching_roles {
-        if members.iter().any(|member| {
-            member.roles.iter().any(|assigned| assigned.id == role.id)
-                && !keys.iter().any(|key| {
-                    member.user_id == format!("api_key:{}", key.id)
-                        && owned_operator_key(key, context)
-                })
-        }) {
-            return Err(Box::new(invalid("operator role has foreign member")));
-        }
-        application
-            .delete_role(DeleteRoleCommand {
-                role_id: role.id,
-                organization_id: context.organization_id,
-                deleted_by: run_actor(context),
-                now: OffsetDateTime::now_utc(),
-            })
-            .await?;
     }
     Ok(())
 }
@@ -860,7 +748,31 @@ mod tests {
             },
             true,
         );
+        assert!(!owned_operator_key(&key, &context));
+        let catalog = marty_organization::catalog::permission_catalog().unwrap();
+        assert_eq!(OPERATOR_PERMISSIONS.len(), 7);
+        for permission in OPERATOR_PERMISSIONS {
+            assert!(catalog.iter().any(|item| item.key() == *permission));
+            assert!(marty_api_key_policy::api_key_allowed(
+                permission,
+                &key.scopes
+            ));
+        }
+        let mut key = key;
+        key.service_permission_limit = Some(
+            OPERATOR_PERMISSIONS
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+        );
         assert!(owned_operator_key(&key, &context));
+        let mut drift = key.clone();
+        drift
+            .service_permission_limit
+            .as_mut()
+            .unwrap()
+            .push("application:approve".into());
+        assert!(!owned_operator_key(&drift, &context));
         let mut overprivileged = key.clone();
         overprivileged.scopes.push("admin:full".into());
         assert!(!owned_operator_key(&overprivileged, &context));
@@ -868,27 +780,5 @@ mod tests {
         let mut foreign = key;
         foreign.description = Some("foreign project".into());
         assert!(!owned_operator_key(&foreign, &context));
-    }
-
-    #[test]
-    fn operator_permission_catalog_must_be_exact_and_complete() {
-        let seeded = marty_organization::catalog::permission_catalog()
-            .unwrap()
-            .into_iter()
-            .map(|definition| Permission::new(definition.resource, definition.action))
-            .collect::<Vec<_>>();
-        assert_eq!(operator_permission_ids(&seeded).unwrap().len(), 7);
-        let permissions = OPERATOR_PERMISSIONS
-            .iter()
-            .map(|key| {
-                let (resource, action) = key.split_once(':').unwrap();
-                Permission::new(resource, action)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(operator_permission_ids(&permissions).unwrap().len(), 7);
-        assert!(operator_permission_ids(&permissions[..6]).is_err());
-        let mut duplicate = permissions;
-        duplicate.push(Permission::new("flow-instance", "advance"));
-        assert!(operator_permission_ids(&duplicate).is_err());
     }
 }

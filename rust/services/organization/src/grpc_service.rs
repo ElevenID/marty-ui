@@ -133,6 +133,10 @@ fn api_key_member_response(
         .into_iter()
         .filter(|permission| {
             marty_api_key_policy::api_key_allowed(permission, &key.scopes)
+                && key
+                    .service_permission_limit
+                    .as_ref()
+                    .is_none_or(|limit| limit.contains(permission))
                 && explicit
                     .as_ref()
                     .is_none_or(|member| member.permissions.contains(permission))
@@ -401,9 +405,7 @@ fn identity_lifecycle_status(error: crate::identity_lifecycle::IdentityLifecycle
 fn application_status(error: OrganizationApplicationError) -> Status {
     match error {
         OrganizationApplicationError::NotFound(_)
-        | OrganizationApplicationError::MemberNotFound(_)
         | OrganizationApplicationError::RoleNotFound(_)
-        | OrganizationApplicationError::PermissionNotFound(_)
         | OrganizationApplicationError::ApiKeyNotFound(_)
         | OrganizationApplicationError::PolicySetNotFound(_) => {
             Status::not_found("ORGANIZATION.NOT_FOUND")
@@ -413,9 +415,7 @@ fn application_status(error: OrganizationApplicationError) -> Status {
         }
         OrganizationApplicationError::MembershipRequired
         | OrganizationApplicationError::MembershipInactive
-        | OrganizationApplicationError::ActionNotAuthorized
-        | OrganizationApplicationError::OwnerCannotBeRemoved
-        | OrganizationApplicationError::SystemRoleDeleteForbidden => {
+        | OrganizationApplicationError::ActionNotAuthorized => {
             Status::permission_denied("ORGANIZATION.ACTION_NOT_AUTHORIZED")
         }
         OrganizationApplicationError::DirectoryUnavailable
@@ -503,6 +503,33 @@ mod tests {
         assert!(
             resolved.roles.is_empty() && !resolved.is_owner && !resolved.has_org_console_access
         );
+        let mut limited = key.clone();
+        limited.service_permission_limit = Some(vec![
+            "credential-template:edit".into(),
+            "application:approve".into(),
+        ]);
+        let projected = api_key_member_response(
+            &limited,
+            &principal,
+            key.organization_id,
+            None,
+            catalog(),
+            now,
+        )
+        .unwrap();
+        assert_eq!(projected.permissions, ["application:approve"]);
+        limited.service_permission_limit = Some(Vec::new());
+        assert!(api_key_member_response(
+            &limited,
+            &principal,
+            key.organization_id,
+            None,
+            catalog(),
+            now
+        )
+        .unwrap()
+        .permissions
+        .is_empty());
         let mut legacy_admin = key.clone();
         legacy_admin.scopes = vec!["admin:full".into()];
         let admin = api_key_member_response(
@@ -581,6 +608,18 @@ mod tests {
         assert!(
             narrowed.roles.is_empty() && !narrowed.is_owner && !narrowed.has_org_console_access
         );
+        limited.service_permission_limit = Some(vec!["application:approve".into()]);
+        assert!(api_key_member_response(
+            &limited,
+            &principal,
+            key.organization_id,
+            Some(restricted.clone()),
+            catalog(),
+            now
+        )
+        .unwrap()
+        .permissions
+        .is_empty());
         for failure in ["inactive", "foreign_tenant", "foreign_principal"] {
             let mut invalid = restricted.clone();
             match failure {

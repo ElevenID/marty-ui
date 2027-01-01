@@ -168,13 +168,37 @@ impl OrganizationApplication {
         &self,
         command: CreateApiKeyCommand,
     ) -> Result<MutationResult<ApiKeyCreation>, OrganizationApplicationError> {
-        self.create_api_key_as(command, ApiKeyActor::User).await
+        self.create_api_key_as(command, ApiKeyActor::User, None)
+            .await
+    }
+
+    /// Disposable operators have no human membership. The private projection
+    /// can only narrow the key's existing scopes, never authorize new ones.
+    pub async fn create_limited_test_key(
+        &self,
+        command: CreateApiKeyCommand,
+        permissions: &[&str],
+    ) -> Result<MutationResult<ApiKeyCreation>, OrganizationApplicationError> {
+        self.require_local_directory(command.organization_id)?;
+        if !command.is_test
+            || command.expires_at.is_none()
+            || command.scope_type != ApiKeyScopeType::Organization
+            || permissions.is_empty()
+        {
+            return Err(OrganizationApplicationError::InvalidApiKeyBinding(
+                "operator keys require a test lease and a permission limit",
+            ));
+        }
+        let limit = permissions.iter().map(|p| (*p).to_owned()).collect();
+        self.create_api_key_as(command, ApiKeyActor::User, Some(limit))
+            .await
     }
 
     pub(crate) async fn create_api_key_as(
         &self,
         command: CreateApiKeyCommand,
         actor: ApiKeyActor,
+        limit: Option<Vec<String>>,
     ) -> Result<MutationResult<ApiKeyCreation>, OrganizationApplicationError> {
         validate_create_api_key(&command)?;
         actor.validate_creation(&command)?;
@@ -208,10 +232,40 @@ impl OrganizationApplication {
         api_key.scope_type = command.scope_type.as_str().into();
         api_key.deployment_profile_id = command.deployment_profile_id;
         api_key.rate_limit = command.rate_limit;
+        let mut event = api_key_created_event(&command, api_key.id, actor)?;
+        if let Some(limit) = limit {
+            // The disposable CLI runs without a directory client. Check the
+            // retained tenant pin as well as the application's configured scope.
+            let catalog = sqlx::query_scalar::<_, String>(
+                "SELECT resource || ':' || action FROM organization_service.permissions
+                 WHERE resource || ':' || action = ANY($1)
+                   AND NOT EXISTS (SELECT 1 FROM organization_service.midpoint_directory_bindings
+                                   WHERE organization_id=$2)
+                 FOR SHARE",
+            )
+            .bind(&limit)
+            .bind(command.organization_id)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(RepositoryError::from)?;
+            if catalog.len() != limit.len()
+                || limit.iter().any(|p| {
+                    !catalog.contains(p)
+                        || !marty_api_key_policy::api_key_allowed(p, &api_key.scopes)
+                })
+            {
+                return Err(OrganizationApplicationError::InvalidApiKeyBinding(
+                    "operator permissions must match the local catalog and key scopes",
+                ));
+            }
+            event
+                .data
+                .insert("service_permission_limit".into(), serde_json::json!(limit));
+            api_key.service_permission_limit = Some(limit);
+        }
         self.store
             .save_api_key_in_transaction(&mut transaction, &api_key)
             .await?;
-        let event = api_key_created_event(&command, api_key.id, actor)?;
         self.persist_event_in_transaction(&mut transaction, &event)
             .await?;
         transaction.commit().await.map_err(RepositoryError::from)?;

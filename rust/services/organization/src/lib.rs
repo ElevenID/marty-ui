@@ -62,7 +62,7 @@ pub use api_keys::{
 pub use application::{
     merge_organization_settings, plan_organization_creation, ApplicationWarning,
     ApplicationWarningCode, CreateOrganizationCommand, MutationResult, OrganizationApplication,
-    OrganizationApplicationError, OrganizationCreationPlan, RemoveMemberCommand,
+    OrganizationApplicationError, OrganizationCreationPlan,
 };
 pub use audit::{
     normalize_audit_query, normalize_pagination, start_from_time_range, AuditEventPage,
@@ -97,7 +97,6 @@ pub use policy_sets::{
 };
 pub use preferences::UpdateConsolePreferencePatch;
 pub use rbac_http::*;
-pub use roles::{CreateRoleCommand, DeleteRoleCommand};
 pub use runtime::*;
 pub use scim_http::*;
 pub use startup::*;
