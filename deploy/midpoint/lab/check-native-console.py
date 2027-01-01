@@ -288,7 +288,13 @@ def agent_profile(admin, manager, native, owner_credentials):
                     break
                 time.sleep(1)
             else:
-                raise SystemExit(f"FAIL: service owner {outcome} readback")
+                case = probe["get_object"](admin, "cases", items[0][0], "case")
+                print("Diagnostic: pending", len(pending()), "closed", case.get("state") == "closed")
+                if not check_manager:
+                    state = observe(admin)
+                    print("Diagnostic: lifecycle, administrative and effective status",
+                          [v if v in (None, "enabled", "disabled", "archived", "active") else "other" for v in state])
+                raise SystemExit(f"FAIL: service owner {outcome} {label} readback")
             native["complete"](owner_credentials, items[0], "reject" if outcome == "approve" else "approve")
             probe["check"](not pending() and observe(admin) == expected, "closed service decision replay changed state")
             print(f"PASS: independent native service owner {outcome} and {label} readback")
