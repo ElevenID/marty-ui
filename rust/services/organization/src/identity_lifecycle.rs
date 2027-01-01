@@ -12,8 +12,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    authorize_forwarded_principal, oidc_identity_links::identity_digest, ForwardedPrincipal,
-    Member, MemberStatus, OrganizationApplication, OrganizationApplicationError, OrganizationEvent,
+    locked_membership::Actor, oidc_identity_links::identity_digest, ForwardedPrincipal, Member,
+    MemberStatus, OrganizationApplication, OrganizationApplicationError, OrganizationEvent,
     OrganizationEventKind, OrganizationStatus,
 };
 
@@ -500,42 +500,29 @@ impl OrganizationApplication {
         permission: &str,
         active_target: bool,
     ) -> Result<(Transaction<'static, Postgres>, Member), IdentityLifecycleError> {
-        let actor_id = session_principal(actor)?;
+        session_principal(actor)?;
         if organization_id.is_nil() || member_id.is_nil() {
             return Err(IdentityLifecycleError::Invalid);
         }
-        // Consult midPoint before taking a connection or holding row locks.
-        // The database can further restrict this decision, never expand it.
-        let mut verified_target = None;
-        let projected = if self.native_directory(organization_id).is_some() {
-            let current = self
-                .get_membership(actor_id, organization_id)
-                .await
-                .map_err(directory_error)?
-                .ok_or(IdentityLifecycleError::Denied)?;
-            authorize_forwarded_principal(
-                organization_id,
-                actor,
-                permission,
-                false,
-                Some(&current),
-            )
-            .map_err(|_| IdentityLifecycleError::Denied)?;
-            if active_target {
-                verified_target = Some(if member_id == current.id {
-                    current.user_id.clone()
-                } else {
-                    self.get_member(organization_id, member_id)
-                        .await
-                        .map_err(directory_error)?
-                        .filter(|member| member.status == MemberStatus::Active)
-                        .ok_or(IdentityLifecycleError::Denied)?
-                        .user_id
-                });
+        let operator = Actor::observe(self, organization_id, actor, permission)
+            .await
+            .map_err(directory_error)?;
+        let verified_target = match operator
+            .projected(OffsetDateTime::now_utc())
+            .map_err(directory_error)?
+        {
+            Some(current) if active_target && member_id == current.id => {
+                Some(current.user_id.clone())
             }
-            Some(current)
-        } else {
-            None
+            Some(_) if active_target => Some(
+                self.get_member(organization_id, member_id)
+                    .await
+                    .map_err(directory_error)?
+                    .filter(|member| member.status == MemberStatus::Active)
+                    .ok_or(IdentityLifecycleError::Denied)?
+                    .user_id,
+            ),
+            _ => None,
         };
         let mut tx = self.store.pool().begin().await?;
         // Parent first, then the live actor's member/role/permission rows. This
@@ -549,28 +536,10 @@ impl OrganizationApplication {
         if organization.status != OrganizationStatus::Active {
             return Err(IdentityLifecycleError::Denied);
         }
-        let mut actor_member =
-            crate::locked_membership::load(&self.store, &mut tx, actor_id, organization_id)
-                .await
-                .map_err(|_| IdentityLifecycleError::BackendUnavailable)?;
-        if let Some(current) = projected {
-            let locked = actor_member
-                .as_mut()
-                .filter(|member| member.id == current.id)
-                .ok_or(IdentityLifecycleError::Denied)?;
-            if current.is_owner() && organization.owner_id != actor_id {
-                return Err(IdentityLifecycleError::Denied);
-            }
-            locked.roles.retain(|role| current.roles.contains(role));
-        }
-        let authorization = authorize_forwarded_principal(
-            organization_id,
-            actor,
-            permission,
-            false,
-            actor_member.as_ref(),
-        )
-        .map_err(|_| IdentityLifecycleError::Denied)?;
+        let authorization = operator
+            .authorize(&self.store, &mut tx, &organization.owner_id, permission)
+            .await
+            .map_err(directory_error)?;
         let target = self
             .store
             .member_by_id_for_update_in_transaction(&mut tx, member_id)
@@ -580,6 +549,9 @@ impl OrganizationApplication {
                 member.organization_id == organization_id && principal_text(&member.user_id)
             })
             .ok_or(IdentityLifecycleError::NotFound)?;
+        operator
+            .projected(OffsetDateTime::now_utc())
+            .map_err(directory_error)?;
         if (active_target && target.status != MemberStatus::Active)
             || verified_target.is_some_and(|principal| principal != target.user_id)
             || (permission == "team:manage" && target.is_owner() && !authorization.is_owner)

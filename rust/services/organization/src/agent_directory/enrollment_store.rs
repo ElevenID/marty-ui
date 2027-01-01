@@ -17,7 +17,7 @@ use super::{
     service::{load, now},
     *,
 };
-use crate::{AuditEvent, ForwardedPrincipal};
+use crate::{locked_membership::Actor, AuditEvent, ForwardedPrincipal};
 
 struct EnrollmentTimeBounds {
     earlier: OffsetDateTime,
@@ -75,12 +75,13 @@ impl AgentDirectoryService {
             .as_ref()
             .ok_or(AgentDirectoryError::NotFound)?;
         valid_revision(request.expected_revision)?;
+        let actor = self
+            .operator(organization, principal, "agent-identity:view")
+            .await?;
         let mut tx = self.begin().await?;
-        self.authorize_enrollment(&mut tx, organization, principal, true)
-            .await?;
+        self.authorize_enrollment(&mut tx, &actor, true).await?;
         let identity = load(&mut tx, organization, agent, true).await?;
-        self.authorize_enrollment(&mut tx, organization, principal, true)
-            .await?;
+        self.authorize_enrollment(&mut tx, &actor, true).await?;
         let observed = now(&mut tx).await?;
         session.check(organization, principal, observed)?;
         eligible(&identity, request.expected_revision, observed)?;
@@ -113,8 +114,7 @@ impl AgentDirectoryService {
                 let result = retained.presentation(true)?;
                 self.final_enrollment_check(
                     &mut tx,
-                    organization,
-                    principal,
+                    &actor,
                     session,
                     EnrollmentTimeBounds {
                         earlier: observed,
@@ -191,8 +191,7 @@ impl AgentDirectoryService {
         let result = retained.presentation(false)?;
         self.final_enrollment_check(
             &mut tx,
-            organization,
-            principal,
+            &actor,
             session,
             EnrollmentTimeBounds {
                 earlier: observed,
@@ -216,9 +215,11 @@ impl AgentDirectoryService {
         self.enrollment
             .as_ref()
             .ok_or(AgentDirectoryError::NotFound)?;
-        let mut tx = self.begin().await?;
-        self.authorize_enrollment(&mut tx, organization, principal, false)
+        let actor = self
+            .operator(organization, principal, "agent-identity:view")
             .await?;
+        let mut tx = self.begin().await?;
+        self.authorize_enrollment(&mut tx, &actor, false).await?;
         // Lock identity before challenge everywhere; a concurrent rotation or
         // completion cannot make this read combine two committed revisions.
         load(&mut tx, organization, agent, true).await?;
@@ -239,8 +240,7 @@ impl AgentDirectoryService {
         };
         self.final_enrollment_check(
             &mut tx,
-            organization,
-            principal,
+            &actor,
             session,
             EnrollmentTimeBounds {
                 earlier: observed,
@@ -269,13 +269,14 @@ impl AgentDirectoryService {
         if request.proof.is_empty() || request.proof.len() > MAX_ENROLLMENT_PROOF_BYTES {
             return Err(AgentDirectoryError::InvalidRequest);
         }
-        let mut tx = self.begin().await?;
-        self.authorize_enrollment(&mut tx, organization, principal, true)
+        let actor = self
+            .operator(organization, principal, "agent-identity:view")
             .await?;
+        let mut tx = self.begin().await?;
+        self.authorize_enrollment(&mut tx, &actor, true).await?;
         let identity = load(&mut tx, organization, agent, true).await?;
         let retained = retained(&mut tx, organization, agent, challenge_id).await?;
-        self.authorize_enrollment(&mut tx, organization, principal, true)
-            .await?;
+        self.authorize_enrollment(&mut tx, &actor, true).await?;
         let observed = now(&mut tx).await?;
         session.check(organization, principal, observed)?;
         let challenge = &retained.challenge;
@@ -293,8 +294,7 @@ impl AgentDirectoryService {
             result.recovered = true;
             self.final_enrollment_check(
                 &mut tx,
-                organization,
-                principal,
+                &actor,
                 session,
                 EnrollmentTimeBounds {
                     earlier: observed,
@@ -369,8 +369,7 @@ impl AgentDirectoryService {
         .await?;
         self.final_enrollment_check(
             &mut tx,
-            organization,
-            principal,
+            &actor,
             session,
             EnrollmentTimeBounds {
                 earlier: completed_at,
@@ -386,15 +385,12 @@ impl AgentDirectoryService {
     async fn authorize_enrollment(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        org: Uuid,
-        principal: &ForwardedPrincipal,
+        actor: &Actor<'_>,
         mutation: bool,
     ) -> Result<(), AgentDirectoryError> {
-        self.authorize(tx, org, principal, "agent-identity:view")
-            .await?;
+        self.authorize(tx, actor, "agent-identity:view").await?;
         if mutation {
-            self.authorize(tx, org, principal, "agent-identity:enroll")
-                .await?;
+            self.authorize(tx, actor, "agent-identity:enroll").await?;
         }
         Ok(())
     }
@@ -402,16 +398,14 @@ impl AgentDirectoryService {
     async fn final_enrollment_check(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        org: Uuid,
-        principal: &ForwardedPrincipal,
+        actor: &Actor<'_>,
         session: &AgentEnrollmentSession,
         bounds: EnrollmentTimeBounds,
         mutation: bool,
     ) -> Result<(), AgentDirectoryError> {
-        self.authorize_enrollment(tx, org, principal, mutation)
-            .await?;
+        self.authorize_enrollment(tx, actor, mutation).await?;
         let observed = now(tx).await?;
-        session.check(org, principal, observed)?;
+        session.check(actor.organization_id, actor.principal, observed)?;
         if observed < bounds.earlier {
             return Err(AgentDirectoryError::Unavailable);
         }
@@ -430,7 +424,7 @@ impl AgentDirectoryService {
         action: &str,
         observed: OffsetDateTime,
     ) -> Result<(), AgentDirectoryError> {
-        self.store.save_audit_event_in_transaction(tx, &AuditEvent {
+        self.application.store.save_audit_event_in_transaction(tx, &AuditEvent {
             id: Uuid::new_v4(), organization_id: identity.organization_id,
             event_type: "agent_identity.enrollment".into(), action: action.into(), category: "identity".into(),
             resource_type: "agent-identity".into(), resource_id: Some(identity.id.to_string()),

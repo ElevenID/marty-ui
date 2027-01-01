@@ -1,6 +1,7 @@
 use marty_principal_runtime_binding::TypedThumbprint;
 use serde_json::{json, Value};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
+use std::sync::Arc;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -10,13 +11,13 @@ use super::{
     *,
 };
 use crate::{
-    authorize_forwarded_principal, postgres::PostgresOrganizationStore, AuditEvent,
-    ForwardedPrincipal,
+    locked_membership::Actor, AuditEvent, ForwardedPrincipal, OrganizationApplication,
+    OrganizationApplicationError,
 };
 
 #[derive(Clone)]
 pub struct AgentDirectoryService {
-    pub(super) store: PostgresOrganizationStore,
+    pub(super) application: Arc<OrganizationApplication>,
     pub(super) request_id: Option<Uuid>,
     pub(super) enrollment: Option<AgentEnrollmentConfiguration>,
 }
@@ -51,9 +52,9 @@ impl Mutation {
 }
 
 impl AgentDirectoryService {
-    pub fn new(store: PostgresOrganizationStore) -> Self {
+    pub fn new(application: Arc<OrganizationApplication>) -> Self {
         Self {
-            store,
+            application,
             request_id: None,
             enrollment: None,
         }
@@ -137,9 +138,7 @@ impl AgentDirectoryService {
         principal: &ForwardedPrincipal,
         id: Uuid,
     ) -> Result<AgentIdentity, AgentDirectoryError> {
-        let mut tx = self.begin().await?;
-        self.authorize(&mut tx, organization_id, principal, "agent-identity:view")
-            .await?;
+        let mut tx = self.begin_view(organization_id, principal).await?;
         let result = load(&mut tx, organization_id, id, false).await?;
         tx.commit().await.map_err(database_error)?;
         Ok(result)
@@ -152,9 +151,7 @@ impl AgentDirectoryService {
         offset: u32,
     ) -> Result<AgentIdentityPage, AgentDirectoryError> {
         paging(limit, offset)?;
-        let mut tx = self.begin().await?;
-        self.authorize(&mut tx, organization_id, principal, "agent-identity:view")
-            .await?;
+        let mut tx = self.begin_view(organization_id, principal).await?;
         let rows=sqlx::query("SELECT id,organization_id,kind,status,revision,issuer,subject,runtime_instance_ref,created_at,updated_at,document FROM organization_service.agent_identities WHERE organization_id=$1 ORDER BY created_at DESC,id LIMIT $2 OFFSET $3")
             .bind(organization_id).bind(i64::from(limit)).bind(i64::from(offset)).fetch_all(&mut *tx).await.map_err(database_error)?;
         let items = rows
@@ -187,9 +184,7 @@ impl AgentDirectoryService {
         offset: u32,
     ) -> Result<AgentHistoryPage, AgentDirectoryError> {
         paging(limit, offset)?;
-        let mut tx = self.begin().await?;
-        self.authorize(&mut tx, organization_id, principal, "agent-identity:view")
-            .await?;
+        let mut tx = self.begin_view(organization_id, principal).await?;
         // A revision and its complete history must be read from one stable
         // identity state even when a concurrent administrator is mutating it.
         let current = load(&mut tx, organization_id, id, true).await?;
@@ -295,7 +290,13 @@ impl AgentDirectoryService {
     }
 
     pub(super) async fn begin(&self) -> Result<Transaction<'_, Postgres>, AgentDirectoryError> {
-        let mut tx = self.store.pool().begin().await.map_err(database_error)?;
+        let mut tx = self
+            .application
+            .store
+            .pool()
+            .begin()
+            .await
+            .map_err(database_error)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await
@@ -311,51 +312,50 @@ impl AgentDirectoryService {
         Ok(tx)
     }
 
-    /// Use existing membership/RBAC and hold the consulted rows through commit.
-    /// No caller-created AuthorizationContext or cached permission list is used.
+    async fn begin_view(
+        &self,
+        org: Uuid,
+        principal: &ForwardedPrincipal,
+    ) -> Result<Transaction<'_, Postgres>, AgentDirectoryError> {
+        let actor = self.operator(org, principal, "agent-identity:view").await?;
+        let mut tx = self.begin().await?;
+        self.authorize(&mut tx, &actor, "agent-identity:view")
+            .await?;
+        Ok(tx)
+    }
+
+    pub(super) async fn operator<'a>(
+        &self,
+        org: Uuid,
+        principal: &'a ForwardedPrincipal,
+        permission: &str,
+    ) -> Result<Actor<'a>, AgentDirectoryError> {
+        Actor::observe(&self.application, org, principal, permission)
+            .await
+            .map_err(operator_error)
+    }
+
     pub(super) async fn authorize(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-        principal: &ForwardedPrincipal,
+        actor: &Actor<'_>,
         permission: &str,
     ) -> Result<String, AgentDirectoryError> {
-        let ForwardedPrincipal::User { user_id } = principal else {
-            return Err(AgentDirectoryError::AccessDenied);
-        };
-        if organization_id.is_nil() || user_id.is_empty() {
-            return Err(AgentDirectoryError::AccessDenied);
-        }
-        let organization = sqlx::query(
-            "SELECT status,owner_id FROM organization_service.organizations WHERE id=$1 FOR SHARE",
+        let owner = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT owner_id FROM organization_service.organizations
+             WHERE id=$1 AND status='active' FOR SHARE",
         )
-        .bind(organization_id)
+        .bind(actor.organization_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(database_error)?
+        .flatten()
+        .filter(|id| !id.is_empty())
         .ok_or(AgentDirectoryError::AccessDenied)?;
-        if organization
-            .try_get::<String, _>("status")
-            .map_err(|_| AgentDirectoryError::CorruptData)?
-            != "active"
-        {
-            return Err(AgentDirectoryError::AccessDenied);
-        }
-        let owner: Option<String> = organization
-            .try_get("owner_id")
-            .map_err(|_| AgentDirectoryError::CorruptData)?;
-        let owner = owner
-            .filter(|value| !value.is_empty())
-            .ok_or(AgentDirectoryError::AccessDenied)?;
-        let member = crate::locked_membership::load(&self.store, tx, user_id, organization_id)
+        actor
+            .authorize(&self.application.store, tx, &owner, permission)
             .await
-            .map_err(|error| match error {
-                crate::locked_membership::Error::MemberRead => AgentDirectoryError::Unavailable,
-                crate::locked_membership::Error::RoleLock(error) => database_error(error),
-            })?
-            .ok_or(AgentDirectoryError::AccessDenied)?;
-        authorize_forwarded_principal(organization_id, principal, permission, false, Some(&member))
-            .map_err(|_| AgentDirectoryError::AccessDenied)?;
+            .map_err(operator_error)?;
         Ok(owner)
     }
 
@@ -372,16 +372,19 @@ impl AgentDirectoryService {
         if let Some(revision) = mutation.revision() {
             valid_revision(revision)?;
         }
+        let actor = self
+            .operator(organization_id, principal, mutation.permission())
+            .await?;
         let mut tx = self.begin().await?;
         let owner = self
-            .authorize(&mut tx, organization_id, principal, mutation.permission())
+            .authorize(&mut tx, &actor, mutation.permission())
             .await?;
         let previous = match id {
             Some(id) => Some(load(&mut tx, organization_id, id, true).await?),
             None => None,
         };
         // Current auth is checked again after waiting for the identity row.
-        self.authorize(&mut tx, organization_id, principal, mutation.permission())
+        self.authorize(&mut tx, &actor, mutation.permission())
             .await?;
         if let Some(previous) = &previous {
             if mutation.revision() != Some(previous.revision) {
@@ -506,16 +509,23 @@ impl AgentDirectoryService {
         let request_id = self.request_id.unwrap_or_else(Uuid::new_v4);
         sqlx::query("INSERT INTO organization_service.agent_identity_history (organization_id,agent_id,revision,action,actor_user_id,request_id,occurred_at,snapshot) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(organization_id).bind(next.id).bind(next.revision as i64).bind(mutation.action()).bind(user_id).bind(request_id).bind(observed).bind(&document).execute(&mut *tx).await.map_err(database_error)?;
-        self.store.save_audit_event_in_transaction(&mut tx,&AuditEvent {
+        self.application.store.save_audit_event_in_transaction(&mut tx,&AuditEvent {
             id:Uuid::new_v4(),organization_id,event_type:"agent_identity.changed".into(),action:mutation.action().into(),category:"identity".into(),resource_type:"agent-identity".into(),resource_id:Some(next.id.to_string()),resource_name:Some(next.metadata.display_name.clone()),actor_id:Some(user_id.clone()),actor_type:"USER".into(),severity:"INFO".into(),message:"Agent identity directory changed".into(),changes:None,metadata:json!({"revision":next.revision,"request_id":request_id,"authority_status":"NOT_ASSESSED"}),timestamp:observed,
         }).await.map_err(|_|AgentDirectoryError::Unavailable)?;
-        self.authorize(&mut tx, organization_id, principal, mutation.permission())
+        self.authorize(&mut tx, &actor, mutation.permission())
             .await?;
         if now(&mut tx).await? < observed {
             return Err(AgentDirectoryError::Unavailable);
         }
         tx.commit().await.map_err(database_error)?;
         Ok(next)
+    }
+}
+
+fn operator_error(error: OrganizationApplicationError) -> AgentDirectoryError {
+    match error {
+        OrganizationApplicationError::ActionNotAuthorized => AgentDirectoryError::AccessDenied,
+        _ => AgentDirectoryError::Unavailable,
     }
 }
 

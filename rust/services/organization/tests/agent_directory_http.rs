@@ -1,4 +1,7 @@
 //! HTTP boundary scenarios authored for this application, using synthetic users.
+#[path = "support/agent_application.rs"]
+mod agent_application;
+
 use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
@@ -25,7 +28,11 @@ const AGENT: &str = "33333333-3333-4333-8333-333333333333";
 
 fn router(store: PostgresOrganizationStore) -> Router {
     organization_agent_admin_router(
-        AgentDirectoryHttpState::new(AgentDirectoryService::new(store), TOKEN.into()).unwrap(),
+        AgentDirectoryHttpState::new(
+            AgentDirectoryService::new(agent_application::local(store)),
+            TOKEN.into(),
+        )
+        .unwrap(),
     )
 }
 fn unavailable_router() -> Router {

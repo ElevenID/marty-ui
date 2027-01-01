@@ -1,5 +1,8 @@
 //! Synthetic key-control scenarios against a disposable, real PostgreSQL host.
 //! These signatures establish no operational MAP or delegated authority claim.
+#[path = "support/agent_application.rs"]
+mod agent_application;
+
 use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
@@ -96,7 +99,8 @@ impl Fixture {
         Self {
             _guard: guard,
             pool,
-            service: AgentDirectoryService::new(store.clone()).with_enrollment(configuration(120)),
+            service: AgentDirectoryService::new(agent_application::local(store.clone()))
+                .with_enrollment(configuration(120)),
             store,
             org: organization.id,
             user,

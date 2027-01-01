@@ -19,6 +19,7 @@ async fn create_member(
     let mut org = default_marty_organization(organization, now);
     org.name = format!("midpoint-shadow-{organization}");
     org.slug = org.name.clone();
+    org.owner_id = Uuid::new_v4().to_string();
     store.save_organization(&org).await.unwrap();
     let member = Member {
         id: Uuid::new_v4(),
@@ -447,20 +448,52 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     store.save_role(&default_role).await.unwrap();
     let induced = directory.get_member(b, member_b).await.unwrap().unwrap();
     assert_eq!(induced.roles, vec![default_role.clone()]);
-    // The same persisted member and role must lose identity review as
-    // soon as the effective permission disappears in midPoint.
+    // One actor can review identities and administer agent records in B.
+    // Withdrawing that effective grant must take effect before reconciliation.
+    use marty_organization::agent_directory::{
+        AgentDirectoryError, AgentDirectoryService, AgentLifecycleAction, AgentLifecycleRequest,
+    };
     let mut tx = store.begin_transaction().await.unwrap();
-    let view = store
-        .upsert_permission_in_transaction(&mut tx, &Permission::new("team", "view"))
-        .await
-        .unwrap();
+    let mut removed_permissions = BTreeSet::from([key_b]);
+    for (resource, action) in [
+        ("team", "view"),
+        ("agent-identity", "view"),
+        ("agent-identity", "suspend"),
+    ] {
+        let permission = store
+            .upsert_permission_in_transaction(&mut tx, &Permission::new(resource, action))
+            .await
+            .unwrap();
+        removed_permissions.insert(permission.key());
+        default_role.permissions.push(permission);
+    }
     tx.commit().await.unwrap();
-    let removed_permissions = BTreeSet::from([key_b, view.key()]);
-    default_role.permissions.push(view);
     store.save_role(&default_role).await.unwrap();
     let actor = marty_organization::ForwardedPrincipal::User {
         user_id: user_id.clone(),
     };
+    let agents = AgentDirectoryService::new(Arc::new(directory.clone()));
+    let missing = Uuid::new_v4();
+    let suspend = || {
+        agents.transition(
+            b,
+            &actor,
+            missing,
+            AgentLifecycleAction::Suspend,
+            AgentLifecycleRequest {
+                expected_revision: 1,
+            },
+        )
+    };
+    assert_eq!(agents.list(b, &actor, 1, 0).await.unwrap().total, 0);
+    assert!(matches!(
+        suspend().await,
+        Err(AgentDirectoryError::NotFound)
+    ));
+    assert!(matches!(
+        agents.list(a, &actor, 1, 0).await,
+        Err(AgentDirectoryError::AccessDenied)
+    ));
     assert!(matches!(
         directory
             .authorize_organization_action(b, actor.clone(), "compliance-profile:view", false)
@@ -483,6 +516,14 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         .unwrap()
         .unwrap();
     assert!(after.effective_permissions().is_empty());
+    assert!(matches!(
+        agents.list(b, &actor, 1, 0).await,
+        Err(AgentDirectoryError::AccessDenied)
+    ));
+    assert!(matches!(
+        suspend().await,
+        Err(AgentDirectoryError::AccessDenied)
+    ));
     assert!(matches!(
         directory
             .list_identity_links(b, member_b, &actor, 1, None)

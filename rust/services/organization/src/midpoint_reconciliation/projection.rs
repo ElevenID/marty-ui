@@ -486,7 +486,7 @@ impl OrganizationApplication {
         mut member: Member,
     ) -> Result<Option<Member>, AppError> {
         match self.project_directory_member(&mut member).await {
-            Ok(()) => Ok(Some(member)),
+            Ok(_) => Ok(Some(member)),
             Err(AppError::ActionNotAuthorized) => Ok(None),
             Err(error) => Err(error),
         }
@@ -495,13 +495,13 @@ impl OrganizationApplication {
     pub(crate) async fn project_directory_member(
         &self,
         member: &mut Member,
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<OffsetDateTime>, AppError> {
         let Some(client) = self.native_directory(member.organization_id) else {
-            return Ok(());
+            return Ok(None);
         };
         if member.status != MemberStatus::Active {
             member.roles.clear();
-            return Ok(());
+            return Ok(None);
         }
         // Ongoing ownership is local. A role label alone is insufficient.
         if member.is_owner() {
@@ -510,12 +510,12 @@ impl OrganizationApplication {
                 .organization_by_id(member.organization_id)
                 .await?
                 .filter(|o| o.status == OrganizationStatus::Active && o.owner_id == member.user_id)
-                .map(|_| ())
+                .map(|_| None)
                 .ok_or(AppError::ActionNotAuthorized);
         }
         let principal =
             Uuid::parse_str(&member.user_id).map_err(|_| AppError::ActionNotAuthorized)?;
-        let (mut current, report) = self
+        let (mut current, report, valid_until) = self
             .store
             .observe_directory_roles(client, member.organization_id, member.id, principal)
             .await
@@ -529,7 +529,7 @@ impl OrganizationApplication {
             .roles
             .retain(|role| report.projected_roles.contains(&role.id));
         *member = current;
-        Ok(())
+        Ok(valid_until)
     }
 }
 
@@ -649,7 +649,7 @@ impl PostgresOrganizationStore {
     ) -> Result<MidpointPermissionComparison, Error> {
         self.observe_directory_roles(client, organization_id, member_id, principal_id)
             .await
-            .map(|(_, report)| report)
+            .map(|(_, report, _)| report)
     }
 
     async fn observe_directory_roles(
@@ -658,7 +658,7 @@ impl PostgresOrganizationStore {
         organization_id: Uuid,
         member_id: Uuid,
         principal_id: Uuid,
-    ) -> Result<(Member, MidpointPermissionComparison), Error> {
+    ) -> Result<(Member, MidpointPermissionComparison, Option<OffsetDateTime>), Error> {
         let (org, person, status) = self
             .midpoint_member(client, organization_id, member_id, principal_id)
             .await?;
@@ -703,7 +703,7 @@ impl PostgresOrganizationStore {
             local_only: current.difference(&candidate).cloned().collect(),
             midpoint_only: candidate.difference(&current).cloned().collect(),
         };
-        Ok((member, report))
+        Ok((member, report, observation.valid_until))
     }
 }
 

@@ -1,4 +1,7 @@
 //! Fail-closed managed enrollment transport checks do not require a database.
+#[path = "support/agent_application.rs"]
+mod agent_application;
+
 use axum::{
     body::Body,
     http::{Request, StatusCode},
@@ -30,7 +33,7 @@ fn router(enabled: bool) -> Router {
             .connect_lazy("postgresql://unused:unused@127.0.0.1:1/unused")
             .unwrap(),
     );
-    let mut service = AgentDirectoryService::new(store);
+    let mut service = AgentDirectoryService::new(agent_application::local(store));
     if enabled {
         service = service.with_enrollment(
             AgentEnrollmentConfiguration::new(
