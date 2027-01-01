@@ -29,6 +29,9 @@ path = "src/bin/passport_provider_ingress.rs"
 test = true
 
 [dependencies]
+apalis-core = { version = "=1.5.0", default-features = false }
+apalis-postgres = "=1.3.0"
+apalis-workflow = { git = "https://github.com/ElevenID/apalis", rev = "08b8e70e8d2823c6d946d60204dfcaa5c5ba3849", default-features = false }
 marty-jwt-vc-issuance = { path = "../../crates/jwt-vc-issuance" }
 mmf-aws-kms.workspace = true
 marty-mdoc-status-binding = { path = "../../crates/mdoc-status-binding" }
