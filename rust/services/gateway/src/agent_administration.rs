@@ -487,7 +487,8 @@ pub async fn admit(state: &GatewayRuntimeState, request: Request) -> Result<Requ
     .await
     .map_err(|_| fail(408, "request_timeout"))?
     .map_err(|_| fail(413, "payload_too_large"))?;
-    validate_body(&selected, &body).map_err(|_| fail(400, "invalid_administration_request"))?;
+    let submitted = validated_body(&selected, &body)
+        .map_err(|_| fail(400, "invalid_administration_request"))?;
     let valid_until = expires.min(observed.saturating_add(30));
     if OffsetDateTime::now_utc().unix_timestamp() >= valid_until {
         return Err(fail(403, "session_observation_expired"));
@@ -522,32 +523,22 @@ pub async fn admit(state: &GatewayRuntimeState, request: Request) -> Result<Requ
         "urn:marty:session:sha256:{:x}",
         Sha256::digest(cookie.as_bytes())
     );
-    if selected.operation.is_enrollment() {
+    let evidence = if selected.operation.is_enrollment() {
+        Some("enrollment")
+    } else {
+        selected.operation.is_approval().then_some("approval")
+    };
+    if let Some(scope) = evidence {
         for (name, value) in [
-            ("x-marty-enrollment-organization-id", organization.clone()),
-            ("x-marty-enrollment-user-id", identity.user_id.clone()),
-            ("x-marty-enrollment-session-ref", session_ref.clone()),
-            ("x-marty-enrollment-observed-at", instant(observed)),
-            ("x-marty-enrollment-valid-until", instant(valid_until)),
+            ("organization-id", organization.clone()),
+            ("user-id", identity.user_id.clone()),
+            ("session-ref", session_ref.clone()),
+            ("observed-at", instant(observed)),
+            ("valid-until", instant(valid_until)),
         ] {
-            upstream.headers.insert(name.into(), value);
-        }
-    }
-    if selected.operation.is_approval() {
-        for (name, value) in [
-            ("x-marty-approval-organization-id", organization.clone()),
-            ("x-marty-approval-user-id", identity.user_id.clone()),
-            (
-                "x-marty-approval-session-ref",
-                format!(
-                    "urn:marty:session:sha256:{:x}",
-                    Sha256::digest(cookie.as_bytes())
-                ),
-            ),
-            ("x-marty-approval-observed-at", instant(observed)),
-            ("x-marty-approval-valid-until", instant(valid_until)),
-        ] {
-            upstream.headers.insert(name.into(), value);
+            upstream
+                .headers
+                .insert(format!("x-marty-{scope}-{name}"), value);
         }
     }
     let membership = membership.expect("authorized membership");
@@ -560,8 +551,6 @@ pub async fn admit(state: &GatewayRuntimeState, request: Request) -> Result<Requ
         ..Default::default()
     };
     let mut request = Request::from_parts(parts, Body::empty());
-    let submitted =
-        (!body.is_empty()).then(|| serde_json::from_slice(&body).expect("validated request"));
     request.extensions_mut().insert(AuthorizedAdmin {
         request: upstream,
         identity: trusted,
@@ -724,9 +713,13 @@ fn public_key(value: &Value) -> bool {
 }
 
 pub fn validate_body(route: &AdminRoute, raw: &[u8]) -> Result<(), &'static str> {
+    validated_body(route, raw).map(drop)
+}
+
+fn validated_body(route: &AdminRoute, raw: &[u8]) -> Result<Option<Value>, &'static str> {
     if route.operation.read() {
         return if raw.is_empty() {
-            Ok(())
+            Ok(None)
         } else {
             Err("body_not_allowed")
         };
@@ -734,8 +727,8 @@ pub fn validate_body(route: &AdminRoute, raw: &[u8]) -> Result<(), &'static str>
     if raw.len() > MAXIMUM_BODY_BYTES {
         return Err("oversize");
     }
-    let value: UniqueValue = serde_json::from_slice(raw).map_err(|_| "invalid_json")?;
-    let value = value.0.as_object().ok_or("object_required")?;
+    let UniqueValue(body) = serde_json::from_slice(raw).map_err(|_| "invalid_json")?;
+    let value = body.as_object().ok_or("object_required")?;
     let valid = match route.operation {
         Operation::Register => {
             fields(
@@ -809,7 +802,7 @@ pub fn validate_body(route: &AdminRoute, raw: &[u8]) -> Result<(), &'static str>
     {
         return Err("invalid_contract");
     }
-    Ok(())
+    Ok(Some(body))
 }
 
 fn valid_agent(value: &Value, organization: Uuid, expected_id: Option<Uuid>) -> bool {
@@ -997,7 +990,31 @@ fn valid_response(
                 && value["recovered"].is_boolean()
                 && response_contract::timestamp(&value["withdrawn_at"]).is_some()
         }
-        _ => valid_agent(value, route.organization_id, route.resource_id),
+        Operation::Inspect | Operation::Register => {
+            valid_agent(value, route.organization_id, route.resource_id)
+        }
+        action => {
+            let Some(previous) = submitted.and_then(|body| body["expected_revision"].as_u64())
+            else {
+                return false;
+            };
+            valid_agent(value, route.organization_id, route.resource_id)
+                && value["revision"] == previous + 1
+                && match action {
+                    Operation::Suspend => value["status"] == "SUSPENDED",
+                    Operation::Revoke => value["status"] == "REVOKED",
+                    Operation::Retire => value["status"] == "RETIRED",
+                    Operation::RotateKey => matches!(
+                        value["status"].as_str(),
+                        Some("ACTIVE" | "SUSPENDED" | "PROVISIONED")
+                    ),
+                    _ => false,
+                }
+                && value["keys"].as_array().is_some_and(|keys| {
+                    keys.len()
+                        == usize::from(!matches!(action, Operation::Revoke | Operation::Retire))
+                })
+        }
     }
 }
 

@@ -1,0 +1,28 @@
+<role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      xmlns:q="http://prism.evolveum.com/xml/ns/public/query-3"
+      xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      xmlns:org="http://midpoint.evolveum.com/xml/ns/public/common/org-3"
+      oid="b5d89432-0ac7-45a5-9977-1d761ccf1018">
+    <name>marty-lab-agent-lifecycle</name>
+    <requestable>false</requestable>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#service</action>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-ui-3#serviceDetails</action>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-rest-3#modifyObject</action>
+    </authorization>
+    <authorization>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#read</action>
+        <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#modify</action>
+        <object>
+            <type>c:ServiceType</type>
+            <filter><q:inOid><q:value>b5d89432-0ac7-45a5-9977-1d761ccf1007</q:value></q:inOid></filter>
+            <archetypeRef oid="b5d89432-0ac7-45a5-9977-1d761ccf1006"/>
+            <orgRelation>
+                <subjectRelation>org:manager</subjectRelation>
+                <scope>directDescendants</scope>
+            </orgRelation>
+        </object>
+        <item>activation/administrativeStatus</item>
+        <item>lifecycleState</item>
+    </authorization>
+</role>

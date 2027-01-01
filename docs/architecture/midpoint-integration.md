@@ -440,9 +440,24 @@ Stop calling `PATCH /v1/organizations/{organization_id}/agents/{agent_id}`.
 The register, inspect, history, key and lifecycle APIs remain available.
 Marty displays the last recorded registration details, including any earlier
 edits, and preserves the existing audit history. Native display changes stay
-in midPoint. The logical application reference stays fixed. Suspending a
-service in midPoint alone does not suspend Marty access. Follow the authorized
-Marty lifecycle path for enforcement until cross-system readback is qualified.
+in midPoint. The logical application reference stays fixed.
+
+The disposable lab separates profile editing from a service owner's
+decision on [disablement and archival](https://docs.evolveum.com/midpoint/reference/support-4.11/concepts/activation/).
+It checks native readback only. There is no automatic change to Marty.
+A disabled or archived native service can still have an active Marty identity.
+Keep the temporary field permissions confined to the lab.
+
+For a reviewed change, independently verify the stored pair of service OID
+and Marty registration UUID, tenant, principal, current owner and revision.
+Use the corresponding authorized Gateway operation for the intended action.
+Suspension has no automatic resume. Revocation and retirement are permanent.
+The Gateway requires the next revision, exact resulting status and expected
+key count. Read back the specific registration and its history before marking
+the operation complete. On a timeout, conflicting revision or invalid response,
+reconcile before any retry. Do not translate a native re-enable into a new
+Marty registration or delegation. Automated enforcement still requires a
+durable, reviewed binding and correlation to the precise approved change.
 
 **Compliance and Trust Profile Readers.** In the disposable lab an
 eligible member selects each reader independently in the native role

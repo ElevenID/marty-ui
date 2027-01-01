@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { Link as RouterLink } from 'react-router';
 import MidpointAccess from '../../MidpointAccess';
+import { useAsyncData } from '../../../hooks/useAsyncData';
 import { useAuth } from '../../../hooks/useAuth';
 import { useConsole } from '../../../contexts/ConsoleContext';
 import { usePermissions } from '../../../hooks/usePermissions';
@@ -15,23 +16,22 @@ function publicKey(text) {
 }
 
 function Directory({ organizationId, can }) {
-  const [page, setPage] = useState({ items: [], total: 0 });
   const [offset, setOffset] = useState(0); const [reload, setReload] = useState(0);
-  const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false);
-  const [stateVerified, setStateVerified] = useState(false);
-  const [error, setError] = useState(null); const [formError, setFormError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setError] = useState(null); const [formError, setFormError] = useState(null);
   const [uncertainMutation, setUncertainMutation] = useState(false);
   const [dialog, setDialog] = useState(null); const [form, setForm] = useState(emptyForm);
   const [history, setHistory] = useState(null);
-  const pending = useRef(false); const generation = useRef(0); const alive = useRef(false);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; generation.current += 1; }; }, []);
-  useEffect(() => {
-    const scope = ++generation.current; setLoading(true); setStateVerified(false); setError(null); setPage({ items: [], total: 0 });
-    listAgentIdentities(organizationId, offset).then(result => {
-      if (alive.current && generation.current === scope) { setPage(result); setLoading(false); setStateVerified(true); setUncertainMutation(false); }
-    }, failure => { if (alive.current && generation.current === scope) { setError(failure); setLoading(false); } });
-    return () => { generation.current += 1; };
-  }, [organizationId, offset, reload]);
+  const pending = useRef(false);
+  const { data: page, loading, error: readError } = useAsyncData(
+    () => listAgentIdentities(organizationId, offset), [organizationId, offset, reload]
+  );
+  const stateVerified = Boolean(page && !loading && !readError);
+  const error = readError || actionError;
+  useEffect(() => { if (stateVerified) setUncertainMutation(false); }, [stateVerified]);
+  function refresh() {
+    setDialog(null); setHistory(null); setError(null); setReload(value => value + 1);
+  }
   function open(action, identity) {
     if (busy || !stateVerified || uncertainMutation) return;
     setError(null); setFormError(null); setHistory(null);
@@ -49,24 +49,20 @@ function Directory({ organizationId, can }) {
     try {
       if (dialog.action === 'register') await registerAgentIdentity(organizationId, { ...form, public_key_jwk: key });
       else await changeAgentIdentity(organizationId, dialog.identity, dialog.action, key);
-      if (alive.current) { setDialog(null); setReload(value => value + 1); }
-    } catch (failure) { if (alive.current) {
+      refresh();
+    } catch (failure) {
       // An unverified successful reply is as uncertain as a lost reply. Keep
       // writes blocked across dialog dismissal until a fresh list succeeds.
       if (['commit_unknown', 'invalid_response'].includes(failure?.code)) setUncertainMutation(true);
       setError(failure);
-    } }
-    finally { if (alive.current) { pending.current = false; setBusy(false); } }
+    } finally { pending.current = false; setBusy(false); }
   }
   async function inspect(identity) {
-    if (pending.current) return;
+    if (!stateVerified || pending.current) return;
     pending.current = true; setBusy(true); setError(null);
-    const scope = generation.current;
-    try {
-      const result = await listAgentHistory(organizationId, identity.id);
-      if (alive.current && generation.current === scope) setHistory({ identity, ...result });
-    } catch (failure) { if (alive.current && generation.current === scope) setError(failure); }
-    finally { if (alive.current) { pending.current = false; setBusy(false); } }
+    try { setHistory({ identity, ...await listAgentHistory(organizationId, identity.id) }); }
+    catch (failure) { setError(failure); }
+    finally { pending.current = false; setBusy(false); }
   }
   const editField = (name, label, options = {}) => <TextField label={label} value={form[name] ?? ''} disabled={busy}
     onChange={event => setForm(previous => ({ ...previous, [name]: event.target.value }))} {...options} />;
@@ -80,8 +76,8 @@ function Directory({ organizationId, can }) {
     {(loading || busy) && <CircularProgress size={24} aria-label="Loading agent identities" />}
     {error && !dialog && <Alert severity="error">{agentTrustErrorMessage(error)}</Alert>}
     {uncertainMutation && !dialog && <Alert severity="warning">The previous change may have been recorded. Reload and inspect the current identities before making another change.</Alert>}
-    <Button variant="outlined" disabled={busy || loading} onClick={() => { setHistory(null); setReload(value => value + 1); }}>Reload current state</Button>
-    {stateVerified && !loading && <Paper variant="outlined" sx={{ overflowX: 'auto' }}><Table aria-label="Agent identity directory">
+    <Button variant="outlined" disabled={busy || loading} onClick={refresh}>Reload current state</Button>
+    {stateVerified && <Paper variant="outlined" sx={{ overflowX: 'auto' }}><Table aria-label="Agent identity directory">
       <TableHead><TableRow><TableCell>Registered identity</TableCell><TableCell>Access eligibility</TableCell><TableCell>Owner at registration</TableCell><TableCell>Runtime activity</TableCell><TableCell>Actions</TableCell></TableRow></TableHead>
       <TableBody>{page.items.map(identity => <TableRow key={identity.id}>
         <TableCell><Typography fontWeight={600}>{identity.metadata.display_name}</Typography><Typography variant="body2">{identity.kind === 'EXTERNAL' ? 'External principal' : 'Managed inventory'}</Typography><Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>{identity.principal.id}</Typography></TableCell>
@@ -96,7 +92,7 @@ function Directory({ organizationId, can }) {
         </Stack></TableCell>
       </TableRow>)}{!page.items.length && <TableRow><TableCell colSpan={5}>No agent identities are listed.</TableCell></TableRow>}</TableBody>
     </Table></Paper>}
-    {stateVerified && <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}><Button disabled={loading || busy || uncertainMutation || offset === 0} onClick={() => setOffset(value => Math.max(0, value - 50))}>Previous</Button><Typography>{page.total} identities</Typography><Button disabled={loading || busy || uncertainMutation || offset + page.items.length >= page.total} onClick={() => setOffset(value => value + 50)}>Next</Button></Stack>}
+    {stateVerified && <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}><Button disabled={loading || busy || uncertainMutation || offset === 0} onClick={() => { setHistory(null); setError(null); setOffset(value => Math.max(0, value - 50)); }}>Previous</Button><Typography>{page.total} identities</Typography><Button disabled={loading || busy || uncertainMutation || offset + page.items.length >= page.total} onClick={() => { setHistory(null); setError(null); setOffset(value => value + 50); }}>Next</Button></Stack>}
     {history && <Paper variant="outlined" sx={{ p: 2, overflowWrap: 'anywhere' }}>
       <Typography variant="h6" component="h2">{history.identity.metadata.display_name}: administrative history</Typography>
       <Typography>Marty agent ID {history.identity.id}</Typography>
@@ -114,7 +110,7 @@ function Directory({ organizationId, can }) {
       <Box component="form" onSubmit={submit}>
         <DialogTitle>{actionLabels[dialog?.action]}</DialogTitle><DialogContent><Stack spacing={2} sx={{ pt: 1 }}>
           {error && <Alert severity="error">{agentTrustErrorMessage(error)}</Alert>}{formError && <Alert severity="error">{formError}</Alert>}
-          {dialog?.identity && <Typography>{dialog.identity.metadata.display_name} · Revision {dialog.identity.revision}</Typography>}
+          {dialog?.identity && <Typography>{dialog.identity.metadata.display_name} · Marty agent ID {dialog.identity.id} · Revision {dialog.identity.revision}</Typography>}
           {dialog?.action === 'register' && <TextField select label="Identity kind" value={form.kind} onChange={event => setForm(previous => ({ ...previous, kind: event.target.value }))} disabled={busy}>
             <MenuItem value="EXTERNAL">External principal</MenuItem><MenuItem value="MANAGED">Managed inventory awaiting enrollment</MenuItem>
           </TextField>}
@@ -125,7 +121,7 @@ function Directory({ organizationId, can }) {
           {['suspend', 'revoke', 'retire'].includes(dialog?.action) && <Alert severity="warning">This changes access eligibility for new uses. Your application continues to manage running tasks. {dialog?.action === 'suspend' ? 'There is no resume action for a suspended identity.' : 'This lifecycle change is permanent.'}</Alert>}
         </Stack></DialogContent><DialogActions>
           <Button disabled={busy} onClick={() => setDialog(null)}>Cancel</Button>
-          {uncertainMutation ? <Button disabled={busy} onClick={() => { setDialog(null); setReload(value => value + 1); }}>Reload current state</Button>
+          {uncertainMutation ? <Button disabled={busy} onClick={refresh}>Reload current state</Button>
             : <Button variant="contained" type="submit" disabled={busy}>{actionLabels[dialog?.action]}</Button>}
         </DialogActions>
       </Box>
