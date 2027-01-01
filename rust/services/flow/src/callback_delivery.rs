@@ -654,9 +654,14 @@ mod tests {
             task_id: native.task_id().unwrap().clone(),
             claim_token: native.ctx().data().get::<ClaimToken>().unwrap().clone(),
         };
-        queries::reenqueue_abandoned(&mut *tx, CALLBACK_QUEUE, worker.name(), &[first.clone()])
-            .await
-            .unwrap();
+        queries::reenqueue_abandoned(
+            &mut *tx,
+            CALLBACK_QUEUE,
+            worker.name(),
+            std::slice::from_ref(&first),
+        )
+        .await
+        .unwrap();
         let native = queries::fetch_next(&mut *tx, &cfg, &worker)
             .await
             .unwrap()
