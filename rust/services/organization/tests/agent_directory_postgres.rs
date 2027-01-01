@@ -1,5 +1,8 @@
 //! Locally authored application scenarios. No private protocol corpus is bundled.
 //! Live cases are explicit ignores until a disposable PostgreSQL URL is supplied.
+#[path = "support/agent_application.rs"]
+mod agent_application;
+
 use marty_organization::{
     agent_directory::*,
     catalog::seed_system_roles,
@@ -87,7 +90,7 @@ impl Fixture {
         Self {
             _guard: guard,
             pool,
-            service: AgentDirectoryService::new(store.clone()),
+            service: AgentDirectoryService::new(agent_application::local(store.clone())),
             store,
             organization: organization.id,
             owner: ForwardedPrincipal::User { user_id: owner_id },

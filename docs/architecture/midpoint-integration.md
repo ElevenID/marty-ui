@@ -418,6 +418,15 @@ on a new default. Neither path establishes a verified Marty login.
 
 ## Native governance of agents and Marty access
 
+For enrolled tenants, Marty checks each human agent operator against the
+live midPoint membership before opening the inventory or enrollment
+transaction. Each locked authorization can use only the same membership
+and roles with unchanged permissions. A fresh operation observes withdrawal
+even before local reconciliation. Enrollment still needs a valid session,
+view and enroll permissions and proof of key control. The observer cannot
+suspend an agent, transfer ownership or issue a delegation. A native
+change after the initial read still needs reconciliation.
+
 Use [service objects](https://docs.evolveum.com/midpoint/features/current/nhi/)
 for non-human identity inventory. The [reusable governance objects](../../deploy/midpoint/governance/)
 define a `ServiceType` archetype, an `org:owner` relation, a tenant-scoped

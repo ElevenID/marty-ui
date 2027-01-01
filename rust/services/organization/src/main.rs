@@ -237,7 +237,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let agent_admin = if config.agent_admin_enabled {
         let mut directory = marty_organization::agent_directory::AgentDirectoryService::new(
-            application.store().clone(),
+            Arc::clone(&application),
         );
         if let Some(enrollment) = &config.agent_enrollment {
             directory = directory.with_enrollment(enrollment.clone());
