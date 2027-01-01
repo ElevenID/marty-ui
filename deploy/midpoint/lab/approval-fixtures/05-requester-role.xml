@@ -54,7 +54,25 @@
     <item>assignment/targetRef</item>
     <target>
       <type>c:RoleType</type>
-      <filter><q:text>. inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1010', 'b5d89432-0ac7-45a5-9977-1d761ccf1017', 'b5d89432-0ac7-45a5-9977-1d761ccf1019', 'b5d89432-0ac7-45a5-9977-1d761ccf1020')</q:text></filter>
+      <filter><q:text>. inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1010', 'b5d89432-0ac7-45a5-9977-1d761ccf1019', 'b5d89432-0ac7-45a5-9977-1d761ccf1020')</q:text></filter>
+      <orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation>
+    </target>
+    <relation>org:default</relation>
+  </authorization>
+  <!-- A manager can include an expiry only for the scoped editor nomination. -->
+  <authorization>
+    <action>http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#assign</action>
+    <phase>request</phase>
+    <object>
+      <type>c:UserType</type>
+      <filter><q:equal><q:path>name</q:path><q:value>marty-lab-academy-visible-member</q:value></q:equal></filter>
+      <orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation>
+    </object>
+    <item>assignment/targetRef</item>
+    <item>assignment/activation/validTo</item>
+    <target>
+      <type>c:RoleType</type>
+      <filter><q:text>. inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1017')</q:text></filter>
       <orgRelation><subjectRelation>org:manager</subjectRelation><scope>directDescendants</scope></orgRelation>
     </target>
     <relation>org:default</relation>

@@ -18,6 +18,10 @@
         </object>
         <item>parentOrgRef</item>
         <item>assignment/targetRef</item>
+        <item>assignment/activation/validFrom</item>
+        <item>assignment/activation/validTo</item>
+        <item>assignment/activation/administrativeStatus</item>
+        <item>assignment/activation/effectiveStatus</item>
         <item>roleMembershipRef</item>
         <item>activation/effectiveStatus</item>
     </authorization>

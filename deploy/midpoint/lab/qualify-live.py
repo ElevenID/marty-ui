@@ -138,3 +138,16 @@ if __name__ == "__main__":
         granted.pop()
         native["qualify"](ADMIN, REVIEWER, gate, requester, removal, OBSERVER, retained=granted)
         check_access()
+
+    # Use the same manager and approver a second time. Do not unassign,
+    # patch the grant or change the clock to simulate expiry.
+    editor = native["EDITOR"]._replace(operation="add", expires=int(time.time()) + 90)
+    native["qualify"](ADMIN, REVIEWER, gate, requester, editor, OBSERVER, retained=granted)
+    before = native["links"](OBSERVER, editor)
+    browser["reader_access"](reader, *(role.target_name for role in [*granted, editor]))
+    time.sleep(max(0, editor.expires + 1 - time.time()))
+    native["recompute"](ADMIN, editor, native["PREFIX"] + "c")
+    probe["check"](native["links"](OBSERVER, editor, expired=True) == before,
+                   "expiry changed direct assignments")
+    check_access()
+    print("PASS: native expiration withdrew only editing and retained the approved reader")

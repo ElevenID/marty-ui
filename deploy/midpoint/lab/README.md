@@ -145,6 +145,12 @@ execution privileges to a deployed account.
   replay. Check each fresh browser session for the exact menu set and
   intercept navigation to the fixed inert destination. The browser can
   reach loopback only. Gateway authorization is tested separately.
+- After manual withdrawal, nominate the editor again with a 90-second
+  expiry. Only this subject and target permit a manager-supplied end time.
+  Refuse an activation override. Verify the exact end time on the pending
+  case and the scoped observer read. Wait for the deadline and recompute
+  the one person in midPoint. Require the effective editor link and menu
+  to disappear while preserving assignment IDs and Compliance reading.
 
 The path-filtered `midPoint Live Lab` workflow also applies the Organization
 schema and midPoint migrations twice to a fresh PostgreSQL cluster. This
