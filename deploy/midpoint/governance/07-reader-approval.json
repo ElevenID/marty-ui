@@ -8,14 +8,14 @@
         "focusSelector": {"type": "c:UserType"},
         "targetSelector": {
           "type": "c:RoleType",
-          "filter": {"text": ". inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1002', 'b5d89432-0ac7-45a5-9977-1d761ccf1015')"}
+          "filter": {"text": ". inOid ('b5d89432-0ac7-45a5-9977-1d761ccf1002', 'b5d89432-0ac7-45a5-9977-1d761ccf1015', 'b5d89432-0ac7-45a5-9977-1d761ccf1016')"}
         },
         "policyConstraints": {"assignment": {"operation": "add", "scope": "any"}},
         "policyActions": {
           "approval": {
             "approvalSchema": {
               "stage": {
-                "name": "Review requested profile reader access",
+                "name": "Review requested reader access",
                 "approverRef": {"oid": "00000000-0000-0000-0000-000000000000", "type": "c:UserType"},
                 "outcomeIfNoApprovers": "reject"
               }

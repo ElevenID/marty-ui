@@ -32,13 +32,11 @@ import { Link } from 'react-router';
 import { ResourcePage, EmptyState, EmptyStates, StatusChip } from '../../common';
 import { useConsole } from '../../../contexts/ConsoleContext';
 import { usePermissions } from '../../../hooks/usePermissions';
-import { listCredentialTemplates, listTrustProfiles } from '../../../services/presentationPolicyApi';
+import { useAsyncActionScope } from '../../../hooks/useAsyncActionScope';
+import { listCredentialTemplates } from '../../../services/presentationPolicyApi';
 import { loadScopedCatalog } from '../../../services/loadScopedCatalog';
 
-const getTemplatesTabs = (t) => [
-  { label: t('templates.credentialTemplates'), path: '/console/org/templates/credentials' },
-  { label: t('templates.applicationTemplates'), path: '/console/org/templates/applications' },
-];
+const inventory = '/console/org/templates/credentials';
 
 const getBreadcrumbs = (t) => [
   { label: t('templates.breadcrumbs.console'), path: '/console' },
@@ -86,104 +84,41 @@ function IssuerDidStatus({ issuerDid }) {
 }
 
 function CredentialTemplatesPage() {
-  const { t } = useTranslation('console');
   const { activeOrgId } = useConsole();
-  const { can, isLoading: permissionsLoading } = usePermissions();
-  const canEdit = !permissionsLoading && can('credential-template', 'edit');
-  const canVersion = !permissionsLoading && can('credential-template', 'version');
-  const organizationId = activeOrgId;
-  const { data: templatesData, loading, error } = useAsyncData(
-    () => {
-      if (!organizationId) {
-        throw new Error('Select an organization before loading credential templates.');
+  const { can, isLoading } = usePermissions();
+  if (isLoading) return <LinearProgress />;
+  if (!activeOrgId || !can('credential-template', 'view')) {
+    return <Alert severity="error">You do not have permission to view credential templates.</Alert>;
+  }
+  return <TemplateInventory key={activeOrgId} organizationId={activeOrgId} can={can} />;
+}
+
+function TemplateInventory({ organizationId, can }) {
+  const { t } = useTranslation('console');
+  const begin = useAsyncActionScope();
+  const canCreate = can('credential-template', 'create');
+  const { data: templates, loading, error } = useAsyncData(() => {
+    const action = begin();
+    return loadScopedCatalog(async params => {
+      const page = await action.run(listCredentialTemplates, params);
+      if (!Array.isArray(page) || page.some(row => row?.organization_id !== organizationId
+        || typeof row.name !== 'string' || typeof row.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(row.id))) {
+        throw new Error('Invalid credential template inventory for the selected organization.');
       }
-      return loadScopedCatalog(listCredentialTemplates, organizationId);
-    },
-    [organizationId]
-  );
-
-  const {
-    data: trustProfiles = [],
-    loading: trustProfilesLoading,
-    error: trustProfilesError,
-  } = useAsyncData(
-    () => {
-      if (!organizationId) {
-        throw new Error('Select an organization before loading trust profile prerequisites.');
-      }
-      return listTrustProfiles({ organization_id: organizationId, limit: 1 });
-    },
-    [organizationId]
-  );
-  const safeTrustProfiles = Array.isArray(trustProfiles) ? trustProfiles : [];
-
-  const templatePrerequisites = [
-    {
-      label: t('templates.prerequisites.trustProfile', { defaultValue: 'Trust Profile' }),
-      status: trustProfilesError ? 'error' : trustProfilesLoading ? 'pending' : safeTrustProfiles.length > 0 ? 'ready' : 'missing',
-      path: '/console/org/trust/profiles',
-    },
-  ];
-  const templates = Array.isArray(templatesData)
-    ? templatesData
-    : Array.isArray(templatesData?.items)
-      ? templatesData.items
-      : Array.isArray(templatesData?.templates)
-        ? templatesData.templates
-        : [];
-
-  const normalizeFormatLabel = (rawFormat) => {
-    if (!rawFormat) {
-      return null;
-    }
-
-    const normalized = String(rawFormat).trim().toLowerCase();
-    if (!normalized) {
-      return null;
-    }
-
-    const aliasMap = {
-      sd_jwt_vc: 'SD_JWT_VC',
-      ietf_sd_jwt_vc: 'SD_JWT_VC',
-      w3c_vcdm_v2_sd_jwt: 'SD_JWT_VC',
-      mdoc: 'MDOC',
-      iso_mdoc: 'MDOC',
-      vc_jwt: 'VC_JWT',
-      jwt_vc: 'VC_JWT',
-      json_ld: 'JSON_LD',
-      ldp_vc: 'JSON_LD',
-    };
-
-    return aliasMap[normalized] || String(rawFormat).toUpperCase();
-  };
+      return page;
+    }, organizationId);
+  }, [begin, organizationId]);
 
   const getTemplateFormatLabel = (template) => {
-    const direct = normalizeFormatLabel(template?.format)
-      || normalizeFormatLabel(template?.credential_format)
-      || normalizeFormatLabel(template?.credential_payload_format);
-
-    if (direct) {
-      return direct;
-    }
-
-    if (Array.isArray(template?.supported_formats) && template.supported_formats.length > 0) {
-      return normalizeFormatLabel(template.supported_formats[0]) || 'UNKNOWN';
-    }
-
-    return 'UNKNOWN';
-  };
-
-  const getClaimsCount = (template) => {
-    if (Array.isArray(template?.claims)) {
-      return template.claims.length;
-    }
-    if (typeof template?.claims === 'number') {
-      return template.claims;
-    }
-    if (Array.isArray(template?.schema?.claims)) {
-      return template.schema.claims.length;
-    }
-    return 0;
+    const value = [template.format, template.credential_format, template.credential_payload_format, template.supported_formats?.[0]]
+      .find(format => typeof format === 'string' && format.trim())?.trim().toUpperCase();
+    return ({
+      IETF_SD_JWT_VC: 'SD_JWT_VC',
+      W3C_VCDM_V2_SD_JWT: 'SD_JWT_VC',
+      ISO_MDOC: 'MDOC',
+      JWT_VC: 'VC_JWT',
+      LDP_VC: 'JSON_LD',
+    })[value] || value || 'UNKNOWN';
   };
 
   const getUpdatedDateLabel = (template) => {
@@ -208,23 +143,14 @@ function CredentialTemplatesPage() {
       title={t('templates.credentialTemplates')}
       description={t('templates.credentialTemplatesDescription')}
       resourceName={t('templates.title')}
-      buildPath="/console/org/templates/credentials/new"
-      newPath="/console/org/templates/credentials/new?mode=advanced"
-      tabs={getTemplatesTabs(t)}
+      buildPath={canCreate ? inventory + '/new' : undefined}
+      newPath={canCreate ? inventory + '/new?mode=advanced' : undefined}
+      tabs={can('application-template', 'view') ? [
+        { label: t('templates.credentialTemplates'), path: inventory },
+        { label: t('templates.applicationTemplates'), path: '/console/org/templates/applications' },
+      ] : undefined}
       breadcrumbs={getBreadcrumbs(t)}
     >
-      {error && (
-        <Alert severity="error" sx={{ mb: 3 }}>
-          {error?.message || String(error)}
-        </Alert>
-      )}
-
-      {trustProfilesError && (
-        <Alert severity="error" sx={{ mb: 3 }}>
-          {trustProfilesError?.message || t('templates.prerequisites.loadFailed', { defaultValue: 'Unable to load trust profile prerequisites.' })}
-        </Alert>
-      )}
-
       {/* Guardrail Banner */}
       <Alert 
         severity="info" 
@@ -239,17 +165,10 @@ function CredentialTemplatesPage() {
         </Typography>
       </Alert>
 
-      {loading ? (
+      {error ? <Alert severity="error">{error.message}</Alert> : loading ? (
         <LinearProgress />
       ) : templates.length === 0 ? (
-        <EmptyState
-          {...EmptyStates.templates}
-          prerequisites={templatePrerequisites}
-          whyItMatters={t(
-            'templates.prerequisites.whyItMatters',
-            { defaultValue: 'Credential templates define the claims schema and format for issuable credentials. A trust profile must be configured first so signatures can be verified when the credential is presented.' }
-          )}
-        />
+        <EmptyState {...EmptyStates.templates} actionPath={canCreate ? inventory + '/new' : undefined} />
       ) : (
         <TableContainer component={Paper}>
           <Table>
@@ -267,7 +186,10 @@ function CredentialTemplatesPage() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {templates.map((template) => (
+              {templates.map((template) => {
+                const draft = template.status?.toLowerCase() === 'draft';
+                const path = inventory + '/' + template.id;
+                return (
                   <TableRow key={template.id} hover>
                     <TableCell>
                       <Typography variant="body2" sx={{ fontWeight: 500 }}>
@@ -282,7 +204,7 @@ function CredentialTemplatesPage() {
                       />
                     </TableCell>
                     <TableCell>{getVersionLabel(template)}</TableCell>
-                    <TableCell align="right">{getClaimsCount(template)}</TableCell>
+                    <TableCell align="right">{template.claims?.length ?? 0}</TableCell>
                     <TableCell>
                       <IssuerDidStatus issuerDid={template.issuer_did} />
                     </TableCell>
@@ -310,38 +232,33 @@ function CredentialTemplatesPage() {
                       <Tooltip title={t('templates.actions.viewDetails')}>
                         <IconButton
                           component={Link}
-                          to={`/console/org/templates/credentials/${template.id}`}
+                          to={path}
+                          aria-label={t('templates.actions.viewDetails')}
                           size="small"
                         >
                           <VisibilityIcon fontSize="small" />
                         </IconButton>
                       </Tooltip>
-                      <Tooltip title={String(template.status).toLowerCase() === 'draft' ? 'Edit draft settings' : 'Create a draft version'}>
-                        <span>
-                        <IconButton
-                          component={Link}
-                          to={`/console/org/templates/credentials/${encodeURIComponent(template.id)}/edit`}
-                          aria-label={String(template.status).toLowerCase() === 'draft' ? `Edit settings for ${template.name}` : `Create a draft version of ${template.name}`}
-                          disabled={String(template.status).toLowerCase() === 'draft' ? !canEdit : !canVersion}
-                          size="small"
-                        >
-                          <EditIcon fontSize="small" />
-                        </IconButton>
-                        </span>
-                      </Tooltip>
-                      <Tooltip title={t('templates.actions.createIssuanceFlow')}>
-                        <IconButton
-                          component={Link}
-                          to={`/console/org/flows/definitions/new?templateId=${template.id}`}
-                          size="small"
-                          color="primary"
-                        >
-                          <AddIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
+                      {can('credential-template', draft ? 'edit' : 'version') && (
+                        <Tooltip title={draft ? 'Edit draft settings' : 'Create a draft version'}>
+                          <IconButton component={Link} to={path + '/edit'} size="small"
+                            aria-label={draft ? `Edit settings for ${template.name}` : `Create a draft version of ${template.name}`}>
+                            <EditIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      )}
+                      {can('flow-definition', 'create') && (
+                        <Tooltip title={t('templates.actions.createIssuanceFlow')}>
+                          <IconButton component={Link} size="small" color="primary"
+                            to={`/console/org/flows/definitions/new?templateId=${template.id}`}>
+                            <AddIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      )}
                     </TableCell>
                   </TableRow>
-                ))}
+                );
+              })}
             </TableBody>
           </Table>
         </TableContainer>

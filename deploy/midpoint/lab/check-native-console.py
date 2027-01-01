@@ -53,6 +53,8 @@ def sign_in(page, credentials):
 READERS = {
     "marty-compliance-profile-reader": ("Compliance Profiles", "policies/compliance"),
     "marty-trust-profile-reader": ("Trust Profiles", "trust/profiles"),
+    "marty-credential-template-reader": ("Credential Templates", "templates/credentials"),
+    "marty-credential-template-editor": ("Edit Credential Templates", "templates/credentials"),
 }
 
 
@@ -70,7 +72,7 @@ def request_catalog(credentials, application=None):
             expect(title).to_be_visible(timeout=20000)
             stage += " exclusions"
             hidden = (r"^marty-lab-(academy|workforce)$|marty-tenant-bootstrap|Approve Marty tenant creation"
-                      r"|marty-lab-workforce-hidden-role|Lab Workforce Hidden Role")
+                      r"|marty-lab-workforce-hidden-role|Lab Workforce Hidden Role|marty-credential-template-editor|Credential Template Editor")
             expect(page.get_by_text(re.compile(hidden, re.I))).to_have_count(0)
             print("PASS: native Request access " + stage)
             if application:
@@ -194,7 +196,7 @@ def qualify(credentials, observer, admin, owner_id):
                 ("Users", r"marty-lab-academy-visible-member|Lab Academy Visible Member",
                  r"marty-lab-workforce-only|Lab Workforce Member"),
                 ("Roles", r"marty-compliance-profile-reader|Compliance Profile Reader",
-                 r"marty-lab-workforce-hidden-role|Lab Workforce Hidden Role"),
+                 r"marty-lab-workforce-hidden-role|Lab Workforce Hidden Role|marty-credential-template-editor|Credential Template Editor"),
             ):
                 stage = section + " navigation"
                 menu = page.get_by_text(section, exact=True).first

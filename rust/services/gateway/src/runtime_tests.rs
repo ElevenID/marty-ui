@@ -3851,6 +3851,7 @@ async fn profile_readers_only_reach_their_own_tenant_inventory() {
     let trust = "trust-profile:view";
     let compliance = "compliance-profile:view";
     for (service, reader, other) in [
+        ("credential-templates", "credential-template:view", trust),
         ("trust-profiles", trust, compliance),
         ("compliance-profiles", compliance, trust),
     ] {
@@ -3889,6 +3890,22 @@ async fn profile_readers_only_reach_their_own_tenant_inventory() {
 #[tokio::test]
 async fn compliance_public_catalog_and_lifecycle_enforce_exact_tenant_action_before_proxy() {
     for (method, path, permission, owner, authenticated, expected) in [
+        (
+            "POST",
+            "/v1/credential-templates/template-one/activate",
+            "credential-template:edit",
+            "org-1",
+            true,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "POST",
+            "/v1/credential-templates/template-one/new-version",
+            "credential-template:view",
+            "org-1",
+            true,
+            StatusCode::FORBIDDEN,
+        ),
         (
             "GET",
             "/v1/compliance-profiles/system/discoverable?organization_id=org-1",

@@ -283,19 +283,29 @@ impl OrganizationApplication {
         )?;
         if binding.is_some() {
             // Unassigned, independent ceilings for reviewed native role bindings.
-            for (name, label, key) in [
+            for (name, label, keys) in [
                 (
                     "compliance_profile_reader",
                     "Compliance Profile Reader",
-                    "compliance-profile:view",
+                    &["compliance-profile:view"][..],
                 ),
                 (
                     "trust_profile_reader",
                     "Trust Profile Reader",
-                    "trust-profile:view",
+                    &["trust-profile:view"],
+                ),
+                (
+                    "credential_template_reader",
+                    "Credential Template Reader",
+                    &["credential-template:view"],
+                ),
+                (
+                    "credential_template_editor",
+                    "Credential Template Editor",
+                    &["credential-template:view", "credential-template:edit"],
                 ),
             ] {
-                let reader = crate::Role {
+                let role = crate::Role {
                     id: Uuid::new_v4(),
                     organization_id: creation.organization.id,
                     name: name.into(),
@@ -303,14 +313,19 @@ impl OrganizationApplication {
                     description: None,
                     is_system: false,
                     is_default_for_new_members: false,
-                    permissions: vec![persisted_permissions
-                        .get(key)
-                        .ok_or_else(|| SeedError::MissingPermission(key.into()))?
-                        .clone()],
+                    permissions: keys
+                        .iter()
+                        .map(|&key| {
+                            persisted_permissions
+                                .get(key)
+                                .cloned()
+                                .ok_or_else(|| SeedError::MissingPermission(key.into()))
+                        })
+                        .collect::<Result<_, _>>()?,
                     created_at: now,
                     updated_at: now,
                 };
-                roles.insert(reader.name.clone(), reader);
+                roles.insert(role.name.clone(), role);
             }
         }
         for role in roles.values() {

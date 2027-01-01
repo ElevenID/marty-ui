@@ -218,20 +218,36 @@ async fn only_the_reviewed_owner_can_bootstrap_once_when_postgres_is_configured(
         .into_iter()
         .filter(|r| !r.is_system)
         .collect();
-    assert_eq!(custom.len(), 2);
+    assert_eq!(custom.len(), 4);
+    let mut member = marty_organization::Member::create(
+        organization_id,
+        "applicant",
+        None,
+        marty_organization::MemberStatus::Active,
+        time::OffsetDateTime::now_utc(),
+    );
     for (name, resource) in [
         ("compliance_profile_reader", "compliance-profile"),
         ("trust_profile_reader", "trust-profile"),
+        ("credential_template_reader", "credential-template"),
+        ("credential_template_editor", "credential-template"),
     ] {
-        let reader = custom.iter().find(|role| role.name == name).unwrap();
-        assert!(!reader.is_default_for_new_members);
-        assert_eq!(reader.permissions.len(), 1);
-        assert!(reader.has_permission(resource, "view"));
+        let role = custom.iter().find(|role| role.name == name).unwrap();
+        assert!(!role.is_default_for_new_members);
+        let editor = name == "credential_template_editor";
+        assert_eq!(role.permissions.len(), if editor { 2 } else { 1 });
+        assert!(role.has_permission(resource, "view"));
+        assert_eq!(role.has_permission(resource, "edit"), editor);
         assert!(store
-            .member_ids_with_role(reader.id)
+            .member_ids_with_role(role.id)
             .await
             .unwrap()
             .is_empty());
+        member.roles = vec![role.clone()];
+        assert_eq!(
+            member.has_org_console_access(),
+            name != "credential_template_reader"
+        );
     }
     // Reserving a second tenant for the same native org must roll back
     // the insert, including its would-be owner, after the binding fails.

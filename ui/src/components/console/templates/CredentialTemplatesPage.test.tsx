@@ -2,9 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderWithRouter, screen, waitFor, within } from '@test/utils'
 import CredentialTemplatesPage from './CredentialTemplatesPage'
 
-const { mockListCredentialTemplates, mockListTrustProfiles } = vi.hoisted(() => ({
+const { mockListCredentialTemplates, can } = vi.hoisted(() => ({
   mockListCredentialTemplates: vi.fn(),
-  mockListTrustProfiles: vi.fn(),
+  can: vi.fn(),
 }))
 
 vi.mock('react-i18next', async () => {
@@ -22,12 +22,9 @@ vi.mock('react-i18next', async () => {
 
 vi.mock('../../../services/presentationPolicyApi', () => ({
   listCredentialTemplates: (...args: unknown[]) => mockListCredentialTemplates(...args),
-  listTrustProfiles: (...args: unknown[]) => mockListTrustProfiles(...args),
 }))
 
-vi.mock('../../../hooks/useAuth', () => ({
-  useAuth: () => ({ organizationId: 'org-1' }),
-}))
+vi.mock('../../../hooks/usePermissions', () => ({ usePermissions: () => ({ can, isLoading: false }) }))
 
 vi.mock('../../../contexts/ConsoleContext', () => ({
   useConsole: () => ({ activeOrgId: 'org-1' }),
@@ -36,28 +33,43 @@ vi.mock('../../../contexts/ConsoleContext', () => ({
 describe('CredentialTemplatesPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockListTrustProfiles.mockResolvedValue([])
+    can.mockImplementation((resource, action) => resource === 'credential-template' && action === 'view')
   })
 
-  it('renders safely when credential templates resolve to null', async () => {
-    mockListCredentialTemplates.mockResolvedValue(null)
+  it('keeps the empty inventory read-only', async () => {
+    mockListCredentialTemplates.mockResolvedValue([])
+    renderWithRouter(<CredentialTemplatesPage />)
+    expect(await screen.findByText('No credential templates yet')).toBeInTheDocument()
+    expect(screen.queryByText('Create Template')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /build/i })).not.toBeInTheDocument()
+  })
 
-    renderWithRouter(<CredentialTemplatesPage />, {
-      initialEntries: ['/console/org/templates/credentials'],
-    })
+  it('rejects the entire catalog when a later page belongs to another tenant', async () => {
+    mockListCredentialTemplates.mockResolvedValueOnce(Array.from({ length: 100 }, (_, i) => (
+      { id: String(i), organization_id: 'org-1', name: 'Local draft' }
+    ))).mockResolvedValueOnce([{ id: 'other', organization_id: 'org-2', name: 'Foreign draft' }])
+    renderWithRouter(<CredentialTemplatesPage />)
+    expect(await screen.findByText(/Invalid credential template inventory/)).toBeInTheDocument()
+    expect(screen.queryByText(/Local draft|Foreign draft|No credential templates yet/)).not.toBeInTheDocument()
+  })
 
-    expect(screen.getByRole('progressbar')).toBeInTheDocument()
-
-    await waitFor(() => {
-      expect(screen.getByText('No credential templates yet')).toBeInTheDocument()
-    })
+  it('permits editing only existing drafts without version, create or Flow access', async () => {
+    can.mockImplementation((resource, action) => resource === 'credential-template' && ['view', 'edit'].includes(action))
+    mockListCredentialTemplates.mockResolvedValue(['draft', 'active'].map(status => (
+      { id: status, organization_id: 'org-1', name: status, status }
+    )))
+    renderWithRouter(<CredentialTemplatesPage />)
+    expect(await screen.findByRole('link', { name: 'Edit settings for draft' })).toHaveAttribute('href', '/console/org/templates/credentials/draft/edit')
+    expect(screen.queryByRole('link', { name: /Create a draft version/ })).not.toBeInTheDocument()
+    expect(document.querySelector('a[href*="/new"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: /build/i })).not.toBeInTheDocument()
   })
 
   it('renders the native direct-array catalog including later pages', async () => {
-    const drafts = Array.from({ length: 100 }, (_, index) => ({ id: `draft-${index}`, name: `Draft ${index}`, claims: [], status: 'draft' }))
+    const drafts = Array.from({ length: 100 }, (_, index) => ({ organization_id: 'org-1', id: `draft-${index}`, name: `Draft ${index}`, claims: [], status: 'draft' }))
     mockListCredentialTemplates.mockResolvedValueOnce(drafts).mockResolvedValueOnce([
         {
-          id: 'ct-1',
+          id: 'ct-1', organization_id: 'org-1',
           name: 'Employee Badge',
           format: 'vc_jwt',
           version: '1.0',
@@ -84,9 +96,9 @@ describe('CredentialTemplatesPage', () => {
 
   it('distinguishes unreported metadata from a reported version and zero flow usage', async () => {
     mockListCredentialTemplates.mockResolvedValue([
-      { id: 'missing', name: 'Absent metadata', claims: [], status: 'draft' },
-      { id: 'zero', name: 'Reported zero', version: 0, usedByFlowsCount: 0, claims: [], status: 'draft' },
-      { id: 'reported', name: 'Reported metadata', version: '1.0', usedByFlowsCount: 2, claims: [], status: 'active' },
+      { organization_id: 'org-1', id: 'missing', name: 'Absent metadata', claims: [], status: 'draft' },
+      { organization_id: 'org-1', id: 'zero', name: 'Reported zero', version: 0, usedByFlowsCount: 0, claims: [], status: 'draft' },
+      { organization_id: 'org-1', id: 'reported', name: 'Reported metadata', version: '1.0', usedByFlowsCount: 2, claims: [], status: 'active' },
     ])
     const { user } = renderWithRouter(<CredentialTemplatesPage />, { initialEntries: ['/console/org/templates/credentials'] })
     const absentRow = (await screen.findByText('Absent metadata')).closest('tr')!
@@ -107,7 +119,7 @@ describe('CredentialTemplatesPage', () => {
   })
 
   it.each([null, '', '   '])('shows an explicit unreported version for an empty value: %s', async (version) => {
-    mockListCredentialTemplates.mockResolvedValue([{ id: 'ct-empty', name: 'Empty version', version, claims: [], status: 'draft' }])
+    mockListCredentialTemplates.mockResolvedValue([{ organization_id: 'org-1', id: 'ct-empty', name: 'Empty version', version, claims: [], status: 'draft' }])
     renderWithRouter(<CredentialTemplatesPage />, { initialEntries: ['/console/org/templates/credentials'] })
     const row = (await screen.findByText('Empty version')).closest('tr')!
     expect(within(row).getAllByRole('cell')[2]).toHaveTextContent('Not reported')

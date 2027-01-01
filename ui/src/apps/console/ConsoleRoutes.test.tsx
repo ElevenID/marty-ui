@@ -172,6 +172,14 @@ describe('resource navigation through the console route table', () => {
     (window as any).__MARTY_RUNTIME_CONFIG__ = { midpointConsoleOrigin: 'https://identity.example.test' };
   });
 
+  it('keeps the creation wizard unmounted for a template editor following a bookmark', async () => {
+    mockUsePermissions.mockReturnValue({ can: (resource: string, action: string) =>
+      resource === 'credential-template' && ['view', 'edit'].includes(action), isLoading: false });
+    renderConsoleRoutes('/console/org/templates/credentials/new?mode=advanced');
+    expect(await screen.findByRole('alert')).toHaveTextContent('permission to create credential templates');
+    expect(screen.queryByTestId('credential-template-wizard')).not.toBeInTheDocument();
+  });
+
   it.each(['draft', 'active', 'deprecated', 'archived'])('opens the registered editor from the %s credential-template row action', async (status) => {
     mockCredentialTemplates.mockResolvedValue([{ id: 'template-1', organization_id: 'org-1', name: 'Audit template', status, claims: [] }]);
     const { user } = renderConsoleRoutes('/console/org/templates/credentials');

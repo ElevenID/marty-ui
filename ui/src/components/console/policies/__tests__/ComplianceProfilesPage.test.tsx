@@ -6,6 +6,7 @@ import { screen, waitFor } from '@testing-library/react'
 import { renderWithRouter } from '@test/utils'
 
 import ComplianceProfilesPage from '../ComplianceProfilesPage'
+import CredentialTemplatesPage from '../../templates/CredentialTemplatesPage'
 import TrustProfilesPage from '../../trust/TrustProfilesPage'
 import { AuthProvider } from '../../../../contexts/AuthContext'
 import { ConsoleProvider, useConsole } from '../../../../contexts/ConsoleContext'
@@ -19,6 +20,7 @@ const reader = {
 }
 
 const compliance = '/console/org/policies/compliance'
+const templates = '/console/org/templates/credentials'
 const trust = '/console/org/trust/profiles'
 
 function RefreshAccess() {
@@ -42,13 +44,39 @@ function renderReader(destination = compliance, permissions = reader.membership.
     <Route path="/console/auth/callback" element={<AuthCallback />} />
     <Route path="/console/org/setup" element={<OrgSetupPage />} />
     <Route path={compliance} element={<OrgConsoleRoute><ComplianceProfilesPage /></OrgConsoleRoute>} />
+    <Route path={templates} element={<OrgConsoleRoute><CredentialTemplatesPage /></OrgConsoleRoute>} />
     <Route path={trust} element={<OrgConsoleRoute><TrustProfilesPage /></OrgConsoleRoute>} />
   </Routes></ConsoleProvider></AuthProvider>, {
     initialEntries: [`/console/auth/callback?code=reader-code&state=${state}`],
   })
 }
 
-describe('Governed profile inventories', () => {
+describe('Governed inventories', () => {
+  it('withdraws template review while retaining the independent Compliance grant', async () => {
+    const requests: URL[] = []
+    server.use(http.get('*/v1/credential-templates', ({ request }) => {
+      requests.push(new URL(request.url))
+      return HttpResponse.json([{ id: 'badge', organization_id: reader.id, name: 'Employee badge', status: 'draft' }])
+    }), http.get('*/v1/trust-profiles', ({ request }) => {
+      requests.push(new URL(request.url))
+      return HttpResponse.json([])
+    }))
+    const { user } = renderReader(templates, ['compliance-profile:view', 'credential-template:view'])
+    await user.click(await screen.findByRole('button', { name: 'Open Org Console' }))
+    expect(await screen.findByText('Employee badge')).toBeInTheDocument()
+    expect(requests).toHaveLength(1)
+    expect(requests[0].searchParams.get('organization_id')).toBe(reader.id)
+    expect(document.querySelector('a[href$="/templates/credentials/badge"]')).toBeTruthy()
+    expect(document.querySelector('a[href*="/new"], a[href$="/edit"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: /build|create/i })).not.toBeInTheDocument()
+
+    server.use(http.get('*/v1/organizations/mine', () => HttpResponse.json([reader])))
+    await user.click(screen.getByRole('button', { name: 'Recheck membership' }))
+    expect(await screen.findByText(/do not have permission to view credential templates/)).toBeInTheDocument()
+    expect(screen.queryByText('Employee badge')).not.toBeInTheDocument()
+    expect(requests).toHaveLength(1)
+  })
+
   it('opens Trust with only its view grant and drops the inventory when only Compliance remains', async () => {
     const requests: URL[] = []
     server.use(http.get('*/v1/trust-profiles', ({ request }) => {

@@ -71,9 +71,9 @@ if __name__ == "__main__":
     gate = ("marty-lab-fence-approver", os.environ["MIDPOINT_LAB_GATE_PASSWORD"])
     requester = ("marty-lab-org-removal-requester", os.environ["MIDPOINT_LAB_REQUESTER_PASSWORD"])
     invitee = ("marty-lab-invitee", "Aa1!" + secrets.token_hex(24))
-    import_fixtures("../governance", 8)
+    import_fixtures("../governance", 10)
     bootstrap = native["BOOTSTRAP"]
-    for scope in (native["ROLE"], native["TRUST"], bootstrap):
+    for scope in (*native["READERS"], native["EDITOR"], bootstrap):
         status, _ = probe["request"](*ADMIN, "roles/" + scope.target,
                                      native["assignment_change"](probe["ACADEMY"]))
         probe["check"](status == 204, f"{scope.target_name} organization assignment HTTP {status}")
@@ -113,11 +113,24 @@ if __name__ == "__main__":
     browser["request_catalog"](applicant)
     native["prepare_catalog"](ADMIN, requester, reader, applicant, member)
     granted = []
+
+    def check_access():
+        browser["reader_access"](reader, *(role.target_name for role in granted))
+
     for grant in native["READER_GRANTS"]:
-        native["qualify"](ADMIN, REVIEWER, gate, reader, grant, OBSERVER,
+        native["qualify"](ADMIN, REVIEWER, gate, reader, grant, OBSERVER, retained=granted,
                           submit_in_console=lambda role=grant: browser["request_catalog"](reader, role.target_name))
         browser["verify_role"](OBSERVER, grant.person, grant.target, probe["ACADEMY"])
-        granted.append(grant.target_name)
-        browser["reader_access"](reader, *granted)
-    native["qualify"](ADMIN, REVIEWER, gate, requester, native["TRUST"], OBSERVER)
-    browser["reader_access"](reader, native["ROLE"].target_name)
+        granted.append(grant)
+        check_access()
+    # Editor is never requestable by the member. Qualify manager nomination,
+    # then remove it independently, preserving all three reader assignments.
+    editor = native["EDITOR"]
+    native["qualify"](ADMIN, REVIEWER, gate, requester, editor._replace(operation="add"), OBSERVER, retained=granted)
+    browser["verify_role"](OBSERVER, editor.person, editor.target, probe["ACADEMY"])
+    granted.append(editor)
+    check_access()
+    for removal in (editor, native["TEMPLATE"], native["TRUST"]):
+        granted.pop()
+        native["qualify"](ADMIN, REVIEWER, gate, requester, removal, OBSERVER, retained=granted)
+        check_access()
