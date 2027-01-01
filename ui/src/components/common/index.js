@@ -10,7 +10,6 @@ export { default as StatusChip } from './StatusChip';
 export { default as NotificationBell } from './NotificationBell';
 export { default as NotificationDropdown } from './NotificationDropdown';
 export { default as ResourceCreateDrawer } from './ResourceCreateDrawer';
-export { default as PermissionTooltip } from './PermissionTooltip';
 export { default as PreviewModeBanner } from './PreviewModeBanner';
 export { default as LanguageSwitcher } from './LanguageSwitcher';
 export { default as ReviewSectionCard } from './ReviewSectionCard';

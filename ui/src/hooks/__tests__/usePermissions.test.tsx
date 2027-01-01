@@ -36,8 +36,6 @@ describe('organization-scoped permissions', () => {
     await act(async () => { a.resolve(grants); });
     expect(result.current.can('signing-key', 'create')).toBe(false);
     expect(result.current.roles).toEqual([]);
-    expect(result.current.canAny([{ resource: 'signing-key', action: 'create' }])).toBe(false);
-    expect(result.current.canAll([{ resource: 'signing-key', action: 'create' }])).toBe(false);
   });
   it('withdraws loaded grants before the new organization request completes', async () => {
     const { result, rerender } = renderHook(() => usePermissions());

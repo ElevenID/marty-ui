@@ -1,26 +1,10 @@
-/**
- * usePermissions Hook
- * 
- * Loads the current user's permissions from the backend for the active organization,
- * and provides check methods (can, canAny, canAll).
- * 
- * Permissions are scoped to the authenticated user and selected organization in React state.
- * Other components invalidate by calling `refresh()`.
- */
-
+// Read the current actor's effective Gateway grants for the selected tenant.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from './useAuth';
 import { useConsole } from '../contexts/ConsoleContext';
 import { getMyPermissions } from '../services/rbacApi';
 import { getMyOrganizations } from '../services/organizationsApi';
 import { membershipHasOrgConsoleAccess } from '../application/session/authSession';
-import {
-  hasPermission,
-  hasAnyPermission,
-  hasAllPermissions,
-  getPermissionDeniedMessage,
-} from '../config/permissions';
-
 async function readOwnMembership(organizationId) {
   const organizations = await getMyOrganizations();
   const matches = organizations.filter(org => org?.id === organizationId);
@@ -28,24 +12,6 @@ async function readOwnMembership(organizationId) {
   return matches[0].membership;
 }
 
-/**
- * @typedef {Object} UsePermissionsReturn
- * @property {function(string, string): boolean} can - Check a single permission
- * @property {function(Array<{resource: string, action: string}>): boolean} canAny - Check any permission
- * @property {function(Array<{resource: string, action: string}>): boolean} canAll - Check all permissions
- * @property {function(string, string): boolean} hasPermission - Alias for can
- * @property {function(string): string} getPermissionMessage - Get denial message
- * @property {Array<{id: string, name: string, display_name: string}>} roles - User's roles
- * @property {boolean} isLoading - Whether permissions are still loading
- * @property {Error|null} error - Current permission load failure, separate from a confirmed denial
- * @property {function(): Promise<void>} refresh - Reload permissions from backend
- */
-
-/**
- * Hook to access the current user's permissions in the active organization.
- * 
- * @returns {UsePermissionsReturn}
- */
 export function usePermissions() {
   const { isAuthenticated, user } = useAuth();
   const { activeOrgId, memberships, membershipsLoaded, mode } = useConsole();
@@ -106,29 +72,12 @@ export function usePermissions() {
   const grantsCurrent = scope.isAuthenticated && scope.organizationId && state.scope === scope && !state.loading;
   const error = grantsCurrent ? state.error : null;
   const roles = useMemo(() => grantsCurrent ? state.roles : [], [grantsCurrent, state.roles]);
-  const can = useCallback((resource, action) => Boolean(grantsCurrent && hasPermission(state.permissions, resource, action)), [grantsCurrent, state.permissions]);
-  const canAny = useCallback((checks) => Boolean(grantsCurrent && hasAnyPermission(state.permissions, checks)), [grantsCurrent, state.permissions]);
-  const canAll = useCallback((checks) => Boolean(grantsCurrent && hasAllPermissions(state.permissions, checks)), [grantsCurrent, state.permissions]);
-
-  const getPermissionMessage = useCallback(
-    (action) => getPermissionDeniedMessage(action),
-    [],
-  );
-
-  const refresh = useCallback(() => loadPermissions(), [loadPermissions]);
+  const can = useCallback((resource, action) => Boolean(
+    grantsCurrent && resource && action && state.permissions.has(`${resource}:${action}`)
+  ), [grantsCurrent, state.permissions]);
 
   return useMemo(
-    () => ({
-      can,
-      canAny,
-      canAll,
-      hasPermission: can,
-      getPermissionMessage,
-      roles,
-      isLoading,
-      error,
-      refresh,
-    }),
-    [can, canAny, canAll, getPermissionMessage, roles, isLoading, error, refresh],
+    () => ({ can, roles, isLoading, error, refresh: loadPermissions }),
+    [can, roles, isLoading, error, loadPermissions],
   );
 }

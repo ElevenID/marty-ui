@@ -105,72 +105,20 @@ import EmptyState from '../components/common/EmptyState';
 
 ## Permissions
 
-### Check Permissions with usePermissions Hook
+Read the selected membership's current grants. The Gateway independently
+authorizes each operation. Keep membership requests and role changes in
+midPoint.
 
 ```jsx
 import { usePermissions } from '../hooks/usePermissions';
 
-function MyComponent() {
-  const { can, canCreate, canEdit, canDelete } = usePermissions();
-  
-  return (
-    <Box>
-      {canCreate('template') && (
-        <Button onClick={handleCreate}>Create Template</Button>
-      )}
-      
-      {canDelete('template') && (
-        <IconButton onClick={handleDelete}>
-          <DeleteIcon />
-        </IconButton>
-      )}
-    </Box>
+function CreateTemplate({ onCreate }) {
+  const { can } = usePermissions();
+  return can('credential-template', 'create') && (
+    <Button onClick={onCreate}>Create Template</Button>
   );
 }
 ```
-
-### Use Permission Components
-
-#### PermissionGate - Conditional Rendering
-
-```jsx
-import { PermissionGate } from '../components/common/PermissionGate';
-
-<PermissionGate resource="template" action="create">
-  <Button onClick={handleCreate}>Create Template</Button>
-</PermissionGate>
-```
-
-#### PermissionButton - Auto-Disabled with Tooltip
-
-```jsx
-import { PermissionButton } from '../components/common/PermissionGate';
-
-<PermissionButton
-  resource="template"
-  action="delete"
-  variant="contained"
-  color="error"
-  onClick={handleDelete}
->
-  Delete Template
-</PermissionButton>
-```
-
-**Result:** Button is automatically disabled if user lacks permission, with tooltip explaining why.
-
-### Role-Based Permissions
-
-**Roles:**
-- `admin` - Full access to everything
-- `dev` - Can create/edit resources, no team management
-- `operator` - View-only, can manage flows and issuance
-
-**Resources:**
-- `trust`, `template`, `policy`, `deployment`, `flow`, `issuance`, `team`, `audit`, `org`, `signing-key`
-
-**Actions:**
-- `view`, `create`, `edit`, `delete`, `execute`
 
 ## API Services
 
@@ -438,7 +386,7 @@ When updating an existing page to use new patterns:
 - [ ] Replace `CircularProgress` with appropriate skeleton
 - [ ] Replace `Alert` error messages with `<ErrorState>`
 - [ ] Update empty states with `<EmptyState>` including prerequisites
-- [ ] Add permission checks using `usePermissions()` or `<PermissionGate>`
+- [ ] Add permission checks using `usePermissions()`
 - [ ] Update API service to use `get/post/patch/del` pattern
 - [ ] Wrap page content in `<ResourcePage>` if it's a resource management page
 - [ ] Add proper error handling with retry functionality

@@ -7,9 +7,7 @@ import { ConsoleHeaderBar } from '../../navigation/ConsoleHeaderBar';
 import { OrgSwitcher } from '../../navigation/OrgSwitcher';
 import SidebarNavigation from '../../navigation/SidebarNavigation';
 import TeamPage from './TeamPage';
-import RolesPage from './RolesPage';
-import MembershipRequestsPage from './MembershipRequestsPage';
-import RoleEscalationRequestsPage from './RoleEscalationRequestsPage';
+import NativeLifecycleConsole from './NativeLifecycleConsole';
 import OrganizationSettingsPage from './OrganizationSettingsPage';
 
 const api = vi.hoisted(() => ({
@@ -71,9 +69,9 @@ function App({ shell = false, navigation = false, controls = false, authState = 
       </>}
       <Routes>
         <Route path="/console/org/team" element={<TeamPage />} />
-        <Route path="/console/org/roles" element={<RolesPage />} />
-        <Route path="/console/org/membership-requests" element={<MembershipRequestsPage />} />
-        <Route path="/console/org/role-requests" element={<RoleEscalationRequestsPage />} />
+        <Route path="/console/org/roles" element={<NativeLifecycleConsole resource="role" title="Roles" />} />
+        <Route path="/console/org/membership-requests" element={<NativeLifecycleConsole resource="team" title="Membership Requests" />} />
+        <Route path="/console/org/role-requests" element={<NativeLifecycleConsole resource="role" title="Role Requests" />} />
         <Route path="/console/org/settings" element={<OrganizationSettingsPage />} />
         <Route path="/console/org/setup" element={<h1>Choose an organization</h1>} />
         <Route path="/console/organizations" element={<h1>Organizations</h1>} />

@@ -14,11 +14,13 @@ principal and selected organization. Use these owners when qualifying a release:
 - [Seeded-role entitlement tests](rust/services/organization/tests/permission_catalog.rs)
 - [Rust organization RBAC routes](rust/services/organization/src/rbac_http.rs)
 - [Rust gateway authentication middleware](rust/services/gateway/src/middleware.rs)
-- [UI permission checks](ui/src/config/permissions.js) and
-  [permission loading](ui/src/hooks/usePermissions.js)
+- [UI permission loading and checks](ui/src/hooks/usePermissions.js)
 
-The API returns the selected member's effective grants through
-`GET /v1/organizations/{id}/members/me/permissions`. Custom roles select
+The console reads current grants through
+`GET /v1/organizations/{id}/members/me/permissions` for members with
+`organization:view`. For narrower grants it refreshes
+`GET /v1/organizations/mine` and requires one active, eligible membership
+for the selected organization. Custom roles select
 permissions from the same catalog. Persisted grants and current source take
 precedence over historical role names or UI labels.
 

@@ -73,10 +73,8 @@ import {
   OrganizationSettingsPage,
   OrgSetupPage,
   TeamPage,
-  RolesPage,
+  NativeLifecycleConsole,
   NotificationsPage,
-  MembershipRequestsPage,
-  RoleEscalationRequestsPage,
   SigningKeysPage,
   WebhooksPage,
   AuditPage,
@@ -260,10 +258,10 @@ function ConsoleRoutes() {
         <Route path="api-keys" element={<ApiKeysPage />} />
         <Route path="webhooks" element={<WebhooksPage />} />
         <Route path="team" element={<TeamPage />} />
-        <Route path="roles" element={<RolesPage />} />
+        <Route path="roles" element={<NativeLifecycleConsole resource="role" title="Roles" />} />
         <Route path="notifications" element={<NotificationsPage />} />
-        <Route path="membership-requests" element={<MembershipRequestsPage />} />
-        <Route path="role-requests" element={<RoleEscalationRequestsPage />} />
+        <Route path="membership-requests" element={<NativeLifecycleConsole resource="team" title="Membership Requests" />} />
+        <Route path="role-requests" element={<NativeLifecycleConsole resource="role" title="Role Requests" />} />
         <Route path="audit" element={<AuditPage />} />
         {renderCommerceConsoleRoutes({ get })}
       </Route>

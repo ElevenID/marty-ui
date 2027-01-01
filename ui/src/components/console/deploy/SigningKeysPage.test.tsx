@@ -67,7 +67,6 @@ vi.mock('../../../hooks/usePermissions', () => ({
   usePermissions: () => ({
     can: mockCan,
     roles: mockRoles(),
-    getPermissionMessage: () => 'permission denied',
   }),
 }))
 
