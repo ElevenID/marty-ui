@@ -50,9 +50,7 @@
     "dsc_pem_wire_sha256",
     "document_type",
     "status",
-    "next_transition_at",
-    "callback_lease_token",
-    "callback_lease_until",
+    "workflow_job_id",
     "callback_receipt_sha256",
     "created_at",
     "updated_at"
