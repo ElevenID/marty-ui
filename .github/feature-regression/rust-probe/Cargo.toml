@@ -45,6 +45,11 @@ panic = "abort"
 debug-assertions = false
 overflow-checks = true
 
+# Cargo otherwise leaves build scripts and proc macros unoptimized.
+[profile.dev.build-override]
+opt-level = "z"
+codegen-units = 1
+
 # Cargo applies patches only from the root manifest. Mirror the production
 # workspace's source selections so this standalone governed probe compiles the
 # exact candidate dependency graph.
