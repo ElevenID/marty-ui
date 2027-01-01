@@ -7,7 +7,7 @@ use marty_organization::{
     OrganizationEventPublisher,
 };
 use mmf_messaging::{
-    EventFilter, MemoryTransport, MessageTransport, MessagingConfig, Subscription,
+    EventFilter, MemoryTransport, MessageConsumer, MessageTransport, MessagingConfig, Subscription,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};

@@ -6,7 +6,7 @@ use marty_auth::{
     StartCredentialVerification,
 };
 use mmf_messaging::{
-    EventFilter, MemoryTransport, MessageTransport, MessagingConfig, Subscription,
+    EventFilter, MemoryTransport, MessageConsumer, MessageTransport, MessagingConfig, Subscription,
 };
 use mmf_platform::{GrpcChannelConfig, GrpcChannelFactory, GrpcTlsMaterial};
 use serde_json::Value;

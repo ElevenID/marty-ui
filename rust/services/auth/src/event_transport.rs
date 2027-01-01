@@ -1,10 +1,9 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 
 use mmf_messaging::{
-    DeliveryGuarantee, Message, MessageTransport, MessagingError, MessagingHealth,
-    MessagingPattern, PostgresOutboxStore, Subscription, TransportCapabilities, TransportFeature,
+    Message, MessageTransport, MessagingError, MessagingHealth, PostgresOutboxStore,
 };
 use tokio::sync::RwLock;
 use tonic::{metadata::AsciiMetadataValue, transport::Channel, Request};
@@ -17,8 +16,6 @@ use crate::{
     },
     AuthEvent, AuthEventPublisher, PortError,
 };
-
-const MAXIMUM_EVENT_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone)]
 pub struct MmfAuthOutboxPublisher {
@@ -115,50 +112,6 @@ impl MessageTransport for GrpcEventStreamTransport {
         }
     }
 
-    async fn publish_batch(&self, messages: Vec<Message>) -> Vec<Result<(), MessagingError>> {
-        let mut results = Vec::with_capacity(messages.len());
-        for message in messages {
-            results.push(self.publish(message).await);
-        }
-        results
-    }
-
-    async fn subscribe(&self, _: Subscription) -> Result<(), MessagingError> {
-        Err(unsupported("subscriptions"))
-    }
-
-    async fn unsubscribe(&self, _: &str) -> Result<bool, MessagingError> {
-        Err(unsupported("subscriptions"))
-    }
-
-    async fn poll(&self, _: &str, _: usize, _: u64) -> Result<Vec<Message>, MessagingError> {
-        Err(unsupported("polling"))
-    }
-
-    async fn acknowledge(&self, _: &str, _: &str) -> Result<(), MessagingError> {
-        Err(unsupported("acknowledgements"))
-    }
-
-    async fn reject(
-        &self,
-        _: &str,
-        _: Message,
-        _: bool,
-        _: &str,
-        _: u64,
-    ) -> Result<(), MessagingError> {
-        Err(unsupported("rejections"))
-    }
-
-    fn capabilities(&self) -> TransportCapabilities {
-        TransportCapabilities {
-            patterns: vec![MessagingPattern::PublishSubscribe],
-            delivery_guarantees: vec![DeliveryGuarantee::AtLeastOnce],
-            features: BTreeSet::from([TransportFeature::BatchPublish]),
-            maximum_message_bytes: MAXIMUM_EVENT_BYTES,
-        }
-    }
-
     async fn health(&self) -> Result<MessagingHealth, MessagingError> {
         Ok(MessagingHealth {
             connected: *self.connected.read().await,
@@ -233,10 +186,4 @@ fn canonical_json(value: &serde_json::Value) -> String {
 
 fn unavailable(status: tonic::Status) -> MessagingError {
     MessagingError::BackendUnavailable(format!("event-stream gRPC returned {}", status.code()))
-}
-
-fn unsupported(operation: &str) -> MessagingError {
-    MessagingError::Unsupported(format!(
-        "event-stream publisher does not support {operation}"
-    ))
 }
