@@ -2183,6 +2183,11 @@ impl UpstreamClient for ActorRecordingUpstream {
         instance: &ServiceInstance,
         request: GatewayRequest,
     ) -> Result<GatewayResponse, PlatformError> {
+        let inventory = request.method == HttpMethod::Get
+            && matches!(
+                request.path.as_str(),
+                "/v1/presentation-policies" | "/v1/deployment-profiles"
+            );
         let issued_credential = request.path.starts_with("/v1/issued-credentials/");
         let notification = (instance.service_name == "notifications").then(|| {
             if request.path.ends_with("/delivery-results") {
@@ -2231,7 +2236,9 @@ impl UpstreamClient for ActorRecordingUpstream {
             status_code: 200,
             set_cookies: Vec::new(),
             headers: BTreeMap::from([("content-type".into(), "application/json".into())]),
-            body: Some(if let Some(trust) = trust {
+            body: Some(if inventory {
+                b"[]".to_vec()
+            } else if let Some(trust) = trust {
                 serde_json::to_vec(&trust).unwrap()
             } else if let Some(notification) = notification {
                 serde_json::to_vec(&notification).unwrap()
