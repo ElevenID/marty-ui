@@ -1991,14 +1991,14 @@ fn terminal_instance(id: &str, now: time::OffsetDateTime, decision: &str) -> Flo
 fn callback(id: &str, now_ms: u64, decision: &str) -> Result<CallbackEvent, mmf_push::PushError> {
     let destinations =
         WebhookDestinationRegistry::parse("org-1|https://callbacks.example/flows/__MARTY_TOKEN__")?;
-    Ok(CallbackEvent::new(
+    CallbackEvent::new(
         id,
         "org-1",
         format!("https://callbacks.example/flows/{id}"),
         json!({"flow_instance_id": id, "decision": decision}),
         now_ms,
         &destinations,
-    )?)
+    )
 }
 
 async fn insert_live_instance(
