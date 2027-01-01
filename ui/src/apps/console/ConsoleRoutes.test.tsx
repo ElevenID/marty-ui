@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemoryRouter, Outlet, useLocation } from 'react-router';
+import { Link, MemoryRouter, Outlet, useLocation } from 'react-router';
 import { act, renderWithoutRouter, screen, waitFor } from '@test/utils';
 import type { ReactNode } from 'react';
 
@@ -173,13 +173,19 @@ describe('resource navigation through the console route table', () => {
   });
 
   it.each(['draft', 'active', 'deprecated', 'archived'])('opens the registered editor from the %s credential-template row action', async (status) => {
+    mockUsePermissions.mockReturnValue({ can: (resource: string, action: string) =>
+      resource === 'credential-template' && ['view', status === 'draft' ? 'edit' : 'version'].includes(action), isLoading: false });
     mockCredentialTemplates.mockResolvedValue([{ id: 'template-1', organization_id: 'org-1', name: 'Audit template', status, claims: [] }]);
-    const { user } = renderConsoleRoutes('/console/org/templates/credentials');
+    const { user } = renderConsoleRoutes('/console/org/templates/credentials',
+      <Link to="/console/org/templates/credentials/new?mode=advanced">Creation bookmark</Link>);
     await screen.findByText('Audit template');
     await user.click(screen.getByRole('link', { name: status === 'draft' ? 'Edit settings for Audit template' : 'Create a draft version of Audit template' }));
     expect(await screen.findByTestId('credential-template-editor-page')).toBeInTheDocument();
     expect(screen.getByTestId('current-path')).toHaveTextContent('/console/org/templates/credentials/template-1/edit');
     expect(screen.queryByTestId('console-dashboard')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('link', { name: 'Creation bookmark' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('permission to create credential templates');
+    expect(screen.queryByTestId('credential-template-wizard')).not.toBeInTheDocument();
   });
 
   it.each(['create', 'discover', 'join'])('replaces the legacy %s route without carrying admission parameters', async path => {

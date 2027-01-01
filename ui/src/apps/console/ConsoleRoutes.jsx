@@ -107,11 +107,12 @@ function GuardLoadingState({ message }) {
 }
 
 // Gate the page before mounting its data loaders, including direct and legacy URLs.
-function OperatorRoute({ action = 'view', children }) {
+function PermissionRoute({ resource, action = 'view', children }) {
   const { can, isLoading, error, refresh } = usePermissions();
   if (isLoading) return <GuardLoadingState message="Checking operator permissions..." />;
   if (error) return <ErrorState error={error} onRetry={refresh} variant="compact" />;
-  if (!can('signing-key', action)) {
+  if (!can(resource, action)) {
+    if (resource === 'credential-template') return <Alert severity="error">You do not have permission to create credential templates.</Alert>;
     return <Alert severity="error">You do not have permission to {action === 'create' ? 'configure' : 'view'} key management for this organization.</Alert>;
   }
   return children;
@@ -200,7 +201,7 @@ function ConsoleRoutes() {
         <Route path="trust/revocation/:id" element={<RevocationProfileDetailPage />} />
         <Route path="templates" element={<TemplatesPage />} />
         <Route path="templates/credentials" element={<CredentialTemplatesPage />} />
-        <Route path="templates/credentials/new" element={<CredentialTemplateWizard />} />
+        <Route path="templates/credentials/new" element={<PermissionRoute resource="credential-template" action="create"><CredentialTemplateWizard /></PermissionRoute>} />
         <Route path="templates/credentials/:templateId" element={<CredentialTemplateDetailPage />} />
         <Route path="templates/credentials/:templateId/edit" element={<CredentialTemplateEditorPage />} />
         <Route path="templates/applications" element={<ApplicationTemplatesPage />} />
@@ -225,9 +226,9 @@ function ConsoleRoutes() {
         <Route path="connect/delivery-destinations" element={<DeliveryDestinationsPage />} />
         <Route path="deploy/issuer-identity/new" element={<IssuerIdentityWizard />} />
         <Route path="operator" element={<Navigate to="/console/org/operator/key-management" replace />} />
-        <Route path="operator/key-management" element={<OperatorRoute><SigningKeysPage /></OperatorRoute>} />
+        <Route path="operator/key-management" element={<PermissionRoute resource="signing-key"><SigningKeysPage /></PermissionRoute>} />
         <Route path="operator/key-management/services" element={<Navigate to="/console/org/operator/key-management" replace />} />
-        <Route path="operator/key-management/services/new" element={<OperatorRoute action="create"><KeyManagementServiceWizard /></OperatorRoute>} />
+        <Route path="operator/key-management/services/new" element={<PermissionRoute resource="signing-key" action="create"><KeyManagementServiceWizard /></PermissionRoute>} />
         <Route path="deploy/key-management" element={<Navigate to="/console/org/operator/key-management" replace />} />
         <Route path="deploy/key-management/services" element={<Navigate to="/console/org/operator/key-management" replace />} />
         <Route path="deploy/key-management/services/new" element={<Navigate to="/console/org/operator/key-management/services/new" replace />} />

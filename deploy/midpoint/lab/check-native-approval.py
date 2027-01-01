@@ -40,7 +40,10 @@ INVITATION = AssignmentChange(INVITEE, ORG, OTHER, "OrgType", "marty-lab-invitee
 CATALOG = "b5d89432-0ac7-45a5-9977-1d761ccf1014"
 TRANSPORT = "b5d89432-0ac7-45a5-9977-1d761ccf1013"
 TRUST = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1015", target_name="marty-trust-profile-reader")
-READER_GRANTS = tuple(role._replace(operation="add", requester=role.person) for role in (ROLE, TRUST))
+TEMPLATE = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1016", target_name="marty-credential-template-reader")
+EDITOR = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1017", target_name="marty-credential-template-editor")
+READERS = (ROLE, TRUST, TEMPLATE)
+READER_GRANTS = tuple(role._replace(operation="add", requester=role.person) for role in READERS)
 BOOTSTRAP = ROLE._replace(operation="add", target="b5d89432-0ac7-45a5-9977-1d761ccf1010",
                                target_name="marty-tenant-bootstrap")
 
@@ -294,6 +297,8 @@ def prepare_catalog(admin, manager, reader, outsider, other_id):
         deny("manager assignment", manager, path, delta)
         deny("nonmember request", outsider, "users/" + other_id, delta)
     deny("bootstrap visibility", reader, "roles/" + BOOTSTRAP.target)
+    deny("editor visibility", reader, "roles/" + EDITOR.target)
+    deny("editor self-assignment", reader, path, assignment_change(EDITOR.target, "RoleType"))
     status, data = post(reader, "roles/search", {"query": {"paging": {"maxSize": 30}}})
     check(status == 200, f"application catalog HTTP {status}")
     roles = one_or_many(json.loads(data)["object"].get("object", []))
@@ -301,10 +306,10 @@ def prepare_catalog(admin, manager, reader, outsider, other_id):
           and all(r.get("requestable") is True for r in roles), "application catalog scope mismatch")
     check(all("parentOrgRef" not in r and "authorization" not in r for r in roles),
           "catalog search exposed underlying role details")
-    print("PASS: both readers disabled by default, only the eligible member can request access")
+    print("PASS: all readers disabled by default, only the eligible member can request access")
 
 
-def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console=None):
+def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console=None, retained=()):
     self_request = scope in READER_GRANTS
     if not self_request:
         install_policy(admin, scope)
@@ -315,10 +320,9 @@ def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console
         expected_targets.update([probe["ACADEMY"], probe["WORKFORCE"]])
     else:
         expected_targets.update({CASE_ROLE} if scope == INVITATION else {APPLICANT, SELF_SERVICE})
-    if self_request or scope == TRUST:
+    if self_request or retained:
         expected_targets.update({CATALOG, TRANSPORT})
-    if scope.target == TRUST.target:
-        expected_targets.add(ROLE.target)  # Compliance must survive both Trust decisions.
+        expected_targets.update(role.target for role in retained)
     if scope.operation == "add":
         expected_targets.remove(scope.target)
     check(set(original) == expected_targets, "unexpected governed member fixture")
@@ -375,7 +379,7 @@ def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console
             status, _ = probe["request"](*requester, path, delta)
             check(status in (200, 204), f"native {scope.kind} {scope.operation} request HTTP {status}")
         item = wait_pending(admin, original, scope)
-        if scope == BOOTSTRAP or self_request:
+        if scope == BOOTSTRAP or self_request or scope.target == EDITOR.target:
             check(links(observer, scope) == original, "pending role was already effective")
         # Confirm the direct case shape while the work item is still pending.
         case = probe["get_object"](admin, "cases", item[0], "case")

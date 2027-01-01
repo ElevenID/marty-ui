@@ -1,11 +1,12 @@
 # Native governance objects for development
 
-Import the eight XML files in numeric order into an isolated midPoint
+Import the ten XML files in numeric order into an isolated midPoint
 4.11.2 repository. Check the fixed OIDs for collisions first. Create new
 objects, never overwrite existing grants. The [live lab](../lab/) imports
 these same files before adding its disposable assignments. The reusable
 objects contain no users or credentials. Leave the requester unassigned
-and both readers non-requestable until the independent approval rule is installed.
+and all readers non-requestable until the independent approval rule is installed.
+Keep the editor non-requestable at all times.
 
 | Object | What it enables | What to configure separately |
 | --- | --- | --- |
@@ -13,10 +14,12 @@ and both readers non-requestable until the independent approval rule is installe
 | Organization reader | Read-only Users, Roles and Marty agents views and scoped REST reads | Assign to reviewed managers. Scope follows direct descendants of organizations they manage. Check other assigned roles for additional access. |
 | Compliance Profile Reader | Fixed menu link to `/console/org/policies/compliance` | Bind to `compliance-profile:view` only. |
 | Trust Profile Reader | Fixed menu link to `/console/org/trust/profiles` | Bind to `trust-profile:view` only. |
+| Credential Template Reader | Fixed menu link to `/console/org/templates/credentials` | Bind to `credential-template:view` only. Viewing alone does not admit an applicant to the organization console. |
+| Credential Template Editor | Separate menu to the same inventory | Manager nomination only. Bind to `credential-template:view` and `credential-template:edit` only. |
 | Self service | Own profile, own language preference and the Request access wizard for ordinary organization membership | Configure the permitted request targets and approval policy separately. The role alone cannot assign a membership. |
 | Tenant bootstrap | A dedicated role with no midPoint permissions | Scope to one organization and review grants through a separate approver. |
 | Agent profile editor | Service details and two editable descriptive fields | Select exact service OIDs and combine with the scoped reader only for approved managers. |
-| Application requester | Request either reviewed reader for yourself in the native role catalog | Set the organization and exact reader OIDs. Configure the approval rule separately. |
+| Application requester | Request a reviewed reader for yourself in the native role catalog | Set the organization and exact reader OIDs. Configure the approval rule separately. |
 
 ## Bind an agent profile
 
@@ -61,7 +64,7 @@ to bind the approved owner, then withdraw this temporary grant.
    Follow [directory enrollment](../../../docs/architecture/midpoint-integration.md)
    to bind the role, tenant and person. Keep the provider's issuer and subject
    binding independent. Use the same organization in the signed-in Marty session.
-4. Check that the reader can list profiles, cannot edit or activate one,
+4. Check that a workforce reader can list the resource, cannot edit or activate it,
    and loses permission when the assignment is revoked. Check independently
    that a new midPoint session no longer shows the menu.
 
@@ -78,7 +81,7 @@ Start with one isolated tenant. Keep broad end-user grants off the test accounts
    `07-reader-approval.json` must list exactly the same reviewed reader OIDs.
    Remove any unused OID from all three lists. Use unique objects and rule
    names per tenant. On an existing pilot, disable requests and resolve open
-   cases before replacing the old Compliance-only rule. Avoid overlapping rules.
+   cases before replacing an earlier reader rule. Avoid overlapping rules.
 2. In the JSON replace the zero approver OID with a separate user who can
    decide only assigned work items. Never assign the requester role to this
    approver. Review existing rules and apply this addition once via native
@@ -92,12 +95,30 @@ Start with one isolated tenant. Keep broad end-user grants off the test accounts
    confers no access. Reject it, then approve a new request. Verify the
    exact effective assignment, the menu in a fresh session and the normal
    authenticated Gateway read. Check that editing is still denied.
-   Review each request separately. With both grants in place, withdraw
-   Trust and confirm Compliance remains readable.
+   Review each request separately. With all three grants in place,
+   withdraw Template Reader and Trust separately. Confirm Compliance remains readable.
 5. To stop new requests, turn off requestability and remove the requester
    grant before changing the approval policy. Resolve any outstanding cases
    and revoke existing reader assignments separately. Confirm loss of access
    in both systems. No credentials, policies or profile records are copied.
+
+## Keep template editing separate
+
+Keep the editor OID out of the request catalog and the reader approval rule.
+Use a separate, exact editor target in a manager nomination policy and require
+an independent approver before any assignment. The reusable editor object
+installs no grant policy. The manager and policy in the lab are synthetic.
+Do not import them into another installation. Verify the direct parent,
+active member, editor assignment and matching permission bundle separately.
+This is a tenant-wide edit permission. It is not limited to one template or
+to the fields currently displayed by the UI.
+
+With an independent reviewer grant still present, remove the editor.
+Verify that the edit menu and write access disappear. Creation, versions,
+activation, deprecation, deletion, Flow creation and issuance need separate
+grants. Check all effective roles before treating someone as read-only.
+Removing a reader grant cannot remove viewing rights from another role,
+including the applicant role.
 
 ## Configure self-service safely
 
