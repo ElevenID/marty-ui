@@ -1,4 +1,5 @@
 use sqlx::{Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -66,7 +67,7 @@ pub(crate) async fn load(
 pub(crate) struct Actor<'a> {
     pub(crate) organization_id: Uuid,
     pub(crate) principal: &'a ForwardedPrincipal,
-    pub(crate) projected: Option<Member>,
+    projected: Option<(Member, Option<OffsetDateTime>)>,
     user_id: &'a str,
 }
 
@@ -84,8 +85,8 @@ impl<'a> Actor<'a> {
             return Err(AppError::ActionNotAuthorized);
         }
         let projected = if app.native_directory(organization_id).is_some() {
-            let current = app
-                .get_membership(user_id, organization_id)
+            let (current, valid_until) = app
+                .observed_membership(user_id, organization_id)
                 .await?
                 .ok_or(AppError::ActionNotAuthorized)?;
             authorize_forwarded_principal(
@@ -96,7 +97,7 @@ impl<'a> Actor<'a> {
                 Some(&current),
             )
             .map_err(|_| AppError::ActionNotAuthorized)?;
-            Some(current)
+            Some((current, valid_until))
         } else {
             None
         };
@@ -106,6 +107,16 @@ impl<'a> Actor<'a> {
             projected,
             user_id,
         })
+    }
+
+    // The original directory read can predate a wait for the tenant,
+    // member, agent or challenge. Do not extend a grant past that wait.
+    pub(crate) fn projected(&self, now: OffsetDateTime) -> Result<Option<&Member>, AppError> {
+        match &self.projected {
+            Some((_, Some(end))) if now >= *end => Err(AppError::ActionNotAuthorized),
+            Some((member, _)) => Ok(Some(member)),
+            None => Ok(None),
+        }
     }
 
     pub(crate) async fn authorize(
@@ -119,7 +130,7 @@ impl<'a> Actor<'a> {
             .await
             .map_err(|_| AppError::DirectoryUnavailable)?
             .ok_or(AppError::ActionNotAuthorized)?;
-        if let Some(current) = &self.projected {
+        if let Some(current) = self.projected(OffsetDateTime::now_utc())? {
             if member.id != current.id || (current.is_owner() && owner != self.user_id) {
                 return Err(AppError::ActionNotAuthorized);
             }
@@ -133,5 +144,34 @@ impl<'a> Actor<'a> {
             Some(&member),
         )
         .map_err(|_| AppError::ActionNotAuthorized)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operator_observation_cannot_outlive_its_native_deadline() {
+        let end = OffsetDateTime::UNIX_EPOCH;
+        let org = Uuid::new_v4();
+        let principal = ForwardedPrincipal::User {
+            user_id: "operator".into(),
+        };
+        let member = Member::create(org, "operator", None, crate::MemberStatus::Active, end);
+        let actor = Actor {
+            organization_id: org,
+            principal: &principal,
+            projected: Some((member, Some(end))),
+            user_id: "operator",
+        };
+        assert!(actor
+            .projected(end - time::Duration::NANOSECOND)
+            .unwrap()
+            .is_some());
+        assert!(matches!(
+            actor.projected(end),
+            Err(AppError::ActionNotAuthorized)
+        ));
     }
 }

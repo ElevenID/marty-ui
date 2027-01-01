@@ -507,7 +507,10 @@ impl OrganizationApplication {
         let operator = Actor::observe(self, organization_id, actor, permission)
             .await
             .map_err(directory_error)?;
-        let verified_target = match &operator.projected {
+        let verified_target = match operator
+            .projected(OffsetDateTime::now_utc())
+            .map_err(directory_error)?
+        {
             Some(current) if active_target && member_id == current.id => {
                 Some(current.user_id.clone())
             }
@@ -546,6 +549,9 @@ impl OrganizationApplication {
                 member.organization_id == organization_id && principal_text(&member.user_id)
             })
             .ok_or(IdentityLifecycleError::NotFound)?;
+        operator
+            .projected(OffsetDateTime::now_utc())
+            .map_err(directory_error)?;
         if (active_target && target.status != MemberStatus::Active)
             || verified_target.is_some_and(|principal| principal != target.user_id)
             || (permission == "team:manage" && target.is_owner() && !authorization.is_owner)

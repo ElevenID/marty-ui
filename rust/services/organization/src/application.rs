@@ -520,15 +520,27 @@ impl OrganizationApplication {
         user_id: &str,
         organization_id: Uuid,
     ) -> Result<Option<Member>, OrganizationApplicationError> {
+        Ok(self
+            .observed_membership(user_id, organization_id)
+            .await?
+            .map(|(member, _)| member))
+    }
+
+    pub(crate) async fn observed_membership(
+        &self,
+        user_id: &str,
+        organization_id: Uuid,
+    ) -> Result<Option<(Member, Option<OffsetDateTime>)>, OrganizationApplicationError> {
         require_non_empty(user_id, "user_id is required")?;
-        let mut member = self
+        let Some(mut member) = self
             .store
             .member_by_user_and_organization(user_id, organization_id)
-            .await?;
-        if let Some(value) = &mut member {
-            self.project_directory_member(value).await?;
-        }
-        Ok(member)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let valid_until = self.project_directory_member(&mut member).await?;
+        Ok(Some((member, valid_until)))
     }
 
     /// The disposable passport operator is a service principal. Its ID and
