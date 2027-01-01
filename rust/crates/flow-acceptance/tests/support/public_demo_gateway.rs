@@ -604,7 +604,11 @@ mod oid4vcgo {
         }
         let allowed = owner.disclosed.lock().unwrap().expect("verified age");
         let decision = if allowed { "allow" } else { "deny" };
-        assert_eq!(status, if input.dc || allowed { 200 } else { 400 }, "unexpected final submission status");
+        assert_eq!(
+            status,
+            if input.dc || allowed { 200 } else { 400 },
+            "unexpected final submission status"
+        );
         if input.dc {
             assert_eq!(body["decision"], decision);
         } else if allowed {
