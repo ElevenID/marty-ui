@@ -238,8 +238,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "apalis-codec"
 version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43b5ebc6a2f5731ca7004e5a62baa57549571ac17955800c71ee62cad23638cb"
+source = "git+https://github.com/ElevenID/apalis?rev=08b8e70e8d2823c6d946d60204dfcaa5c5ba3849#08b8e70e8d2823c6d946d60204dfcaa5c5ba3849"
 dependencies = [
  "apalis-core",
  "serde",
@@ -249,8 +248,9 @@ dependencies = [
 [[package]]
 name = "apalis-core"
 version = "1.5.0"
-source = "git+https://github.com/ElevenID/apalis?rev=38ffda5253dba1383300c0cf47a14e2e50413393#38ffda5253dba1383300c0cf47a14e2e50413393"
+source = "git+https://github.com/ElevenID/apalis?rev=08b8e70e8d2823c6d946d60204dfcaa5c5ba3849#08b8e70e8d2823c6d946d60204dfcaa5c5ba3849"
 dependencies = [
+ "dashmap",
  "futures-channel",
  "futures-core",
  "futures-sink",
@@ -269,7 +269,7 @@ dependencies = [
 [[package]]
 name = "apalis-postgres"
 version = "1.3.0"
-source = "git+https://github.com/ElevenID/apalis-postgres?rev=acd5cffc90f10ac01d91558c0edfbc9b75e39211#acd5cffc90f10ac01d91558c0edfbc9b75e39211"
+source = "git+https://github.com/ElevenID/apalis-postgres?rev=4e762b40a00271530392b177d8af92fe1baccdf7#4e762b40a00271530392b177d8af92fe1baccdf7"
 dependencies = [
  "apalis-codec",
  "apalis-core",
@@ -282,6 +282,25 @@ dependencies = [
  "tokio",
  "tracing",
  "ulid",
+]
+
+[[package]]
+name = "apalis-workflow"
+version = "1.5.0"
+source = "git+https://github.com/ElevenID/apalis?rev=08b8e70e8d2823c6d946d60204dfcaa5c5ba3849#08b8e70e8d2823c6d946d60204dfcaa5c5ba3849"
+dependencies = [
+ "apalis-codec",
+ "apalis-core",
+ "dashmap",
+ "futures-channel",
+ "futures-core",
+ "futures-sink",
+ "futures-util",
+ "petgraph 0.8.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.28",
+ "tower",
 ]
 
 [[package]]
@@ -1718,6 +1737,20 @@ dependencies = [
  "darling_core",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "dashmap"
+version = "6.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6361d5c062261c78a176addb82d4c821ae42bed6089de0e12603cd25de2059c"
+dependencies = [
+ "cfg-if",
+ "crossbeam-utils",
+ "hashbrown 0.14.5",
+ "lock_api",
+ "once_cell",
+ "parking_lot_core",
 ]
 
 [[package]]
@@ -4705,6 +4738,9 @@ version = "0.1.0"
 dependencies = [
  "affinidi-crypto",
  "affinidi-messaging-didcomm",
+ "apalis-core",
+ "apalis-postgres",
+ "apalis-workflow",
  "async-trait",
  "axum",
  "axum-server",
@@ -6365,6 +6401,8 @@ dependencies = [
  "fixedbitset",
  "hashbrown 0.15.5",
  "indexmap 2.15.0",
+ "serde",
+ "serde_derive",
 ]
 
 [[package]]
