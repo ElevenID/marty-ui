@@ -258,14 +258,9 @@ pub struct AuditEventQuery {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsoleContextPreference {
-    pub id: Uuid,
-    pub user_id: String,
     pub last_view_mode: ViewMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_active_org_id: Option<Uuid>,
-    #[serde(with = "marty_service_contracts::utc_timestamp")]
-    pub created_at: OffsetDateTime,
-    #[serde(with = "marty_service_contracts::utc_timestamp")]
-    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

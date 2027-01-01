@@ -18,10 +18,10 @@ use uuid::Uuid;
 
 use crate::{
     authenticate_forwarded_http_request, authenticate_http_service, ApiKey, ApiKeyScopeType,
-    CreateApiKeyCommand, CreateOrganizationCommand, ForwardedPrincipal, HttpTrustError, Member,
-    MemberStatus, Organization, OrganizationApplication, OrganizationApplicationError,
-    OrganizationAuthorizationContext, OrganizationType, RevokeApiKeyCommand,
-    UpdateConsolePreferenceCommand, UpdateConsolePreferencePatch, ViewMode,
+    ConsoleContextPreference, CreateApiKeyCommand, CreateOrganizationCommand, ForwardedPrincipal,
+    HttpTrustError, Member, MemberStatus, Organization, OrganizationApplication,
+    OrganizationApplicationError, OrganizationAuthorizationContext, OrganizationType,
+    RevokeApiKeyCommand, UpdateConsolePreferencePatch, ViewMode,
 };
 
 pub const CORE_ORGANIZATION_HTTP_ROUTES: &[&str] = &[
@@ -242,13 +242,6 @@ struct UpdateEnvironmentRequest {
 #[serde(deny_unknown_fields)]
 struct InternalSettingsRequest {
     settings_patch: Map<String, Value>,
-}
-
-#[derive(Serialize)]
-struct PreferencesResponse {
-    last_view_mode: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_active_org_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -508,10 +501,10 @@ async fn get_preferences(
     let user_id = authenticated_user_id(&state, &headers)?;
     let preference = state
         .application
-        .get_console_preferences(&user_id, OffsetDateTime::now_utc())
+        .get_console_preferences(&user_id)
         .await
         .map_err(application_error)?;
-    let mut response = Json(preferences_response(&preference)).into_response();
+    let mut response = Json(preference).into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         "no-store, max-age=0".parse().expect("static header"),
@@ -523,7 +516,7 @@ async fn update_preferences(
     State(state): State<OrganizationHttpState>,
     headers: HeaderMap,
     Json(input): Json<Value>,
-) -> Result<Json<PreferencesResponse>, OrganizationHttpError> {
+) -> Result<Json<ConsoleContextPreference>, OrganizationHttpError> {
     let user_id = authenticated_user_id(&state, &headers)?;
     let object = strict_object(input, &["last_view_mode", "last_active_org_id"])?;
     let last_view_mode = object
@@ -555,17 +548,16 @@ async fn update_preferences(
     }
     let preference = state
         .application
-        .update_console_preferences(UpdateConsolePreferenceCommand {
-            user_id,
-            patch: UpdateConsolePreferencePatch {
+        .update_console_preferences(
+            &user_id,
+            UpdateConsolePreferencePatch {
                 last_view_mode,
                 last_active_organization_id,
             },
-            now: OffsetDateTime::now_utc(),
-        })
+        )
         .await
         .map_err(application_error)?;
-    Ok(Json(preferences_response(&preference)))
+    Ok(Json(preference))
 }
 
 async fn list_members(
@@ -980,13 +972,6 @@ fn defaults_response(organization: &Organization) -> OrganizationDefaultsRespons
         default_trust_profile_id: reference("default_trust_profile_id"),
         default_policy_id: reference("default_policy_id"),
         default_template_id: reference("default_template_id"),
-    }
-}
-
-fn preferences_response(preference: &crate::ConsoleContextPreference) -> PreferencesResponse {
-    PreferencesResponse {
-        last_view_mode: preference.last_view_mode.as_str().into(),
-        last_active_org_id: preference.last_active_org_id.map(|value| value.to_string()),
     }
 }
 

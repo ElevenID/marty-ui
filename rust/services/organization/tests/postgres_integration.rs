@@ -2,10 +2,11 @@ use marty_organization::{
     catalog::seed_system_roles,
     migration::migrate_organization_schema,
     postgres::{PostgresOrganizationStore, RepositoryError},
-    ApiKey, ApiKeySpec, AuditEvent, AuditEventQuery, ConsoleContextPreference, Member,
-    MemberStatus, Organization, OrganizationStatus, OrganizationType, Permission, PolicySet,
-    PolicySetSpec, PolicySetStatus, PolicySetType, Role, ViewMode,
+    ApiKey, ApiKeySpec, AuditEvent, AuditEventQuery, Member, MemberStatus, Organization,
+    OrganizationStatus, OrganizationType, Permission, PolicySet, PolicySetSpec, PolicySetStatus,
+    PolicySetType, Role, UpdateConsolePreferencePatch, ViewMode,
 };
+use serde::Deserialize;
 use serde_json::{json, Map};
 use sqlx::postgres::PgPoolOptions;
 use time::{Duration, OffsetDateTime};
@@ -232,27 +233,7 @@ async fn complete_repository_round_trip_is_tenant_bound_when_configured() {
     );
     assert_eq!(stored_key.scope_type, "DEPLOYMENT_PROFILE");
 
-    let preference = ConsoleContextPreference {
-        id: Uuid::new_v5(&organization_id, b"preference"),
-        user_id: "contract-subject".to_owned(),
-        last_view_mode: ViewMode::OrgAdmin,
-        last_active_org_id: Some(organization_id),
-        created_at: now,
-        updated_at: now,
-    };
-    store
-        .save_preference(&preference)
-        .await
-        .expect("preference save must pass");
-    assert_eq!(
-        store
-            .preference_by_user(&preference.user_id)
-            .await
-            .expect("preference lookup must pass")
-            .expect("preference must exist")
-            .last_view_mode,
-        ViewMode::OrgAdmin
-    );
+    preference_contract(&store).await;
 
     let policy_set = PolicySet::create(PolicySetSpec {
         organization_id,
@@ -406,3 +387,75 @@ mod midpoint_retention;
 
 #[path = "support/midpoint_mapping.rs"]
 mod midpoint_mapping;
+
+#[derive(Deserialize)]
+struct PreferenceCase {
+    name: String,
+    last_view_mode: Option<ViewMode>,
+    last_active_org: ActiveOrgOperation,
+    expected_view_mode: ViewMode,
+    expected_active_org_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+struct ActiveOrgOperation {
+    operation: String,
+    organization_id: Option<Uuid>,
+}
+
+async fn preference_contract(store: &PostgresOrganizationStore) {
+    #[derive(Deserialize)]
+    struct Fixture {
+        preference_cases: Vec<PreferenceCase>,
+    }
+    let cases: Fixture = serde_json::from_str(include_str!(
+        "../../../../contracts/organization-api-preference-behavior.json"
+    ))
+    .unwrap();
+    let active_org = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+    for case in cases.preference_cases {
+        let user = format!("preference-{}", Uuid::new_v4());
+        store
+            .patch_preference(
+                &user,
+                UpdateConsolePreferencePatch {
+                    last_view_mode: Some(ViewMode::OrgAdmin),
+                    last_active_organization_id: Some(Some(active_org)),
+                },
+            )
+            .await
+            .unwrap();
+        let last_active_organization_id = match case.last_active_org.operation.as_str() {
+            "omitted" => None,
+            "clear" => Some(None),
+            "set" => Some(Some(
+                case.last_active_org.organization_id.expect("set value"),
+            )),
+            operation => panic!("unknown operation {operation}"),
+        };
+        let updated = store
+            .patch_preference(
+                &user,
+                UpdateConsolePreferencePatch {
+                    last_view_mode: case.last_view_mode,
+                    last_active_organization_id,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.preference_by_user(&user).await.unwrap().unwrap(),
+            updated
+        );
+        assert_eq!(
+            updated.last_view_mode, case.expected_view_mode,
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            updated.last_active_org_id, case.expected_active_org_id,
+            "{}",
+            case.name
+        );
+    }
+}
