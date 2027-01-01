@@ -723,6 +723,14 @@ impl PgNotificationRepository {
            WHERE c.native_job_id=j.id AND j.job_type=$1 AND j.status='Failed' AND j.attempts>=j.max_attempts
            AND c.status IN ('pending','retry','delivering')")
            .bind(WEBHOOK_QUEUE).execute(&mut *tx).await.map_err(database)?;
+        // The domain audit remains authoritative after native history is removed.
+        // Retain native terminal metadata for the maximum supported outbox TTL.
+        let cutoff = OffsetDateTime::now_utc() - time::Duration::days(7);
+        let cutoff_ms =
+            i64::try_from(cutoff.unix_timestamp_nanos() / 1_000_000).map_err(invalid)?;
+        queries::cleanup_terminal(&mut *tx, WEBHOOK_QUEUE, cutoff_ms)
+            .await
+            .map_err(native_error)?;
         tx.commit().await.map_err(database)?;
         Ok(())
     }
