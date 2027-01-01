@@ -51,6 +51,3 @@ BEGIN
             CHECK (callback_receipt_sha256 IS NULL OR octet_length(callback_receipt_sha256) = 32);
     END IF;
 END $$;
-CREATE INDEX IF NOT EXISTS ix_passport_beta_bureau_due
-    ON issuance_service.passport_beta_bureau_jobs (next_transition_at)
-    WHERE status <> 'SHIPPED';
