@@ -32,7 +32,7 @@ fn migration_has_one_explicit_compatible_head() {
     assert!(sql.contains("ck_webhook_outbox_status"));
     let forward = include_str!("../migrations/0003_webhook_aws_envelope.sql");
     assert_eq!(forward.matches("20261031_0003").count(), 1);
-    assert!(include_str!("../src/migration.rs").contains("const HEAD: &str = \"20261031_0003\""));
+    assert!(include_str!("../src/migration.rs").contains("const HEAD: &str = \"20261231_0004\""));
 }
 
 #[test]
