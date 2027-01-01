@@ -153,12 +153,21 @@ remain available. Auth resolves an existing linked membership. It cannot
 assign admin access from an email supplied during login.
 
 The platform's configured bootstrap still runs separately at startup.
-The disposable passport operator uses a local service principal derived
-from an active API key and a single custom role in the same organization.
-The service blocks these local provisioning calls for enrolled tenants.
-The disposable operator can only clean up an unused, unmapped custom role.
-It cannot change defaults or transfer member permissions to another role.
-Use native role assignments and recomputation for replacements.
+The disposable passport operator uses a short-lived test key. Its private
+service membership is the intersection of the current catalog, the existing
+API key scope policy and seven named Flow permissions. The separate Gateway
+scopes for Flow, templates and applications are unchanged. The key creates
+no directory member or role. Only the internal acceptance command requests
+this limit. It rejects an enrolled tenant, including a retained directory pin.
+The key creation audit and outbox record contain the limit. Cleanup revokes
+the key. Existing explicit service memberships can still narrow permissions.
+
+Before issuing a new operator key, finish any earlier disposable runs with
+their original binary, apply migration 0021 and update every Organization
+replica. Older readers do not enforce the new key column. Revoke all limited
+keys before rolling back. Existing keys with a null limit retain their
+original behavior. Use midPoint for role and membership changes. General
+role creation, role deletion and member removal commands have been retired.
 
 Use SCIM only for reads, including for tenants awaiting enrollment. The
 Gateway proxies GET. The service exposes seven discovery and read endpoints.

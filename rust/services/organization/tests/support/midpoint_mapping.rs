@@ -162,7 +162,7 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     use marty_organization::{
         midpoint_mapping::{MidpointBindings, MidpointRoleMapping},
         OrganizationApplication, OrganizationApplicationError, OrganizationCache,
-        OrganizationEnvironment, Permission, RemoveMemberCommand, Role,
+        OrganizationEnvironment, Permission, Role,
     };
     use mmf_data::MemoryCache;
     use serde_json::json;
@@ -416,15 +416,25 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
     assert!(a_view.roles.is_empty());
     let before = directory.get_member(b, member_b).await.unwrap().unwrap();
     assert_eq!(before.roles[0].id, role_b);
-    assert!(directory
-        .remove_member(RemoveMemberCommand {
-            member_id: member_b,
-            organization_id: b,
-            removed_by: user_id.clone(),
-            now,
-        })
-        .await
-        .is_err());
+    let operator = marty_organization::CreateApiKeyCommand {
+        organization_id: b,
+        name: "test-operator".into(),
+        created_by: user_id.clone(),
+        scopes: Some(vec!["compliance:read".into()]),
+        description: None,
+        is_test: true,
+        scope_type: marty_organization::ApiKeyScopeType::Organization,
+        deployment_profile_id: None,
+        rate_limit: None,
+        expires_at: Some(now + time::Duration::minutes(5)),
+        now,
+    };
+    assert!(matches!(
+        directory
+            .create_limited_test_key(operator, &["compliance-profile:view"])
+            .await,
+        Err(OrganizationApplicationError::ActionNotAuthorized)
+    ));
     let second = compare(b, member_b).await.unwrap();
     assert_eq!(second.projected_roles, BTreeSet::from([role_b]));
     assert!(second.midpoint_only.is_empty() && second.local_only.is_empty());

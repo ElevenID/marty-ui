@@ -1053,9 +1053,7 @@ fn trust_error(error: HttpTrustError) -> OrganizationHttpError {
 pub(crate) fn application_error(error: OrganizationApplicationError) -> OrganizationHttpError {
     match error {
         OrganizationApplicationError::NotFound(_)
-        | OrganizationApplicationError::MemberNotFound(_)
         | OrganizationApplicationError::RoleNotFound(_)
-        | OrganizationApplicationError::PermissionNotFound(_)
         | OrganizationApplicationError::ApiKeyNotFound(_)
         | OrganizationApplicationError::PolicySetNotFound(_) => not_found("ORGANIZATION.NOT_FOUND"),
         OrganizationApplicationError::AuthenticationRequired => OrganizationHttpError {
@@ -1064,9 +1062,7 @@ pub(crate) fn application_error(error: OrganizationApplicationError) -> Organiza
         },
         OrganizationApplicationError::MembershipRequired
         | OrganizationApplicationError::MembershipInactive
-        | OrganizationApplicationError::ActionNotAuthorized
-        | OrganizationApplicationError::OwnerCannotBeRemoved
-        | OrganizationApplicationError::SystemRoleDeleteForbidden => {
+        | OrganizationApplicationError::ActionNotAuthorized => {
             forbidden("ORGANIZATION.ACTION_NOT_AUTHORIZED")
         }
         OrganizationApplicationError::DirectoryUnavailable

@@ -310,7 +310,7 @@ impl Keys for OrganizationApplication {
     }
 
     async fn create(&self, intent: &Intent) -> Result<ApiKeyCreation> {
-        self.create_api_key_as(intent.command(), intent.context.actor_kind())
+        self.create_api_key_as(intent.command(), intent.context.actor_kind(), None)
             .await
             .map(|result| result.value)
             .map_err(|_| BootstrapError("key creation uncertain"))

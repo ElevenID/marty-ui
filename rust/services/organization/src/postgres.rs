@@ -298,18 +298,6 @@ impl PostgresOrganizationStore {
         Ok(result.rows_affected() == 1)
     }
 
-    pub async fn delete_member_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        member_id: Uuid,
-    ) -> Result<bool, RepositoryError> {
-        let result = sqlx::query("DELETE FROM organization_service.members WHERE id=$1")
-            .bind(member_id)
-            .execute(&mut **transaction)
-            .await?;
-        Ok(result.rows_affected() == 1)
-    }
-
     pub async fn save_api_key(&self, api_key: &ApiKey) -> Result<(), RepositoryError> {
         let mut connection = self.pool.acquire().await?;
         save_api_key_on(&mut connection, api_key).await
@@ -460,21 +448,6 @@ impl PostgresOrganizationStore {
         row.as_ref().map(permission_from_row).transpose()
     }
 
-    pub async fn permissions_by_ids_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        permission_ids: &[Uuid],
-    ) -> Result<Vec<Permission>, RepositoryError> {
-        let rows = sqlx::query(
-            "SELECT * FROM organization_service.permissions WHERE id=ANY($1)
-             ORDER BY resource,action",
-        )
-        .bind(permission_ids)
-        .fetch_all(&mut **transaction)
-        .await?;
-        rows.iter().map(permission_from_row).collect()
-    }
-
     pub async fn save_role(&self, role: &Role) -> Result<(), RepositoryError> {
         let mut transaction = self.pool.begin().await?;
         save_role_on(&mut transaction, role).await?;
@@ -506,18 +479,6 @@ impl PostgresOrganizationStore {
             .fetch_optional(&mut *connection)
             .await?;
         hydrate_optional_role_on(&mut connection, row).await
-    }
-
-    pub async fn role_by_id_for_update_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        role_id: Uuid,
-    ) -> Result<Option<Role>, RepositoryError> {
-        let row = sqlx::query("SELECT * FROM organization_service.roles WHERE id=$1 FOR UPDATE")
-            .bind(role_id)
-            .fetch_optional(&mut **transaction)
-            .await?;
-        hydrate_optional_role_on(transaction, row).await
     }
 
     pub async fn role_by_name(
@@ -567,23 +528,6 @@ impl PostgresOrganizationStore {
         .fetch_all(&mut **transaction)
         .await?;
         hydrate_roles_on(transaction, rows).await
-    }
-
-    pub async fn role_by_name_for_update_in_transaction(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        organization_id: Uuid,
-        name: &str,
-    ) -> Result<Option<Role>, RepositoryError> {
-        let row = sqlx::query(
-            "SELECT * FROM organization_service.roles
-             WHERE organization_id=$1 AND name=$2 FOR UPDATE",
-        )
-        .bind(organization_id)
-        .bind(name)
-        .fetch_optional(&mut **transaction)
-        .await?;
-        hydrate_optional_role_on(transaction, row).await
     }
 
     pub async fn roles_for_member(&self, member_id: Uuid) -> Result<Vec<Role>, RepositoryError> {
@@ -641,25 +585,6 @@ impl PostgresOrganizationStore {
         rows.iter()
             .map(|row| row.try_get("member_id").map_err(RepositoryError::from))
             .collect()
-    }
-
-    pub(crate) async fn delete_unused_role(
-        &self,
-        transaction: &mut Transaction<'_, Postgres>,
-        role_id: Uuid,
-    ) -> Result<bool, RepositoryError> {
-        // The caller has locked the role row. Never cascade a membership
-        // deletion or remove a role reserved for the native directory.
-        let result = sqlx::query(
-            "DELETE FROM organization_service.roles
-             WHERE id=$1 AND NOT is_system AND NOT is_default_for_new_members
-               AND NOT EXISTS (SELECT 1 FROM organization_service.member_roles WHERE role_id=$1)
-               AND NOT EXISTS (SELECT 1 FROM organization_service.midpoint_object_mappings WHERE role_id=$1)",
-        )
-        .bind(role_id)
-        .execute(&mut **transaction)
-        .await?;
-        Ok(result.rows_affected() == 1)
     }
 
     pub async fn save_policy_set(&self, policy_set: &PolicySet) -> Result<(), RepositoryError> {
@@ -977,8 +902,8 @@ async fn save_api_key_on(
         "INSERT INTO organization_service.api_keys (
             id,organization_id,name,description,key_prefix,key_hash,scopes,scope_type,
             deployment_profile_id,status,enabled,rate_limit,created_by,last_used_at,
-            last_used_ip,expires_at,created_at,updated_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+            last_used_ip,expires_at,created_at,updated_at,service_permission_limit
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
          ON CONFLICT (id) DO UPDATE SET
             name=EXCLUDED.name,description=EXCLUDED.description,scopes=EXCLUDED.scopes,
             scope_type=EXCLUDED.scope_type,deployment_profile_id=EXCLUDED.deployment_profile_id,
@@ -1004,6 +929,7 @@ async fn save_api_key_on(
     .bind(api_key.expires_at)
     .bind(api_key.created_at)
     .bind(api_key.updated_at)
+    .bind(&api_key.service_permission_limit)
     .execute(connection)
     .await?;
     Ok(())
@@ -1338,6 +1264,7 @@ fn api_key_from_row(row: &PgRow) -> Result<ApiKey, RepositoryError> {
         scopes: row
             .try_get::<Option<Vec<String>>, _>("scopes")?
             .unwrap_or_default(),
+        service_permission_limit: row.try_get("service_permission_limit")?,
         scope_type: row.try_get("scope_type")?,
         deployment_profile_id: row.try_get("deployment_profile_id")?,
         status: parse_api_key_status(row.try_get("status")?)?,

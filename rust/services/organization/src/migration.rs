@@ -70,6 +70,7 @@ pub async fn migrate_organization_schema(pool: &PgPool) -> Result<(), Organizati
         include_str!("../migrations/0018_retire_join_codes.sql"),
         include_str!("../migrations/0019_retire_midpoint_approval_copies.sql"),
         include_str!("../migrations/0020_retire_midpoint_local_admission.sql"),
+        include_str!("../migrations/0021_service_permission_limit.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&mut *transaction).await?;
     }
@@ -265,6 +266,7 @@ async fn validate_midpoint_schema(
 ) -> Result<(), OrganizationMigrationError> {
     let expected_tables = ["midpoint_object_mappings", "midpoint_directory_bindings"];
     let expected_columns = [
+        ("api_keys", "service_permission_limit"),
         ("midpoint_object_mappings", "instance_id"),
         ("midpoint_object_mappings", "remote_oid"),
         ("midpoint_object_mappings", "organization_id"),

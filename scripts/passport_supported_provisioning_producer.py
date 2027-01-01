@@ -768,7 +768,7 @@ def issue_disposable_operator_key(
     *, ownership: Callable[..., dict] = verify_ownership,
     teardown: Callable[..., bool] = destroy_disposable_project,
 ) -> Path:
-    """Issue the separate lease-bound Flow operator key and membership."""
+    """Issue the separate lease-bound Flow operator key without a directory membership."""
     return _issue_disposable_key(
         record, surface, now, inspector, executor, ownership=ownership,
         teardown=teardown, operator=True,
