@@ -52,8 +52,9 @@ an IdP subject or amend its claims.
 ## Team and role management
 
 Team, Roles, the dashboard shortcuts and both request review bookmarks
-share one native console handoff. The former editors, roster polling and
-management clients are removed. The Marty routes still require the
+share one native console handoff. The former editors, roster polling,
+role-label checks and management clients are removed. All three role and
+request bookmarks use the same scoped view. The Marty routes still require the
 corresponding organization-scoped `team:view` or `role:view` permission.
 Native model and work-item authorization apply independently.
 
@@ -601,7 +602,7 @@ privileged script or new proxy is required by this pilot.
 3. Correlate service records with exact Marty principal IDs and qualify
    owner changes, suspension and deprovisioning. Keep every delegation
    check in Marty. Retire duplicate metadata controls only after readback.
-4. Qualify the three readers, nominated editor and both nominated reviewers
+4. Qualify the three readers, nominated editor and each nominated reviewer
    with both installed login providers before expanding beyond the lab. Retire a
    resource editor only after the native path preserves validation,
    concurrency and tenant tests.

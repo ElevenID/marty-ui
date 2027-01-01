@@ -70,10 +70,15 @@ const LEGACY_RECEIPT_SCHEMA = 'marty.application-source-package-producer/v1';
 // Only these exact contract bytes may select current or historical semantics.
 const APPROVED_CONTRACTS = Object.freeze([
   Object.freeze({ generation: 'application-only', path: CONTRACT, schema: MANIFEST_SCHEMA, producer: ORIGINAL_REPOSITORY,
-    sha256: 'sha256:83879c5254727f444b4a815520eb6969e65c979aef204ce1f9b435f61c053324', expected_tests: APPLICATION_EXPECTED_TESTS, files: 574, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
+    sha256: 'sha256:995d0a798136fe29cd45a8c7c0be55cb39f23cbcabb50b2719c8454ad72a845d', expected_tests: APPLICATION_EXPECTED_TESTS, files: 566, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
   Object.freeze({ generation: 'application-rename', path: RENAMED_CONTRACT, schema: MANIFEST_SCHEMA, producer: APPLICATION_REPOSITORY,
+    manifestPath: RENAMED_CONTRACT, sha256: 'sha256:225c2f14eaf674f59237e7d70958af4222590059fddcdd015fc58350ee262bee',
+    expected_tests: APPLICATION_EXPECTED_TESTS, files: 566, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
+  Object.freeze({ generation: 'before-access-cleanup-original', path: 'contracts/application-source-export-history/before-access-cleanup-original-v2.json', schema: MANIFEST_SCHEMA, producer: ORIGINAL_REPOSITORY,
+    sha256: 'sha256:83879c5254727f444b4a815520eb6969e65c979aef204ce1f9b435f61c053324', expected_tests: 438, files: 574, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
+  Object.freeze({ generation: 'before-access-cleanup-renamed', path: 'contracts/application-source-export-history/before-access-cleanup-renamed-v2.json', schema: MANIFEST_SCHEMA, producer: APPLICATION_REPOSITORY,
     manifestPath: RENAMED_CONTRACT, sha256: 'sha256:5c3efd9818047498471b2e3dc52f3628728f5d58580529a1128f050194c7c3f2',
-    expected_tests: APPLICATION_EXPECTED_TESTS, files: 574, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
+    expected_tests: 438, files: 574, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
   Object.freeze({ generation: 'before-native-governance-original', path: 'contracts/application-source-export-history/before-native-governance-original-v2.json', schema: MANIFEST_SCHEMA, producer: ORIGINAL_REPOSITORY,
     sha256: 'sha256:b8d442d2e46f7cf049588aa85b9a3ddcc132657fad7a26655073a973b53ead35', expected_tests: 438, files: 610, test_files: 34, output: SHARED_LAYOUT_OUTPUT }),
   Object.freeze({ generation: 'before-native-governance-renamed', path: 'contracts/application-source-export-history/before-native-governance-renamed-v2.json', schema: MANIFEST_SCHEMA, producer: APPLICATION_REPOSITORY,

@@ -1364,20 +1364,6 @@
       ]
     },
     {
-      "source": "ui/src/components/common/PermissionGate.jsx",
-      "path": "ui/src/components/common/PermissionGate.jsx",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
-      "source": "ui/src/components/common/PermissionTooltip.jsx",
-      "path": "ui/src/components/common/PermissionTooltip.jsx",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
       "source": "ui/src/components/common/PreviewModeBanner.jsx",
       "path": "ui/src/components/common/PreviewModeBanner.jsx",
       "roles": [
@@ -2036,13 +2022,6 @@
       ]
     },
     {
-      "source": "ui/src/components/console/org/MembershipRequestsPage.jsx",
-      "path": "ui/src/components/console/org/MembershipRequestsPage.jsx",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
       "source": "ui/src/components/console/org/NativeLifecycleConsole.jsx",
       "path": "ui/src/components/console/org/NativeLifecycleConsole.jsx",
       "roles": [
@@ -2064,13 +2043,6 @@
       ]
     },
     {
-      "source": "ui/src/components/console/org/OrgPage.jsx",
-      "path": "ui/src/components/console/org/OrgPage.jsx",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
       "source": "ui/src/components/console/org/OrgSetupPage.jsx",
       "path": "ui/src/components/console/org/OrgSetupPage.jsx",
       "roles": [
@@ -2085,20 +2057,6 @@
       ]
     },
     {
-      "source": "ui/src/components/console/org/RoleEscalationRequestsPage.jsx",
-      "path": "ui/src/components/console/org/RoleEscalationRequestsPage.jsx",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
-      "source": "ui/src/components/console/org/RolesPage.jsx",
-      "path": "ui/src/components/console/org/RolesPage.jsx",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
       "source": "ui/src/components/console/org/TeamPage.jsx",
       "path": "ui/src/components/console/org/TeamPage.jsx",
       "roles": [
@@ -2108,13 +2066,6 @@
     {
       "source": "ui/src/components/console/org/WebhooksPage.jsx",
       "path": "ui/src/components/console/org/WebhooksPage.jsx",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
-      "source": "ui/src/components/console/org/index.js",
-      "path": "ui/src/components/console/org/index.js",
       "roles": [
         "application-or-shared-source"
       ]
@@ -3144,13 +3095,6 @@
     {
       "source": "ui/src/config/operateTabs.js",
       "path": "ui/src/config/operateTabs.js",
-      "roles": [
-        "application-or-shared-source"
-      ]
-    },
-    {
-      "source": "ui/src/config/permissions.js",
-      "path": "ui/src/config/permissions.js",
       "roles": [
         "application-or-shared-source"
       ]

@@ -67,14 +67,11 @@ export { default as ApplicationReviewPage } from './operate/ApplicationReviewPag
 export { default as VerificationSessionsPage } from './operate/VerificationSessionsPage';
 
 // Org
-export { default as OrgPage } from './org/OrgPage';
 export { default as OrganizationSettingsPage } from './org/OrganizationSettingsPage';
 export { default as OrgSetupPage } from './org/OrgSetupPage';
 export { default as TeamPage } from './org/TeamPage';
-export { default as RolesPage } from './org/RolesPage';
+export { default as NativeLifecycleConsole } from './org/NativeLifecycleConsole';
 export { default as NotificationsPage } from './org/NotificationsPage';
-export { default as MembershipRequestsPage } from './org/MembershipRequestsPage';
-export { default as RoleEscalationRequestsPage } from './org/RoleEscalationRequestsPage';
 export { default as NotificationPreferencesPage } from './NotificationPreferencesPage';
 export { default as WebhooksPage } from './org/WebhooksPage';
 
