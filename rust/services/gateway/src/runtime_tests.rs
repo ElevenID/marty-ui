@@ -2183,6 +2183,11 @@ impl UpstreamClient for ActorRecordingUpstream {
         instance: &ServiceInstance,
         request: GatewayRequest,
     ) -> Result<GatewayResponse, PlatformError> {
+        let inventory = request.method == HttpMethod::Get
+            && matches!(
+                request.path.as_str(),
+                "/v1/presentation-policies" | "/v1/deployment-profiles"
+            );
         let issued_credential = request.path.starts_with("/v1/issued-credentials/");
         let notification = (instance.service_name == "notifications").then(|| {
             if request.path.ends_with("/delivery-results") {
@@ -2231,7 +2236,9 @@ impl UpstreamClient for ActorRecordingUpstream {
             status_code: 200,
             set_cookies: Vec::new(),
             headers: BTreeMap::from([("content-type".into(), "application/json".into())]),
-            body: Some(if let Some(trust) = trust {
+            body: Some(if inventory {
+                b"[]".to_vec()
+            } else if let Some(trust) = trust {
                 serde_json::to_vec(&trust).unwrap()
             } else if let Some(notification) = notification {
                 serde_json::to_vec(&notification).unwrap()
@@ -3852,6 +3859,16 @@ async fn profile_readers_only_reach_their_own_tenant_inventory() {
     let compliance = "compliance-profile:view";
     for (service, reader, other) in [
         ("credential-templates", "credential-template:view", trust),
+        (
+            "presentation-policies",
+            "presentation-policy:view",
+            "deployment-profile:view",
+        ),
+        (
+            "deployment-profiles",
+            "deployment-profile:view",
+            "presentation-policy:view",
+        ),
         ("trust-profiles", trust, compliance),
         ("compliance-profiles", compliance, trust),
     ] {
@@ -3890,6 +3907,22 @@ async fn profile_readers_only_reach_their_own_tenant_inventory() {
 #[tokio::test]
 async fn compliance_public_catalog_and_lifecycle_enforce_exact_tenant_action_before_proxy() {
     for (method, path, permission, owner, authenticated, expected) in [
+        (
+            "POST",
+            "/v1/presentation-policies/policy-one/evaluate",
+            "presentation-policy:view",
+            "org-1",
+            true,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "POST",
+            "/v1/deployment-profiles/deployment-one/generate-api-key",
+            "deployment-profile:view",
+            "org-1",
+            true,
+            StatusCode::FORBIDDEN,
+        ),
         (
             "POST",
             "/v1/credential-templates/template-one/activate",

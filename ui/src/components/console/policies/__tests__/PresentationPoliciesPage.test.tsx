@@ -11,10 +11,11 @@ vi.mock('react-i18next', () => ({
 vi.mock('../../../../contexts/ConsoleContext', () => ({
   useConsole: () => ({ activeOrgId: 'org-recovery' }),
 }))
+vi.mock('../../../../hooks/usePermissions', () => ({
+  usePermissions: () => ({ isLoading: false, can: (r: string, a: string) => r === 'presentation-policy' && a === 'view' }),
+}))
 vi.mock('../../../../services/presentationPolicyApi', () => ({
   listPresentationPolicies: (...args: unknown[]) => listPolicies(...args),
-  listCredentialTemplates: async () => [{ id: 'template' }],
-  listTrustProfiles: async () => [{ id: 'trust' }],
 }))
 vi.mock('../../../common', () => ({
   ResourcePage: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
@@ -29,7 +30,7 @@ describe('PresentationPoliciesPage API recovery', () => {
   it('keeps an initial list outage in the page and retries the scoped request', async () => {
     listPolicies.mockRejectedValueOnce(new Error('Policy service temporarily unavailable'))
       .mockResolvedValueOnce([{
-        id: 'policy', name: 'Recovered member policy', trust_profile_id: '60000000-0000-0000-0000-000000000001',
+        id: 'policy', organization_id: 'org-recovery', name: 'Recovered member policy', trust_profile_id: '60000000-0000-0000-0000-000000000001',
         required_claims: [{ claim_name: 'memberId', display_name: 'Member ID' }],
         credential_requirements: [], alternative_requirements: [],
         freshness: { max_age_seconds: 86400, require_not_revoked: true },
@@ -58,7 +59,7 @@ describe('PresentationPoliciesPage API recovery', () => {
 
   it('renders canonical nested requirements and optional binding without inventing usage', async () => {
     listPolicies.mockResolvedValue([{
-      id: 'age-proof', name: 'Private Online Age Proof', status: 'active',
+      id: 'age-proof', organization_id: 'org-recovery', name: 'Private Online Age Proof', status: 'active',
       required_claims: [],
       credential_requirements: [{
         credential_template_id: '50000000-0000-0000-0000-000000000020',

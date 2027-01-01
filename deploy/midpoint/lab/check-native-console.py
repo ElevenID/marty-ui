@@ -55,6 +55,8 @@ READERS = {
     "marty-trust-profile-reader": ("Trust Profiles", "trust/profiles"),
     "marty-credential-template-reader": ("Credential Templates", "templates/credentials"),
     "marty-credential-template-editor": ("Edit Credential Templates", "templates/credentials"),
+    "marty-presentation-policy-reviewer": ("Presentation Policies", "policies/presentation"),
+    "marty-deployment-profile-reviewer": ("Deployment Profiles", "deploy/profiles"),
 }
 
 
@@ -72,7 +74,9 @@ def request_catalog(credentials, application=None):
             expect(title).to_be_visible(timeout=20000)
             stage += " exclusions"
             hidden = (r"^marty-lab-(academy|workforce)$|marty-tenant-bootstrap|Approve Marty tenant creation"
-                      r"|marty-lab-workforce-hidden-role|Lab Workforce Hidden Role|marty-credential-template-editor|Credential Template Editor")
+                      r"|marty-lab-workforce-hidden-role|Lab Workforce Hidden Role|marty-credential-template-editor|Credential Template Editor"
+                      r"|marty-presentation-policy-reviewer|Presentation Policy Reviewer"
+                      r"|marty-deployment-profile-reviewer|Deployment Profile Reviewer")
             expect(page.get_by_text(re.compile(hidden, re.I))).to_have_count(0)
             print("PASS: native Request access " + stage)
             if application:

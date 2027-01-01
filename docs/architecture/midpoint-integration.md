@@ -209,10 +209,11 @@ reach the endpoint. Never use that mode for a midPoint tenant.
    returns the active tenant without reassigning ownership or emitting
    another event. Confirm `midpoint_managed`, `owner_id` and
    `membership.is_owner` or inspect `GET /v1/organizations/mine`.
-   For this new tenant only, verify four unassigned, non-default roles in
+   For this new tenant only, verify six unassigned, non-default roles in
    the owner’s role list. Check the exact grants below for
-   `compliance_profile_reader`, `trust_profile_reader`, `credential_template_reader`
-   and `credential_template_editor`. Review each local UUID and its matching native
+   `compliance_profile_reader`, `trust_profile_reader`, `credential_template_reader`,
+   `credential_template_editor`, `presentation_policy_reviewer` and
+   `deployment_profile_reviewer`. Review each local UUID and its matching native
    role OID separately. Bind only approved pairs. Never reuse the bootstrap
    grant. Existing tenants receive no new roles.
 6. Close the window even after failure. On success remove the temporary
@@ -459,7 +460,7 @@ reconcile before any retry. Do not translate a native re-enable into a new
 Marty registration or delegation. Automated enforcement still requires a
 durable, reviewed binding and correlation to the precise approved change.
 
-**Profile and Credential Template access.** In the disposable lab an
+**Access to Marty resources.** In the disposable lab an
 eligible member selects each reader independently in the native role
 catalog. A separate approver decides each request. A manager can request
 withdrawal. The [requester and approval rule](../../deploy/midpoint/governance/)
@@ -473,6 +474,8 @@ origin. Keep user, tenant, token and permission out of the URL.
 | Compliance Profile Reader | `/console/org/policies/compliance` | `compliance-profile:view` | `GET /v1/compliance-profiles` |
 | Trust Profile Reader | `/console/org/trust/profiles` | `trust-profile:view` | `GET /v1/trust-profiles` |
 | Credential Template Reader | `/console/org/templates/credentials` | `credential-template:view` | `GET /v1/credential-templates` |
+| Presentation Policy Reviewer | `/console/org/policies/presentation` | `presentation-policy:view` | `GET /v1/presentation-policies` |
+| Deployment Profile Reviewer | `/console/org/deploy/profiles` | `deployment-profile:view` | `GET /v1/deployment-profiles` |
 | Credential Template Editor | `/console/org/templates/credentials` | `credential-template:view`, `credential-template:edit` | Same inventory |
 
 A template reader still needs an independent workforce grant for console
@@ -482,6 +485,17 @@ Withdrawing editing while the reader remains must preserve viewing for
 an eligible member. Check every other role for overlapping rights.
 Marty owns the templates, draft updates, validation and publication.
 No template payload passes through midPoint.
+
+Keep policy and deployment review out of self-service. A direct manager
+nominates one duty at a time under independent approval in the lab.
+Neither requires a template or trust grant. Deployment viewing includes
+all tenant lanes and profile metadata. Withhold it from anyone restricted
+to one environment. The policy service also checks view permission during
+evaluation. The Gateway must independently authorize the requested operation.
+A reviewer alone cannot start verification, mint API keys or modify profiles.
+Keep payloads, secret references, evaluation and validation in Marty.
+The deployment wizard is the single creation path. Existing editors send
+only changed metadata fields and reload the selected tenant through the Gateway.
 
 Bind each role's exact OID to a separate reviewed, non-default custom role
 in the same tenant. The menu grants no access. The browser must establish
@@ -514,8 +528,8 @@ remains a release gate.
 | Compliance Profiles | Qualify installed reader access, then review a proposed change by immutable reference | Inventory, schema and system presets, edits, activation and suspension |
 | Trust Profiles | Qualify installed reader withdrawal before considering steward grants | Trust anchors, validation, activation and trust decisions |
 | Credential Templates | Qualify editor withdrawal and independent reader access on an installed tenant | Schema, versions, issuer bindings, publication and issuance |
-| Presentation Policies | Grant organization-scoped policy review | Claim requirements, alternatives, authorization and verification |
-| Deployment Profiles | Approve environment-specific operator access last | Deployment bindings, secrets, policy validation and rollout |
+| Presentation Policies | Qualify withdrawal of the nominated reviewer on an installed tenant | Claim requirements, alternatives, authorization and verification |
+| Deployment Profiles | Qualify tenant-wide review separately from environment-specific operator access | Deployment bindings, secrets, policy validation and rollout |
 
 [Archetypes](https://docs.evolveum.com/midpoint/reference/support-4.11/schema/archetypes/configuration/)
 and [GUI views](https://docs.evolveum.com/midpoint/reference/support-4.11/admin-gui/admin-gui-config/)
@@ -548,7 +562,7 @@ privileged script or new proxy is required by this pilot.
 3. Correlate service records with exact Marty principal IDs and qualify
    owner changes, suspension and deprovisioning. Keep every delegation
    check in Marty. Retire duplicate metadata controls only after readback.
-4. Qualify the three readers and the separately nominated template editor
+4. Qualify the three readers, nominated editor and both nominated reviewers
    with both installed login providers before expanding beyond the lab. Retire a
    resource editor only after the native path preserves validation,
    concurrency and tenant tests.

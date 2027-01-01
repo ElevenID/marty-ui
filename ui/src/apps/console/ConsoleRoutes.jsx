@@ -107,12 +107,12 @@ function GuardLoadingState({ message }) {
 }
 
 // Gate the page before mounting its data loaders, including direct and legacy URLs.
-function PermissionRoute({ resource, action = 'view', children }) {
+function PermissionRoute({ resource, action = 'view', createLabel, children }) {
   const { can, isLoading, error, refresh } = usePermissions();
   if (isLoading) return <GuardLoadingState message="Checking operator permissions..." />;
   if (error) return <ErrorState error={error} onRetry={refresh} variant="compact" />;
   if (!can(resource, action)) {
-    if (resource === 'credential-template') return <Alert severity="error">You do not have permission to create credential templates.</Alert>;
+    if (createLabel) return <Alert severity="error">You do not have permission to create {createLabel}.</Alert>;
     return <Alert severity="error">You do not have permission to {action === 'create' ? 'configure' : 'view'} key management for this organization.</Alert>;
   }
   return children;
@@ -201,7 +201,7 @@ function ConsoleRoutes() {
         <Route path="trust/revocation/:id" element={<RevocationProfileDetailPage />} />
         <Route path="templates" element={<TemplatesPage />} />
         <Route path="templates/credentials" element={<CredentialTemplatesPage />} />
-        <Route path="templates/credentials/new" element={<PermissionRoute resource="credential-template" action="create"><CredentialTemplateWizard /></PermissionRoute>} />
+        <Route path="templates/credentials/new" element={<PermissionRoute resource="credential-template" action="create" createLabel="credential templates"><CredentialTemplateWizard /></PermissionRoute>} />
         <Route path="templates/credentials/:templateId" element={<CredentialTemplateDetailPage />} />
         <Route path="templates/credentials/:templateId/edit" element={<CredentialTemplateEditorPage />} />
         <Route path="templates/applications" element={<ApplicationTemplatesPage />} />
@@ -210,7 +210,7 @@ function ConsoleRoutes() {
         <Route path="templates/applications/:templateId/edit" element={<ApplicationTemplateEditorPage />} />
         <Route path="policies" element={<PoliciesPage />} />
         <Route path="policies/presentation" element={<PresentationPoliciesPage />} />
-        <Route path="policies/presentation/new" element={<PresentationPolicyWizard />} />
+        <Route path="policies/presentation/new" element={<PermissionRoute resource="presentation-policy" action="create" createLabel="presentation policies"><PresentationPolicyWizard /></PermissionRoute>} />
         <Route path="policies/presentation/:policyId/edit" element={<PresentationPolicyPage mode="edit" />} />
         <Route path="policies/presentation/:policyId" element={<PresentationPolicyPage />} />
         <Route path="policies/compliance" element={<ComplianceProfilesPage />} />
@@ -219,7 +219,7 @@ function ConsoleRoutes() {
         <Route path="policies/compliance/:profileId/edit" element={<ComplianceProfilePage mode="edit" />} />
         <Route path="deploy" element={<DeployPage />} />
         <Route path="deploy/profiles" element={<DeploymentProfilesPage />} />
-        <Route path="deploy/profiles/new" element={<DeploymentProfileWizard />} />
+        <Route path="deploy/profiles/new" element={<PermissionRoute resource="deployment-profile" action="create" createLabel="deployment profiles"><DeploymentProfileWizard /></PermissionRoute>} />
         <Route path="deploy/api-keys" element={<Navigate to="/console/org/api-keys" replace />} />
         <Route path="deploy/issuer-identity" element={<DidIdentitiesPage />} />
         <Route path="deploy/issuer-identity/inspect" element={<DidIdentityDetailPage />} />

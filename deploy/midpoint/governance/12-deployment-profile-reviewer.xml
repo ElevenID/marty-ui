@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+      oid="b5d89432-0ac7-45a5-9977-1d761ccf1020">
+    <name>marty-deployment-profile-reviewer</name>
+    <displayName>Deployment Profile Reviewer</displayName>
+    <requestable>false</requestable>
+    <adminGuiConfiguration>
+        <additionalMenuLink>
+            <targetUrl>https://console.example.invalid/console/org/deploy/profiles</targetUrl>
+            <label>Deployment Profiles</label>
+        </additionalMenuLink>
+    </adminGuiConfiguration>
+</role>

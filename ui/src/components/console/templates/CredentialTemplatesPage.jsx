@@ -34,7 +34,7 @@ import { useConsole } from '../../../contexts/ConsoleContext';
 import { usePermissions } from '../../../hooks/usePermissions';
 import { useAsyncActionScope } from '../../../hooks/useAsyncActionScope';
 import { listCredentialTemplates } from '../../../services/presentationPolicyApi';
-import { loadScopedCatalog } from '../../../services/loadScopedCatalog';
+import { loadOrganizationInventory } from '../../../services/loadScopedCatalog';
 
 const inventory = '/console/org/templates/credentials';
 
@@ -97,17 +97,10 @@ function TemplateInventory({ organizationId, can }) {
   const { t } = useTranslation('console');
   const begin = useAsyncActionScope();
   const canCreate = can('credential-template', 'create');
-  const { data: templates, loading, error } = useAsyncData(() => {
-    const action = begin();
-    return loadScopedCatalog(async params => {
-      const page = await action.run(listCredentialTemplates, params);
-      if (!Array.isArray(page) || page.some(row => row?.organization_id !== organizationId
-        || typeof row.name !== 'string' || typeof row.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(row.id))) {
-        throw new Error('Invalid credential template inventory for the selected organization.');
-      }
-      return page;
-    }, organizationId);
-  }, [begin, organizationId]);
+  const { data: templates, loading, error } = useAsyncData(
+    () => loadOrganizationInventory(listCredentialTemplates, organizationId, begin(), 'credential template'),
+    [begin, organizationId]
+  );
 
   const getTemplateFormatLabel = (template) => {
     const value = [template.format, template.credential_format, template.credential_payload_format, template.supported_formats?.[0]]
