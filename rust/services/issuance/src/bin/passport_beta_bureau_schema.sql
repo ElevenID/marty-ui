@@ -13,9 +13,7 @@ CREATE TABLE IF NOT EXISTS issuance_service.passport_beta_bureau_jobs (
     status varchar(32) NOT NULL CHECK (status IN (
         'QUEUED', 'PRINTING', 'ENCODING', 'QUALITY_CHECK', 'SHIPPED'
     )),
-    next_transition_at timestamptz,
-    callback_lease_token uuid,
-    callback_lease_until timestamptz,
+    workflow_job_id text,
     callback_receipt_sha256 bytea,
     created_at timestamptz NOT NULL DEFAULT NOW(),
     updated_at timestamptz NOT NULL DEFAULT NOW(),
