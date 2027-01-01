@@ -14,8 +14,8 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-apalis-core = "1.1.1"
-apalis-postgres = "1.1.1"
+apalis-core = { version = "=1.5.0", default-features = false }
+apalis-postgres = "=1.3.0"
 mmf-aws-kms.workspace = true
 async-trait.workspace = true
 axum.workspace = true
