@@ -41,6 +41,19 @@ struct Assignment {
     #[serde(rename = "@id")]
     id: i64,
     target_ref: Option<Reference>,
+    #[serde(default)]
+    activation: AssignmentActivation,
+}
+
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct AssignmentActivation {
+    administrative_status: Option<String>,
+    effective_status: Option<String>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    valid_from: Option<time::OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    valid_to: Option<time::OffsetDateTime>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]

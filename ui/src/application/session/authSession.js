@@ -60,15 +60,23 @@ export function membershipHasOrgConsoleAccess(organization) {
     && (membership.has_org_console_access === true || membership.is_owner === true);
 }
 
+// A conflicting row must not turn an ambiguous tenant into a usable grant.
+function activeOrganizations(organizations) {
+  if (!Array.isArray(organizations)) return [];
+  const byId = new Map();
+  for (const org of organizations) {
+    if (org?.id) byId.set(org.id, byId.has(org.id) ? null : org);
+  }
+  return [...byId.values()].filter(org => org?.membership?.status === 'active');
+}
+
 export function getConsoleEligibleOrganizations(organizations) {
-  return Array.isArray(organizations)
-    ? organizations.filter(org => org?.id && membershipHasOrgConsoleAccess(org))
-    : [];
+  return activeOrganizations(organizations).filter(membershipHasOrgConsoleAccess);
 }
 
 function deriveCapabilities(rawUser, organizations, capabilities) {
   const roles = rawUser.roles || [];
-  const eligible = getConsoleEligibleOrganizations(organizations).length > 0;
+  const eligible = organizations.some(membershipHasOrgConsoleAccess);
   return {
     apply: true,
     ...capabilities,
@@ -103,9 +111,7 @@ export function createEnrichedUser(rawUser, fetchedOrganizations, storedOrgId) {
 
   const capabilities = normalizeCapabilities(rawUser.capabilities);
   const restricted = capabilities['org:view'] === false;
-  const active = Array.isArray(fetchedOrganizations)
-    ? fetchedOrganizations.filter(org => org?.id && org.membership?.status === 'active')
-    : [];
+  const active = activeOrganizations(fetchedOrganizations);
   const organizations = restricted
     ? active.map(org => ({ ...org, membership: { status: 'active', has_org_console_access: false } }))
     : active;

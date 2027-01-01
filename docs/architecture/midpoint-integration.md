@@ -286,6 +286,27 @@ order constraint and effective user role. The service rereads the
 organization when relying on this policy and always rereads the person.
 Changes invalidate the observation.
 
+### Temporary access
+
+Set validity on the direct assignment in midPoint. Give the scoped observer
+read access to `assignment/activation` items `validFrom`, `validTo`,
+`administrativeStatus` and `effectiveStatus` before enabling timed access.
+Validate the exact expiry through the observer as well as the approver.
+An older item allowlist can hide a deadline. Leave administrative overrides
+unset. Keep the native
+[focus validity scan](https://docs.evolveum.com/midpoint/reference/support-4.11/tasks/specific/focus-validity-scan/)
+running and synchronize clocks.
+
+Marty requires an ordinary effective link and treats the observed dates
+as a strict access limit, including while a scan is pending. Use RFC 3339
+with an explicit offset. Start is inclusive and end is exclusive. Elapsed
+or disabled role assignments cannot confer permission. Other independent
+grants remain eligible. Invalid dates, inconsistent organization membership
+or expiry during the locked read require a fresh observation. A temporary
+organization or bootstrap grant cannot create a permanent primary owner.
+Reconcile after expiration to remove the stored role and emit normal audit
+events. No scheduling service or expiry table is needed in Marty.
+
 A final locked local read intersects the observed role IDs with
 the active member's current roles. The default observer can only narrow
 access within that limit. Ownership stays with the verified local primary owner.
@@ -490,6 +511,9 @@ origin. Keep user, tenant, token and permission out of the URL.
 A template reader still needs an independent workforce grant for console
 entry. Applicant access remains unchanged. The editor stays non-requestable.
 A manager nominates an editor under separate approval in the lab.
+The second nomination includes a deadline. Confirm it on the pending
+work item, then check that the editor menu disappears after native
+recomputation and the independent Compliance reader remains.
 Withdrawing editing while the reader remains must preserve viewing for
 an eligible member. Check every other role for overlapping rights.
 Marty owns the templates, draft updates, validation and publication.
@@ -514,7 +538,11 @@ memberships load. An unchanged account can keep its selection.
 The console uses the active membership and access flags from the Gateway. It never promotes provider groups, remembered organizations
 or role names into tenant permissions. An applicant-mode session selects
 an organization before resuming the requested page, even when a previous
-selection is stored.
+selection is stored. Duplicate tenant IDs are ineligible even if one
+row reports an active owner. When neither saved selection remains valid,
+organization mode can open the only eligible tenant. With several remaining
+memberships the user must choose one. A failed membership refresh clears
+the live selection and grants until another successful read.
 
 The scoped permissions endpoint requires `organization:view`. Do not
 add that grant to a reader. For a narrower membership, the console reads

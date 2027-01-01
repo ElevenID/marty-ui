@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { server } from '@test/mocks/server'
 import { http, HttpResponse } from 'msw'
 
-import { getPreferences } from '../preferencesApi'
+import { getPreferences, updatePreferences } from '../preferencesApi'
 
 describe('preferencesApi', () => {
   beforeEach(() => {
@@ -10,6 +10,20 @@ describe('preferencesApi', () => {
     vi.clearAllMocks()
   })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); })
+
+  it('falls back on a failed read and sends a partial write exactly once', async () => {
+    const requests: unknown[] = []
+    server.use(
+      http.get('/v1/me/preferences', () => new HttpResponse(null, { status: 503 })),
+      http.put('/v1/me/preferences', async ({ request }) => {
+        requests.push(await request.json())
+        return HttpResponse.json({ detail: 'Unavailable' }, { status: 503 })
+      })
+    )
+    expect(await getPreferences()).toEqual({ last_view_mode: 'applicant', last_active_org_id: null })
+    await expect(updatePreferences({ last_active_org_id: null })).rejects.toThrow('Unavailable')
+    expect(requests).toEqual([{ last_active_org_id: null }])
+  })
 
   it('disables caching when loading console preferences', async () => {
     // MSW's HTTP transport cannot observe browser-only fetch cache/cookie options.

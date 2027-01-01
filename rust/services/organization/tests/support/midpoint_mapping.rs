@@ -553,6 +553,15 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         directory.authorize_organization_action(a, actor.clone(), "compliance-profile:view", false)
     };
     read_profiles().await.unwrap();
+    // An expired direct grant cannot authorize a read while the native
+    // validity scan and the local reconciler both still report the old role.
+    user.write().await["user"]["assignment"][2]["activation"] =
+        json!({"effectiveStatus":"enabled","validTo":"2001-01-01T00:00:00Z"});
+    assert!(matches!(
+        read_profiles().await,
+        Err(OrganizationApplicationError::ActionNotAuthorized)
+    ));
+    *user.write().await = active.clone();
     // This is the projection behind GET /v1/organizations/mine. A reader
     // must be able to enter the console without organization:view.
     let mine = || directory.get_user_organizations_with_memberships(&user_id);
@@ -665,7 +674,8 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
         account["assignment"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"@id":5,"targetRef":role(remote_trust)}));
+            .push(json!({"@id":5,"targetRef":role(remote_trust),
+                "activation":{"validTo":"9999-01-01T00:00:00Z"}}));
         account["roleMembershipRef"]
             .as_array_mut()
             .unwrap()
@@ -681,13 +691,19 @@ async fn midpoint_roles_project_only_bound_permissions_without_changing_members_
             "trust-profile:view".into()
         ])
     );
-    // Withdrawing just trust leaves the compliance grant in place.
-    *user.write().await = active.clone();
+    // Native expiry leaves the assignment in place. Preserve Compliance
+    // while removing Trust, even with a stale effective reference.
+    {
+        let mut snapshot = user.write().await;
+        let assignments = snapshot["user"]["assignment"].as_array_mut().unwrap();
+        assignments.last_mut().unwrap()["activation"]["validTo"] = json!("2001-01-01T00:00:00Z");
+    }
     assert!(target.reconcile().await.unwrap().value);
     assert_eq!(
         projected().await.unwrap().unwrap().effective_permissions(),
         reader.effective_permissions()
     );
+    *user.write().await = active.clone();
     assert!(!target.reconcile().await.unwrap().value);
     *user.write().await = revoked;
     assert!(target.reconcile().await.unwrap().value);

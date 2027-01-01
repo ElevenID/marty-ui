@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Qualify native assignment decisions against independent readbacks."""
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from typing import NamedTuple
@@ -29,6 +30,7 @@ class AssignmentChange(NamedTuple):
     operation: str = "delete"
     requester: str = REQUESTER
     approver: str = GATE
+    expires: int | None = None
 
 
 SELF_SERVICE = CONSOLE + "9"
@@ -55,7 +57,15 @@ def post(credentials, path, payload):
     return probe["request"](*credentials, path, payload, method="POST")
 
 
-def links(credentials, scope, default_role=DEFAULT_ROLE):
+def check_expiry(value, scope):
+    activation = value.get("activation", {})
+    until = datetime.fromisoformat(activation.get("validTo", "").replace("Z", "+00:00"))
+    check(until.tzinfo and until.timestamp() == scope.expires
+          and not activation.get("administrativeStatus") and not activation.get("validFrom"),
+          "native nomination changed its reviewed validity")
+
+
+def links(credentials, scope, default_role=DEFAULT_ROLE, *, expired=False):
     obj = probe["get_object"](credentials, "users", scope.person, "user")
     assignments = one_or_many(obj["assignment"])
     targets = {}
@@ -64,6 +74,8 @@ def links(credentials, scope, default_role=DEFAULT_ROLE):
         aid = item["@id"]
         check(type(aid) is int and aid > 0 and aid not in targets.values() and target not in targets,
               "ambiguous synthetic assignment")
+        if scope.expires and target == scope.target:
+            check_expiry(item, scope)
         targets[target] = aid
     effective = set()
     for ref in one_or_many(obj["roleMembershipRef"]):
@@ -73,7 +85,10 @@ def links(credentials, scope, default_role=DEFAULT_ROLE):
             effective.add(ref["oid"])
     parents = {ref["oid"] for ref in one_or_many(obj["parentOrgRef"])}
     inherited = {default_role} if ORG in targets else set()
-    check(effective == set(targets) | inherited and parents == set(targets) & {ORG, probe["ACADEMY"], OTHER},
+    expected = set(targets) | inherited
+    if expired:
+        expected.remove(scope.target)
+    check(effective == expected and parents == set(targets) & {ORG, probe["ACADEMY"], OTHER},
           "assignment/effective links differ")
     return targets
 
@@ -99,6 +114,8 @@ def check_case_delta(case, assignment_id, scope):
     values = one_or_many(item["value"])
     check(len(values) == 1, "unexpected multiple assignment values")
     value = values[0]
+    if scope.expires:
+        check_expiry(value, scope)
     ref = value.get("targetRef")
     if scope.operation == "delete":
         check(value.get("@id") == assignment_id, "case assignment identifier mismatch")
@@ -231,13 +248,9 @@ def invitation_notifications(admin):
     check(status == 204, f"disposable work item notification configuration HTTP {status}")
 
 
-def replace_default(admin, observer):
-    original = links(observer, INVITATION)
-    configure_default(admin, observer, SUCCESSOR)
-    # Run native recomputation for this one fixture. No assignment patch or user rewrite.
-    task_id = PREFIX + "b"
-    objects = {"type": "c:UserType", "query": {"filter": {"text": f"name = '{INVITATION.person_name}'"}}}
-    task = {"oid": task_id, "name": "marty-lab-update-invitee-default",
+def recompute(admin, scope, task_id):
+    objects = {"type": "c:UserType", "query": {"filter": {"text": f"name = '{scope.person_name}'"}}}
+    task = {"oid": task_id, "name": "marty-lab-recompute-" + scope.person_name,
             "ownerRef": {"type": "c:UserType", "oid": "00000000-0000-0000-0000-000000000002"},
             "executionState": "runnable", "activity": {"work": {"recomputation": {"objects": objects}}}}
     status, _ = post(admin, "tasks", {"task": task})
@@ -250,6 +263,12 @@ def replace_default(admin, observer):
         time.sleep(1)
     else:
         raise SystemExit("FAIL: scoped recomputation timeout")
+
+
+def replace_default(admin, observer):
+    original = links(observer, INVITATION)
+    configure_default(admin, observer, SUCCESSOR)
+    recompute(admin, INVITATION, PREFIX + "b")
     check(links(observer, INVITATION, SUCCESSOR) == original, "recomputation changed direct assignments")
     print("PASS: native recomputation replaced the default and preserved all direct assignments")
 
@@ -315,7 +334,8 @@ def prepare_catalog(admin, manager, reader, outsider, other_id):
 
 def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console=None, retained=()):
     self_request = scope in READER_GRANTS
-    if not self_request:
+    # The second editor nomination reuses the original, independently reviewed rule.
+    if not self_request and not scope.expires:
         install_policy(admin, scope)
     path = f"users/{scope.person}"
     original = links(admin, scope)
@@ -331,6 +351,10 @@ def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console
         expected_targets.remove(scope.target)
     check(set(original) == expected_targets, "unexpected governed member fixture")
     delta = assignment_change(scope.target, scope.kind, original.get(scope.target))
+    if scope.expires:
+        check(scope == EDITOR._replace(operation="add", expires=scope.expires), "unexpected timed target")
+        until = datetime.fromtimestamp(scope.expires, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        delta["objectModification"]["itemDelta"]["value"]["activation"] = {"validTo": until}
     forbidden = assignment_change(scope.other, scope.kind, original[scope.other])
     exclusive = probe["get_object"](admin, "users", probe["EXCLUSIVE"], "user")
     exclusive_assignments = one_or_many(exclusive["assignment"])
@@ -358,6 +382,10 @@ def qualify(admin, reviewer, gate, requester, scope, observer, submit_in_console
             (f'users/{probe["EXCLUSIVE"]}', delta),
             (path, assignment_change(DEFAULT_ROLE if scope.kind == "OrgType" else CONSOLE + "1", "RoleType")),
         ])
+    if scope.expires:
+        override = assignment_change(scope.target, scope.kind)
+        override["objectModification"]["itemDelta"]["value"]["activation"] = {"administrativeStatus": "enabled"}
+        denied_changes.append((path, override))
     if self_request:
         denied_changes.append((path, assignment_change(BOOTSTRAP.target, "RoleType")))
         elevated = assignment_change(scope.target, scope.kind)
