@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+pub(crate) const WEBHOOK_QUEUE: &str = "notification.webhooks";
+
 const OUTBOX_NAMESPACE: Uuid = Uuid::from_u128(0xb431_a1c8_dfd9_44fa_b042_b633_f7d9_ec6c);
 pub const WEBHOOK_TEST_EVENT_ID_PREFIX: &str = "webhook-test/";
 pub const WEBHOOK_TEST_EVENT_TYPE: &str = "webhook.test";
@@ -29,9 +31,6 @@ pub struct WebhookOutboxEvent {
     pub expires_at: OffsetDateTime,
     pub status: String,
     pub attempt_count: i32,
-    pub lease_token: Option<String>,
-    #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
-    pub lease_expires_at: Option<OffsetDateTime>,
     #[serde(default, with = "marty_service_contracts::utc_timestamp::option")]
     pub delivered_at: Option<OffsetDateTime>,
     pub last_error_code: Option<String>,
@@ -101,8 +100,6 @@ pub fn new_webhook_outbox_event(
         expires_at: created_at + Duration::seconds(retention_seconds),
         status: "pending".into(),
         attempt_count: 0,
-        lease_token: None,
-        lease_expires_at: None,
         delivered_at: None,
         last_error_code: None,
         response_status_code: None,
