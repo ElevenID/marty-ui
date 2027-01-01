@@ -4154,7 +4154,7 @@ dependencies = [
 [[package]]
 name = "marty-openbao-http"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=fea66ded80c602bf16127391fab80b5839a8bfa9#fea66ded80c602bf16127391fab80b5839a8bfa9"
+source = "git+https://github.com/ElevenID/platform?rev=ec545e8daed894e1721cf28d141816d911b64d34#ec545e8daed894e1721cf28d141816d911b64d34"
 dependencies = [
  "reqwest",
 ]
@@ -4213,7 +4213,7 @@ dependencies = [
 [[package]]
 name = "marty-passport-tenant-config"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=fea66ded80c602bf16127391fab80b5839a8bfa9#fea66ded80c602bf16127391fab80b5839a8bfa9"
+source = "git+https://github.com/ElevenID/platform?rev=ec545e8daed894e1721cf28d141816d911b64d34#ec545e8daed894e1721cf28d141816d911b64d34"
 dependencies = [
  "mmf-core",
  "serde",
@@ -4320,7 +4320,7 @@ dependencies = [
 [[package]]
 name = "marty-signing-grant-config"
 version = "0.1.0"
-source = "git+https://github.com/ElevenID/platform?rev=fea66ded80c602bf16127391fab80b5839a8bfa9#fea66ded80c602bf16127391fab80b5839a8bfa9"
+source = "git+https://github.com/ElevenID/platform?rev=ec545e8daed894e1721cf28d141816d911b64d34#ec545e8daed894e1721cf28d141816d911b64d34"
 dependencies = [
  "mmf-aws-kms",
  "serde",
@@ -4506,7 +4506,7 @@ dependencies = [
 [[package]]
 name = "mmf-aws-kms"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -4523,7 +4523,7 @@ dependencies = [
 [[package]]
 name = "mmf-config"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "async-trait",
  "mmf-core",
@@ -4536,7 +4536,7 @@ dependencies = [
 [[package]]
 name = "mmf-core"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "serde",
  "serde_json",
@@ -4547,7 +4547,7 @@ dependencies = [
 [[package]]
 name = "mmf-data"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "async-trait",
  "mmf-core",
@@ -4562,13 +4562,12 @@ dependencies = [
 [[package]]
 name = "mmf-messaging"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "apalis-core",
  "apalis-postgres",
  "async-trait",
  "mmf-core",
- "mmf-observability",
  "mmf-resilience",
  "serde",
  "serde_json",
@@ -4582,7 +4581,7 @@ dependencies = [
 [[package]]
 name = "mmf-observability"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "async-trait",
  "mmf-core",
@@ -4597,7 +4596,7 @@ dependencies = [
 [[package]]
 name = "mmf-platform"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4629,7 +4628,7 @@ dependencies = [
 [[package]]
 name = "mmf-push"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "async-trait",
  "hmac 0.13.0",
@@ -4648,7 +4647,7 @@ dependencies = [
 [[package]]
 name = "mmf-resilience"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "async-trait",
  "mmf-core",
@@ -4661,7 +4660,7 @@ dependencies = [
 [[package]]
 name = "mmf-runtime"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "axum",
  "mmf-core",
@@ -4673,7 +4672,7 @@ dependencies = [
 [[package]]
 name = "mmf-security"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4698,7 +4697,7 @@ dependencies = [
 [[package]]
 name = "mmf-security-contracts"
 version = "0.2.0"
-source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=121d65757e6f02a0b238736c17b94a82f00ef2d2#121d65757e6f02a0b238736c17b94a82f00ef2d2"
+source = "git+https://github.com/ElevenID/marty-microservices-framework?rev=79856d31cd08ee59f79a9acb02acdbce807f7607#79856d31cd08ee59f79a9acb02acdbce807f7607"
 dependencies = [
  "async-trait",
  "mmf-core",
