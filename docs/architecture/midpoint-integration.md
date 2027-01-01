@@ -220,11 +220,12 @@ reach the endpoint. Never use that mode for a midPoint tenant.
    returns the active tenant without reassigning ownership or emitting
    another event. Confirm `midpoint_managed`, `owner_id` and
    `membership.is_owner` or inspect `GET /v1/organizations/mine`.
-   For this new tenant only, verify six unassigned, non-default roles in
+   For this new tenant only, verify seven unassigned, non-default roles in
    the owner’s role list. Check the exact grants below for
    `compliance_profile_reader`, `trust_profile_reader`, `credential_template_reader`,
-   `credential_template_editor`, `presentation_policy_reviewer` and
-   `deployment_profile_reviewer`. Review each local UUID and its matching native
+   `credential_template_editor`, `presentation_policy_reviewer`,
+   `deployment_profile_reviewer` and `agent_inventory_reviewer`.
+   Review each local UUID and its matching native
    role OID separately. Bind only approved pairs. Never reuse the bootstrap
    grant. Existing tenants receive no new roles.
 6. Close the window even after failure. On success remove the temporary
@@ -462,7 +463,12 @@ change after the initial read still needs reconciliation.
 Use [service objects](https://docs.evolveum.com/midpoint/features/current/nhi/)
 for non-human identity inventory. The [reusable governance objects](../../deploy/midpoint/governance/)
 define a `ServiceType` archetype, an `org:owner` relation, a tenant-scoped
-reader for names, display names and service archetype references and a **Marty agents** collection view.
+reader and a **Marty agents** collection. For these services the reader sees
+names, display names, archetype references and the native `identifier`.
+Use the last field only for the reviewed Marty registration UUID. Compare
+the **Marty registration ID** in both inventories against the active tenant,
+service OID and original owner. A missing, duplicate or stale value requires
+manual review. Never resolve a principal or grant from this field.
 The view filters the display. Model authorization independently restricts the
 read to the manager's direct organization. Ownership grants no right to act
 as the agent. Marty retains the registered principal, public-key binding,
@@ -470,7 +476,7 @@ credential status, delegation terms, revocation, audit and execution checks.
 
 The [agent profile editor](../../deploy/midpoint/governance/05-agent-profile-editor.xml)
 allows a manager to change `displayName` and `description` only for explicitly
-selected service OIDs in their direct scope. The technical name, archetype,
+selected service OIDs in their direct scope. The technical name, identifier, archetype,
 assignments and activation are outside that grant. Use a separately reviewed
 binding between the tenant, Marty registration UUID and native service OID.
 A label, provider subject or owner relation cannot establish that binding.
@@ -517,6 +523,7 @@ origin. Keep user, tenant, token and permission out of the URL.
 | Credential Template Reader | `/console/org/templates/credentials` | `credential-template:view` | `GET /v1/credential-templates` |
 | Presentation Policy Reviewer | `/console/org/policies/presentation` | `presentation-policy:view` | `GET /v1/presentation-policies` |
 | Deployment Profile Reviewer | `/console/org/deploy/profiles` | `deployment-profile:view` | `GET /v1/deployment-profiles` |
+| Agent Inventory Reviewer | `/console/org/agents` | `agent-identity:view` | `GET /v1/organizations/{organization_id}/agents` |
 | Credential Template Editor | `/console/org/templates/credentials` | `credential-template:view`, `credential-template:edit` | Same inventory |
 
 A template reader still needs an independent workforce grant for console
@@ -530,9 +537,9 @@ an eligible member. Check every other role for overlapping rights.
 Marty owns the templates, draft updates, validation and publication.
 No template payload passes through midPoint.
 
-Keep policy and deployment review out of self-service. A direct manager
+Keep policy, deployment and agent inventory review out of self-service. A direct manager
 nominates one duty at a time under independent approval in the lab.
-Neither requires a template or trust grant. Deployment viewing includes
+None requires a template or trust grant. Deployment viewing includes
 all tenant lanes and profile metadata. Withhold it from anyone restricted
 to one environment. The policy service also checks view permission during
 evaluation. The Gateway must independently authorize the requested operation.
@@ -540,6 +547,12 @@ A reviewer alone cannot start verification, mint API keys or modify profiles.
 Keep payloads, secret references, evaluation and validation in Marty.
 The deployment wizard is the single creation path. Existing editors send
 only changed metadata fields and reload the selected tenant through the Gateway.
+
+Agent inventory review covers the tenant's registrations, history and
+enrollment inspection where enabled. It grants no registration, enrollment,
+key rotation, suspension or delegation authority. The fixed link requires the
+existing opt-in UI, Gateway and Organization features. Check the selected
+tenant again after sign-in. No service data passes in the URL.
 
 Bind each role's exact OID to a separate reviewed, non-default custom role
 in the same tenant. The menu grants no access. The browser must establish

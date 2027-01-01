@@ -296,6 +296,11 @@ impl OrganizationApplication {
                     "Deployment Profile Reviewer",
                     &["deployment-profile:view"],
                 ),
+                (
+                    "agent_inventory_reviewer",
+                    "Agent Inventory Reviewer",
+                    &["agent-identity:view"],
+                ),
             ] {
                 let role = crate::Role {
                     id: Uuid::new_v4(),

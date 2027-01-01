@@ -72,18 +72,18 @@ function Directory({ organizationId, can }) {
       {can('agent-identity', 'create') && <Button variant="contained" disabled={busy || !stateVerified || uncertainMutation} onClick={() => open('register')}>Register identity</Button>}
     </Stack>
     <MidpointAccess purpose="agents" />
-    <Alert severity="info">Enabled directory entries still require current authentication and authority checks. Managed entries await enrollment before they can be used.</Alert>
+    <Alert severity="info">Your application manages running tasks. Enabled identities still require authentication and authorization. Managed identities require enrollment.</Alert>
     {(loading || busy) && <CircularProgress size={24} aria-label="Loading agent identities" />}
     {error && !dialog && <Alert severity="error">{agentTrustErrorMessage(error)}</Alert>}
     {uncertainMutation && !dialog && <Alert severity="warning">The previous change may have been recorded. Reload and inspect the current identities before making another change.</Alert>}
     <Button variant="outlined" disabled={busy || loading} onClick={refresh}>Reload current state</Button>
     {stateVerified && <Paper variant="outlined" sx={{ overflowX: 'auto' }}><Table aria-label="Agent identity directory">
-      <TableHead><TableRow><TableCell>Registered identity</TableCell><TableCell>Access eligibility</TableCell><TableCell>Owner at registration</TableCell><TableCell>Runtime activity</TableCell><TableCell>Actions</TableCell></TableRow></TableHead>
+      <TableHead><TableRow><TableCell>Registered identity</TableCell><TableCell>Access eligibility</TableCell><TableCell>Owner at registration</TableCell><TableCell>Marty registration ID</TableCell><TableCell>Actions</TableCell></TableRow></TableHead>
       <TableBody>{page.items.map(identity => <TableRow key={identity.id}>
         <TableCell><Typography fontWeight={600}>{identity.metadata.display_name}</Typography><Typography variant="body2">{identity.kind === 'EXTERNAL' ? 'External principal' : 'Managed inventory'}</Typography><Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>{identity.principal.id}</Typography></TableCell>
         <TableCell>{({ ACTIVE: 'Enabled', PROVISIONED: 'Enrollment pending', SUSPENDED: 'Suspended', REVOKED: 'Revoked', RETIRED: 'Retired' })[identity.status]}<Typography variant="caption" display="block">Authority requires a separate check</Typography></TableCell>
         <TableCell sx={{ overflowWrap: 'anywhere' }}>{identity.owner_user_id}</TableCell>
-        <TableCell>Managed by your application</TableCell>
+        <TableCell sx={{ overflowWrap: 'anywhere' }}>{identity.id}</TableCell>
         <TableCell><Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Button size="small" disabled={busy} onClick={() => inspect(identity)}>Inspect history</Button>
           {['rotate-key', 'suspend', 'revoke', 'retire'].filter(action => can('agent-identity', action)

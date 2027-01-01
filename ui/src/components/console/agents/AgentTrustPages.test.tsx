@@ -83,14 +83,22 @@ describe('optional agent administration and explicit approval', () => {
     expect(screen.getByText('Agent identity permissions could not be checked.')).toBeInTheDocument();
     expect(api.listAgentIdentities).not.toHaveBeenCalled();
   });
-  it('separates access eligibility from runtime activity', async () => {
-    renderWithRouter(<App />, { initialEntries: ['/console/org/agents'] });
+  it('shows registration and eligibility only while the inventory review grant is active', async () => {
+    state.permissions = new Set(['agent-identity:view']);
+    const { rerender } = renderWithRouter(<App />, { initialEntries: ['/console/org/agents'] });
     await screen.findByText('Warehouse reader');
     expect(screen.getByText('Enabled')).toBeInTheDocument();
-    expect(screen.getByText('Managed by your application')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Marty registration ID' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: identity().id })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Inspect history' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /Register identity|Suspend access|Revoke identity|Retire identity|Replace public key/ })).toBeNull();
     expect(screen.getByRole('columnheader', { name: 'Owner at registration' })).toBeInTheDocument();
     expect(screen.getByText('Authority requires a separate check')).toBeInTheDocument();
     expect(screen.queryByText('Running')).not.toBeInTheDocument();
+    state.permissions.clear();
+    rerender(<App />);
+    expect(screen.getByText(/do not have permission to view agent identities/)).toBeVisible();
+    expect(screen.queryByText(identity().id)).toBeNull();
   });
   it('explains a known ownerless organization and links to organization selection without loading or mutating identities', async () => {
     state.org = '00000000-0000-0000-0000-000000000001';

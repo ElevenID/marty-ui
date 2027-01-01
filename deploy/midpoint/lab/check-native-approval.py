@@ -46,7 +46,8 @@ TEMPLATE = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1016", target_n
 EDITOR = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1017", target_name="marty-credential-template-editor")
 POLICY = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1019", target_name="marty-presentation-policy-reviewer")
 DEPLOYMENT = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1020", target_name="marty-deployment-profile-reviewer")
-NOMINATED = (EDITOR, POLICY, DEPLOYMENT)
+AGENT = ROLE._replace(target="b5d89432-0ac7-45a5-9977-1d761ccf1021", target_name="marty-agent-inventory-reviewer")
+NOMINATED = (EDITOR, POLICY, DEPLOYMENT, AGENT)
 READERS = (ROLE, TRUST, TEMPLATE)
 READER_GRANTS = tuple(role._replace(operation="add", requester=role.person) for role in READERS)
 BOOTSTRAP = ROLE._replace(operation="add", target="b5d89432-0ac7-45a5-9977-1d761ccf1010",

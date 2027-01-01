@@ -14,6 +14,8 @@ from playwright.sync_api import sync_playwright, expect
 probe = runpy.run_path(str(Path(__file__).with_name("check-governance.py")))
 ROOT = "http://127.0.0.1:18080/midpoint/"
 PREFIX = "b5d89432-0ac7-45a5-9977-1d761ccf100"
+ACADEMY_REGISTRATION = "6dd701cb-038c-4c02-a64d-8d6b4ec569a6"
+WORKFORCE_REGISTRATION = "01946c37-f943-435d-884b-e86b9fe8b750"
 
 
 @contextmanager
@@ -57,6 +59,7 @@ READERS = {
     "marty-credential-template-editor": ("Edit Credential Templates", "templates/credentials"),
     "marty-presentation-policy-reviewer": ("Presentation Policies", "policies/presentation"),
     "marty-deployment-profile-reviewer": ("Deployment Profiles", "deploy/profiles"),
+    "marty-agent-inventory-reviewer": ("Agent Identities", "agents"),
 }
 
 
@@ -76,7 +79,8 @@ def request_catalog(credentials, application=None):
             hidden = (r"^marty-lab-(academy|workforce)$|marty-tenant-bootstrap|Approve Marty tenant creation"
                       r"|marty-lab-workforce-hidden-role|Lab Workforce Hidden Role|marty-credential-template-editor|Credential Template Editor"
                       r"|marty-presentation-policy-reviewer|Presentation Policy Reviewer"
-                      r"|marty-deployment-profile-reviewer|Deployment Profile Reviewer")
+                      r"|marty-deployment-profile-reviewer|Deployment Profile Reviewer"
+                      r"|marty-agent-inventory-reviewer|Agent Inventory Reviewer")
             expect(page.get_by_text(re.compile(hidden, re.I))).to_have_count(0)
             print("PASS: native Request access " + stage)
             if application:
@@ -167,7 +171,8 @@ def qualify(credentials, observer, admin, owner_id):
         allowed = {"oid", "@version", "@type", "@ns", "version", "name",
                    "fullName" if key == "user" else "displayName"}
         if key == "service":
-            allowed.add("archetypeRef")
+            allowed.update(("archetypeRef", "identifier"))
+            probe["check"](obj.get("identifier") == ACADEMY_REGISTRATION, "agent registration mismatch")
             archetypes = probe["one_or_many"](obj.get("archetypeRef", []))
             probe["check"]([r["oid"] for r in archetypes] == [PREFIX + "6"], "agent archetype mismatch")
         probe["check"](set(obj) <= allowed, "tenant reader received private lifecycle fields")
@@ -217,9 +222,11 @@ def qualify(credentials, observer, admin, owner_id):
             stage = "Marty agents menu"
             page.get_by_text("Marty agents", exact=True).first.click()
             stage = "Marty agents list"
-            expect(page.get_by_text(re.compile("marty-lab-academy-agent|Lab Academy Agent", re.I))
-                   .first).to_be_visible(timeout=20000)
+            row = page.locator("tr").filter(has_text=re.compile("marty-lab-academy-agent|Lab Academy Agent", re.I))
+            expect(row.get_by_text(ACADEMY_REGISTRATION, exact=True).first).to_be_visible(timeout=20000)
+            expect(page.get_by_text("Marty registration ID", exact=True).first).to_be_visible()
             stage = "agent list tenant isolation"
+            expect(page.get_by_text(WORKFORCE_REGISTRATION, exact=True)).to_have_count(0)
             expect(page.get_by_text(re.compile("marty-lab-workforce-agent|Lab Workforce Agent", re.I))).to_have_count(0)
             print("PASS: scoped agent collection and service ownership")
         except Exception:
@@ -245,7 +252,8 @@ def agent_profile(admin, manager, native, owner_credentials):
     for other in (second, PREFIX + "8"):
         probe["denied"](manager, "services/" + other, change)
     probe["denied"](manager, path + "?options=raw", change)
-    for field, value in (("name", "new-id"), ("activation/administrativeStatus", "disabled")):
+    for field, value in (("name", "new-id"), ("identifier", WORKFORCE_REGISTRATION),
+                         ("activation/administrativeStatus", "disabled")):
         probe["denied"](manager, path, {"objectModification": {"itemDelta": {
             "modificationType": "replace", "path": field, "value": value,
         }}})
@@ -318,7 +326,7 @@ def agent_profile(admin, manager, native, owner_credentials):
     review("profile", change, ["description", "displayName"], read,
            ("Academy inventory helper", "Reviewed lab service"))
     updated = probe["get_object"](admin, "services", service, "service")
-    for field in ("name", "archetypeRef", "parentOrgRef", "assignment"):
+    for field in ("name", "identifier", "archetypeRef", "parentOrgRef", "assignment"):
         probe["check"](original[field] == updated[field], "agent binding changed")
     # Read the exact native fields in a fresh GUI session with the editor.
     with local_page() as page:
@@ -366,7 +374,7 @@ def agent_profile(admin, manager, native, owner_credentials):
 
     def observe(credentials):
         obj = probe["get_object"](credentials, "services", service, "service")
-        for key in ("name", "assignment", "displayName", "description"):
+        for key in ("name", "identifier", "assignment", "displayName", "description"):
             probe["check"](obj[key] == updated[key], "service binding or profile changed")
         activation = obj["activation"]
         return obj.get("lifecycleState"), activation.get("administrativeStatus"), activation["effectiveStatus"]
@@ -379,6 +387,7 @@ def agent_profile(admin, manager, native, owner_credentials):
     probe["check"](status == 204, f"agent lifecycle grant HTTP {status}")
     probe["denied"](manager, path, change)
     probe["denied"](manager, path, assignment_change(probe["WORKFORCE"]))
+    probe["denied"](manager, path, update("identifier", WORKFORCE_REGISTRATION))
     for payload in (disable, archive):
         for other in (second, PREFIX + "8"):
             probe["denied"](manager, "services/" + other, payload)

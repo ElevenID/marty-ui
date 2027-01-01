@@ -10,4 +10,5 @@
         <targetRef oid="a72e1eea-0545-4be2-a723-aad6868b6891" type="c:OrgType"/>
     </assignment>
     <displayName>Lab Academy Agent</displayName>
+    <identifier>6dd701cb-038c-4c02-a64d-8d6b4ec569a6</identifier>
 </service>

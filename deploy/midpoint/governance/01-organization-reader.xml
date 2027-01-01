@@ -50,6 +50,7 @@
         </object>
         <item>name</item>
         <item>displayName</item>
+        <item>identifier</item>
         <item>archetypeRef</item>
     </authorization>
     <authorization>
@@ -68,6 +69,12 @@
                 <collection>
                     <collectionRef oid="b5d89432-0ac7-45a5-9977-1d761ccf1006" type="c:ArchetypeType"/>
                 </collection>
+                <column>
+                    <name>martyRegistration</name>
+                    <path>identifier</path>
+                    <display><label>Marty registration ID</label></display>
+                </column>
+                <includeDefaultColumns>true</includeDefaultColumns>
             </objectCollectionView>
         </objectCollectionViews>
     </adminGuiConfiguration>
