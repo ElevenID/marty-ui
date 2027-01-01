@@ -472,13 +472,8 @@ fn scheduled_step(context: WorkflowContext) -> Result<DeferredTask, BoxDynError>
     // Match the simulator's indefinite retry policy. Round up so delivery
     // never precedes the existing five-second delay.
     task.max_attempts = Some(i32::MAX as usize);
-    task.run_at = Some(
-        u64::try_from(
-            time::OffsetDateTime::now_utc()
-                .unix_timestamp_nanos()
-                .div_euclid(1_000_000_000),
-        )? + 6,
-    );
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    task.run_at = Some(now.as_secs() + 5 + u64::from(now.subsec_nanos() != 0));
     Ok(task)
 }
 
@@ -567,6 +562,16 @@ async fn advance(
         return Err("bureau projection changed during delivery".into());
     }
     tx.commit().await?;
+    if next == "SHIPPED" {
+        let cutoff =
+            (time::OffsetDateTime::now_utc() - time::Duration::days(7)).unix_timestamp() * 1000;
+        if queries::cleanup_terminal(&state.pool, QUEUE, cutoff)
+            .await
+            .is_err()
+        {
+            tracing::warn!("bureau terminal job cleanup failed");
+        }
+    }
     info!(%bureau_job_id,status=next,"beta passport simulation advanced");
     Ok(())
 }
@@ -985,6 +990,7 @@ mod tests {
         let table = format!("passport_bureau_mig_{}", &nonce[..12]);
         let index = format!("ix_passport_bureau_mig_{}", &nonce[..12]);
         ensure_test_schema(&pool).await;
+        PostgresStorage::<()>::setup(&pool).await.unwrap();
         let mut transaction = pool.begin().await.unwrap();
         let old_table = format!(
             "CREATE TABLE issuance_service.{table} (
@@ -1007,17 +1013,42 @@ mod tests {
             .execute(&mut *transaction)
             .await
             .unwrap();
-        let migrated_schema = SCHEMA
+        let migrated_schema = SCHEMA.replace("passport_beta_bureau_jobs", &table);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(migrated_schema.as_str()))
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(migrated_schema.as_str()))
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let historical = format!("INSERT INTO issuance_service.{table}
+            (bureau_job_id,organization_id,source_job_id,request_sha256,status,next_transition_at,callback_lease_until)
+            VALUES ($1,'migration','one',$2,'ENCODING',now(),now()+interval '30 seconds'),
+                   ($3,'migration','two',$2,'SHIPPED',NULL,NULL)");
+        sqlx::query(sqlx::AssertSqlSafe(historical.as_str()))
+            .bind(Uuid::new_v4())
+            .bind(vec![7u8; 32])
+            .bind(Uuid::new_v4())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let cutover = include_str!("passport_beta_bureau_workflow.sql")
             .replace("passport_beta_bureau_jobs", &table)
-            .replace("ix_passport_beta_bureau_due", &index);
-        sqlx::raw_sql(sqlx::AssertSqlSafe(migrated_schema.as_str()))
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        sqlx::raw_sql(sqlx::AssertSqlSafe(migrated_schema.as_str()))
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
+            .replace("ix_passport_beta_workflow", &index);
+        for _ in 0..2 {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(cutover.as_str()))
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+        }
+        let check=format!("SELECT j.metadata->>'apalis_workflow.context.step_index',j.run_at>=now()+interval '30 seconds', j.job FROM issuance_service.{table} b JOIN apalis.jobs j ON b.workflow_job_id=j.id");
+        let resumed: Vec<(String, bool, Vec<u8>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(check.as_str()))
+                .fetch_all(&mut *transaction)
+                .await
+                .unwrap();
+        assert_eq!(resumed, vec![("2".to_owned(), true, b"null".to_vec())]);
         let relation = format!("issuance_service.{table}");
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_constraint
@@ -1299,7 +1330,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        async fn run_edge(state: &AppState, id: Uuid, index: usize) {
+        async fn run_edge(state: &AppState, id: Uuid, index: usize, reject: bool) {
             use apalis_core::task::metadata::Metadata;
             let name = format!("test-{}", Uuid::new_v4());
             let worker = WorkerContext::new(&name);
@@ -1318,17 +1349,36 @@ mod tests {
                 task_id: task.task_id().unwrap().clone(),
                 claim_token: task.ctx().data().get::<ClaimToken>().unwrap().clone(),
             };
-            advance(state, &name, claim.clone(), 1, ctx).await.unwrap();
+            assert_eq!(task.args, b"null");
+            advance(state, &name, claim.clone(), task.attempt() + 1, ctx)
+                .await
+                .unwrap();
             assert!(
                 !queries::claim_is_current(&state.pool, QUEUE, &name, &claim)
                     .await
                     .unwrap()
             );
             let row:(String,Option<String>)=sqlx::query_as("SELECT status,workflow_job_id FROM issuance_service.passport_beta_bureau_jobs WHERE bureau_job_id=$1").bind(id).fetch_one(&state.pool).await.unwrap();
+            if reject {
+                assert_eq!(row.0, STAGES[index]);
+                assert_eq!(row.1, Some(claim.task_id.to_string()));
+                let retry: (String, i32, bool) = sqlx::query_as(
+                    "SELECT status,attempts,run_at>now() FROM apalis.jobs WHERE id=$1",
+                )
+                .bind(claim.task_id.to_string())
+                .fetch_one(&state.pool)
+                .await
+                .unwrap();
+                assert_eq!(retry, ("Failed".into(), 1, true));
+                return;
+            }
             assert_eq!(row.0, STAGES[index + 1]);
             assert_eq!(row.1.is_none(), index == 3);
         }
-        run_edge(&state, first_id, 0).await;
+        let mut rejected = state.clone();
+        rejected.config.callback_url.set_path("/missing");
+        run_edge(&rejected, first_id, 0, true).await;
+        run_edge(&state, first_id, 0, false).await;
         let first_status: String = sqlx::query_scalar("SELECT status FROM issuance_service.passport_beta_bureau_jobs WHERE bureau_job_id = $1")
             .bind(first_id).fetch_one(&pool).await.unwrap();
         let other_status: String = sqlx::query_scalar("SELECT status FROM issuance_service.passport_beta_bureau_jobs WHERE bureau_job_id = $1")
@@ -1362,7 +1412,7 @@ mod tests {
             hex::encode(stored_receipt)
         );
         for index in 1..4 {
-            run_edge(&state, first_id, index).await;
+            run_edge(&state, first_id, index, false).await;
         }
         assert_eq!(sqlx::query_scalar::<_,String>("SELECT status FROM issuance_service.passport_beta_bureau_jobs WHERE bureau_job_id=$1").bind(second_id).fetch_one(&pool).await.unwrap(),"QUEUED");
         let http_source = format!("{source}-http");
